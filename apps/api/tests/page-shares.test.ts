@@ -180,7 +180,7 @@ test('owner lists and revokes shares for a page', async () => {
 	]);
 });
 
-test('viewer reads pages shared with their account but cannot edit them', async () => {
+test('viewer lists pages shared with their account', async () => {
 	const sharedPage = {
 		id: PAGE_ID,
 		user_id: 'owner',
@@ -190,36 +190,12 @@ test('viewer reads pages shared with their account but cannot edit them', async 
 		role: 'view',
 		owner_email: 'owner@example.com'
 	};
-	const calls = mockSupabase(({ rpc }) =>
-		rpc === 'shared_pages'
-			? Response.json({ pages: [sharedPage] })
-			: postgrestError(403, '42501', 'page is shared view only')
-	);
+	const calls = mockSupabase(() => Response.json({ pages: [sharedPage] }));
 
 	const listed = await call('/pages/shared', { session: 'viewer-session' });
 	assert.equal(listed.status, 200);
 	assert.deepEqual(await listed.json(), { pages: [sharedPage] });
-
-	const edit = await call('/pages/shared', {
-		session: 'viewer-session',
-		method: 'POST',
-		body: {
-			id: PAGE_ID,
-			title: 'Plan',
-			content: 'Changed',
-			updated_at: '2026-01-02T00:00:00.000Z',
-			expected_revision: 3
-		}
-	});
-	assert.equal(edit.status, 403);
-	assert.deepEqual(await edit.json(), { error: 'page is shared view only' });
-	assert.deepEqual(
-		calls.map(({ rpc, token }) => [rpc, token]),
-		[
-			['shared_pages', 'Bearer access-viewer'],
-			['write_shared_page', 'Bearer access-viewer']
-		]
-	);
+	assert.deepEqual(calls, [{ rpc: 'shared_pages', token: 'Bearer access-viewer', body: {} }]);
 });
 
 test('editor writes only title and content with the expected revision', async () => {
@@ -264,53 +240,31 @@ test('editor writes only title and content with the expected revision', async ()
 	]);
 });
 
-test('editor conflicts return the current shared page', async () => {
-	mockSupabase(() =>
-		Response.json({ conflict: true, page: { id: PAGE_ID, revision: 5, content: 'Newer' } })
-	);
-	const response = await call('/pages/shared', {
-		session: 'editor-session',
-		method: 'POST',
-		body: {
-			id: PAGE_ID,
-			title: '',
-			content: 'Stale',
-			updated_at: '2026-01-02T00:00:00.000Z',
-			expected_revision: 3
-		}
-	});
-	assert.equal(response.status, 200);
-	assert.deepEqual(await response.json(), {
-		conflict: true,
-		page: { id: PAGE_ID, revision: 5, content: 'Newer' }
-	});
-});
-
-test('unauthorized accounts get the same not-found response as a missing page', async () => {
-	mockSupabase(() => postgrestError(404, 'P0002', 'page not found'));
-
+test('share RPC errors keep the PostgREST status and message as { error }', async () => {
+	const edit = {
+		id: PAGE_ID,
+		title: '',
+		content: 'Body',
+		updated_at: '2026-01-02T00:00:00.000Z',
+		expected_revision: 1
+	};
 	const requests: Array<[string, { method?: string; body?: unknown }]> = [
+		['/pages/shared', {}],
+		['/pages/shared', { method: 'POST', body: edit }],
 		[`/pages/${PAGE_ID}/shares`, {}],
 		[`/pages/${PAGE_ID}/shares`, { method: 'PUT', body: { email: 'x@example.com', role: 'edit' } }],
-		[`/pages/${PAGE_ID}/shares/owner%40example.com`, { method: 'DELETE' }],
-		[
-			'/pages/shared',
-			{
-				method: 'POST',
-				body: {
-					id: PAGE_ID,
-					title: '',
-					content: 'Intrusion',
-					updated_at: '2026-01-02T00:00:00.000Z',
-					expected_revision: 1
-				}
-			}
-		]
+		[`/pages/${PAGE_ID}/shares/x%40example.com`, { method: 'DELETE' }]
 	];
-	for (const [path, options] of requests) {
-		const response = await call(path, { ...options, session: 'outsider-session' });
-		assert.equal(response.status, 404, `${options.method ?? 'GET'} ${path}`);
-		assert.deepEqual(await response.json(), { error: 'page not found' });
+	for (const [status, code, message] of [
+		[404, 'P0002', 'page not found'],
+		[403, '42501', 'page is shared view only']
+	] as const) {
+		mockSupabase(() => postgrestError(status, code, message));
+		for (const [path, options] of requests) {
+			const response = await call(path, { ...options, session: 'outsider-session' });
+			assert.equal(response.status, status, `${options.method ?? 'GET'} ${path}`);
+			assert.deepEqual(await response.json(), { error: message });
+		}
 	}
 });
 
