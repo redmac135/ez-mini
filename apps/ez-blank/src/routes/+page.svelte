@@ -1958,11 +1958,18 @@
 		padding-bottom: 6rem;
 		min-height: 0;
 		overflow-y: auto;
-		scrollbar-width: thin;
-		scrollbar-color: #a8a8ad transparent;
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-1);
+	}
+
+	/* Chromium ignores ::-webkit-scrollbar rules (and draws arrow buttons) once the
+	   standard properties are set, so only use them where the pseudo-elements are unsupported. */
+	@supports not selector(::-webkit-scrollbar) {
+		.page-list {
+			scrollbar-width: thin;
+			scrollbar-color: #a8a8ad transparent;
+		}
 	}
 
 	.page-list::-webkit-scrollbar {
