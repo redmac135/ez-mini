@@ -1958,9 +1958,24 @@
 		padding-bottom: 6rem;
 		min-height: 0;
 		overflow-y: auto;
+		scrollbar-width: thin;
+		scrollbar-color: #a8a8ad transparent;
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-1);
+	}
+
+	.page-list::-webkit-scrollbar {
+		width: 4px;
+	}
+
+	.page-list::-webkit-scrollbar-track {
+		background: transparent;
+	}
+
+	.page-list::-webkit-scrollbar-thumb {
+		background-color: #a8a8ad;
+		border-radius: 999px;
 	}
 
 	.page-row {
