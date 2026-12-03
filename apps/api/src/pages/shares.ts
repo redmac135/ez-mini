@@ -1,0 +1,134 @@
+import { ApiError } from '../http/errors.ts';
+import { readJson } from '../http/json.ts';
+import { requireActiveSession } from '../auth/session-store.ts';
+import { supabaseRest } from '../supabase/client.ts';
+import type { Env, RequestContext } from '../types.ts';
+
+export type PageShareRole = 'view' | 'edit';
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const EMAIL_PATTERN = /^[^@\s]+@[^@\s]+$/;
+const SHARES_PATH = /^\/pages\/([^/]+)\/shares(?:\/([^/]+))?$/;
+
+export function isPageSharePath(path: string) {
+	return path === '/pages/shared' || SHARES_PATH.test(path);
+}
+
+/**
+ * Sharing a Blank page by email. The database functions are the access-control
+ * authority; the Worker validates input so malformed requests never reach them.
+ */
+export async function handlePageShares(
+	request: Request,
+	env: Env,
+	context: RequestContext,
+	path: string
+) {
+	const active = await requireActiveSession(env, context);
+
+	if (path === '/pages/shared') {
+		if (request.method === 'GET') {
+			return supabaseRest(env, active, '/rpc/shared_pages', {
+				method: 'POST',
+				schema: 'blank',
+				body: {}
+			});
+		}
+		if (request.method === 'POST') {
+			const body = await readJson<Record<string, unknown>>(request);
+			const expectedRevision = body.expected_revision;
+			if (
+				typeof expectedRevision !== 'number' ||
+				!Number.isSafeInteger(expectedRevision) ||
+				expectedRevision < 1
+			) {
+				throw new ApiError(400, 'Expected revision is required. Refresh the page and try again.');
+			}
+			return supabaseRest(env, active, '/rpc/write_shared_page', {
+				method: 'POST',
+				schema: 'blank',
+				body: { p_page: normalizeSharedPageEdit(body), p_expected_revision: expectedRevision }
+			});
+		}
+		throw new ApiError(405, 'Method not allowed.');
+	}
+
+	const match = SHARES_PATH.exec(path)!;
+	const pageId = normalizePageId(decodePathSegment(match[1]));
+	const emailSegment = match[2];
+
+	if (emailSegment === undefined) {
+		if (request.method === 'GET') {
+			return supabaseRest(env, active, '/rpc/list_page_shares', {
+				method: 'POST',
+				schema: 'blank',
+				body: { p_page_id: pageId }
+			});
+		}
+		if (request.method === 'PUT') {
+			const body = await readJson<Record<string, unknown>>(request);
+			return supabaseRest(env, active, '/rpc/share_page', {
+				method: 'POST',
+				schema: 'blank',
+				body: {
+					p_page_id: pageId,
+					p_email: normalizeShareEmail(body.email),
+					p_role: normalizeShareRole(body.role)
+				}
+			});
+		}
+		throw new ApiError(405, 'Method not allowed.');
+	}
+
+	if (request.method === 'DELETE') {
+		return supabaseRest(env, active, '/rpc/unshare_page', {
+			method: 'POST',
+			schema: 'blank',
+			body: { p_page_id: pageId, p_email: normalizeShareEmail(decodePathSegment(emailSegment)) }
+		});
+	}
+	throw new ApiError(405, 'Method not allowed.');
+}
+
+export function normalizeShareEmail(value: unknown) {
+	const email = typeof value === 'string' ? value.trim().toLowerCase() : '';
+	if (!email || email.length > 254 || !EMAIL_PATTERN.test(email)) {
+		throw new ApiError(400, 'Enter a valid email address.');
+	}
+	return email;
+}
+
+export function normalizeShareRole(value: unknown): PageShareRole {
+	if (value !== 'view' && value !== 'edit') {
+		throw new ApiError(400, 'Share role must be view or edit.');
+	}
+	return value;
+}
+
+/** Editors may change only the title and content; ownership and deletion stay with the owner. */
+export function normalizeSharedPageEdit(body: Record<string, unknown>) {
+	const id = normalizePageId(body.id);
+	if (typeof body.title !== 'string' || typeof body.content !== 'string') {
+		throw new ApiError(400, 'Page title and content are required.');
+	}
+	const updatedAt = body.updated_at;
+	if (typeof updatedAt !== 'string' || Number.isNaN(Date.parse(updatedAt))) {
+		throw new ApiError(400, 'Page updated_at is required.');
+	}
+	return { id, title: body.title, content: body.content, updated_at: updatedAt };
+}
+
+function normalizePageId(value: unknown) {
+	if (typeof value !== 'string' || !UUID_PATTERN.test(value)) {
+		throw new ApiError(400, 'Invalid page id.');
+	}
+	return value.toLowerCase();
+}
+
+function decodePathSegment(segment: string) {
+	try {
+		return decodeURIComponent(segment);
+	} catch {
+		throw new ApiError(400, 'Invalid path.');
+	}
+}
