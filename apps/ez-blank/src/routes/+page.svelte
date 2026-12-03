@@ -1963,6 +1963,28 @@
 		gap: var(--space-1);
 	}
 
+	/* Chromium ignores ::-webkit-scrollbar rules (and draws arrow buttons) once the
+	   standard properties are set, so only use them where the pseudo-elements are unsupported. */
+	@supports not selector(::-webkit-scrollbar) {
+		.page-list {
+			scrollbar-width: thin;
+			scrollbar-color: #a8a8ad transparent;
+		}
+	}
+
+	.page-list::-webkit-scrollbar {
+		width: 4px;
+	}
+
+	.page-list::-webkit-scrollbar-track {
+		background: transparent;
+	}
+
+	.page-list::-webkit-scrollbar-thumb {
+		background-color: #a8a8ad;
+		border-radius: 999px;
+	}
+
 	.page-row {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr) auto;
