@@ -50,7 +50,7 @@ begin
   if v_user is null then raise exception 'authentication required' using errcode = '42501'; end if;
   -- Report a missing page and another account's page identically.
   if not exists (select 1 from blank.pages where id = p_page_id and user_id = v_user) then
-    raise exception 'page not found' using errcode = 'P0002';
+    raise exception 'page not found' using errcode = 'PT404';
   end if;
   select coalesce(jsonb_agg(to_jsonb(s) - 'created_by' order by s.created_at, s.email), '[]'::jsonb)
     into v_shares from blank.page_shares s where s.page_id = p_page_id;
@@ -78,7 +78,7 @@ begin
   -- Lock the page so the share limit is checked against a stable set of shares.
   select * into v_page from blank.pages where id = p_page_id for update;
   if not found or v_page.user_id <> v_user or v_page.deleted_at is not null then
-    raise exception 'page not found' using errcode = 'P0002';
+    raise exception 'page not found' using errcode = 'PT404';
   end if;
   if exists (select 1 from auth.users u where u.id = v_user and lower(btrim(u.email)) = v_email) then
     raise exception 'a page cannot be shared with its owner' using errcode = '22023';
@@ -108,7 +108,7 @@ declare
 begin
   if v_user is null then raise exception 'authentication required' using errcode = '42501'; end if;
   if not exists (select 1 from blank.pages where id = p_page_id and user_id = v_user) then
-    raise exception 'page not found' using errcode = 'P0002';
+    raise exception 'page not found' using errcode = 'PT404';
   end if;
   delete from blank.page_shares where page_id = p_page_id and email = lower(btrim(p_email));
   v_removed := found;
@@ -162,7 +162,7 @@ begin
   select p.user_id, s.role into v_owner, v_role
     from blank.pages p join blank.page_shares s on s.page_id = p.id
     where p.id = v_id and s.email = v_email and p.deleted_at is null and p.user_id <> v_user;
-  if not found then raise exception 'page not found' using errcode = 'P0002'; end if;
+  if not found then raise exception 'page not found' using errcode = 'PT404'; end if;
   if v_role <> 'edit' then raise exception 'page is shared view only' using errcode = '42501'; end if;
   -- Lock in write_page's order: the owner's change clock, then the page.
   insert into blank.page_change_clock (user_id, value) values (v_owner, 0)
@@ -172,7 +172,7 @@ begin
   select s.role into v_role from blank.page_shares s where s.page_id = v_id and s.email = v_email;
   if not found or v_current.id is null or v_current.user_id is distinct from v_owner
     or v_current.deleted_at is not null then
-    raise exception 'page not found' using errcode = 'P0002';
+    raise exception 'page not found' using errcode = 'PT404';
   end if;
   if v_role <> 'edit' then raise exception 'page is shared view only' using errcode = '42501'; end if;
   if v_current.revision <> p_expected_revision then

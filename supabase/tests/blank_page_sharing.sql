@@ -76,11 +76,11 @@ begin
     raise exception 'viewer wrote through the owner path: %', result;
   end if;
   begin perform blank.list_page_shares(page_id); raise exception 'viewer listed shares';
-  exception when sqlstate 'P0002' then null; end;
+  exception when sqlstate 'PT404' then null; end;
   begin perform blank.share_page(page_id, 'outsider@example.com', 'edit'); raise exception 'viewer reshared';
-  exception when sqlstate 'P0002' then null; end;
+  exception when sqlstate 'PT404' then null; end;
   begin perform blank.unshare_page(page_id, 'editor@example.com'); raise exception 'viewer revoked a share';
-  exception when sqlstate 'P0002' then null; end;
+  exception when sqlstate 'PT404' then null; end;
 
   -- Editor changes title and content with compare-and-swap; the owner's sync sees it.
   perform set_config('request.jwt.claim.sub', editor_id, true);
@@ -104,11 +104,11 @@ begin
   exception when invalid_parameter_value then null; end;
   begin perform blank.write_shared_page(jsonb_set(payload, '{id}', to_jsonb(other_page_id::text)), 1);
     raise exception 'editor wrote an unshared page';
-  exception when sqlstate 'P0002' then null; end;
+  exception when sqlstate 'PT404' then null; end;
   begin perform blank.list_page_shares(page_id); raise exception 'editor listed shares';
-  exception when sqlstate 'P0002' then null; end;
+  exception when sqlstate 'PT404' then null; end;
   begin perform blank.share_page(page_id, 'outsider@example.com', 'edit'); raise exception 'editor reshared';
-  exception when sqlstate 'P0002' then null; end;
+  exception when sqlstate 'PT404' then null; end;
 
   perform set_config('request.jwt.claim.sub', owner_id, true);
   result := blank.sync_pages(owner_cursor);
@@ -129,17 +129,17 @@ begin
     if jsonb_array_length(result->'pages') <> 0 then raise exception 'unauthorized read: %', result; end if;
     begin perform blank.write_shared_page(jsonb_set(payload, '{content}', '"intruder"'), 3);
       raise exception 'unauthorized shared write accepted';
-    exception when sqlstate 'P0002' then null; end;
+    exception when sqlstate 'PT404' then null; end;
     begin perform blank.list_page_shares(page_id); raise exception 'unauthorized share list';
-    exception when sqlstate 'P0002' then null; end;
+    exception when sqlstate 'PT404' then null; end;
     begin perform blank.share_page(page_id, 'outsider@example.com', 'edit'); raise exception 'unauthorized share';
-    exception when sqlstate 'P0002' then null; end;
+    exception when sqlstate 'PT404' then null; end;
     begin perform blank.unshare_page(page_id, 'viewer@example.com'); raise exception 'unauthorized unshare';
-    exception when sqlstate 'P0002' then null; end;
+    exception when sqlstate 'PT404' then null; end;
   end loop;
   begin perform blank.write_shared_page(jsonb_set(payload, '{id}', '"00000000-0000-0000-0000-0000000000ff"'), 1);
     raise exception 'missing page write accepted';
-  exception when sqlstate 'P0002' then null; end;
+  exception when sqlstate 'PT404' then null; end;
   perform set_config('request.jwt.claim.sub', '', true);
   begin perform blank.shared_pages(); raise exception 'unauthenticated shared read';
   exception when insufficient_privilege then null; end;
@@ -161,12 +161,12 @@ begin
   result := blank.write_page(jsonb_set(payload, '{deleted_at}', '"2026-01-04T00:00:00Z"'), 3);
   if (result->>'conflict')::boolean then raise exception 'owner delete failed: %', result; end if;
   begin perform blank.share_page(page_id, 'viewer@example.com', 'view'); raise exception 'shared a deleted page';
-  exception when sqlstate 'P0002' then null; end;
+  exception when sqlstate 'PT404' then null; end;
   perform set_config('request.jwt.claim.sub', editor_id, true);
   if jsonb_array_length(blank.shared_pages()->'pages') <> 0 then raise exception 'deleted page still shared'; end if;
   begin perform blank.write_shared_page(jsonb_set(payload, '{content}', '"deleted"'), 4);
     raise exception 'deleted page write accepted';
-  exception when sqlstate 'P0002' then null; end;
+  exception when sqlstate 'PT404' then null; end;
 
   -- The share table is only reachable through the functions.
   begin perform * from blank.page_shares; raise exception 'direct share read succeeded';

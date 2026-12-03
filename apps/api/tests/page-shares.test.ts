@@ -256,7 +256,7 @@ test('share RPC errors keep the PostgREST status and message as { error }', asyn
 		[`/pages/${PAGE_ID}/shares/x%40example.com`, { method: 'DELETE' }]
 	];
 	for (const [status, code, message] of [
-		[404, 'P0002', 'page not found'],
+		[404, 'PT404', 'page not found'],
 		[403, '42501', 'page is shared view only']
 	] as const) {
 		mockSupabase(() => postgrestError(status, code, message));
