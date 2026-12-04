@@ -118,11 +118,11 @@
 	let countMenuOpen = false;
 	let settingsMenuOpen = false;
 	let exportOpen = false;
-	let exportFormatted = true;
+	const exportFormats = ['Formatted', 'Markdown'] as const;
+	let exportFormat: (typeof exportFormats)[number] = 'Formatted';
 	let exportBusy = false;
 	let exportError = '';
 	let exportDialog: HTMLDivElement | null = null;
-	let exportSwitch: HTMLButtonElement | null = null;
 	let editorDocument: EditorDocument | null = null;
 	let editorDocumentPageId = '';
 	let hideChromeTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -650,12 +650,12 @@
 	async function openExport() {
 		settingsMenuOpen = false;
 		countMenuOpen = false;
-		exportFormatted = true;
+		exportFormat = 'Formatted';
 		exportError = '';
 		exportOpen = true;
 		revealChrome(true);
 		await tick();
-		exportSwitch?.focus();
+		exportDialog?.querySelector<HTMLInputElement>('input:checked')?.focus();
 	}
 
 	function closeExport() {
@@ -677,14 +677,15 @@
 		exportBusy = true;
 		exportError = '';
 		try {
-			await downloadPdf(editorDocument, activePage.title, exportFormatted);
-			exportBusy = false;
-			closeExport();
+			await downloadPdf(editorDocument, activePage.title, exportFormat === 'Formatted');
 		} catch (error) {
 			exportError =
 				error instanceof Error ? error.message : 'Could not create the PDF. Please try again.';
+			return;
+		} finally {
 			exportBusy = false;
 		}
+		closeExport();
 	}
 
 	function toggleSettingsMenu() {
@@ -824,17 +825,14 @@
 				closeExport();
 			} else if (event.key === 'Tab' && exportDialog) {
 				const focusable = Array.from(
-					exportDialog.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')
+					exportDialog.querySelectorAll<HTMLElement>(
+						'[role="dialog"] :is(input:checked, button):not(:disabled)'
+					)
 				);
-				const current = focusable.indexOf(document.activeElement as HTMLButtonElement);
-				if (
-					focusable.length &&
-					(current === -1 ||
-						(event.shiftKey && current === 0) ||
-						(!event.shiftKey && current === focusable.length - 1))
-				) {
+				const current = focusable.findIndex((element) => element === document.activeElement);
+				if (current === -1 || current === (event.shiftKey ? 0 : focusable.length - 1)) {
 					event.preventDefault();
-					focusable[event.shiftKey ? focusable.length - 1 : 0].focus();
+					focusable[event.shiftKey ? focusable.length - 1 : 0]?.focus();
 				}
 			}
 			return;
@@ -1486,26 +1484,27 @@
 
 	{#if exportOpen}
 		<div bind:this={exportDialog}>
-			<Modal title="Export" onClose={closeExport}>
-				<div class="export-row">
-					<span id="export-formatted-label">Formatted</span>
-					<button
-						bind:this={exportSwitch}
-						type="button"
-						class="export-switch"
-						class:checked={exportFormatted}
-						role="switch"
-						aria-checked={exportFormatted}
-						aria-labelledby="export-formatted-label"
-						disabled={exportBusy}
-						on:click={() => (exportFormatted = !exportFormatted)}><span></span></button
-					>
+			<Modal title="Export PDF" dismissible={!exportBusy} onClose={closeExport}>
+				<div class="export-formats" role="radiogroup" aria-label="PDF format">
+					{#each exportFormats as format (format)}
+						<label>
+							<input
+								type="radio"
+								name="pdf-format"
+								value={format}
+								bind:group={exportFormat}
+								disabled={exportBusy}
+							/>
+							<span>{format}</span>
+						</label>
+					{/each}
 				</div>
 				{#if exportError}<p class="export-error" role="alert">{exportError}</p>{/if}
 				<svelte:fragment slot="actions">
-					<Button variant="primary" disabled={exportBusy} onclick={saveExportPdf}
-						>Save as PDF</Button
-					>
+					<Button disabled={exportBusy} onclick={closeExport}>Cancel</Button>
+					<Button variant="primary" disabled={exportBusy} onclick={saveExportPdf}>
+						{exportBusy ? 'Saving…' : 'Save as PDF'}
+					</Button>
 				</svelte:fragment>
 			</Modal>
 		</div>
@@ -1701,51 +1700,47 @@
 </AppShell>
 
 <style>
-	.export-row {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 1rem;
-		color: var(--color-text);
+	.export-formats {
+		display: grid;
+		grid-template-columns: repeat(2, 1fr);
+		gap: var(--space-1);
+		padding: var(--space-1);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-2);
 	}
-	.export-switch {
-		width: 42px;
-		height: 24px;
-		padding: 2px;
-		border: 0;
-		border-radius: 999px;
-		background: #999;
-		cursor: pointer;
-		transition: background-color 180ms ease;
+	.export-formats label {
+		position: relative;
 	}
-	.export-switch.checked {
-		background: #34c759;
+	.export-formats input {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		margin: 0;
+		opacity: 0;
 	}
-	.export-switch span {
+	.export-formats span {
 		display: block;
-		width: 20px;
-		height: 20px;
-		border-radius: 50%;
-		background: white;
-		box-shadow: 0 1px 3px #0004;
-		transition: transform 180ms ease;
+		padding: var(--space-2) var(--space-3);
+		border-radius: var(--radius-1);
+		text-align: center;
 	}
-	.export-switch.checked span {
-		transform: translateX(18px);
+	.export-formats input:checked + span {
+		background: var(--color-hover);
 	}
-	.export-switch:focus-visible {
-		outline: 2px solid var(--color-text);
-		outline-offset: 3px;
+	.export-formats input:hover:not(:disabled) + span {
+		color: var(--color-fg);
 	}
-	.export-error {
-		color: var(--color-danger, #b00020);
-		margin-top: 0.75rem;
+	.export-formats input:focus-visible + span {
+		outline: 2px solid var(--color-border);
+		outline-offset: -2px;
 	}
-	@media (prefers-reduced-motion: reduce) {
-		.export-switch,
-		.export-switch span {
-			transition: none;
-		}
+	.export-formats input:disabled + span {
+		opacity: 0.55;
+	}
+	.export-formats + .export-error {
+		color: var(--color-danger);
+		margin-top: var(--space-2);
 	}
 	.top-chrome {
 		position: fixed;
