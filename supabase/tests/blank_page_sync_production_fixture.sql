@@ -10,10 +10,14 @@ create function auth.uid() returns uuid language sql stable as $$
   select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid
 $$;
 grant usage on schema auth, blank to authenticated;
-create table auth.users (id uuid primary key);
+create table auth.users (id uuid primary key, email varchar(255), email_confirmed_at timestamptz);
 insert into auth.users values
-  ('00000000-0000-0000-0000-000000000001'),
-  ('00000000-0000-0000-0000-000000000003');
+  ('00000000-0000-0000-0000-000000000001', 'owner@example.com', now()),
+  ('00000000-0000-0000-0000-000000000003', 'outsider@example.com', now()),
+  ('00000000-0000-0000-0000-000000000004', 'viewer@example.com', now()),
+  ('00000000-0000-0000-0000-000000000005', 'Editor@Example.com', now()),
+  ('00000000-0000-0000-0000-000000000006', 'unconfirmed@example.com', null),
+  ('00000000-0000-0000-0000-000000000007', null, null);
 create table blank.pages (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null default auth.uid() references auth.users(id) on update cascade on delete cascade,
@@ -99,3 +103,26 @@ rollback;
 
 -- Existing regression suite covers CAS, cross-user access, tombstones and cursors.
 \ir blank_page_sync.sql
+
+-- Apply page sharing atomically and cover owner, view, edit and unauthorized access.
+begin;
+\ir ../migrations/20261203000000_blank_page_shares.sql
+commit;
+do $$
+declare r text; p text; f record;
+begin
+  for r in select unnest(array['anon', 'authenticated']) loop
+    foreach p in array array['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN'] loop
+      if has_table_privilege(r, 'blank.page_shares', p) then raise exception '% has page_shares %', r, p; end if;
+    end loop;
+  end loop;
+  for f in select oid, proname, prosecdef, proconfig, proowner from pg_proc where pronamespace = 'blank'::regnamespace
+      and proname in ('confirmed_email', 'shared_page_json', 'list_page_shares', 'share_page', 'unshare_page', 'shared_pages', 'write_shared_page') loop
+    if not f.prosecdef or pg_get_userbyid(f.proowner) <> 'postgres' or not ('search_path=""' = any(f.proconfig)) then raise exception 'unsafe function configuration: %', f.proname; end if;
+    if has_function_privilege('anon', f.oid, 'EXECUTE') then raise exception 'anon can execute %', f.proname; end if;
+    if has_function_privilege('authenticated', f.oid, 'EXECUTE') <> (f.proname not in ('confirmed_email', 'shared_page_json')) then
+      raise exception 'unexpected authenticated grant on %', f.proname;
+    end if;
+  end loop;
+end $$;
+\ir blank_page_sharing.sql
