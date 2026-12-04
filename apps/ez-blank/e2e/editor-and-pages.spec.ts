@@ -66,6 +66,37 @@ for (const width of [375, 540]) {
 	});
 }
 
+test('note actions fit between the count and settings at a narrow phone width', async ({
+	page
+}) => {
+	await page.setViewportSize({ width: 320, height: 600 });
+	await page.getByRole('textbox', { name: 'Markdown editor' }).fill('a'.repeat(1204));
+	await page.getByRole('button', { name: /Open count menu/ }).click();
+	await page.getByRole('menuitemradio', { name: /characters/ }).click();
+
+	const controls = [
+		page.getByRole('button', { name: 'Open pages' }),
+		page.getByRole('button', { name: /Open count menu.*characters/ }),
+		page.getByRole('button', { name: 'Share page' }),
+		page.getByRole('button', { name: 'Export PDF' }),
+		page.getByRole('button', { name: 'Open editor settings' })
+	];
+	let right = 0;
+	for (const control of controls) {
+		await expect(control).toBeVisible();
+		const bounds = (await control.boundingBox())!;
+		expect(bounds.x).toBeGreaterThanOrEqual(right);
+		right = bounds.x + bounds.width;
+	}
+	expect(right).toBeLessThanOrEqual(320);
+	await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+
+	await page.getByRole('button', { name: 'Open editor settings' }).click();
+	const menu = page.getByRole('menu', { name: 'Editor settings' });
+	await expect(menu).toBeVisible();
+	await expect(menu.getByRole('button', { name: /Export/ })).toHaveCount(0);
+});
+
 async function pdfContents(path: string) {
 	const { readFile } = await import('node:fs/promises');
 	const { getDocument, OPS } = await import('pdfjs-dist/legacy/build/pdf.mjs');
@@ -120,11 +151,8 @@ async function pdfiumText(path: string) {
 }
 
 async function openExport(page: Page) {
-	await page.getByRole('button', { name: 'Open editor settings' }).click();
-	await page
-		.getByRole('menu', { name: 'Editor settings' })
-		.getByRole('button', { name: 'Export', exact: true })
-		.click();
+	await page.mouse.move(10, 10);
+	await page.getByRole('button', { name: 'Export PDF' }).click();
 	const dialog = page.getByRole('dialog', { name: 'Export PDF' });
 	await expect(dialog).toBeVisible();
 	return dialog;
@@ -182,7 +210,7 @@ test('Export literal Markdown wraps across A4 pages and supports keyboard focus'
 	let dialog = await openExport(page);
 	await page.keyboard.press('Escape');
 	await expect(dialog).toHaveCount(0);
-	await expect(page.getByRole('button', { name: 'Open editor settings' })).toBeFocused();
+	await expect(page.getByRole('button', { name: 'Export PDF' })).toBeFocused();
 	dialog = await openExport(page);
 	await page.keyboard.press('ArrowRight');
 	const markdown = dialog.getByRole('radio', { name: 'Markdown' });
