@@ -1410,7 +1410,7 @@
 		</div>
 
 		<Navbar visible={chromeVisible && !drawerOpen}>
-			<div class="settings-control" inert={!chromeVisible || drawerOpen}>
+			<div class="settings-control">
 				<button
 					class="action-toggle"
 					type="button"
