@@ -70,9 +70,9 @@ function textSpans(text: string, style: Omit<Span, 'text' | 'font'> = {}): Span[
 	return spans;
 }
 
-function inline(nodes: InlineNode[]): Span[] {
+function inline(nodes: InlineNode[], spansFor: typeof textSpans): Span[] {
 	return nodes.flatMap((node) =>
-		textSpans(node.text, {
+		spansFor(node.text, {
 			...(node.type === 'strong' || node.type === 'strong_emphasis' ? { bold: true } : {}),
 			...(node.type === 'emphasis' || node.type === 'strong_emphasis' ? { italics: true } : {}),
 			...(node.type === 'code' ? { background: '#eeeeee' } : {})
@@ -80,16 +80,16 @@ function inline(nodes: InlineNode[]): Span[] {
 	);
 }
 
-function blocks(nodes: BlockNode[]): PdfContent[] {
+function blocks(nodes: BlockNode[], spansFor: typeof textSpans): PdfContent[] {
 	return nodes.flatMap((node): PdfContent[] => {
-		if (node.type === 'paragraph')
-			return [
-				{ text: inline(node.inline).length ? inline(node.inline) : ' ', margin: [0, 0, 0, 5] }
-			];
+		if (node.type === 'paragraph') {
+			const text = inline(node.inline, spansFor);
+			return [{ text: text.length ? text : ' ', margin: [0, 0, 0, 5] }];
+		}
 		if (node.type === 'heading')
 			return [
 				{
-					text: inline(node.inline),
+					text: inline(node.inline, spansFor),
 					bold: true,
 					fontSize: Math.max(14, 25 - node.level * 2),
 					margin: [0, 8, 0, 6]
@@ -98,7 +98,7 @@ function blocks(nodes: BlockNode[]): PdfContent[] {
 		if (node.type === 'code_block')
 			return [
 				{
-					text: textSpans(node.lines.map((line) => line.text).join('\n')),
+					text: spansFor(node.lines.map((line) => line.text).join('\n')),
 					background: '#eeeeee',
 					margin: [0, 3, 0, 8]
 				}
@@ -106,12 +106,12 @@ function blocks(nodes: BlockNode[]): PdfContent[] {
 		return node.items.flatMap((item) => [
 			{
 				columns: [
-					{ text: textSpans(item.ordered ? `${item.number}.` : '•'), width: 22 },
-					{ text: inline(item.inline), width: '*' }
+					{ text: spansFor(item.ordered ? `${item.number}.` : '•'), width: 22 },
+					{ text: inline(item.inline, spansFor), width: '*' }
 				],
 				margin: [(node.level - 1) * 18, 0, 0, 4]
 			},
-			...blocks(item.children)
+			...blocks(item.children, spansFor)
 		]);
 	});
 }
@@ -145,18 +145,15 @@ export async function downloadPdf(
 	title: string,
 	formatted: boolean
 ): Promise<void> {
-	const content = formatted ? blocks(document.blocks) : [{ text: textSpans(document.text) }];
 	const usedFonts = new Set<FontName>(['RobotoMono-Regular']);
-	const visit = (value: unknown): void => {
-		if (Array.isArray(value)) value.forEach(visit);
-		else if (value && typeof value === 'object') {
-			for (const [key, child] of Object.entries(value)) {
-				if (key === 'font' && typeof child === 'string') usedFonts.add(child as FontName);
-				else visit(child);
-			}
-		}
+	const spansFor: typeof textSpans = (text, style) => {
+		const spans = textSpans(text, style);
+		for (const { font } of spans) usedFonts.add(font);
+		return spans;
 	};
-	visit(content);
+	const content = formatted
+		? blocks(document.blocks, spansFor)
+		: [{ text: spansFor(document.text) }];
 	const files: Record<string, string> = {};
 	const variants = {
 		'RobotoMono-Bold': sansBold,
