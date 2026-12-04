@@ -11,7 +11,7 @@ const EMAIL_PATTERN = /^[^@\s]+@[^@\s]+$/;
 const SHARES_PATH = /^\/pages\/([^/]+)\/shares(?:\/([^/]+))?$/;
 
 export function isPageSharePath(path: string) {
-	return path === '/pages/shared' || SHARES_PATH.test(path);
+	return path === '/pages/shared' || path === '/pages/shares/lookup' || SHARES_PATH.test(path);
 }
 
 /**
@@ -25,6 +25,16 @@ export async function handlePageShares(
 	path: string
 ) {
 	const active = await requireActiveSession(env, context);
+
+	if (path === '/pages/shares/lookup') {
+		if (request.method !== 'POST') throw new ApiError(405, 'Method not allowed.');
+		const body = await readJson<Record<string, unknown> | null>(request);
+		return supabaseRest(env, active, '/rpc/lookup_share_recipient', {
+			method: 'POST',
+			schema: 'blank',
+			body: { p_email: normalizeShareEmail(body?.email) }
+		});
+	}
 
 	if (path === '/pages/shared') {
 		if (request.method === 'GET') {
@@ -66,14 +76,14 @@ export async function handlePageShares(
 			});
 		}
 		if (request.method === 'PUT') {
-			const body = await readJson<Record<string, unknown>>(request);
-			return supabaseRest(env, active, '/rpc/share_page', {
+			const body = await readJson<Record<string, unknown> | null>(request);
+			return supabaseRest(env, active, '/rpc/share_existing_page', {
 				method: 'POST',
 				schema: 'blank',
 				body: {
 					p_page_id: pageId,
-					p_email: normalizeShareEmail(body.email),
-					p_role: normalizeShareRole(body.role)
+					p_email: normalizeShareEmail(body?.email),
+					p_role: normalizeShareRole(body?.role)
 				}
 			});
 		}

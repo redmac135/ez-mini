@@ -4,6 +4,7 @@
 	export let label = 'Menu';
 	export let verticalOffset = '0.25rem';
 	export let onDismiss: () => void = () => {};
+	export let dismissOnEscape = true;
 
 	let menu: HTMLDivElement | null = null;
 	let alignLeft = false;
@@ -37,7 +38,7 @@
 		}
 
 		function handleKeyDown(event: KeyboardEvent) {
-			if (event.key === 'Escape') onDismiss();
+			if (dismissOnEscape && event.key === 'Escape') onDismiss();
 		}
 
 		document.addEventListener('pointerdown', handlePointerDown);

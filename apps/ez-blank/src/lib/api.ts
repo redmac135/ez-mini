@@ -1,6 +1,7 @@
 import { PUBLIC_EZ_API_URL } from '$env/static/public';
 import { configureAuth, createApiError } from '@ez/auth';
 import type { PagesApi } from '$lib/editor/sync';
+import type { PageSharingApi } from '$lib/editor/sharing';
 
 const apiUrl = PUBLIC_EZ_API_URL.trim();
 const API_FETCH_TIMEOUT_MS = 8000;
@@ -11,7 +12,33 @@ if (!apiUrl) {
 
 export const auth = configureAuth({ apiUrl, fetch: fetchWithTimeout });
 
+const sharesPath = (pageId: string) => `/pages/${encodeURIComponent(pageId)}/shares`;
+
+export const pageSharingApi: PageSharingApi = {
+	lookup(email, signal) {
+		return sharingRequest('/pages/shares/lookup', 'POST', { email }, signal);
+	},
+	list(pageId, signal) {
+		return sharingRequest(sharesPath(pageId), 'GET', undefined, signal);
+	},
+	grant(pageId, email, role, signal) {
+		return sharingRequest(sharesPath(pageId), 'PUT', { email, role }, signal);
+	},
+	remove(pageId, email, signal) {
+		return sharingRequest(
+			`${sharesPath(pageId)}/${encodeURIComponent(email)}`,
+			'DELETE',
+			undefined,
+			signal
+		);
+	}
+};
+
 export const pagesApi: PagesApi = {
+	shared: {
+		listSharedPages: (signal) => sharingRequest('/pages/shared', 'GET', undefined, signal),
+		writeSharedPage: (page, signal) => sharingRequest('/pages/shared', 'POST', page, signal)
+	},
 	async listPages(options = {}) {
 		const params = new URLSearchParams();
 		if (options.since) {
@@ -45,6 +72,22 @@ export const pagesApi: PagesApi = {
 		);
 	}
 };
+
+async function sharingRequest<T>(
+	path: string,
+	method: string,
+	data: unknown,
+	signal?: AbortSignal
+): Promise<T> {
+	return readJson(
+		await auth.authFetch(path, {
+			method,
+			headers: data ? { 'content-type': 'application/json' } : undefined,
+			body: data ? JSON.stringify(data) : undefined,
+			signal
+		})
+	);
+}
 
 async function readJson<T>(response: Response): Promise<T> {
 	const body = (await response.json().catch(() => null)) as unknown;

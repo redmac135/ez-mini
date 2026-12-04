@@ -19,6 +19,6 @@ The fixture models the observed table, roles, full PostgreSQL 17 grants, default
 RLS, foreign key and timestamp trigger. It also exercises separately granted column
 privileges. It runs the migration as `postgres` in a transaction and checks effective
 grants, ownership, security-definer functions, direct access denial and RPC behavior.
-It then applies the page sharing migration and runs `blank_page_sharing.sql`, which covers
-owner, view, edit and unauthorized access to shared pages.
+It then applies the page sharing and recipient lookup migrations and runs `blank_page_sharing.sql`,
+which covers confirmed-account lookup, existing-only grants, owner, view, edit, and unauthorized access.
 For production rollout requirements and the sync contract, see the [API README](../../apps/api/README.md#api-shape).

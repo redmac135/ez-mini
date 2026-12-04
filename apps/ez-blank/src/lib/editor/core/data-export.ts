@@ -24,7 +24,7 @@ export function exportPages(
 		if (page.user_id !== userId) throw new Error('Invalid account data returned by server.');
 		remoteById.set(page.id, page);
 	}
-	for (const page of pages.filter((entry) => entry.userId === userId)) {
+	for (const page of pages.filter((entry) => entry.userId === userId && !entry.sharedRole)) {
 		const saved = remoteById.get(page.id);
 		remoteById.delete(page.id);
 		if (saved && saved.revision !== page.serverRevision && page.syncStatus === 'synced') {
