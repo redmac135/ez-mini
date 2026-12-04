@@ -1775,9 +1775,9 @@
 		}
 	}
 	.top-chrome {
+		position: fixed;
 		--chrome-action-size: 2rem;
 		--chrome-actions-width: calc(3 * var(--chrome-action-size) + 2 * var(--space-1));
-		position: fixed;
 		top: 0;
 		right: 0;
 		left: 0;
