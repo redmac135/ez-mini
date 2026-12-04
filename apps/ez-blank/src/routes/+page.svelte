@@ -7,7 +7,7 @@
 	import { createAccountDataController } from '@ez/account';
 	import { onDestroy, onMount, tick } from 'svelte';
 	import { fade } from 'svelte/transition';
-	import { Editor, type EditorDocument, type EditorState } from '@ez/editor';
+	import { Editor, type EditorDocument } from '@ez/editor';
 	import {
 		APP_UPDATED_NOTICE,
 		APP_UPDATED_NOTICE_EVENT,
@@ -72,7 +72,8 @@
 	import { EditorStorage } from '$lib/editor/persistence/storage';
 	import { ANONYMOUS_USERID } from '$lib/editor/persistence/records';
 	import { pushRemoteActivePageId, reconcileSyncResult, syncUserPages } from '$lib/editor/sync';
-	import { auth, pagesApi } from '$lib/api';
+	import { auth, pagesApi, pageSharingApi } from '$lib/api';
+	import ShareModal from '$lib/ShareModal.svelte';
 	import {
 		clonePageForUser,
 		createPage,
@@ -107,17 +108,26 @@
 	let authMessage = '';
 	let pendingAnonymousImportSession: EditorSession | null = null;
 	let syncBusy = false;
+	let activeSync: Promise<void> | null = null;
+	let syncAbort: AbortController | null = null;
 	let appSyncStatus: AppSyncStatus = 'synced';
 
 	let titleInput: HTMLInputElement | null = null;
 	let countButton: HTMLButtonElement | null = null;
 	let settingsButton: HTMLButtonElement | null = null;
 	let exportButton: HTMLButtonElement | null = null;
+	let shareButton: HTMLButtonElement | null = null;
 	let drawerToggleButton: HTMLButtonElement | null = null;
 	let workspaceSection: HTMLElement | null = null;
 
 	let countMenuOpen = false;
 	let settingsMenuOpen = false;
+	type ShareContext = {
+		pageId: string;
+		accountKey: string;
+		mode: 'owner' | 'signed-out' | 'recipient';
+	};
+	let shareContext: ShareContext | null = null;
 	let exportOpen = false;
 	let exportFormatted = true;
 	let exportBusy = false;
@@ -180,8 +190,13 @@
 			},
 			deleteAccountData: (userId) => deleteLocalUserData(userId),
 			onLoaded({ user, data }) {
+				const previousSession = session;
 				applyLoadedBlankAccountData(data);
-				if (user && !data.initialSyncCompleted) queueMicrotask(requestImmediateSync);
+				if (!user) return;
+				if (data.initialSyncCompleted) {
+					void persistWorkspaceState(previousSession, session, user.userId);
+				}
+				queueMicrotask(requestImmediateSync);
 			}
 		},
 		getErrorMessage,
@@ -227,8 +242,11 @@
 	$: authUser = accountState.user;
 	$: authBusy = accountState.authBusy;
 	$: authMessage = accountState.authMessage;
+	$: if (shareContext && !matchesShareContext(shareContext, activePage.id, accountState))
+		closeShare();
+	$: if (accountState.authBusy || accountState.contextTransition) syncAbort?.abort();
 
-	$: if (!hasDocumentContent || drawerOpen || countMenuOpen || settingsMenuOpen) {
+	$: if (!hasDocumentContent || drawerOpen || countMenuOpen || settingsMenuOpen || shareContext) {
 		chromeVisible = true;
 		clearHideChromeTimeout();
 	}
@@ -245,7 +263,7 @@
 		if (isMobileViewport || textIsEmpty) {
 			chromeVisible = true;
 			clearHideChromeTimeout();
-		} else if (!drawerOpen && !countMenuOpen) {
+		} else if (!drawerOpen && !countMenuOpen && !shareContext) {
 			chromeVisible = false;
 			clearHideChromeTimeout();
 		}
@@ -309,7 +327,7 @@
 	}
 
 	function updateActivePage(update: PageEditorUpdate) {
-		if (!session.pages.some((page) => page.id === update.pageId)) {
+		if (!session.pages.some((page) => page.id === update.pageId && page.sharedRole !== 'view')) {
 			return;
 		}
 
@@ -340,10 +358,6 @@
 			}
 			void persistWorkspaceState(previousSession, transition.persistedSession);
 		}
-	}
-
-	function handleEditorChange(state: EditorState) {
-		updateActivePage({ pageId: activePage.id, state });
 	}
 
 	function handleEditorFocusChange(focused: boolean) {
@@ -426,7 +440,7 @@
 
 	function closePage(pageId: string) {
 		const deletedPage = session.pages.find((page) => page.id === pageId);
-		if (!deletedPage) {
+		if (!deletedPage || deletedPage.sharedRole) {
 			menuPageId = null;
 			deletePageId = null;
 			return;
@@ -473,7 +487,7 @@
 
 	async function startEditingTitle(pageId: string) {
 		const page = session.pages.find((entry) => entry.id === pageId);
-		if (!page) return;
+		if (!page || page.sharedRole === 'view') return;
 		menuPageId = null;
 		editingPageId = pageId;
 		titleDraft = page.title;
@@ -578,7 +592,8 @@
 			!hasDocumentContent ||
 			drawerOpen ||
 			countMenuOpen ||
-			settingsMenuOpen
+			settingsMenuOpen ||
+			shareContext
 		) {
 			return;
 		}
@@ -648,11 +663,101 @@
 		}
 	}
 
+	function sharingAccountKey(user: AuthSessionSummary | null) {
+		return user ? JSON.stringify([user.userId, user.sessionId, user.email]) : '';
+	}
+
+	function matchesShareContext(
+		context: ShareContext,
+		pageId: string,
+		account: typeof accountState
+	) {
+		return (
+			!account.contextTransition &&
+			(context.mode === 'signed-out' || context.pageId === pageId) &&
+			context.accountKey === sharingAccountKey(account.user)
+		);
+	}
+
+	function isShareCurrent(context: ShareContext) {
+		return (
+			shareContext === context &&
+			matchesShareContext(context, getActivePage(session).id, account.getState())
+		);
+	}
+
 	function openShare() {
 		settingsMenuOpen = false;
 		countMenuOpen = false;
 		revealChrome(true);
+		shareContext = {
+			pageId: activePage.id,
+			accountKey: sharingAccountKey(authUser),
+			mode: !authUser ? 'signed-out' : activePage.sharedRole ? 'recipient' : 'owner'
+		};
+	}
+
+	function closeShare(restoreFocus = true) {
+		shareContext = null;
+		if (restoreFocus) shareButton?.focus();
+		scheduleChromeHide();
+	}
+
+	function goToShareLogin() {
+		closeShare(false);
 		account.openLoginFlow();
+	}
+
+	function isSharePagePublished(pageId: string) {
+		return session.pages.some(
+			(page) =>
+				page.id === pageId &&
+				page.deletedAt === null &&
+				!page.sharedRole &&
+				page.serverRevision != null
+		);
+	}
+
+	async function publishSharePage(context: ShareContext, signal: AbortSignal) {
+		function currentPage() {
+			const page = session.pages.find((entry) => entry.id === context.pageId);
+			if (
+				!page ||
+				!isShareCurrent(context) ||
+				page.deletedAt !== null ||
+				page.sharedRole ||
+				page.userId !== authUser?.userId
+			) {
+				throw new Error('This page is no longer available to share.');
+			}
+			signal.throwIfAborted();
+			if (!isBrowserOnline()) throw new Error("You're offline. Sharing needs a connection.");
+			return page;
+		}
+		let page = currentPage();
+		const { title, content } = page;
+		if (page.serverRevision != null && page.syncStatus === 'synced') return;
+		if (page.isEphemeral) {
+			const saved = materializePage(page);
+			persistSession({
+				...session,
+				pages: session.pages.map((entry) => (entry.id === saved.id ? saved : entry))
+			});
+		}
+		if (activeSync) await activeSync;
+		page = currentPage();
+		if (page.serverRevision == null || page.syncStatus !== 'synced') {
+			await executeSync({ showSuccessNotice: false });
+			page = currentPage();
+		}
+		if (
+			page.serverRevision == null ||
+			page.syncStatus !== 'synced' ||
+			page.title !== title ||
+			page.content !== content
+		) {
+			throw new Error('Could not save this version for sharing. Review the page and try again.');
+		}
 	}
 
 	async function openExport() {
@@ -826,6 +931,7 @@
 	}
 
 	function handleWindowKeydown(event: KeyboardEvent) {
+		if (shareContext) return;
 		if (exportOpen) {
 			if (event.key === 'Escape') {
 				event.preventDefault();
@@ -969,6 +1075,7 @@
 		clearHideChromeTimeout();
 		clearEditorIdleFlush();
 		syncController.cancel();
+		syncAbort?.abort();
 		activePageController.cancel();
 		clearAllToasts();
 		if (browser) {
@@ -1105,9 +1212,9 @@
 
 	async function persistWorkspaceState(
 		previousSession: EditorSession,
-		nextSession: EditorSession
+		nextSession: EditorSession,
+		targetUserId = getScopedUserId()
 	): Promise<ChangedPageEvent[]> {
-		const targetUserId = getScopedUserId();
 		const sessionSnapshot: EditorSession = {
 			activePageId: nextSession.activePageId,
 			syncCursor: nextSession.syncCursor,
@@ -1122,7 +1229,7 @@
 				await EditorStorage.saveUserState(targetUserId, sessionSnapshot);
 			}
 
-			broadcastPageUpdates(changedEvents);
+			broadcastPageUpdates(changedEvents, targetUserId);
 		});
 
 		return changedEvents;
@@ -1149,21 +1256,22 @@
 		};
 	}
 
-	function broadcastPageUpdates(events: ChangedPageEvent[]) {
+	function broadcastPageUpdates(events: ChangedPageEvent[], userId: string) {
 		if (!pagesChannel || events.length === 0) {
 			return;
 		}
 
-		const userId = getScopedUserId();
 		for (const event of events) {
 			pagesChannel.postMessage(createPageBroadcastMessage(event, userId));
 		}
 	}
 
 	async function refreshPageFromIndexedDb(eventType: LocalPageEventType, noteId: string) {
-		const page = authUser
-			? await EditorStorage.loadUserPage(authUser.userId, noteId)
-			: await EditorStorage.loadAnonymousPage(noteId);
+		const { user } = account.getState();
+		const key = sharingAccountKey(user);
+		const page = await EditorStorage.loadUserPage(getScopedUserId(user?.userId ?? null), noteId);
+		if (key !== sharingAccountKey(account.getState().user) || account.getState().contextTransition)
+			return;
 		if (!page) {
 			if (eventType !== 'deleted-page') {
 				return;
@@ -1272,7 +1380,15 @@
 		syncController.requestImmediate({ showSuccessNotice: options.showSuccessNotice ?? false });
 	}
 
-	async function executeSync(options: { showSuccessNotice: boolean }) {
+	function executeSync(options: { showSuccessNotice: boolean }): Promise<void> {
+		if (!activeSync)
+			activeSync = performSync(options).finally(() => {
+				activeSync = null;
+			});
+		return activeSync;
+	}
+
+	async function performSync(options: { showSuccessNotice: boolean }) {
 		if (!authUser || !loaded || authBusy) {
 			return;
 		}
@@ -1282,12 +1398,25 @@
 		}
 
 		const syncSourceSession = session;
+		const user = authUser;
+		const accountKey = sharingAccountKey(user);
+		const controller = new AbortController();
+		syncAbort = controller;
+		const current = () =>
+			!controller.signal.aborted && accountKey === sharingAccountKey(account.getState().user);
 		syncBusy = true;
 		appSyncStatus = isBrowserOnline() ? 'syncing' : 'offline';
 		authMessage = '';
 
 		try {
-			const result = await syncUserPages(pagesApi, authUser.userId, syncSourceSession);
+			const result = await syncUserPages(
+				pagesApi,
+				user.userId,
+				syncSourceSession,
+				new Date(),
+				controller.signal
+			);
+			if (!current()) return;
 
 			if (!areEditorSessionsEquivalent(session, syncSourceSession)) {
 				const reconciledSession = reconcileSyncResult(session, syncSourceSession, result.session);
@@ -1295,7 +1424,8 @@
 					persist: true,
 					source: 'executeSync:reconciled-result'
 				});
-				syncController.queueFollowUp(options);
+				// Let the in-flight promise settle before the controller starts the next pass.
+				void activeSync?.then(() => syncController.queueFollowUp(options));
 				return;
 			}
 
@@ -1304,6 +1434,11 @@
 				source: 'executeSync:result'
 			});
 
+			if (result.sharedSyncFailed) {
+				appSyncStatus = isBrowserOnline() ? 'error' : 'offline';
+				authMessage = 'Could not sync shared pages. Try syncing again.';
+				return;
+			}
 			if (options.showSuccessNotice) {
 				if (result.conflictCount > 0) {
 					showStatusNotice(
@@ -1319,6 +1454,7 @@
 			}
 			appSyncStatus = getSettledAppSyncStatus(session);
 		} catch (error) {
+			if (!current()) return;
 			if (await account.handleAuthFailure(error)) {
 				appSyncStatus = getSettledAppSyncStatus(session);
 				return;
@@ -1326,12 +1462,18 @@
 			appSyncStatus = isBrowserOnline() ? 'error' : 'offline';
 			authMessage = getErrorMessage(error, 'Unable to sync pages.');
 		} finally {
+			syncAbort = null;
 			syncBusy = false;
 		}
 	}
 
 	function handleWindowBlur() {
 		requestImmediateSync();
+	}
+
+	function handleWindowFocus() {
+		// Grants can change while this account is away; refresh in the background.
+		if (session.pages.some((page) => page.sharedRole)) requestImmediateSync();
 	}
 
 	function handleWindowOnline() {
@@ -1348,6 +1490,7 @@
 <svelte:window
 	on:beforeunload={handleWindowBeforeUnload}
 	on:blur={handleWindowBlur}
+	on:focus={handleWindowFocus}
 	on:online={handleWindowOnline}
 	on:offline={handleWindowOffline}
 	on:mousemove={handleMouseMove}
@@ -1414,11 +1557,11 @@
 		<Navbar visible={chromeVisible && !drawerOpen}>
 			<div class="settings-control" inert={!chromeVisible || drawerOpen}>
 				<button
+					bind:this={shareButton}
 					class="action-toggle"
 					type="button"
 					aria-label="Share page"
 					aria-haspopup="dialog"
-					disabled={!!authUser}
 					on:click={openShare}
 				>
 					<Icon name="share" />
@@ -1509,6 +1652,20 @@
 				menuPageId = null;
 			}}
 		></button>
+	{/if}
+
+	{#if shareContext}
+		{@const context = shareContext}
+		<ShareModal
+			pageId={context.pageId}
+			mode={context.mode}
+			api={pageSharingApi}
+			isPublished={() => isSharePagePublished(context.pageId)}
+			publish={(signal) => publishSharePage(context, signal)}
+			isCurrent={() => isShareCurrent(context)}
+			onClose={() => closeShare()}
+			onLogin={goToShareLogin}
+		/>
 	{/if}
 
 	{#if exportOpen}
@@ -1637,27 +1794,35 @@
 						{:else}
 							<button type="button" class="page-tab" on:click={() => selectPage(page.id)}>
 								<span class="page-title">{page.title}</span>
+								{#if page.sharedRole}<span class="shared-label"
+										>{page.sharedRole === 'view' ? 'View only' : 'Shared'}</span
+									>{/if}
 							</button>
 						{/if}
-						<div class="page-actions">
-							<button
-								type="button"
-								class="menu-toggle"
-								aria-label={`Page menu for ${page.title}`}
-								aria-expanded={menuPageId === page.id}
-								on:click={(event) => void toggleMenu(page.id, event.currentTarget)}
-							>
-								<Icon name="ellipsis-horizontal" />
-							</button>
-							{#if menuPageId === page.id}
-								<FloatingMenu label={`Page menu for ${page.title}`}>
-									<button type="button" on:click={() => startEditingTitle(page.id)}
-										>Edit title</button
-									>
-									<button type="button" on:click={() => openDeleteModal(page.id)}>Delete</button>
-								</FloatingMenu>
-							{/if}
-						</div>
+						{#if page.sharedRole !== 'view'}
+							<div class="page-actions">
+								<button
+									type="button"
+									class="menu-toggle"
+									aria-label={`Page menu for ${page.title}`}
+									aria-expanded={menuPageId === page.id}
+									on:click={(event) => void toggleMenu(page.id, event.currentTarget)}
+								>
+									<Icon name="ellipsis-horizontal" />
+								</button>
+								{#if menuPageId === page.id}
+									<FloatingMenu label={`Page menu for ${page.title}`}>
+										<button type="button" on:click={() => startEditingTitle(page.id)}
+											>Edit title</button
+										>
+										{#if !page.sharedRole}<button
+												type="button"
+												on:click={() => openDeleteModal(page.id)}>Delete</button
+											>{/if}
+									</FloatingMenu>
+								{/if}
+							</div>
+						{/if}
 					</div>
 				{/each}
 			</nav>
@@ -1667,22 +1832,27 @@
 	<section class="workspace" bind:this={workspaceSection} tabindex="-1">
 		<Workspace maxWidth="calc(680px + var(--space-5) + var(--space-5))" topPadding="none">
 			{#if loaded}
-				{#key activePage.id}
+				<!-- Keep a departing editor's blur/selection events tied to its own page ID. -->
+				{#each [activePage] as page (page.id)}
+					{#if page.sharedRole === 'view'}
+						<p class="view-only" role="status">View only</p>
+					{/if}
 					<Editor
+						readOnly={page.sharedRole === 'view'}
 						initialState={{
-							text: activePage.content,
-							selectionStart: activePage.selectionStart,
-							selectionEnd: activePage.selectionEnd
+							text: page.content,
+							selectionStart: page.selectionStart,
+							selectionEnd: page.selectionEnd
 						}}
 						spellcheckEnabled={preferences.spellcheckEnabled}
 						onFocusChange={handleEditorFocusChange}
-						onChange={handleEditorChange}
+						onChange={(state) => updateActivePage({ pageId: page.id, state })}
 						onDocumentChange={(document) => {
 							editorDocument = document;
-							editorDocumentPageId = activePage.id;
+							editorDocumentPageId = page.id;
 						}}
 					/>
-				{/key}
+				{/each}
 			{/if}
 		</Workspace>
 	</section>
@@ -2047,6 +2217,12 @@
 		align-items: center;
 		padding: var(--space-3) var(--space-2) var(--space-3) var(--space-3);
 		gap: var(--space-1);
+	}
+
+	.shared-label,
+	.view-only {
+		color: var(--color-muted);
+		font-size: var(--font-size-xs);
 	}
 
 	.page-title {

@@ -99,7 +99,12 @@ export function hasVisibleEphemeralActivePage(session: EditorSession) {
 
 export function getRemoteEligibleActivePageId(session: EditorSession): string | null {
 	const activePage = session.pages.find((page) => page.id === session.activePageId) ?? null;
-	if (!activePage || activePage.deletedAt !== null || activePage.isEphemeral) {
+	if (
+		!activePage ||
+		activePage.deletedAt !== null ||
+		activePage.isEphemeral ||
+		activePage.sharedRole
+	) {
 		return null;
 	}
 
@@ -137,7 +142,7 @@ export function updatePageState(page: EditorPage, state: EditorState): EditorPag
 	const contentChanged = state.text !== page.content;
 	const selectionChanged =
 		state.selectionStart !== page.selectionStart || state.selectionEnd !== page.selectionEnd;
-	if (!contentChanged && !selectionChanged) {
+	if (page.sharedRole === 'view' || (!contentChanged && !selectionChanged)) {
 		return page;
 	}
 
@@ -166,6 +171,7 @@ export function updatePageState(page: EditorPage, state: EditorState): EditorPag
 }
 
 export function updatePageTitle(page: EditorPage, title: string): EditorPage {
+	if (page.sharedRole === 'view') return page;
 	const trimmed = title.trim();
 	return {
 		...page,
@@ -300,6 +306,9 @@ function normalizePage(value: unknown, index: number, userId: string): EditorPag
 		id:
 			typeof value.id === 'string' && value.id.length > 0 ? value.id : createFallbackPageId(index),
 		userId: typeof value.userId === 'string' && value.userId.length > 0 ? value.userId : userId,
+		...(value.sharedRole === 'view' || value.sharedRole === 'edit'
+			? { sharedRole: value.sharedRole }
+			: {}),
 		title:
 			typeof value.title === 'string' && value.title.trim().length > 0
 				? value.title.trim()

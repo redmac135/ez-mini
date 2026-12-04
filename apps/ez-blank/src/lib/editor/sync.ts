@@ -5,6 +5,7 @@ import {
 	type EditorPage,
 	type EditorSession
 } from './core/session';
+import type { PageShareRole } from './persistence/records';
 
 interface RemotePageRow {
 	id: string;
@@ -24,7 +25,22 @@ interface RemoteUserSettingsRow {
 	updated_at?: string;
 }
 
+export interface RemoteSharedPage extends RemotePageRow {
+	role: PageShareRole;
+}
+
+export interface SharedPagesSyncApi {
+	listSharedPages(signal?: AbortSignal): Promise<{ pages: RemoteSharedPage[] }>;
+	writeSharedPage(
+		page: Pick<RemotePageRow, 'id' | 'title' | 'content' | 'updated_at'> & {
+			expected_revision: number;
+		},
+		signal?: AbortSignal
+	): Promise<{ page: RemoteSharedPage; conflict: boolean }>;
+}
+
 export interface PagesApi {
+	shared?: SharedPagesSyncApi;
 	listPages(options?: {
 		since?: string | null;
 		signal?: AbortSignal;
@@ -48,6 +64,7 @@ export interface SyncRunResult {
 	pushedIds: string[];
 	pulledIds: string[];
 	conflictIds: string[];
+	sharedSyncFailed?: boolean;
 }
 
 let syncInProgress = false;
@@ -69,6 +86,16 @@ export function reconcileSyncResult(
 	for (const currentPage of currentSession.pages) {
 		const sourcePage = sourceById.get(currentPage.id) ?? null;
 		const syncedPage = syncedById.get(currentPage.id) ?? null;
+
+		// Never restore a cached grant after a server-side removal or downgrade.
+		if (sourcePage?.sharedRole && (!syncedPage || syncedPage.sharedRole === 'view')) {
+			if (currentPage.sharedRole === 'edit' && hasPageChangedSinceSource(currentPage, sourcePage)) {
+				mergedPages.push(forkConflictPage(currentPage));
+			}
+			if (syncedPage) mergedPages.push(preserveLocalSelection(syncedPage, currentPage));
+			seenPageIds.add(currentPage.id);
+			continue;
+		}
 
 		if (!sourcePage || !syncedPage) {
 			// A page removed by the sync stays removed unless it was edited while
@@ -120,7 +147,8 @@ export async function syncUserPages(
 	userId: string,
 	localSession: EditorSession,
 	now = new Date(),
-	signal?: AbortSignal
+	signal?: AbortSignal,
+	options: { includeShared?: boolean } = {}
 ): Promise<SyncRunResult> {
 	if (syncInProgress) {
 		throw new Error('Sync already in progress.');
@@ -180,7 +208,9 @@ export async function syncUserPages(
 				nextActivePageId = fork.id;
 		}
 
-		for (const local of localSession.pages.filter((page) => page.userId === userId)) {
+		for (const local of localSession.pages.filter(
+			(page) => page.userId === userId && !page.sharedRole
+		)) {
 			if (local.isEphemeral) {
 				pages.push(local);
 				continue;
@@ -220,7 +250,28 @@ export async function syncUserPages(
 				pulledIds.push(remote.id);
 			}
 		}
-		if (pages.length === 0) pages.push(createPage('', { userId, isEphemeral: true }));
+		const shared = localSession.pages.filter((page) => page.userId === userId && page.sharedRole);
+		let sharedSyncFailed = false;
+		if (api.shared && options.includeShared !== false) {
+			try {
+				const result = await syncSharedPages(api.shared, userId, shared, now, signal);
+				pages.push(...result.pages);
+				pushedIds.push(...result.pushedIds);
+				pulledIds.push(...result.pulledIds);
+				conflictIds.push(...result.conflictIds);
+				nextActivePageId = result.replacements.get(nextActivePageId) ?? nextActivePageId;
+				sharedSyncFailed = result.failed;
+			} catch (error) {
+				if (signal?.aborted || httpStatus(error) === 401) throw error;
+				pages.push(...shared);
+				sharedSyncFailed = true;
+			}
+		} else {
+			pages.push(...shared);
+		}
+		if (!pages.some((page) => page.deletedAt === null)) {
+			pages.push(createPage('', { userId, isEphemeral: true }));
+		}
 		return {
 			session: ensureValidActivePage({
 				pages: sortPagesByRecency(pages),
@@ -232,11 +283,121 @@ export async function syncUserPages(
 			conflictCount: conflictIds.length,
 			pushedIds,
 			pulledIds,
-			conflictIds
+			conflictIds,
+			...(sharedSyncFailed && { sharedSyncFailed })
 		};
 	} finally {
 		syncInProgress = false;
 	}
+}
+
+async function syncSharedPages(
+	api: SharedPagesSyncApi,
+	userId: string,
+	localPages: EditorPage[],
+	now: Date,
+	signal?: AbortSignal
+) {
+	const snapshot = await api.listSharedPages(signal);
+	if (!Array.isArray(snapshot?.pages)) throw new Error('Invalid shared pages response.');
+	const byId = new Map<string, RemoteSharedPage>();
+	for (const remote of snapshot.pages) {
+		validateSharedPage(remote, userId);
+		byId.set(remote.id, remote);
+	}
+	const pages: EditorPage[] = [];
+	const pulledIds: string[] = [];
+	const pushedIds: string[] = [];
+	const conflictIds: string[] = [];
+	const replacements = new Map<string, string>();
+	let failed = false;
+
+	function preserveDraft(local: EditorPage, replaceActive = false) {
+		const fork = forkConflictPage(local, now);
+		pages.push(fork);
+		conflictIds.push(local.id);
+		if (replaceActive) replacements.set(local.id, fork.id);
+	}
+
+	function accept(remote: RemoteSharedPage, local: EditorPage | null) {
+		pages.push({ ...toSyncedLocalPage(remote, local), userId, sharedRole: remote.role });
+		if (!local || remote.revision !== local.serverRevision || remote.role !== local.sharedRole) {
+			pulledIds.push(remote.id);
+		}
+	}
+
+	for (const local of localPages) {
+		const remote = byId.get(local.id);
+		byId.delete(local.id);
+		const dirty = local.sharedRole === 'edit' && local.syncStatus !== 'synced';
+		if (!remote) {
+			if (dirty) preserveDraft(local, true);
+			continue;
+		}
+		if (!dirty || pageStatesMatch(local, remote)) {
+			accept(remote, local);
+			continue;
+		}
+		if (remote.role !== 'edit' || remote.revision !== local.serverRevision) {
+			preserveDraft(local);
+			accept(remote, local);
+			continue;
+		}
+
+		try {
+			const result = await api.writeSharedPage(
+				{
+					id: local.id,
+					title: local.title,
+					content: local.content,
+					updated_at: local.updatedAt,
+					expected_revision: remote.revision
+				},
+				signal
+			);
+			validateSharedPage(result?.page, userId);
+			if (
+				typeof result.conflict !== 'boolean' ||
+				result.page.id !== local.id ||
+				result.page.user_id !== remote.user_id
+			) {
+				throw new Error('Invalid shared page write response.');
+			}
+			if (result.conflict && !pageStatesMatch(local, result.page)) preserveDraft(local);
+			if (!result.conflict) pushedIds.push(local.id);
+			accept(result.page, local);
+		} catch (error) {
+			const status = httpStatus(error);
+			if (signal?.aborted || status === 401) throw error;
+			if (status === 403 || status === 404) {
+				// Permission changed after the pull. Keep unsynced work as an owned fork,
+				// not an editable copy of a page we may no longer be allowed to see.
+				preserveDraft(local, true);
+			} else {
+				pages.push(local);
+				failed = true;
+			}
+		}
+	}
+	for (const remote of byId.values()) accept(remote, null);
+	return { pages, pulledIds, pushedIds, conflictIds, replacements, failed };
+}
+
+function validateSharedPage(page: RemoteSharedPage, recipientId: string) {
+	if (
+		!page ||
+		typeof page.user_id !== 'string' ||
+		page.user_id === recipientId ||
+		(page.role !== 'view' && page.role !== 'edit') ||
+		page.deleted_at !== null
+	) {
+		throw new Error('Invalid shared page response.');
+	}
+	validateRemotePage(page, page.user_id);
+}
+
+function httpStatus(error: unknown) {
+	return error && typeof error === 'object' && 'status' in error ? error.status : null;
 }
 
 export async function fetchRemoteActivePageId(

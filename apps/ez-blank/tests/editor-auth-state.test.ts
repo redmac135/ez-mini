@@ -127,7 +127,8 @@ test('startup auth state publishes local data and leaves remote sync for the bac
 	assert.equal(remoteCalls, 0);
 });
 
-test('editor auth state loads initial remote context when no local account state exists', async () => {
+test('account switch loads initial owned context without waiting for shared pages', async () => {
+	let sharedRequests = 0;
 	const remotePage = {
 		id: 'remote-page',
 		user_id: 'user-a',
@@ -146,7 +147,18 @@ test('editor auth state loads initial remote context when no local account state
 	const result = await loadEditorAuthState({
 		user,
 		loader: buildLoader({ anonymousSession }),
-		pagesApi: buildPagesApi([remotePage], 'remote-page'),
+		pagesApi: {
+			...buildPagesApi([remotePage], 'remote-page'),
+			shared: {
+				async listSharedPages() {
+					sharedRequests++;
+					return { pages: [] };
+				},
+				async writeSharedPage() {
+					assert.fail('Account switching must not write shared pages.');
+				}
+			}
+		},
 		isOnline: true,
 		signal: new AbortController().signal
 	});
@@ -157,4 +169,5 @@ test('editor auth state loads initial remote context when no local account state
 	assert.equal(result.importPromptOpen, true);
 	assert.equal(result.pendingAnonymousImportSession, anonymousSession);
 	assert.equal(result.pulledRemoteChanges, true);
+	assert.equal(sharedRequests, 0);
 });

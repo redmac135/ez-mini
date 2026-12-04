@@ -97,12 +97,15 @@ export async function loadEditorAuthState(options: {
 		throw new Error("You're offline. Connect to the internet to load this account.");
 	}
 
+	// The initial switch only needs owned page context. Pull incoming shares in
+	// the background once this account is active, rather than gating the switch on them.
 	const syncResult = await syncUserPages(
 		options.pagesApi,
 		options.user.userId,
 		baseSession,
 		new Date(),
-		options.signal
+		options.signal,
+		{ includeShared: false }
 	);
 	const remoteActivePageId = await fetchRemoteActivePageId(options.pagesApi, options.signal);
 	const hasInitialRemoteContext = userLocal === null && syncResult.pulledCount > 0;

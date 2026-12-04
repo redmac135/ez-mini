@@ -24,11 +24,25 @@ begin
   result := blank.write_page(jsonb_set(payload, '{id}', to_jsonb(other_page_id::text)), null);
   if (result->>'conflict')::boolean then raise exception 'owner second create failed: %', result; end if;
   owner_cursor := blank.sync_pages(null)->>'cursor';
-  result := blank.share_page(page_id, ' Viewer@Example.com ', 'view');
+  if blank.lookup_share_recipient(' Viewer@Example.com ') <> '{"exists":true}'::jsonb
+    or blank.lookup_share_recipient('unconfirmed@example.com') <> '{"exists":false}'::jsonb
+    or blank.lookup_share_recipient('invitee@example.com') <> '{"exists":false}'::jsonb then
+    raise exception 'unexpected account availability';
+  end if;
+  begin perform blank.share_existing_page(page_id, 'invitee@example.com', 'view');
+    raise exception 'unregistered recipient granted access';
+  exception when sqlstate 'PT422' then null; end;
+  begin perform blank.share_existing_page(page_id, 'unconfirmed@example.com', 'view');
+    raise exception 'unconfirmed recipient granted access';
+  exception when sqlstate 'PT422' then null; end;
+  if jsonb_array_length(blank.list_page_shares(page_id)->'shares') <> 0 then
+    raise exception 'failed grants created shares';
+  end if;
+  result := blank.share_existing_page(page_id, ' Viewer@Example.com ', 'view');
   if result->'share'->>'email' <> 'viewer@example.com' or result->'share'->>'role' <> 'view'
     or result->'share' ? 'created_by' then raise exception 'view share failed: %', result; end if;
-  result := blank.share_page(page_id, 'editor@example.com', 'view');
-  result := blank.share_page(page_id, 'EDITOR@example.com', 'edit');
+  result := blank.share_existing_page(page_id, 'editor@example.com', 'view');
+  result := blank.share_existing_page(page_id, 'EDITOR@example.com', 'edit');
   if result->'share'->>'email' <> 'editor@example.com' or result->'share'->>'role' <> 'edit' then
     raise exception 'role update failed: %', result;
   end if;
@@ -77,7 +91,7 @@ begin
   end if;
   begin perform blank.list_page_shares(page_id); raise exception 'viewer listed shares';
   exception when sqlstate 'PT404' then null; end;
-  begin perform blank.share_page(page_id, 'outsider@example.com', 'edit'); raise exception 'viewer reshared';
+  begin perform blank.share_existing_page(page_id, 'outsider@example.com', 'edit'); raise exception 'viewer reshared';
   exception when sqlstate 'PT404' then null; end;
   begin perform blank.unshare_page(page_id, 'editor@example.com'); raise exception 'viewer revoked a share';
   exception when sqlstate 'PT404' then null; end;
@@ -141,6 +155,8 @@ begin
     raise exception 'missing page write accepted';
   exception when sqlstate 'PT404' then null; end;
   perform set_config('request.jwt.claim.sub', '', true);
+  begin perform blank.lookup_share_recipient('viewer@example.com'); raise exception 'unauthenticated account lookup';
+  exception when insufficient_privilege then null; end;
   begin perform blank.shared_pages(); raise exception 'unauthenticated shared read';
   exception when insufficient_privilege then null; end;
   begin perform blank.share_page(page_id, 'viewer@example.com', 'view'); raise exception 'unauthenticated share';
