@@ -86,6 +86,28 @@ test('cold offline startup renders the editor and login stays local until reconn
 	await expect.poll(() => [sessionRequests, accountRequests, oauthRequests]).toEqual([0, 0, 0]);
 });
 
+test('Share stays available signed out and opens the offline login prompt locally', async ({
+	page
+}) => {
+	const requests: string[] = [];
+	await page.addInitScript(() => {
+		Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => false });
+	});
+	await mockApi(page, async (route) => {
+		requests.push(route.request().url());
+		await route.abort();
+	});
+	await page.goto('/');
+	await expect(page.getByRole('textbox', { name: 'Markdown editor' })).toBeVisible();
+	await page.getByRole('button', { name: 'Share page' }).click();
+	const login = page.getByRole('dialog', { name: 'Login' });
+	await expect(login).toBeVisible();
+	await expect(
+		login.getByText("You're offline. Connect to the internet to continue.")
+	).toBeVisible();
+	expect(requests).toEqual([]);
+});
+
 test('OAuth startup failure returns to login with an app-visible message', async ({ page }) => {
 	await mockApi(page, async (route) => {
 		const pathname = new URL(route.request().url()).pathname;

@@ -112,6 +112,7 @@
 	let titleInput: HTMLInputElement | null = null;
 	let countButton: HTMLButtonElement | null = null;
 	let settingsButton: HTMLButtonElement | null = null;
+	let exportButton: HTMLButtonElement | null = null;
 	let drawerToggleButton: HTMLButtonElement | null = null;
 	let workspaceSection: HTMLElement | null = null;
 
@@ -647,6 +648,13 @@
 		}
 	}
 
+	function openShare() {
+		settingsMenuOpen = false;
+		countMenuOpen = false;
+		revealChrome(true);
+		account.openLoginFlow();
+	}
+
 	async function openExport() {
 		settingsMenuOpen = false;
 		countMenuOpen = false;
@@ -661,7 +669,7 @@
 	function closeExport() {
 		if (exportBusy) return;
 		exportOpen = false;
-		settingsButton?.focus();
+		exportButton?.focus();
 		scheduleChromeHide();
 	}
 
@@ -1404,10 +1412,30 @@
 		</div>
 
 		<Navbar visible={chromeVisible && !drawerOpen}>
-			<div class="settings-control">
+			<div class="settings-control" inert={!chromeVisible || drawerOpen}>
+				<button
+					class="action-toggle"
+					type="button"
+					aria-label="Share page"
+					aria-haspopup="dialog"
+					disabled={!!authUser}
+					on:click={openShare}
+				>
+					<Icon name="share" />
+				</button>
+				<button
+					bind:this={exportButton}
+					class="action-toggle"
+					type="button"
+					aria-label="Export PDF"
+					aria-haspopup="dialog"
+					on:click={openExport}
+				>
+					<Icon name="export" />
+				</button>
 				<button
 					bind:this={settingsButton}
-					class="settings-toggle"
+					class="action-toggle"
 					type="button"
 					aria-haspopup="menu"
 					aria-expanded={settingsMenuOpen}
@@ -1435,7 +1463,6 @@
 									: 'Count shown'
 								: getCountVisibilityLabel(preferences.countVisibility)}
 						</button>
-						<button type="button" on:click={openExport}>Export</button>
 						{#if authUser}
 							<button
 								type="button"
@@ -1748,6 +1775,8 @@
 		}
 	}
 	.top-chrome {
+		--chrome-action-size: 2rem;
+		--chrome-actions-width: calc(3 * var(--chrome-action-size) + 2 * var(--space-1));
 		position: fixed;
 		top: 0;
 		right: 0;
@@ -1756,8 +1785,7 @@
 		pointer-events: none;
 	}
 
-	.top-chrome .drawer-toggle,
-	.top-chrome .count-shell {
+	.top-chrome .drawer-toggle {
 		pointer-events: auto;
 	}
 
@@ -1782,6 +1810,8 @@
 	}
 
 	.settings-control {
+		display: flex;
+		gap: var(--space-1);
 		pointer-events: auto;
 	}
 
@@ -1797,7 +1827,7 @@
 			max(var(--space-3), env(safe-area-inset-left));
 		opacity: 0;
 		pointer-events: none;
-		transform: translateX(-2.5rem);
+		transform: translateX(calc(-1 * var(--chrome-actions-width)));
 		transition:
 			opacity var(--duration-normal) var(--ease-standard),
 			transform var(--duration-slow) var(--ease-standard);
@@ -1805,6 +1835,9 @@
 
 	.count-shell.count-visible {
 		opacity: 1;
+	}
+
+	.count-shell.count-visible .count-control {
 		pointer-events: auto;
 	}
 
@@ -1813,7 +1846,7 @@
 	}
 
 	.count-toggle,
-	.settings-toggle {
+	.action-toggle {
 		position: static;
 		border: 0;
 		background: transparent;
@@ -1824,7 +1857,7 @@
 	.count-toggle {
 		display: block;
 		min-height: 2rem;
-		max-width: min(12rem, calc(100vw - 6rem));
+		max-width: min(12rem, calc(100vw - 3.5rem - var(--chrome-actions-width)));
 		padding: var(--space-2) var(--space-3);
 		border-radius: var(--radius-1);
 		font: inherit;
@@ -1872,9 +1905,9 @@
 		color: var(--color-fg);
 	}
 
-	.settings-toggle {
-		width: 2rem;
-		height: 2rem;
+	.action-toggle {
+		width: var(--chrome-action-size);
+		height: var(--chrome-action-size);
 		padding: 0;
 		border-radius: var(--radius-1);
 		display: inline-flex;
@@ -1887,14 +1920,19 @@
 	.drawer-toggle:focus-visible,
 	.count-toggle:hover,
 	.count-toggle:focus-visible,
-	.settings-toggle:hover,
-	.settings-toggle:focus-visible {
+	.action-toggle:not(:disabled):hover,
+	.action-toggle:focus-visible {
 		background-color: var(--color-hover);
 	}
 
-	.settings-toggle :global(svg) {
-		color: var(--color-fg);
-		fill: currentColor;
+	.action-toggle :global(svg) {
+		width: 1rem;
+		height: 1rem;
+	}
+
+	.action-toggle:disabled {
+		color: var(--color-subtle);
+		cursor: default;
 	}
 
 	.scrim {
