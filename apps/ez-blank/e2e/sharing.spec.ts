@@ -1,4 +1,4 @@
-import { expect, test, type Page } from 'playwright/test';
+import { expect, test, type Locator, type Page } from 'playwright/test';
 
 const account = {
 	sessionId: 'share-session',
@@ -109,6 +109,29 @@ async function mockOwner(page: Page, { published = true, failListOnce = false } 
 	return { requests, grants };
 }
 
+async function expectContentInsideDialog(dialog: Locator) {
+	const overflowing = await dialog.evaluate((element) => {
+		const bounds = element.getBoundingClientRect();
+		return [element, ...element.querySelectorAll('*')]
+			.filter(
+				(node) =>
+					node.scrollWidth > node.clientWidth + 1 &&
+					getComputedStyle(node).overflowX !== 'hidden' &&
+					getComputedStyle(node).overflowX !== 'clip'
+			)
+			.map((node) => node.className)
+			.concat(
+				[...element.querySelectorAll('[role="radio"], label, h3')]
+					.filter((node) => {
+						const box = node.getBoundingClientRect();
+						return box.left < bounds.left || box.right > bounds.right;
+					})
+					.map((node) => node.textContent ?? '')
+			);
+	});
+	expect(overflowing).toEqual([]);
+}
+
 async function openShare(page: Page) {
 	await page.mouse.move(20, 20);
 	await page.getByRole('button', { name: 'Share page' }).click();
@@ -156,13 +179,13 @@ test('existing and missing accounts get distinct chips; owner can grant, change 
 	await missing.press('Escape');
 	await expect(dialog).toBeVisible();
 	await expect(dialog.getByRole('tooltip')).toHaveCount(0);
-	const noOverflow = await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth);
-	expect(noOverflow).toBe(true);
+	await expectContentInsideDialog(dialog);
 	await dialog.getByRole('radio', { name: 'Can view' }).press('ArrowRight');
 	await expect(dialog.getByRole('radio', { name: 'Can edit' })).toBeChecked();
 	await dialog.getByRole('button', { name: 'Share', exact: true }).click();
 	await expect(dialog.getByRole('button', { name: 'Can edit: friend@example.com' })).toBeVisible();
 	expect(grants).toEqual([{ email: 'friend@example.com', role: 'edit' }]);
+	await expectContentInsideDialog(dialog);
 	await expect(dialog.getByRole('button', { name: 'Share', exact: true })).toBeDisabled();
 	await email.focus();
 	await email.press('Backspace');
