@@ -77,15 +77,22 @@ export async function handlePageShares(
 		}
 		if (request.method === 'PUT') {
 			const body = await readJson<Record<string, unknown> | null>(request);
-			return supabaseRest(env, active, '/rpc/share_existing_page', {
-				method: 'POST',
-				schema: 'blank',
-				body: {
-					p_page_id: pageId,
-					p_email: normalizeShareEmail(body?.email),
-					p_role: normalizeShareRole(body?.role)
+			const result = await supabaseRest<{ no_account?: boolean; share?: unknown }>(
+				env,
+				active,
+				'/rpc/share_existing_page',
+				{
+					method: 'POST',
+					schema: 'blank',
+					body: {
+						p_page_id: pageId,
+						p_email: normalizeShareEmail(body?.email),
+						p_role: normalizeShareRole(body?.role)
+					}
 				}
-			});
+			);
+			if (result?.no_account === true) throw new ApiError(422, 'No ez account');
+			return result;
 		}
 		throw new ApiError(405, 'Method not allowed.');
 	}

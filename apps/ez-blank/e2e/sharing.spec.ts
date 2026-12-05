@@ -57,7 +57,10 @@ async function seedAccount(page: Page, savedNote: boolean, online = true) {
 	);
 }
 
-async function mockOwner(page: Page, { published = true, failListOnce = false } = {}) {
+async function mockOwner(
+	page: Page,
+	{ published = true, failListOnce = false, limitLookupOnce = false } = {}
+) {
 	const requests: string[] = [];
 	const grants: Share[] = [];
 	let shares: Share[] = [];
@@ -78,6 +81,10 @@ async function mockOwner(page: Page, { published = true, failListOnce = false } 
 		}
 		if (path === '/v1/pages/shared') return route.fulfill({ json: { pages: [] } });
 		if (path === '/v1/pages/shares/lookup') {
+			if (limitLookupOnce) {
+				limitLookupOnce = false;
+				return route.fulfill({ status: 429, json: { error: 'Too many account checks.' } });
+			}
 			const { email } = request.postDataJSON();
 			return route.fulfill({ json: { exists: email === 'friend@example.com' } });
 		}
@@ -177,6 +184,31 @@ test('existing and missing accounts get distinct chips; owner can grant, change 
 	await expect(dialog.getByText('friend@example.com', { exact: true })).toHaveCount(0);
 	await dialog.getByRole('button', { name: 'Done' }).click();
 	await expect(page.getByRole('button', { name: 'Share page' })).toBeFocused();
+});
+
+test('typing checks only the committed address and a limited lookup can be retried', async ({
+	page
+}) => {
+	await seedAccount(page, true);
+	const { requests } = await mockOwner(page, { limitLookupOnce: true });
+	await page.goto('/');
+	await expect(page.getByRole('textbox', { name: 'Markdown editor' })).toHaveText(note.content, {
+		timeout: 20000
+	});
+	const dialog = await openShare(page);
+	const email = dialog.getByLabel('Email', { exact: true });
+	const lookups = () => requests.filter((request) => request === 'POST /v1/pages/shares/lookup');
+	await email.pressSequentially('friend@example.com');
+	expect(lookups()).toHaveLength(0);
+	await email.press('Enter');
+	await expect(dialog.getByRole('alert')).toHaveText(
+		'Too many account checks. Wait a moment and try again.'
+	);
+	await expect(dialog.getByRole('button', { name: 'Share', exact: true })).toBeDisabled();
+	await dialog.getByRole('button', { name: 'Retry' }).click();
+	await expect(dialog.getByRole('button', { name: 'Share', exact: true })).toBeEnabled();
+	await expect(dialog.getByRole('alert')).toHaveCount(0);
+	expect(lookups()).toHaveLength(2);
 });
 
 test('sharing an unpublished page saves it before granting access', async ({ page }) => {

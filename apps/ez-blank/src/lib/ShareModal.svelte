@@ -29,7 +29,7 @@
 		{ value: 'view', label: 'Can view' },
 		{ value: 'edit', label: 'Can edit' }
 	] as const;
-	type Check = 'checking' | 'found' | 'missing' | 'failed';
+	type Check = 'checking' | 'found' | 'missing' | 'failed' | 'limited';
 	let root: HTMLDivElement;
 	let online = $state(typeof navigator === 'undefined' || navigator.onLine);
 	let network = new AbortController();
@@ -46,7 +46,10 @@
 	let menuEmail = $state<string>();
 	let menuButton: HTMLButtonElement | undefined;
 	let eligible = $derived(values.filter((email) => checks.get(email) === 'found'));
-	let checksFailed = $derived(values.some((email) => checks.get(email) === 'failed'));
+	let lookupLimited = $derived(values.some((email) => checks.get(email) === 'limited'));
+	let checksFailed = $derived(
+		lookupLimited || values.some((email) => checks.get(email) === 'failed')
+	);
 	let checking = $derived(values.some((email) => checks.get(email) === 'checking'));
 
 	onMount(() => {
@@ -114,8 +117,12 @@
 			const result = await api.lookup(email, signal);
 			if (typeof result?.exists !== 'boolean') throw new Error('Invalid account lookup response.');
 			if (stillCurrent(signal)) checks.set(email, result.exists ? 'found' : 'missing');
-		} catch {
-			if (stillCurrent(signal)) checks.set(email, 'failed');
+		} catch (error) {
+			if (stillCurrent(signal)) {
+				const limited =
+					error && typeof error === 'object' && 'status' in error && error.status === 429;
+				checks.set(email, limited ? 'limited' : 'failed');
+			}
 		} finally {
 			if (lookupRequests.get(email) === request) lookupRequests.delete(email);
 		}
@@ -296,13 +303,19 @@
 					{#if checking}<p class="status" role="status">Checking accounts…</p>{/if}
 					{#if checksFailed}
 						<div class="inline-message">
-							<p class="error" role="alert">Could not check some accounts.</p>
+							<p class="error" role="alert">
+								{lookupLimited
+									? 'Too many account checks. Wait a moment and try again.'
+									: 'Could not check some accounts.'}
+							</p>
 							<Button
 								size="sm"
 								disabled={grantBusy}
 								onclick={() => {
-									for (const email of values)
-										if (checks.get(email) === 'failed') void lookUp(email);
+									for (const email of values) {
+										const status = checks.get(email);
+										if (status === 'failed' || status === 'limited') void lookUp(email);
+									}
 								}}>Retry</Button
 							>
 						</div>

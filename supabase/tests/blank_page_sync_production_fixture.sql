@@ -115,7 +115,11 @@ begin
   for r in select unnest(array['anon', 'authenticated']) loop
     foreach p in array array['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN'] loop
       if has_table_privilege(r, 'blank.page_shares', p) then raise exception '% has page_shares %', r, p; end if;
+      if has_table_privilege(r, 'blank.share_recipient_lookup_budget', p) then raise exception '% has lookup budget %', r, p; end if;
     end loop;
+    if has_function_privilege(r, 'blank.charge_share_recipient_lookup(uuid)', 'EXECUTE') then
+      raise exception '% can invoke the internal debit', r;
+    end if;
   end loop;
   for f in select oid, proname, prosecdef, proconfig, proowner from pg_proc where pronamespace = 'blank'::regnamespace
       and proname in ('confirmed_email', 'shared_page_json', 'list_page_shares', 'share_page', 'unshare_page', 'shared_pages', 'write_shared_page', 'lookup_share_recipient', 'share_existing_page') loop
@@ -127,3 +131,4 @@ begin
   end loop;
 end $$;
 \ir blank_page_sharing.sql
+\ir blank_share_lookup_budget.sql

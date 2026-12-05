@@ -29,12 +29,10 @@ begin
     or blank.lookup_share_recipient('invitee@example.com') <> '{"exists":false}'::jsonb then
     raise exception 'unexpected account availability';
   end if;
-  begin perform blank.share_existing_page(page_id, 'invitee@example.com', 'view');
-    raise exception 'unregistered recipient granted access';
-  exception when sqlstate 'PT422' then null; end;
-  begin perform blank.share_existing_page(page_id, 'unconfirmed@example.com', 'view');
-    raise exception 'unconfirmed recipient granted access';
-  exception when sqlstate 'PT422' then null; end;
+  if blank.share_existing_page(page_id, 'invitee@example.com', 'view') <> '{"no_account":true}'::jsonb
+    or blank.share_existing_page(page_id, 'unconfirmed@example.com', 'view') <> '{"no_account":true}'::jsonb then
+    raise exception 'unregistered or unconfirmed recipient granted access';
+  end if;
   if jsonb_array_length(blank.list_page_shares(page_id)->'shares') <> 0 then
     raise exception 'failed grants created shares';
   end if;

@@ -180,8 +180,20 @@ test('recipient lookup returns only an authenticated exact-email match', async (
 	]);
 });
 
+test('rate-limited lookup reports a retryable error, not a missing account', async () => {
+	const message = 'Too many account checks. Wait a moment and try again.';
+	mockSupabase(() => postgrestError(429, 'PT429', message));
+	const response = await call('/pages/shares/lookup', {
+		method: 'POST',
+		session: 'owner-session',
+		body: { email: 'friend@example.com' }
+	});
+	assert.equal(response.status, 429);
+	assert.deepEqual(await response.json(), { error: message });
+});
+
 test('grant reports a recipient who is no longer registered', async () => {
-	mockSupabase(() => postgrestError(422, 'PT422', 'No ez account'));
+	mockSupabase(() => Response.json({ no_account: true }));
 	const response = await call(`/pages/${PAGE_ID}/shares`, {
 		method: 'PUT',
 		session: 'owner-session',
