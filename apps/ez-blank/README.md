@@ -28,6 +28,12 @@ PUBLIC_EZ_API_URL=http://localhost:1350/v1
 
 The Vite config fails fast when `PUBLIC_EZ_API_URL` is missing, so production builds cannot silently ship without sync/auth.
 
+## Sharing
+
+Open **Share page** in the toolbar, enter one or more email addresses, choose **Can view** or **Can edit**, and select **Share**. **People with access** shows who can open the page and lets the owner change or remove their access. An amber chip marked **No ez account** is not shared; this flow does not send invitations.
+
+Recipients find shared pages in **Pages**. View-only notes remain selectable but cannot be edited, renamed, deleted, or shared again. Shared edits use the owner's page revision; conflicting or rejected unsynced edits are preserved as local conflict copies rather than replacing the owner's content. Changes to permissions appear on the next sync. Sharing needs a connection, but cached pages and local edits stay available offline.
+
 ## Scripts
 
 - `pnpm --filter @ez/apps-blank dev` - start Vite.

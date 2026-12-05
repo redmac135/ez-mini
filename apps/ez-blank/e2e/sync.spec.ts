@@ -95,6 +95,8 @@ test('skewed edits and edits made during a sync remain visible and reach the ser
 				cursor++;
 				await route.fulfill({ json: { conflict: false, page: remote } });
 			}
+		} else if (url.pathname.endsWith('/pages/shared')) {
+			await route.fulfill({ json: { pages: [] } });
 		} else {
 			await route.fulfill({ json: null });
 		}
