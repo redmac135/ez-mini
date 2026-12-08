@@ -71,8 +71,16 @@
 	} from '$lib/editor/core/preferences';
 	import { EditorStorage } from '$lib/editor/persistence/storage';
 	import { ANONYMOUS_USERID } from '$lib/editor/persistence/records';
-	import { pushRemoteActivePageId, reconcileSyncResult, syncUserPages } from '$lib/editor/sync';
-	import { auth, pagesApi, pageSharingApi } from '$lib/api';
+	import {
+		applyCrdtMerges,
+		captureSessionCrdtEdits,
+		pushRemoteActivePageId,
+		reconcileSyncResult,
+		syncUserPages
+	} from '$lib/editor/sync';
+	import { auth, getPageDocTopic, pagesApi, pageSharingApi } from '$lib/api';
+	import { PUBLIC_SUPABASE_PUBLISHABLE_KEY, PUBLIC_SUPABASE_URL } from '$env/static/public';
+	import { connectSupabaseRealtime, createDoorbell } from '$lib/editor/collab/doorbell';
 	import ShareModal from '$lib/ShareModal.svelte';
 	import {
 		clonePageForUser,
@@ -144,6 +152,18 @@
 	let toastNotices: Array<{ id: number; message: string }> = [];
 	const toastController = createToastController((notices) => (toastNotices = notices));
 	let workspacePersistQueue: Promise<void> = Promise.resolve();
+	let networkOnline = true;
+	// Live notices for the open CRDT page. Joined only after load, while online and signed
+	// in; a ring just starts a normal sync, so nothing ever waits on this socket.
+	const doorbell = createDoorbell({
+		getTopic: (pageId, signal) => getPageDocTopic(pageId, signal),
+		connect: () => connectSupabaseRealtime(PUBLIC_SUPABASE_URL, PUBLIC_SUPABASE_PUBLISHABLE_KEY),
+		onRing(pageId, headSeq) {
+			const page = session.pages.find((entry) => entry.id === pageId);
+			if (page?.crdt && BigInt(headSeq) <= BigInt(page.crdt.serverSeq)) return;
+			requestImmediateSync();
+		}
+	});
 	let pagesChannel: BroadcastChannel | null = null;
 	let editorIdleTimeout: ReturnType<typeof setTimeout> | null = null;
 	let sidebarSwipeStart: { x: number; y: number } | null = null;
@@ -274,6 +294,12 @@
 	$: if (loaded) {
 		applyTheme(pageTheme);
 	}
+
+	$: doorbell.watch(
+		loaded && authUser && networkOnline && activePage.crdt && activePage.deletedAt === null
+			? activePage.id
+			: null
+	);
 
 	function getActivePage(currentSession: EditorSession): EditorPage {
 		const visiblePage =
@@ -1042,6 +1068,7 @@
 	}
 
 	function handleWindowOffline() {
+		networkOnline = false;
 		appSyncStatus = 'offline';
 	}
 
@@ -1058,6 +1085,7 @@
 		mobileViewportMedia.addEventListener('change', syncMobileViewport);
 
 		document.addEventListener('visibilitychange', handleDocumentVisibilityChange);
+		networkOnline = isBrowserOnline();
 
 		const cachedAuthSession = readCachedAuthSession();
 		const invite = new URL(window.location.href).searchParams.get('invite');
@@ -1089,6 +1117,7 @@
 		}
 		pagesChannel?.close();
 		pagesChannel = null;
+		doorbell.close();
 		account.destroy();
 	});
 
@@ -1432,6 +1461,16 @@
 			return;
 		}
 
+		// Record local edits in their CRDT documents and save that before any push, so a
+		// retry re-sends the same document changes rather than duplicating text.
+		for (let attempt = 0; attempt < 3; attempt += 1) {
+			const captured = captureSessionCrdtEdits(session);
+			if (captured === session) break;
+			const previousSession = session;
+			session = captured;
+			await persistWorkspaceState(previousSession, captured);
+			if (!authUser || !loaded || authBusy) return;
+		}
 		const syncSourceSession = session;
 		const user = authUser;
 		const accountKey = sharingAccountKey(user);
@@ -1454,8 +1493,13 @@
 			if (!current()) return;
 
 			if (!areEditorSessionsEquivalent(session, syncSourceSession)) {
-				const reconciledSession = reconcileSyncResult(session, syncSourceSession, result.session);
-				replaceLocalSession(mergeEditorSelections(reconciledSession, session), {
+				const merged = applyCrdtMerges(
+					reconcileSyncResult(session, syncSourceSession, result.session),
+					session,
+					syncSourceSession,
+					result.crdtMerges
+				);
+				replaceLocalSession(mergeEditorSelections(merged.session, session, merged.mappedIds), {
 					persist: true,
 					source: 'executeSync:reconciled-result'
 				});
@@ -1465,7 +1509,8 @@
 				return;
 			}
 
-			replaceLocalSession(mergeEditorSelections(result.session, session), {
+			const merged = applyCrdtMerges(result.session, session, syncSourceSession, result.crdtMerges);
+			replaceLocalSession(mergeEditorSelections(merged.session, session, merged.mappedIds), {
 				persist: true,
 				source: 'executeSync:result'
 			});
@@ -1515,6 +1560,7 @@
 	}
 
 	function handleWindowOnline() {
+		networkOnline = true;
 		appSyncStatus = getSettledAppSyncStatus(session);
 		requestImmediateSync();
 	}
@@ -1878,6 +1924,7 @@
 					{/if}
 					<Editor
 						readOnly={page.sharedRole === 'view'}
+						resetHistoryOnExternalText
 						initialState={{
 							text: page.content,
 							selectionStart: page.selectionStart,

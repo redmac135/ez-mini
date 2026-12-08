@@ -1,5 +1,10 @@
 import type { EditorState } from '@ez/editor';
-import { ANONYMOUS_USERID, type PageRecord, type PageSyncStatus } from '../persistence/records';
+import {
+	ANONYMOUS_USERID,
+	isPageCrdtState,
+	type PageRecord,
+	type PageSyncStatus
+} from '../persistence/records';
 
 export interface EditorPage extends EditorState, PageRecord {}
 
@@ -225,6 +230,7 @@ export function clonePageForUser(page: EditorPage, userId: string): EditorPage {
 export function markPageDirty(page: EditorPage, userId = page.userId): EditorPage {
 	return {
 		...page,
+		crdt: undefined,
 		userId,
 		serverRevision: null,
 		editGeneration: (page.editGeneration ?? 0) + 1,
@@ -327,6 +333,7 @@ function normalizePage(value: unknown, index: number, userId: string): EditorPag
 			value.serverRevision > 0
 				? value.serverRevision
 				: null,
+		...(isPageCrdtState(value.crdt) && { crdt: value.crdt }),
 		editGeneration:
 			typeof value.editGeneration === 'number' &&
 			Number.isSafeInteger(value.editGeneration) &&

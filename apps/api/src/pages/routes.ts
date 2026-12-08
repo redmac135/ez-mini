@@ -35,7 +35,12 @@ export async function handlePages(
 		) {
 			throw new ApiError(400, 'Expected revision is required. Refresh the app and try again.');
 		}
-		const payload = normalizePagePayload(body, active.userId);
+		// A page with a CRDT document only accepts tombstone and timestamp changes here;
+		// its title and text change through /pages/:id/doc.
+		const payload =
+			(body as { metadata_only?: unknown }).metadata_only === true
+				? normalizePageMetadataPayload(body, active.userId)
+				: normalizePagePayload(body, active.userId);
 		return supabaseRest(env, active, '/rpc/write_page', {
 			method: 'POST',
 			schema: 'blank',
@@ -75,5 +80,16 @@ export function normalizePagePayload(body: Partial<RemotePageRow>, userId: strin
 		created_at: createdAt,
 		updated_at: updatedAt,
 		deleted_at: deletedAt
+	};
+}
+
+export function normalizePageMetadataPayload(body: Partial<RemotePageRow>, userId: string) {
+	const page = normalizePagePayload(body, userId);
+	return {
+		id: page.id,
+		user_id: page.user_id,
+		created_at: page.created_at,
+		updated_at: page.updated_at,
+		deleted_at: page.deleted_at
 	};
 }

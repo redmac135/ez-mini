@@ -137,3 +137,18 @@ begin;
 \ir ../migrations/20261208000000_blank_page_invitations.sql
 commit;
 \ir blank_page_invitations.sql
+
+-- Supabase provides realtime.send; this stub records doorbells instead of broadcasting.
+create schema realtime;
+create table realtime.sent (payload jsonb, event text, topic text, private boolean);
+create function realtime.send(payload jsonb, event text, topic text, private boolean default true)
+returns void language sql as $$ insert into realtime.sent values (payload, event, topic, private) $$;
+grant usage on schema realtime to authenticated;
+grant select on realtime.sent to authenticated;
+begin;
+\ir ../migrations/20261209000000_blank_page_crdt.sql
+commit;
+\ir blank_page_crdt.sql
+-- Whole-text sync and sharing behave as before for pages without a document.
+\ir blank_page_sync.sql
+\ir blank_page_sharing.sql

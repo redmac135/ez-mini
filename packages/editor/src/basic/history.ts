@@ -30,6 +30,12 @@ export class EditorHistory {
 		this.redoStack = [];
 	}
 
+	/** Forgets every snapshot, e.g. after text changed outside this editor. */
+	clear() {
+		this.undoStack = [];
+		this.redoStack = [];
+	}
+
 	undo() {
 		if (this.undoStack.length === 0) return;
 

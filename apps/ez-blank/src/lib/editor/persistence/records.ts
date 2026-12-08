@@ -24,11 +24,42 @@ export interface PageRecord {
 	deletedAt: string | null;
 	lastSyncedAt: string | null;
 	serverRevision?: number | null;
+	/** Present once the page's text is a server-seeded CRDT document. */
+	crdt?: PageCrdtState;
 	editGeneration?: number;
 	lastKnownRemoteUpdatedAt: string | null;
 	lastKnownRemoteDeletedAt: string | null;
 	syncStatus: PageSyncStatus;
 	isEphemeral: boolean;
+}
+
+/**
+ * A page's Yjs document as of the last merge. `content` and `title` are this document
+ * plus any local edits made since; the next sync records those edits as CRDT changes.
+ */
+export interface PageCrdtState {
+	/** Yjs update encoding the whole local document. */
+	state: Uint8Array;
+	/** Yjs state vector of what the server is known to have. */
+	serverVector: Uint8Array;
+	/** Yjs snapshot holding only the delete set the server is known to have. Records saved
+	 * before this field existed omit it, which treats every local delete as unsent. */
+	serverDeletes?: Uint8Array;
+	/** Server update log position already included in `state`. */
+	serverSeq: string;
+}
+
+export function isPageCrdtState(value: unknown): value is PageCrdtState {
+	return (
+		!!value &&
+		typeof value === 'object' &&
+		(value as PageCrdtState).state instanceof Uint8Array &&
+		(value as PageCrdtState).serverVector instanceof Uint8Array &&
+		((value as PageCrdtState).serverDeletes === undefined ||
+			(value as PageCrdtState).serverDeletes instanceof Uint8Array) &&
+		typeof (value as PageCrdtState).serverSeq === 'string' &&
+		/^(0|[1-9]\d*)$/.test((value as PageCrdtState).serverSeq)
+	);
 }
 
 export interface SettingRecord {

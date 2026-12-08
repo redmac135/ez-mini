@@ -28,11 +28,17 @@ PUBLIC_EZ_API_URL=http://localhost:1350/v1
 
 The Vite config fails fast when `PUBLIC_EZ_API_URL` is missing, so production builds cannot silently ship without sync/auth.
 
+`PUBLIC_SUPABASE_URL` and `PUBLIC_SUPABASE_PUBLISHABLE_KEY` let the open page listen for content-free change notices on Supabase Realtime. The browser uses only the publishable key; page content always comes through the API.
+
+## Merging edits
+
+Once a page has been open while signed in and online, its text syncs as a CRDT document. Edits made at the same time on your other devices, or by people you share the page with, merge into one text instead of creating conflict copies, including edits made offline. Edits are saved locally first and sent on the next sync. When the API has live notices turned on, other devices sync the open page as soon as it changes; otherwise they catch up on their usual sync triggers. When merged changes arrive in the open page, its undo history starts over, so undo never removes someone else's text. Deleting a page wins over edits made elsewhere; unsynced text from another device is kept as a conflict copy. A draft made on a device that never loaded the page's document merges if the server text has not changed since, and otherwise is kept as a one-time conflict copy.
+
 ## Sharing
 
 Open **Share page** in the toolbar, enter one or more email addresses, and choose **Can view** or **Can edit**. Select **Share** for existing ez accounts or **Invite** if the batch includes an amber **No ez account** chip. Existing accounts get access immediately. Other recipients get an email with a link to the page and use the invited email to sign up or log in. The link itself does not grant access. **People with access** shows **Invited** for pending recipients and lets the owner change their role or remove access, including canceling a pending invitation.
 
-Recipients find shared pages in **Pages**. View-only notes remain selectable but cannot be edited, renamed, deleted, or shared again. Shared edits use the owner's page revision; conflicting or rejected unsynced edits are preserved as local conflict copies rather than replacing the owner's content. Changes to permissions appear on the next sync. Sharing needs a connection, but cached pages and local edits stay available offline.
+Recipients find shared pages in **Pages**. View-only notes remain selectable but cannot be edited, renamed, deleted, or shared again. Shared edits merge with the owner's and other editors' edits. Unsynced edits that can no longer be saved, for example after losing edit access, are preserved as local conflict copies rather than replacing the owner's content. Changes to permissions appear on the next sync. Sharing needs a connection, but cached pages and local edits stay available offline.
 
 ## Scripts
 

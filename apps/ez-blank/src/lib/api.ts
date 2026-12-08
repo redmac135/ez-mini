@@ -42,10 +42,32 @@ export const pageSharingApi: PageSharingApi = {
 	}
 };
 
+const pageDocPath = (pageId: string) => `/pages/${encodeURIComponent(pageId)}/doc`;
+
 export const pagesApi: PagesApi = {
 	shared: {
 		listSharedPages: (signal) => sharingRequest('/pages/shared', 'GET', undefined, signal),
 		writeSharedPage: (page, signal) => sharingRequest('/pages/shared', 'POST', page, signal)
+	},
+	docs: {
+		getPageDoc: (pageId, sinceSeq, signal) =>
+			sharingRequest(
+				`${pageDocPath(pageId)}?${new URLSearchParams({ since_seq: sinceSeq })}`,
+				'GET',
+				undefined,
+				signal
+			),
+		seedPageDoc: (pageId, expectedRevision, signal) =>
+			sharingRequest(
+				`${pageDocPath(pageId)}/seed`,
+				'POST',
+				{ expected_revision: expectedRevision },
+				signal
+			),
+		pushPageDocUpdate: (pageId, body, signal) =>
+			sharingRequest(pageDocPath(pageId), 'POST', body, signal),
+		writePageMetadata: (page, signal) =>
+			sharingRequest('/pages/sync', 'POST', { ...page, metadata_only: true }, signal)
 	},
 	async listPages(options = {}) {
 		const params = new URLSearchParams();
@@ -80,6 +102,14 @@ export const pagesApi: PagesApi = {
 		);
 	}
 };
+
+/** The page's live-update topic, or null when the API has live updates turned off. */
+export async function getPageDocTopic(pageId: string, signal?: AbortSignal) {
+	const response = await auth.authFetch(`${pageDocPath(pageId)}/topic`, { signal });
+	if (response.status === 404) return null;
+	const body = await readJson<{ topic?: unknown }>(response);
+	return typeof body.topic === 'string' ? body.topic : null;
+}
 
 async function sharingRequest<T>(
 	path: string,
