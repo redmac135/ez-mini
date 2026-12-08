@@ -2,7 +2,7 @@
 
 SvelteKit app for a minimal local-first writing surface with sync through `@ez/apps-api`.
 
-Open page search with the magnifying-glass button in the Pages drawer or with Ctrl+K / Cmd+K. Search matches page titles and content, with title matches first and more recently updated pages first within each group.
+Open page search with the magnifying-glass button in the Pages drawer or with Ctrl+K / Cmd+K. Search matches page titles and content, with title matches first and more recently updated pages first within each group. Matched text is underlined; each result previews the first matching content line with one line of context above and below, or the first content line when only the title matched.
 
 Select the **Export PDF** toolbar icon, between the word count and the editor settings menu, to open the **Export PDF** dialog. Choose **Formatted** or **Markdown** source output, then select **Save as PDF** to download the PDF directly. See [PDF export details](PDF_EXPORT.md) for supported content and known limitations.
 
