@@ -1,0 +1,546 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as Y from 'yjs';
+import {
+	createPage,
+	derivePageTitle,
+	updatePageState,
+	updatePageTitle,
+	type EditorPage,
+	type EditorSession
+} from '../src/lib/editor/core/session.ts';
+import {
+	applyCrdtMerges,
+	captureSessionCrdtEdits,
+	reconcileSyncResult,
+	syncUserPages,
+	type PagesApi,
+	type RemoteSharedPage
+} from '../src/lib/editor/sync.ts';
+import { EditorStorage } from '../src/lib/editor/persistence/storage.ts';
+import { applyTextDiff } from '../src/lib/editor/collab/page-doc.ts';
+
+const OWNER = 'owner-account';
+const EDITOR = 'editor-account';
+const VIEWER = 'viewer-account';
+const PAGE = '57b177d2-4a84-42df-873d-dbb8e45def49';
+const TIME = '2026-06-01T00:00:00.000Z';
+
+type Row = {
+	id: string;
+	user_id: string;
+	title: string;
+	content: string;
+	created_at: string;
+	updated_at: string;
+	deleted_at: string | null;
+	revision: number;
+	change_seq: number;
+	crdt_enabled: boolean;
+	crdt_seq: number;
+};
+
+const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64');
+const unb64 = (value: string) => new Uint8Array(Buffer.from(value, 'base64'));
+
+/** Models the Worker plus RPCs: access checks, seeding, the update log and compaction. */
+class FakeServer {
+	rows = new Map<string, Row>();
+	snapshots = new Map<string, { state: Uint8Array; compacted: number }>();
+	log = new Map<string, Array<{ seq: number; update: Uint8Array }>>();
+	shares = new Map<string, Map<string, 'view' | 'edit'>>();
+	clock = 0;
+	requests: string[] = [];
+	compactEvery = Infinity;
+
+	addPage(content: string, owner = OWNER, id = PAGE) {
+		this.rows.set(id, {
+			id,
+			user_id: owner,
+			title: derivePageTitle(content),
+			content,
+			created_at: TIME,
+			updated_at: TIME,
+			deleted_at: null,
+			revision: 1,
+			change_seq: ++this.clock,
+			crdt_enabled: false,
+			crdt_seq: 0
+		});
+	}
+
+	share(pageId: string, userId: string, role: 'view' | 'edit') {
+		const shares = this.shares.get(pageId) ?? new Map();
+		shares.set(userId, role);
+		this.shares.set(pageId, shares);
+	}
+
+	role(pageId: string, userId: string) {
+		const row = this.rows.get(pageId);
+		if (!row || row.deleted_at) return null;
+		return row.user_id === userId ? 'owner' : (this.shares.get(pageId)?.get(userId) ?? null);
+	}
+
+	doc(pageId: string) {
+		const doc = new Y.Doc();
+		const snapshot = this.snapshots.get(pageId);
+		if (snapshot) Y.applyUpdate(doc, snapshot.state);
+		for (const entry of this.log.get(pageId) ?? []) Y.applyUpdate(doc, entry.update);
+		return doc;
+	}
+
+	text(pageId = PAGE) {
+		return this.doc(pageId).getText('content').toString();
+	}
+
+	bump(row: Row) {
+		row.revision += 1;
+		row.change_seq = ++this.clock;
+	}
+
+	api(userId: string): PagesApi {
+		const notFound = () => Object.assign(new Error('Page not found.'), { status: 404 });
+		const json = <T>(value: T): T => JSON.parse(JSON.stringify(value));
+		return {
+			listPages: async ({ since } = {}) => {
+				this.requests.push(`${userId} list`);
+				return json({
+					pages: [...this.rows.values()].filter(
+						(row) => row.user_id === userId && row.change_seq > Number(since ?? 0)
+					),
+					cursor: String(this.clock)
+				});
+			},
+			upsertPage: async (payload) => {
+				this.requests.push(`${userId} write ${payload.id}`);
+				const row = this.rows.get(payload.id);
+				if (!row) {
+					if (payload.expected_revision !== null) return { conflict: true, page: null };
+					const created: Row = {
+						...payload,
+						user_id: userId,
+						revision: 1,
+						change_seq: ++this.clock,
+						crdt_enabled: false,
+						crdt_seq: 0
+					};
+					this.rows.set(created.id, created);
+					return json({ conflict: false, page: created });
+				}
+				if (row.user_id !== userId) return { conflict: true, page: null };
+				if (row.revision !== payload.expected_revision || row.crdt_enabled) {
+					return json({ conflict: true, page: row });
+				}
+				Object.assign(row, {
+					title: payload.title,
+					content: payload.content,
+					updated_at: payload.updated_at,
+					deleted_at: payload.deleted_at
+				});
+				this.bump(row);
+				return json({ conflict: false, page: row });
+			},
+			getSettings: async () => null,
+			updateSettings: async () => ({ user_id: userId, active_page_id: null }),
+			shared: {
+				listSharedPages: async () =>
+					json({
+						pages: [...this.rows.values()]
+							.filter((row) => row.user_id !== userId && this.role(row.id, userId))
+							.map((row) => ({ ...row, role: this.role(row.id, userId) }))
+					}) as { pages: RemoteSharedPage[] },
+				writeSharedPage: async (payload) => {
+					const row = this.rows.get(payload.id)!;
+					const role = this.role(payload.id, userId) as 'view' | 'edit';
+					if (row.revision !== payload.expected_revision || row.crdt_enabled) {
+						return json({ conflict: true, page: { ...row, role } });
+					}
+					Object.assign(row, { title: payload.title, content: payload.content });
+					this.bump(row);
+					return json({ conflict: false, page: { ...row, role } });
+				}
+			},
+			docs: {
+				getPageDoc: async (pageId, sinceSeq) => {
+					this.requests.push(`${userId} get ${sinceSeq}`);
+					const role = this.role(pageId, userId);
+					if (!role) throw notFound();
+					const row = this.rows.get(pageId)!;
+					const snapshot = this.snapshots.get(pageId);
+					const since = Number(sinceSeq);
+					return json({
+						page_id: pageId,
+						owner_id: row.user_id,
+						role,
+						enabled: row.crdt_enabled,
+						revision: row.revision,
+						head_seq: String(row.crdt_seq),
+						compacted_seq: String(snapshot?.compacted ?? 0),
+						snapshot:
+							snapshot && (since === 0 || since < snapshot.compacted) ? b64(snapshot.state) : null,
+						updates: (this.log.get(pageId) ?? [])
+							.filter((entry) => entry.seq > Math.max(since, snapshot?.compacted ?? 0))
+							.map((entry) => ({ seq: String(entry.seq), update: b64(entry.update) }))
+					});
+				},
+				seedPageDoc: async (pageId, expectedRevision) => {
+					this.requests.push(`${userId} seed`);
+					if (!this.role(pageId, userId)) throw notFound();
+					const row = this.rows.get(pageId)!;
+					if (row.crdt_enabled) return { conflict: false, enabled: true, revision: row.revision };
+					if (row.revision !== expectedRevision) {
+						return { conflict: true, enabled: false, revision: row.revision };
+					}
+					const seed = new Y.Doc();
+					seed.clientID = 0;
+					seed.getText('content').insert(0, row.content);
+					if (row.title !== derivePageTitle(row.content))
+						seed.getText('title').insert(0, row.title);
+					this.snapshots.set(pageId, { state: Y.encodeStateAsUpdate(seed), compacted: 0 });
+					row.crdt_enabled = true;
+					return { conflict: false, enabled: true, revision: row.revision };
+				},
+				pushPageDocUpdate: async (pageId, body) => {
+					this.requests.push(`${userId} push`);
+					const role = this.role(pageId, userId);
+					if (!role) throw notFound();
+					if (role === 'view') throw Object.assign(new Error('View only.'), { status: 403 });
+					const row = this.rows.get(pageId)!;
+					row.crdt_seq += 1;
+					const log = this.log.get(pageId) ?? [];
+					log.push({ seq: row.crdt_seq, update: unb64(body.update) });
+					this.log.set(pageId, log);
+					this.bump(row);
+					const doc = this.doc(pageId);
+					row.content = doc.getText('content').toString();
+					row.title = doc.getText('title').toString() || derivePageTitle(row.content);
+					if (row.crdt_seq - (this.snapshots.get(pageId)?.compacted ?? 0) >= this.compactEvery) {
+						this.snapshots.set(pageId, {
+							state: Y.encodeStateAsUpdate(doc),
+							compacted: row.crdt_seq
+						});
+						this.log.set(pageId, []);
+					}
+					return { seq: String(row.crdt_seq), revision: row.revision };
+				},
+				writePageMetadata: async (payload) => {
+					this.requests.push(`${userId} metadata`);
+					const row = this.rows.get(payload.id);
+					if (!row || row.user_id !== userId) return { conflict: true, page: null };
+					if (row.revision !== payload.expected_revision || !row.crdt_enabled) {
+						return json({ conflict: true, page: row });
+					}
+					Object.assign(row, { updated_at: payload.updated_at, deleted_at: payload.deleted_at });
+					this.bump(row);
+					return json({ conflict: false, page: row });
+				}
+			}
+		};
+	}
+}
+
+/** A device: its own local session, synced like the app's performSync. */
+class Device {
+	constructor(
+		readonly server: FakeServer,
+		readonly userId: string,
+		public session: EditorSession = { pages: [], activePageId: PAGE }
+	) {}
+
+	async sync(duringPass?: (device: Device) => void) {
+		this.session = captureSessionCrdtEdits(this.session);
+		const source = this.session;
+		const pending = syncUserPages(this.server.api(this.userId), this.userId, source);
+		duringPass?.(this);
+		const result = await pending;
+		const reconciled =
+			this.session === source
+				? result.session
+				: reconcileSyncResult(this.session, source, result.session);
+		this.session = applyCrdtMerges(reconciled, this.session, source, result.crdtMerges).session;
+		return result;
+	}
+
+	page(id = PAGE) {
+		return this.session.pages.find((page) => page.id === id)!;
+	}
+
+	edit(transform: (text: string) => string, selection?: number, id = PAGE) {
+		const page = this.page(id);
+		const text = transform(page.content);
+		const caret = selection ?? text.length;
+		this.session = {
+			...this.session,
+			pages: this.session.pages.map((entry) =>
+				entry.id === id
+					? updatePageState(entry, { text, selectionStart: caret, selectionEnd: caret })
+					: entry
+			)
+		};
+	}
+
+	select(position: number, id = PAGE) {
+		this.session = {
+			...this.session,
+			pages: this.session.pages.map((entry) =>
+				entry.id === id ? { ...entry, selectionStart: position, selectionEnd: position } : entry
+			)
+		};
+	}
+}
+
+const forks = (device: Device) =>
+	device.session.pages.filter((page) => page.title.includes('(Local conflict'));
+
+async function seededPair(content = '# Notes\nhello world\n') {
+	const server = new FakeServer();
+	server.addPage(content);
+	const a = new Device(server, OWNER);
+	const b = new Device(server, OWNER);
+	await a.sync();
+	await b.sync();
+	assert.ok(a.page().crdt && b.page().crdt, 'opening the page seeds its document');
+	return { server, a, b };
+}
+
+test('the open page is seeded once from server text and never duplicated', async () => {
+	const { server, a, b } = await seededPair();
+	assert.equal(server.requests.filter((entry) => entry.endsWith('seed')).length, 2);
+	assert.equal(server.snapshots.size, 1);
+	await a.sync();
+	await b.sync();
+	assert.equal(a.page().content, '# Notes\nhello world\n');
+	assert.equal(b.page().content, '# Notes\nhello world\n');
+	assert.equal(server.text(), '# Notes\nhello world\n');
+	assert.equal(a.page().syncStatus, 'synced');
+});
+
+test('concurrent offline edits on two devices of one account merge without conflict copies', async () => {
+	const { server, a, b } = await seededPair();
+	a.edit((text) => text.replace('hello', 'hello brave'));
+	b.edit((text) => text.replace('world', 'world!!') + 'tail\n');
+	await a.sync();
+	await b.sync();
+	await a.sync();
+	const merged = '# Notes\nhello brave world!!\ntail\n';
+	assert.equal(server.text(), merged);
+	assert.equal(a.page().content, merged);
+	assert.equal(b.page().content, merged);
+	assert.equal(server.rows.get(PAGE)!.content, merged, 'server keeps a text projection');
+	assert.deepEqual(forks(a), []);
+	assert.deepEqual(forks(b), []);
+	assert.equal(a.page().syncStatus, 'synced');
+	assert.equal(b.page().syncStatus, 'synced');
+});
+
+test('a shared editor and the owner merge concurrent edits; a viewer only reads', async () => {
+	const server = new FakeServer();
+	server.addPage('one two');
+	server.share(PAGE, EDITOR, 'edit');
+	server.share(PAGE, VIEWER, 'view');
+	const owner = new Device(server, OWNER);
+	const editor = new Device(server, EDITOR);
+	const viewer = new Device(server, VIEWER);
+	await owner.sync();
+	await editor.sync();
+	await viewer.sync();
+	assert.equal(editor.page().sharedRole, 'edit');
+	assert.ok(editor.page().crdt);
+
+	owner.edit((text) => `zero ${text}`);
+	editor.edit((text) => `${text} three`);
+	await owner.sync();
+	await editor.sync();
+	await owner.sync();
+	await viewer.sync();
+	for (const device of [owner, editor, viewer]) {
+		assert.equal(device.page().content, 'zero one two three');
+		assert.deepEqual(forks(device), []);
+	}
+	assert.equal(viewer.page().sharedRole, 'view');
+	assert.ok(!server.requests.some((entry) => entry === `${VIEWER} push`));
+});
+
+test('edits typed while a sync pass is in flight are replayed once on the merged text', async () => {
+	const { server, a, b } = await seededPair('alpha beta');
+	b.edit(() => 'alpha beta gamma');
+	await b.sync();
+	a.edit((text) => `>${text}`);
+	await a.sync((device) => device.edit((text) => text.replace('alpha', 'alpha!')));
+	assert.equal(a.page().content, '>alpha! beta gamma');
+	assert.equal(a.page().syncStatus, 'dirty', 'the in-flight edit is still unsent');
+	await a.sync();
+	await b.sync();
+	assert.equal(server.text(), '>alpha! beta gamma');
+	assert.equal(b.page().content, '>alpha! beta gamma');
+	assert.equal(a.page().syncStatus, 'synced');
+});
+
+test('re-sending the same document update is idempotent', async () => {
+	const { server, a, b } = await seededPair('base');
+	a.edit((text) => `${text} more`);
+	// The app saves captured edits before pushing; the tab then closes before it can
+	// save the merged result, and the next launch pushes again.
+	const saved = captureSessionCrdtEdits(a.session);
+	a.session = saved;
+	await a.sync();
+	a.session = saved;
+	await a.sync();
+	await b.sync();
+	assert.equal(server.text(), 'base more');
+	assert.equal(a.page().content, 'base more');
+	assert.equal(b.page().content, 'base more');
+});
+
+test('a remote insert before the caret keeps the caret on the same text', async () => {
+	const { a, b } = await seededPair('hello world');
+	b.edit((text) => `PREFIX ${text}`);
+	await b.sync();
+	a.select('hello '.length);
+	await a.sync();
+	const page = a.page();
+	assert.equal(page.content, 'PREFIX hello world');
+	assert.equal(page.content.slice(page.selectionStart), 'world');
+});
+
+test('a custom title merges, and an automatic title follows the merged first line', async () => {
+	const { server, a, b } = await seededPair('first line\nbody');
+	b.edit((text) => text.replace('first', 'First'));
+	await b.sync();
+	await a.sync();
+	assert.equal(a.page().title, 'First line');
+
+	a.session = {
+		...a.session,
+		pages: a.session.pages.map((page) => updatePageTitle(page, 'Pinned'))
+	};
+	await a.sync();
+	await b.sync();
+	assert.equal(b.page().title, 'Pinned');
+	assert.equal(server.rows.get(PAGE)!.title, 'Pinned');
+});
+
+test('a draft on a page seeded elsewhere merges when the server text has not moved', async () => {
+	const server = new FakeServer();
+	server.addPage('shared base');
+	const b = new Device(server, OWNER);
+	await b.sync();
+	// Model a device that pulled the page before it was seeded elsewhere.
+	b.session = {
+		...b.session,
+		pages: b.session.pages.map((page) => ({ ...page, crdt: undefined }))
+	};
+	b.edit((text) => `${text} from b`);
+	await b.sync();
+	assert.equal(server.text(), 'shared base from b');
+	assert.deepEqual(forks(b), []);
+});
+
+test('a draft whose base text moved on the server is kept as a conflict copy once', async () => {
+	const server = new FakeServer();
+	server.addPage('v1');
+	const a = new Device(server, OWNER);
+	const b = new Device(server, OWNER);
+	await b.sync();
+	b.session = {
+		...b.session,
+		pages: b.session.pages.map((page) => ({ ...page, crdt: undefined }))
+	};
+	await a.sync();
+	a.edit(() => 'v2 from a');
+	await a.sync();
+	b.edit(() => 'v1 edited offline by b');
+	await b.sync();
+	assert.equal(b.page().content, 'v2 from a');
+	assert.equal(forks(b).length, 1);
+	assert.equal(forks(b)[0]!.content, 'v1 edited offline by b');
+	assert.equal(server.text(), 'v2 from a');
+});
+
+test('deleting a document page wins over concurrent edits and keeps the unsent draft', async () => {
+	const { server, a, b } = await seededPair('to delete');
+	a.session = {
+		...a.session,
+		pages: a.session.pages.map((page) => ({
+			...page,
+			deletedAt: '2026-06-02T00:00:00.000Z',
+			updatedAt: '2026-06-02T00:00:00.000Z',
+			syncStatus: 'dirty' as const
+		}))
+	};
+	b.edit((text) => `${text} but edited`);
+	await a.sync();
+	assert.ok(server.rows.get(PAGE)!.deleted_at, 'metadata-only delete reached the server');
+	assert.equal(server.rows.get(PAGE)!.content, 'to delete');
+	await b.sync();
+	assert.equal(
+		b.session.pages.find((page) => page.id === PAGE),
+		undefined
+	);
+	assert.equal(forks(b).length, 1);
+	assert.equal(forks(b)[0]!.content, 'to delete but edited');
+});
+
+test('a device behind compaction catches up from the snapshot', async () => {
+	const { server, a, b } = await seededPair('x');
+	server.compactEvery = 2;
+	for (const suffix of ['1', '2', '3']) {
+		a.edit((text) => `${text}${suffix}`);
+		await a.sync();
+	}
+	assert.ok(server.snapshots.get(PAGE)!.compacted >= 2);
+	b.edit((text) => `<${text}`);
+	await b.sync();
+	await a.sync();
+	assert.equal(server.text(), '<x123');
+	assert.equal(a.page().content, '<x123');
+	assert.equal(b.page().content, '<x123');
+});
+
+test('a server without document routes keeps whole-text sync', async () => {
+	const server = new FakeServer();
+	server.addPage('legacy');
+	const api = server.api(OWNER);
+	delete api.docs;
+	const { session } = await syncUserPages(api, OWNER, { pages: [], activePageId: PAGE });
+	assert.equal(session.pages[0]!.crdt, undefined);
+	assert.equal(server.rows.get(PAGE)!.crdt_enabled, false);
+});
+
+test('a failing seed leaves the page on whole-text sync without failing the pass', async () => {
+	const server = new FakeServer();
+	server.addPage('legacy');
+	const api = server.api(OWNER);
+	api.docs!.seedPageDoc = async () => {
+		throw Object.assign(new Error('Not found.'), { status: 404 });
+	};
+	const result = await syncUserPages(api, OWNER, { pages: [], activePageId: PAGE });
+	assert.equal(result.session.pages[0]!.content, 'legacy');
+	assert.equal(result.session.pages[0]!.crdt, undefined);
+});
+
+test('document state survives storage round trips', async () => {
+	EditorStorage.resetForTests();
+	const { a } = await seededPair('persist me');
+	await EditorStorage.saveUserState(OWNER, a.session);
+	const loaded = (await EditorStorage.loadUserState(OWNER))!;
+	const page = loaded.pages.find((entry) => entry.id === PAGE)! as EditorPage;
+	assert.ok(page.crdt?.state instanceof Uint8Array);
+	assert.equal(page.crdt.serverSeq, a.page().crdt!.serverSeq);
+	const doc = new Y.Doc();
+	Y.applyUpdate(doc, page.crdt.state);
+	assert.equal(doc.getText('content').toString(), 'persist me');
+});
+
+test('text diffs never split surrogate pairs', () => {
+	const doc = new Y.Doc();
+	const text = doc.getText('content');
+	applyTextDiff(text, 'a😀b');
+	applyTextDiff(text, 'a😁b');
+	assert.equal(text.toString(), 'a😁b');
+	applyTextDiff(text, 'a😁😁b');
+	assert.equal(text.toString(), 'a😁😁b');
+	applyTextDiff(text, '');
+	assert.equal(text.toString(), '');
+	assert.equal(createPage('').crdt, undefined);
+});

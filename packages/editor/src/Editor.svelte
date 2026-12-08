@@ -22,6 +22,11 @@
 		onFocusChange?: (focused: boolean) => void;
 		spellcheckEnabled?: boolean;
 		readOnly?: boolean;
+		/**
+		 * Drop undo history when `initialState` brings different text, such as merged edits
+		 * from another device. Undo then never reverts text this editor did not type.
+		 */
+		resetHistoryOnExternalText?: boolean;
 	};
 
 	let {
@@ -31,7 +36,8 @@
 		onDocumentChange = () => {},
 		onFocusChange = () => {},
 		spellcheckEnabled = true,
-		readOnly = false
+		readOnly = false,
+		resetHistoryOnExternalText = false
 	}: Props = $props();
 
 	let text = $state('');
@@ -89,6 +95,11 @@
 		if (!editor) return;
 		const { start, end } = getTextOffset(editor, documentModel);
 		emitState(start, end);
+	}
+
+	function applyExternalState(state: EditorState) {
+		if (resetHistoryOnExternalText && state.text !== text) editorHistory.clear();
+		applyState(state);
 	}
 
 	function onFocusIn() {
@@ -267,7 +278,7 @@
 		const nextState = initialState;
 		untrack(() => {
 			if (mounted && shouldApplyExternalState(nextState, { text, selectionStart, selectionEnd })) {
-				applyState(nextState);
+				applyExternalState(nextState);
 			}
 		});
 	});

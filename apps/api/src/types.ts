@@ -7,6 +7,7 @@ export interface Env {
 	API_PUBLIC_URL?: string;
 	CORS_ORIGINS?: string;
 	COOKIE_DOMAIN?: string;
+	CRDT_TOPIC_SECRET?: string;
 }
 
 export interface StoredSession {

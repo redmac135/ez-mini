@@ -21,6 +21,7 @@ import {
 	SETTING_WORD_COUNT_VISIBILITY,
 	USER_ID_INDEX,
 	UPDATED_AT_INDEX,
+	isPageCrdtState,
 	type PageRecord,
 	type SettingRecord
 } from './records';
@@ -365,6 +366,7 @@ function toPageRecord(page: EditorPage, userId: string): PageRecord {
 		userId,
 		...(page.sharedRole && { sharedRole: page.sharedRole }),
 		serverRevision: page.serverRevision ?? null,
+		...(page.crdt && { crdt: page.crdt }),
 		editGeneration: page.editGeneration ?? 0,
 		title: page.title,
 		content: page.content,
@@ -393,6 +395,7 @@ function toEditorPage(page: PageRecord): EditorPage {
 		...nextPage,
 		...(page.sharedRole && { sharedRole: page.sharedRole }),
 		serverRevision: page.serverRevision ?? null,
+		...(isPageCrdtState(page.crdt) && { crdt: page.crdt }),
 		editGeneration: page.editGeneration ?? 0,
 		title: page.title,
 		content: page.content,

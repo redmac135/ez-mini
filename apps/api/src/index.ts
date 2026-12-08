@@ -17,6 +17,7 @@ import { getCorsHeaders, stripApiPrefix } from './http/cors.ts';
 import { ApiError } from './http/errors.ts';
 import { json } from './http/json.ts';
 import { handlePages } from './pages/routes.ts';
+import { handlePageDocs, isPageDocPath } from './pages/crdt.ts';
 import { handlePageShares, isPageSharePath } from './pages/shares.ts';
 import { handleJourney } from './journey/routes.ts';
 import { handleRepeat } from './repeat/routes.ts';
@@ -105,6 +106,9 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
 			return json(await unlinkOAuthIdentity(decodeURIComponent(identityId), env, context), {
 				headers: responseHeaders
 			});
+		}
+		if (isPageDocPath(path)) {
+			return json(await handlePageDocs(request, env, context, path), { headers: responseHeaders });
 		}
 		if (path === '/pages' || path === '/pages/sync') {
 			return json(await handlePages(request, env, context, path), { headers: responseHeaders });
