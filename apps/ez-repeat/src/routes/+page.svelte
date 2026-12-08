@@ -4,7 +4,12 @@
 	import { page as appPage } from '$app/state';
 	import { createAccountDataController } from '@ez/account';
 	import { AUTH_SESSION_CACHE_KEY, readCachedAuthSession, writeCachedAuthSession } from '@ez/auth';
-	import { createSyncController, getSyncStatusLabel, type AppSyncStatus } from '@ez/sync';
+	import {
+		createSyncController,
+		getFailedSyncStatus,
+		getSyncStatusLabel,
+		type AppSyncStatus
+	} from '@ez/sync';
 	import { onMount } from 'svelte';
 	import {
 		AccountLoading,
@@ -60,7 +65,7 @@
 					await repeat.refresh();
 					appSyncStatus = getSettledAppSyncStatus();
 				} catch (error) {
-					appSyncStatus = isBrowserOnline() ? 'error' : 'offline';
+					appSyncStatus = getFailedSyncStatus(error, isBrowserOnline());
 					throw error;
 				}
 				skipNextLoadedSync = true;
@@ -261,7 +266,7 @@
 				appSyncStatus = getSettledAppSyncStatus();
 				return;
 			}
-			appSyncStatus = isBrowserOnline() ? 'error' : 'offline';
+			appSyncStatus = getFailedSyncStatus(error, isBrowserOnline());
 		} finally {
 			syncBusy = false;
 		}

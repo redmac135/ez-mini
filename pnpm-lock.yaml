@@ -146,6 +146,9 @@ importers:
       globals:
         specifier: 'catalog:'
         version: 17.5.0
+      js-yaml:
+        specifier: 4.1.1
+        version: 4.1.1
       pdfjs-dist:
         specifier: 5.4.624
         version: 5.4.624
@@ -185,6 +188,9 @@ importers:
 
   apps/api:
     dependencies:
+      '@ez/version':
+        specifier: workspace:*
+        version: link:../../packages/version
       yjs:
         specifier: 13.6.27
         version: 13.6.27
@@ -222,6 +228,9 @@ importers:
       '@ez/ui':
         specifier: workspace:*
         version: link:../../packages/ui
+      '@ez/version':
+        specifier: workspace:*
+        version: link:../../packages/version
       '@supabase/realtime-js':
         specifier: 2.120.0
         version: 2.120.0
@@ -256,6 +265,9 @@ importers:
       '@ez/ui':
         specifier: workspace:*
         version: link:../../packages/ui
+      '@ez/version':
+        specifier: workspace:*
+        version: link:../../packages/version
     devDependencies:
       wrangler:
         specifier: 'catalog:'
@@ -278,6 +290,9 @@ importers:
       '@ez/ui':
         specifier: workspace:*
         version: link:../../packages/ui
+      '@ez/version':
+        specifier: workspace:*
+        version: link:../../packages/version
     devDependencies:
       wrangler:
         specifier: 'catalog:'
@@ -306,6 +321,8 @@ importers:
       svelte:
         specifier: ^5.0.0
         version: 5.55.5(@typescript-eslint/types@8.59.1)
+
+  packages/version: {}
 
 packages:
 

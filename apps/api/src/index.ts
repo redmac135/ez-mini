@@ -16,6 +16,12 @@ import { beginEmailChange, completeEmailChange } from './auth/email-change.ts';
 import { getCorsHeaders, stripApiPrefix } from './http/cors.ts';
 import { ApiError } from './http/errors.ts';
 import { json } from './http/json.ts';
+import {
+	VERSION_PATH,
+	assertCompatibleClient,
+	getVersionInfo,
+	setApiVersionHeaders
+} from './http/versioning.ts';
 import { handlePages } from './pages/routes.ts';
 import { handlePageDocs, isPageDocPath } from './pages/crdt.ts';
 import { handlePageShares, isPageSharePath } from './pages/shares.ts';
@@ -41,12 +47,19 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
 
 	const responseHeaders = new Headers(corsHeaders);
 	responseHeaders.set('content-type', 'application/json');
+	setApiVersionHeaders(responseHeaders);
 
 	try {
 		const url = new URL(request.url);
 		const path = stripApiPrefix(url.pathname);
 		if (request.method === 'GET' && path === '/auth/broadcast-frame') {
 			return authBroadcastFrame(env);
+		}
+		if (request.method === 'GET' && path === VERSION_PATH) {
+			return json(getVersionInfo(), { headers: responseHeaders });
+		}
+		if (isSyncPath(path)) {
+			assertCompatibleClient(request);
 		}
 
 		const context = await getRequestContext(request, env, responseHeaders);
@@ -132,6 +145,18 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
 	} catch (error) {
 		const status = error instanceof ApiError ? error.status : 500;
 		const message = error instanceof Error ? error.message : 'Unexpected error';
-		return json({ error: message }, { status, headers: responseHeaders });
+		const details = error instanceof ApiError ? error.details : undefined;
+		return json({ ...details, error: message }, { status, headers: responseHeaders });
 	}
+}
+
+/** Routes that read or write synced app data, and so depend on the client's sync protocol. */
+function isSyncPath(path: string) {
+	return (
+		path === '/pages' ||
+		path.startsWith('/pages/') ||
+		path === '/settings' ||
+		path.startsWith('/journey/') ||
+		path.startsWith('/repeat/')
+	);
 }

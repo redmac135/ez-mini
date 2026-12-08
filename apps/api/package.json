@@ -10,6 +10,7 @@
 		"check": "tsc --noEmit"
 	},
 	"dependencies": {
+		"@ez/version": "workspace:*",
 		"yjs": "13.6.27"
 	},
 	"devDependencies": {

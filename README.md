@@ -22,6 +22,7 @@ Blank's Profile includes **Export data**, which downloads JSON containing only t
 - `packages/design` - shared CSS tokens only.
 - `packages/ui` - small Svelte primitives.
 - `packages/auth` - client helpers for API auth.
+- `packages/version` - release, sync protocol, and database migration versions shared by the apps and the API.
 
 ## Commands
 
@@ -64,7 +65,11 @@ pnpm test:e2e
 
 Storybook groups the system by layer: `Foundations` shows the shared design tokens, `Components` covers `@ez/ui`, and `Apps` documents app-owned components from `ez-blank`, `ez-repeat`, and `ez-journey`. `Apps/Layouts` composes those components as they appear in each app. The interaction stories run in Chromium through Vitest; they use an executable found on `PATH` when available, or Playwright's managed Chromium otherwise. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to select a specific browser executable.
 
-`pnpm test` runs the unit tests. `pnpm test-storybook` runs Storybook interaction tests, and `pnpm test:e2e` runs ez-blank and ez-journey browser regression tests. GitHub Actions runs all three for pull requests and pushes to `dev` or `prod`, along with `pnpm check`, `pnpm lint`, `pnpm build`, and `pnpm build-storybook`. Pull requests targeting `prod` must come from the repository's `dev` branch. Pushes to `prod` also deploy all apps to Cloudflare after those checks pass.
+`pnpm test` runs the unit tests. `pnpm test-storybook` runs Storybook interaction tests, and `pnpm test:e2e` runs ez-blank and ez-journey browser regression tests. GitHub Actions runs all three for pull requests and pushes to `dev` or `prod`, along with `pnpm check`, `pnpm lint`, `pnpm build`, and `pnpm build-storybook`. Pull requests targeting `prod` must come from the repository's `dev` branch and carry a release version that is not tagged yet. Pushes to `prod` also tag the commit `v<version>` after those checks pass, then deploy the API Worker and then the apps to Cloudflare.
+
+## Releases
+
+[docs/releases.md](docs/releases.md) lists every release with its app, API Worker, sync protocol, database migration, and local data versions. [docs/versioning.md](docs/versioning.md) explains those versions, the compatibility rules between apps and the API, and how to cut a release. `pnpm release:check` verifies that the code, the release notes, and the migrations agree.
 
 ## Design Tokens
 

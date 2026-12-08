@@ -4,7 +4,12 @@
 	import { page as appPage } from '$app/state';
 	import { createAccountDataController } from '@ez/account';
 	import { AUTH_SESSION_CACHE_KEY, readCachedAuthSession, writeCachedAuthSession } from '@ez/auth';
-	import { createSyncController, getSyncStatusLabel, type AppSyncStatus } from '@ez/sync';
+	import {
+		createSyncController,
+		getFailedSyncStatus,
+		getSyncStatusLabel,
+		type AppSyncStatus
+	} from '@ez/sync';
 	import { onMount } from 'svelte';
 	import { SvelteDate, SvelteMap } from 'svelte/reactivity';
 	import { Editor, type EditorState } from '@ez/editor';
@@ -444,7 +449,7 @@
 				syncStatus = navigator.onLine ? 'synced' : 'offline';
 				return;
 			}
-			syncStatus = navigator.onLine ? 'error' : 'offline';
+			syncStatus = getFailedSyncStatus(error, navigator.onLine);
 		} finally {
 			syncBusy = false;
 		}
