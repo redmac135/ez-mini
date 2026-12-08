@@ -1,7 +1,7 @@
+import { defineLocalSchema } from '@ez/sync';
 import { ANONYMOUS_USER_ID, type StoredJourneyEntry } from '../journey';
 
 const DB_NAME = 'journey';
-const DB_VERSION = 3;
 const STORE_NAME = 'entries';
 const SETTINGS_STORE_NAME = 'settings';
 const USER_ID_INDEX = 'userId';
@@ -136,13 +136,18 @@ function createMemoryBackend(): StorageBackend {
 	};
 }
 
-function openIndexedDb(): Promise<StorageBackend> {
-	return new Promise((resolve, reject) => {
-		const request = indexedDB.open(DB_NAME, DB_VERSION);
-		request.onupgradeneeded = () => {
-			const db = request.result;
+/**
+ * Ordered upgrades for the `journey` IndexedDB database. Append a step to change stored data;
+ * never edit a released step. docs/versioning.md lists the rules.
+ */
+export const JOURNEY_LOCAL_SCHEMA = defineLocalSchema([
+	{
+		version: 3,
+		description:
+			'Baseline: entries keyed by id with userId and [userId, createdAt, id] indexes; settings keyed by [userId, key].',
+		upgrade({ db, transaction }) {
 			const store = db.objectStoreNames.contains(STORE_NAME)
-				? request.transaction!.objectStore(STORE_NAME)
+				? transaction.objectStore(STORE_NAME)
 				: db.createObjectStore(STORE_NAME, { keyPath: 'id' });
 			if (!store.indexNames.contains(USER_ID_INDEX))
 				store.createIndex(USER_ID_INDEX, USER_ID_INDEX);
@@ -152,6 +157,15 @@ function openIndexedDb(): Promise<StorageBackend> {
 			if (!db.objectStoreNames.contains(SETTINGS_STORE_NAME)) {
 				db.createObjectStore(SETTINGS_STORE_NAME, { keyPath: ['userId', 'key'] });
 			}
+		}
+	}
+]);
+
+function openIndexedDb(): Promise<StorageBackend> {
+	return new Promise((resolve, reject) => {
+		const request = indexedDB.open(DB_NAME, JOURNEY_LOCAL_SCHEMA.version);
+		request.onupgradeneeded = (event) => {
+			JOURNEY_LOCAL_SCHEMA.upgrade(request.result, request.transaction!, event.oldVersion);
 		};
 		request.onerror = () => reject(request.error ?? new Error('Could not open Journey storage.'));
 		request.onsuccess = () => {

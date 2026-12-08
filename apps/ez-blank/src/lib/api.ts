@@ -1,5 +1,6 @@
 import { PUBLIC_EZ_API_URL } from '$env/static/public';
 import { configureAuth, createApiError } from '@ez/auth';
+import { clientVersionHeaders } from '@ez/version';
 import type { PagesApi } from '$lib/editor/sync';
 import type { PageSharingApi } from '$lib/editor/sharing';
 
@@ -10,7 +11,11 @@ if (!apiUrl) {
 	throw new Error('PUBLIC_EZ_API_URL is required.');
 }
 
-export const auth = configureAuth({ apiUrl, fetch: fetchWithTimeout });
+export const auth = configureAuth({
+	apiUrl,
+	fetch: fetchWithTimeout,
+	headers: clientVersionHeaders('blank')
+});
 
 const sharesPath = (pageId: string) => `/pages/${encodeURIComponent(pageId)}/shares`;
 

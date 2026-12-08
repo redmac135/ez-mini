@@ -47,7 +47,7 @@
 		applySessionUpdate,
 		type PageEditorUpdate
 	} from '$lib/editor/core/app-state';
-	import { createSyncController, getSyncStatusLabel } from '@ez/sync';
+	import { createSyncController, getFailedSyncStatus, getSyncStatusLabel } from '@ez/sync';
 	import {
 		areEditorSessionsEquivalent,
 		getChangedPageEvents,
@@ -1542,7 +1542,7 @@
 				appSyncStatus = getSettledAppSyncStatus(session);
 				return;
 			}
-			appSyncStatus = isBrowserOnline() ? 'error' : 'offline';
+			appSyncStatus = getFailedSyncStatus(error, isBrowserOnline());
 			if (invitedPageId) inviteStatus = 'error';
 			authMessage = getErrorMessage(error, 'Unable to sync pages.');
 		} finally {

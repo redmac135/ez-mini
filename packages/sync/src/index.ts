@@ -1,8 +1,20 @@
+export {
+	defineLocalSchema,
+	type LocalSchema,
+	type LocalSchemaStep
+} from './local-schema.ts';
+
 export interface SyncRequestOptions {
 	showSuccessNotice: boolean;
 }
 
-export type AppSyncStatus = 'offline' | 'syncing' | 'synced' | 'saved_locally' | 'error';
+export type AppSyncStatus =
+	| 'offline'
+	| 'syncing'
+	| 'synced'
+	| 'saved_locally'
+	| 'error'
+	| 'update_required';
 
 export function getSyncStatusLabel(status: AppSyncStatus) {
 	switch (status) {
@@ -16,7 +28,28 @@ export function getSyncStatusLabel(status: AppSyncStatus) {
 			return 'Saved locally';
 		case 'error':
 			return 'Sync error';
+		case 'update_required':
+			return 'Update required';
 	}
+}
+
+/** True when the API no longer serves this client version (HTTP 426 Upgrade Required). */
+export function isUpdateRequiredError(error: unknown) {
+	return (
+		!!error &&
+		typeof error === 'object' &&
+		'status' in error &&
+		(error as { status: unknown }).status === 426
+	);
+}
+
+/** The app status after a failed sync. Local data stays saved whichever status this returns. */
+export function getFailedSyncStatus(
+	error: unknown,
+	isOnline: boolean
+): Extract<AppSyncStatus, 'offline' | 'error' | 'update_required'> {
+	if (!isOnline) return 'offline';
+	return isUpdateRequiredError(error) ? 'update_required' : 'error';
 }
 
 interface TimerApi {
