@@ -9,6 +9,10 @@
 		"test": "node --test tests/*.test.ts",
 		"check": "tsc --noEmit"
 	},
+	"dependencies": {
+		"@ez/version": "workspace:*",
+		"yjs": "13.6.27"
+	},
 	"devDependencies": {
 		"@cloudflare/workers-types": "catalog:",
 		"@types/node": "catalog:",

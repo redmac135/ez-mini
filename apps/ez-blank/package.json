@@ -20,7 +20,10 @@
 		"@ez/editor": "workspace:*",
 		"@ez/sync": "workspace:*",
 		"@ez/ui": "workspace:*",
-		"pdfmake": "0.3.14"
+		"@ez/version": "workspace:*",
+		"@supabase/realtime-js": "2.120.0",
+		"pdfmake": "0.3.14",
+		"yjs": "13.6.27"
 	},
 	"devDependencies": {
 		"wrangler": "catalog:"

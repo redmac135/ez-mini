@@ -1,12 +1,13 @@
 import { env } from '$env/dynamic/public';
 import { createApiError, createAuthClient, type AuthClient } from '@ez/auth';
+import { clientVersionHeaders } from '@ez/version';
 import type { RemoteRepeatCompletionRow, RemoteRepeatHabitRow, RepeatApi } from '$lib/repeat/sync';
 
 const API_FETCH_TIMEOUT_MS = 8000;
 const apiUrl = env.PUBLIC_EZ_API_URL?.trim() ?? '';
 
 export const auth: AuthClient | null = apiUrl
-	? createAuthClient({ apiUrl, fetch: fetchWithTimeout })
+	? createAuthClient({ apiUrl, fetch: fetchWithTimeout, headers: clientVersionHeaders('repeat') })
 	: null;
 
 export const repeatApi: RepeatApi | null = auth

@@ -1,0 +1,42 @@
+# Releases
+
+Every production release, newest first. Each release is tagged `v<version>` in GitHub and deploys the Blank, Repeat, and Journey apps together with the API Worker. [versioning.md](versioning.md) explains what each version means and how to cut a release.
+
+The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1/version` and in the `x-ez-api-version` header of every API response. Cloudflare also lists each Worker deployment with its `v<version>` tag.
+
+`pnpm release:check` fails when the newest section below does not match the code.
+
+## v0.1.0
+
+| Component          | Version                          |
+| ------------------ | -------------------------------- |
+| Apps               | 0.1.0                            |
+| API Worker         | 0.1.0                            |
+| Sync protocol      | 2 (oldest supported: 1)          |
+| Database migration | `20261209000000_blank_page_crdt` |
+| Local data         | Blank 1, Repeat 3, Journey 3     |
+
+First versioned release.
+
+- Versioning: apps send their version and sync protocol with every API request. The API reports its Worker version, protocol range, and the latest client version, and rejects sync from clients it no longer supports with an "Update required" status that keeps local edits. Each app's IndexedDB upgrades are an ordered list of steps. Releases are tagged and documented here.
+- Blank: share pages by email with view or edit access, including people who do not have an account yet (#38, #42, #43).
+- Blank: concurrent edits to the same page merge through Yjs CRDT documents (#45).
+- Blank: Share and Export moved into the toolbar; simpler PDF export with a Formatted/Markdown choice; Share modal fits narrow screens; thin overlay scrollbar for the page sidebar (#37, #39, #40, #44).
+
+Deploy notes: apply database migrations `20261203000000_blank_page_shares` through `20261209000000_blank_page_crdt` before the Worker. Deploy the Worker before the apps, because it allows the new version request headers.
+
+## v0.0.1
+
+| Component          | Version                           |
+| ------------------ | --------------------------------- |
+| Apps               | 0.0.1                             |
+| API Worker         | 0.0.1 (does not report a version) |
+| Sync protocol      | 1 (clients send no version)       |
+| Database migration | `20261117000000_blank_page_sync`  |
+| Local data         | Blank 1, Repeat 3, Journey 3      |
+
+Production before versioning, deployed from `52d6675` on 2026-12-03. It has no tag.
+
+- Blank, Repeat, and Journey with shared email, GitHub, and Microsoft sign-in.
+- Blank page sync with server revisions; Repeat and Journey sync.
+- Profile settings for display name and sign-in methods; Blank data export and PDF export.

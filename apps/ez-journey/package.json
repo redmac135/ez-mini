@@ -18,7 +18,8 @@
 		"@ez/design": "workspace:*",
 		"@ez/editor": "workspace:*",
 		"@ez/sync": "workspace:*",
-		"@ez/ui": "workspace:*"
+		"@ez/ui": "workspace:*",
+		"@ez/version": "workspace:*"
 	},
 	"devDependencies": {
 		"wrangler": "catalog:"

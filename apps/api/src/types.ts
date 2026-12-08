@@ -3,9 +3,12 @@ export interface Env {
 	IDENTITY_UNLINKER: DurableObjectNamespace;
 	SUPABASE_URL: string;
 	SUPABASE_PUBLISHABLE_KEY: string;
+	RESEND_API_KEY?: string;
 	API_PUBLIC_URL?: string;
 	CORS_ORIGINS?: string;
 	COOKIE_DOMAIN?: string;
+	CRDT_TOPIC_SECRET?: string;
+	CRDT_WORKER_KEY?: string;
 }
 
 export interface StoredSession {

@@ -2,7 +2,9 @@ import type { EditorSession } from '../core/session';
 
 export function mergeEditorSelections(
 	nextSession: EditorSession,
-	selectionSource: EditorSession
+	selectionSource: EditorSession,
+	/** Pages whose selection was already mapped through a merge. */
+	mappedIds: ReadonlySet<string> = new Set()
 ): EditorSession {
 	const sourcePages = new Map(selectionSource.pages.map((page) => [page.id, page]));
 
@@ -10,7 +12,7 @@ export function mergeEditorSelections(
 		...nextSession,
 		pages: nextSession.pages.map((page) => {
 			const sourcePage = sourcePages.get(page.id);
-			if (!sourcePage) {
+			if (!sourcePage || mappedIds.has(page.id)) {
 				return page;
 			}
 

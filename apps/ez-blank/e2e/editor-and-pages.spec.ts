@@ -66,6 +66,37 @@ for (const width of [375, 540]) {
 	});
 }
 
+test('note actions fit between the count and settings at a narrow phone width', async ({
+	page
+}) => {
+	await page.setViewportSize({ width: 320, height: 600 });
+	await page.getByRole('textbox', { name: 'Markdown editor' }).fill('a'.repeat(1204));
+	await page.getByRole('button', { name: /Open count menu/ }).click();
+	await page.getByRole('menuitemradio', { name: /characters/ }).click();
+
+	const controls = [
+		page.getByRole('button', { name: 'Open pages' }),
+		page.getByRole('button', { name: /Open count menu.*characters/ }),
+		page.getByRole('button', { name: 'Share page' }),
+		page.getByRole('button', { name: 'Export PDF' }),
+		page.getByRole('button', { name: 'Open editor settings' })
+	];
+	let right = 0;
+	for (const control of controls) {
+		await expect(control).toBeVisible();
+		const bounds = (await control.boundingBox())!;
+		expect(bounds.x).toBeGreaterThanOrEqual(right);
+		right = bounds.x + bounds.width;
+	}
+	expect(right).toBeLessThanOrEqual(320);
+	await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+
+	await page.getByRole('button', { name: 'Open editor settings' }).click();
+	const menu = page.getByRole('menu', { name: 'Editor settings' });
+	await expect(menu).toBeVisible();
+	await expect(menu.getByRole('button', { name: /Export/ })).toHaveCount(0);
+});
+
 async function pdfContents(path: string) {
 	const { readFile } = await import('node:fs/promises');
 	const { getDocument, OPS } = await import('pdfjs-dist/legacy/build/pdf.mjs');
@@ -120,12 +151,9 @@ async function pdfiumText(path: string) {
 }
 
 async function openExport(page: Page) {
-	await page.getByRole('button', { name: 'Open editor settings' }).click();
-	await page
-		.getByRole('menu', { name: 'Editor settings' })
-		.getByRole('button', { name: 'Export', exact: true })
-		.click();
-	const dialog = page.getByRole('dialog', { name: 'Export' });
+	await page.mouse.move(10, 10);
+	await page.getByRole('button', { name: 'Export PDF' }).click();
+	const dialog = page.getByRole('dialog', { name: 'Export PDF' });
 	await expect(dialog).toBeVisible();
 	return dialog;
 }
@@ -140,9 +168,9 @@ test('Export downloads selectable formatted AST text without opening a tab', asy
 		`# Draft\n\n**bold** and *italic* and ***bold italic***\n\n${longToken}\n\n你好世界 한국어 हिन्दी ह हिन्दी श्रद्धा श्री नमस्ते क्ष कि क़ שלום مرحبا 😀 **after unicode**\n\n1. one\n    - nested\n\`\`\`\ncode text\n\`\`\``
 	);
 	const dialog = await openExport(page);
-	const toggle = dialog.getByRole('switch', { name: 'Formatted' });
-	await expect(toggle).toBeChecked();
-	await expect(toggle).toBeFocused();
+	const formatted = dialog.getByRole('radio', { name: 'Formatted' });
+	await expect(formatted).toBeChecked();
+	await expect(formatted).toBeFocused();
 	await expect(dialog.getByText('preview', { exact: false })).toHaveCount(0);
 	const pagesBefore = context.pages().length;
 	const downloadPromise = page.waitForEvent('download');
@@ -182,11 +210,19 @@ test('Export literal Markdown wraps across A4 pages and supports keyboard focus'
 	let dialog = await openExport(page);
 	await page.keyboard.press('Escape');
 	await expect(dialog).toHaveCount(0);
-	await expect(page.getByRole('button', { name: 'Open editor settings' })).toBeFocused();
+	await expect(page.getByRole('button', { name: 'Export PDF' })).toBeFocused();
 	dialog = await openExport(page);
-	const toggle = dialog.getByRole('switch', { name: 'Formatted' });
+	await page.keyboard.press('ArrowRight');
+	const markdown = dialog.getByRole('radio', { name: 'Markdown' });
+	await expect(markdown).toBeChecked();
+	await expect(markdown).toBeFocused();
+	await page.keyboard.press('Tab');
+	await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
 	await page.keyboard.press('Space');
-	await expect(toggle).not.toBeChecked();
+	await expect(dialog).toHaveCount(0);
+	dialog = await openExport(page);
+	await expect(dialog.getByRole('radio', { name: 'Formatted' })).toBeChecked();
+	await dialog.getByRole('radio', { name: 'Markdown' }).click();
 	const pagesBefore = context.pages().length;
 	const downloadPromise = page.waitForEvent('download');
 	await dialog.getByRole('button', { name: 'Save as PDF' }).click();
@@ -197,6 +233,40 @@ test('Export literal Markdown wraps across A4 pages and supports keyboard focus'
 	expect(result.text).toContain('99');
 	expect(result.images).toBe(0);
 	expect(context.pages()).toHaveLength(pagesBefore);
+});
+
+test('Export keeps the PDF dialog open while saving and lets a failed font load retry', async ({
+	page
+}) => {
+	const fontUrl = '**/RobotoMono-Regular.ttf';
+	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
+	await editor.fill('# Retry export');
+	let failFontLoad!: () => void;
+	const fontLoad = new Promise<void>((resolve) => (failFontLoad = resolve));
+	await page.route(fontUrl, async (route) => {
+		await fontLoad;
+		await route.fulfill({ status: 503 });
+	});
+	const dialog = await openExport(page);
+	const save = dialog.getByRole('button', { name: 'Save as PDF' });
+	await save.click();
+	try {
+		await expect(dialog.getByRole('button', { name: 'Saving…' })).toBeDisabled();
+		await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+		await expect(dialog.getByRole('radio', { name: 'Markdown' })).toBeDisabled();
+		await page.keyboard.press('Escape');
+		await expect(dialog).toBeVisible();
+	} finally {
+		failFontLoad();
+	}
+	await expect(dialog.getByRole('alert')).toContainText('Could not load the PDF fonts');
+	await expect(save).toBeEnabled();
+	await page.unroute(fontUrl);
+	const downloadPromise = page.waitForEvent('download');
+	await save.click();
+	const download = await downloadPromise;
+	expect(download.suggestedFilename()).toBe('# Retry export.pdf');
+	await expect(dialog).toHaveCount(0);
 });
 
 test('typing, ordered list numbering, and list indentation work in the editor', async ({

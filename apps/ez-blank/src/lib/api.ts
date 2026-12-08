@@ -1,6 +1,8 @@
 import { PUBLIC_EZ_API_URL } from '$env/static/public';
 import { configureAuth, createApiError } from '@ez/auth';
+import { clientVersionHeaders } from '@ez/version';
 import type { PagesApi } from '$lib/editor/sync';
+import type { PageSharingApi } from '$lib/editor/sharing';
 
 const apiUrl = PUBLIC_EZ_API_URL.trim();
 const API_FETCH_TIMEOUT_MS = 8000;
@@ -9,9 +11,69 @@ if (!apiUrl) {
 	throw new Error('PUBLIC_EZ_API_URL is required.');
 }
 
-export const auth = configureAuth({ apiUrl, fetch: fetchWithTimeout });
+export const auth = configureAuth({
+	apiUrl,
+	fetch: fetchWithTimeout,
+	headers: clientVersionHeaders('blank')
+});
+
+const sharesPath = (pageId: string) => `/pages/${encodeURIComponent(pageId)}/shares`;
+
+export const pageSharingApi: PageSharingApi = {
+	lookup(email, signal) {
+		return sharingRequest('/pages/shares/lookup', 'POST', { email }, signal);
+	},
+	list(pageId, signal) {
+		return sharingRequest(sharesPath(pageId), 'GET', undefined, signal);
+	},
+	grant(pageId, email, role, signal) {
+		return sharingRequest(sharesPath(pageId), 'PUT', { email, role }, signal);
+	},
+	invite(pageId, email, role, signal) {
+		return sharingRequest(
+			`/pages/${encodeURIComponent(pageId)}/invitations`,
+			'POST',
+			{ email, role },
+			signal
+		);
+	},
+	remove(pageId, email, signal) {
+		return sharingRequest(
+			`${sharesPath(pageId)}/${encodeURIComponent(email)}`,
+			'DELETE',
+			undefined,
+			signal
+		);
+	}
+};
+
+const pageDocPath = (pageId: string) => `/pages/${encodeURIComponent(pageId)}/doc`;
 
 export const pagesApi: PagesApi = {
+	shared: {
+		listSharedPages: (signal) => sharingRequest('/pages/shared', 'GET', undefined, signal),
+		writeSharedPage: (page, signal) => sharingRequest('/pages/shared', 'POST', page, signal)
+	},
+	docs: {
+		getPageDoc: (pageId, sinceSeq, signal) =>
+			sharingRequest(
+				`${pageDocPath(pageId)}?${new URLSearchParams({ since_seq: sinceSeq })}`,
+				'GET',
+				undefined,
+				signal
+			),
+		seedPageDoc: (pageId, expectedRevision, signal) =>
+			sharingRequest(
+				`${pageDocPath(pageId)}/seed`,
+				'POST',
+				{ expected_revision: expectedRevision },
+				signal
+			),
+		pushPageDocUpdate: (pageId, body, signal) =>
+			sharingRequest(pageDocPath(pageId), 'POST', body, signal),
+		writePageMetadata: (page, signal) =>
+			sharingRequest('/pages/sync', 'POST', { ...page, metadata_only: true }, signal)
+	},
 	async listPages(options = {}) {
 		const params = new URLSearchParams();
 		if (options.since) {
@@ -45,6 +107,30 @@ export const pagesApi: PagesApi = {
 		);
 	}
 };
+
+/** The page's live-update topic, or null when the API has live updates turned off. */
+export async function getPageDocTopic(pageId: string, signal?: AbortSignal) {
+	const response = await auth.authFetch(`${pageDocPath(pageId)}/topic`, { signal });
+	if (response.status === 404) return null;
+	const body = await readJson<{ topic?: unknown }>(response);
+	return typeof body.topic === 'string' ? body.topic : null;
+}
+
+async function sharingRequest<T>(
+	path: string,
+	method: string,
+	data: unknown,
+	signal?: AbortSignal
+): Promise<T> {
+	return readJson(
+		await auth.authFetch(path, {
+			method,
+			headers: data ? { 'content-type': 'application/json' } : undefined,
+			body: data ? JSON.stringify(data) : undefined,
+			signal
+		})
+	);
+}
 
 async function readJson<T>(response: Response): Promise<T> {
 	const body = (await response.json().catch(() => null)) as unknown;

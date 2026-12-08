@@ -204,3 +204,24 @@ test('configured default client is used by package-level helpers', async () => {
 test('auth client requires a non-empty API URL', () => {
 	assert.throws(() => createAuthClient({ apiUrl: '   ' }), /apiUrl is required/);
 });
+
+test('auth client adds its default headers to every request without overriding callers', async () => {
+	const requests: Request[] = [];
+	const client = createAuthClient({
+		apiUrl: 'https://api.example.test/v1',
+		headers: { 'x-ez-client': 'blank@1.2.3', 'x-ez-sync-protocol': '2' },
+		fetch: async (input, init) => {
+			requests.push(new Request(input, init));
+			return Response.json({ sent: true });
+		}
+	});
+
+	await client.login('a@example.com');
+	await client.authFetch('/pages/sync', { headers: { 'x-ez-sync-protocol': '9' } });
+
+	assert.equal(requests[0]?.headers.get('x-ez-client'), 'blank@1.2.3');
+	assert.equal(requests[0]?.headers.get('x-ez-sync-protocol'), '2');
+	assert.equal(requests[0]?.headers.get('content-type'), 'application/json');
+	assert.equal(requests[1]?.headers.get('x-ez-client'), 'blank@1.2.3');
+	assert.equal(requests[1]?.headers.get('x-ez-sync-protocol'), '9');
+});

@@ -1,3 +1,4 @@
+import { defineLocalSchema } from '@ez/sync';
 import type { CountVisibility, EditorPreferences, ThemeMode } from '../core/preferences';
 import { DEFAULT_PREFERENCES, normalizePreferences } from '../core/preferences';
 import {
@@ -11,7 +12,6 @@ import {
 import {
 	ANONYMOUS_USERID,
 	BLANK_DB_NAME,
-	BLANK_DB_VERSION,
 	PAGES_STORE_NAME,
 	SETTINGS_STORE_NAME,
 	SETTING_ACTIVE_PAGE_ID,
@@ -21,6 +21,7 @@ import {
 	SETTING_WORD_COUNT_VISIBILITY,
 	USER_ID_INDEX,
 	UPDATED_AT_INDEX,
+	isPageCrdtState,
 	type PageRecord,
 	type SettingRecord
 } from './records';
@@ -328,12 +329,16 @@ async function createIndexedDbBackend(): Promise<StorageBackend> {
 	};
 }
 
-async function openDatabase(): Promise<IDBDatabase> {
-	return new Promise((resolve, reject) => {
-		const request = indexedDB.open(BLANK_DB_NAME, BLANK_DB_VERSION);
-
-		request.onupgradeneeded = () => {
-			const db = request.result;
+/**
+ * Ordered upgrades for the `blank` IndexedDB database. Append a step to change stored data;
+ * never edit a released step. docs/versioning.md lists the rules.
+ */
+export const BLANK_LOCAL_SCHEMA = defineLocalSchema([
+	{
+		version: 1,
+		description:
+			'Baseline: pages keyed by [userId, id] with userId and [userId, updatedAt] indexes; settings keyed by [userId, key].',
+		upgrade({ db }) {
 			if (!db.objectStoreNames.contains(PAGES_STORE_NAME)) {
 				const pagesStore = db.createObjectStore(PAGES_STORE_NAME, {
 					keyPath: ['userId', 'id']
@@ -348,6 +353,16 @@ async function openDatabase(): Promise<IDBDatabase> {
 				});
 				settingsStore.createIndex(USER_ID_INDEX, 'userId', { unique: false });
 			}
+		}
+	}
+]);
+
+async function openDatabase(): Promise<IDBDatabase> {
+	return new Promise((resolve, reject) => {
+		const request = indexedDB.open(BLANK_DB_NAME, BLANK_LOCAL_SCHEMA.version);
+
+		request.onupgradeneeded = (event) => {
+			BLANK_LOCAL_SCHEMA.upgrade(request.result, request.transaction!, event.oldVersion);
 		};
 
 		request.onsuccess = () => resolve(request.result);
@@ -363,7 +378,9 @@ function toPageRecord(page: EditorPage, userId: string): PageRecord {
 	return {
 		id: page.id,
 		userId,
+		...(page.sharedRole && { sharedRole: page.sharedRole }),
 		serverRevision: page.serverRevision ?? null,
+		...(page.crdt && { crdt: page.crdt }),
 		editGeneration: page.editGeneration ?? 0,
 		title: page.title,
 		content: page.content,
@@ -390,7 +407,9 @@ function toEditorPage(page: PageRecord): EditorPage {
 
 	return {
 		...nextPage,
+		...(page.sharedRole && { sharedRole: page.sharedRole }),
 		serverRevision: page.serverRevision ?? null,
+		...(isPageCrdtState(page.crdt) && { crdt: page.crdt }),
 		editGeneration: page.editGeneration ?? 0,
 		title: page.title,
 		content: page.content,

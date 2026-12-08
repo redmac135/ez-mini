@@ -167,7 +167,7 @@ After local records are processed, remote-only records are added locally when `s
 
 Push responses are authoritative. Every push response is immediately converted with `toLocal`, marked synced with the returned remote `updated_at` value from `getRemoteUpdatedAt`, and included in the next local collection. The engine never waits for a later pull to confirm a write.
 
-Blank page sync uses a server-owned change cursor and per-page compare-and-swap revisions instead of this timestamp-based engine. See the [API page sync contract](../../apps/api/README.md#api-shape). The engine remains in use by other apps.
+Blank page sync uses a server-owned change cursor and per-page compare-and-swap revisions instead of this timestamp-based engine, and merges page text as CRDT documents. See the [API page sync contract](../../apps/api/README.md#api-shape). The engine remains in use by other apps.
 
 ## Sync Controller
 

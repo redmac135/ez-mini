@@ -11,7 +11,11 @@ docker run --rm --network none --user 100:101 \
     initdb -D /tmp/pgdata -A trust --no-instructions >/dev/null
     pg_ctl -D /tmp/pgdata -o "-k /tmp -c listen_addresses= -c unix_socket_permissions=0700" -l /tmp/pg.log start >/dev/null
     trap "pg_ctl -D /tmp/pgdata -m immediate stop >/dev/null" EXIT
-    psql -h /tmp -U postgres -d postgres -f /fixture/tests/blank_page_sync_production_fixture.sql
+    export PGHOST=/tmp PGUSER=postgres PGDATABASE=postgres
+    psql -f /fixture/tests/blank_page_sync_production_fixture.sql
+    sh /fixture/tests/blank_page_invitation_concurrent.sh
+    sh /fixture/tests/blank_share_lookup_concurrent.sh
+    sh /fixture/tests/blank_page_crdt_concurrent.sh
   '
 ```
 
@@ -19,4 +23,23 @@ The fixture models the observed table, roles, full PostgreSQL 17 grants, default
 RLS, foreign key and timestamp trigger. It also exercises separately granted column
 privileges. It runs the migration as `postgres` in a transaction and checks effective
 grants, ownership, security-definer functions, direct access denial and RPC behavior.
+It then applies the page sharing and recipient lookup migrations and runs `blank_page_sharing.sql`,
+which covers confirmed-account lookup, existing-only grants, owner, view, edit, and unauthorized access.
+The lookup budget tests exercise a large paste burst, a limited account, another unaffected account,
+refill, and simultaneous requests in separate sessions sharing one budget.
+The fixture also applies the invitation migration and runs `blank_page_invitations.sql`.
+It tests reservation authorization, retry leases, cancellation, quotas and conversion
+from an unconfirmed to a confirmed matching email using synthetic database rows.
+It also checks that in-flight deliveries hold page share slots against direct shares.
+The concurrency check exercises two owners competing for the last global send slot.
+SQL tests never contact Resend.
+The fixture then installs a recording stub for Supabase's `realtime.send`, applies the CRDT
+migration and runs `blank_page_crdt.sql`. It inserts a test-only Worker key hash as `postgres`
+and checks direct access denial, that every document write RPC refuses a missing or wrong key
+for owners, editors and viewers, revision-guarded seeding, owner, editor, viewer and outsider access,
+`updated_at` moving with appends, the projection size cap, the change feed, metadata-only deletes,
+projection and compaction guards, and content-free doorbell payloads. It reruns the sync and
+sharing suites against the new functions. The CRDT concurrency check has an owner and an editor
+append from separate sessions and requires gap-free sequences, while a concurrent append without
+the Worker key is refused.
 For production rollout requirements and the sync contract, see the [API README](../../apps/api/README.md#api-shape).

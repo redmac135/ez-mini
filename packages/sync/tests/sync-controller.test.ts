@@ -157,3 +157,7 @@ test('sync status labels match app menu copy', () => {
 	assert.equal(getSyncStatusLabel('saved_locally'), 'Saved locally');
 	assert.equal(getSyncStatusLabel('error'), 'Sync error');
 });
+
+test('sync status labels name an unsupported client', () => {
+	assert.equal(getSyncStatusLabel('update_required'), 'Update required');
+});

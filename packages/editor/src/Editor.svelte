@@ -21,6 +21,12 @@
 		onDocumentChange?: (document: EditorDocument) => void;
 		onFocusChange?: (focused: boolean) => void;
 		spellcheckEnabled?: boolean;
+		readOnly?: boolean;
+		/**
+		 * Drop undo history when `initialState` brings different text, such as merged edits
+		 * from another device. Undo then never reverts text this editor did not type.
+		 */
+		resetHistoryOnExternalText?: boolean;
 	};
 
 	let {
@@ -29,7 +35,9 @@
 		onChange = () => {},
 		onDocumentChange = () => {},
 		onFocusChange = () => {},
-		spellcheckEnabled = true
+		spellcheckEnabled = true,
+		readOnly = false,
+		resetHistoryOnExternalText = false
 	}: Props = $props();
 
 	let text = $state('');
@@ -89,6 +97,11 @@
 		emitState(start, end);
 	}
 
+	function applyExternalState(state: EditorState) {
+		if (resetHistoryOnExternalText && state.text !== text) editorHistory.clear();
+		applyState(state);
+	}
+
 	function onFocusIn() {
 		onFocusChange(true);
 	}
@@ -108,6 +121,7 @@
 		event.preventDefault();
 		const { start, end } = getTextOffset(editor, documentModel);
 		writeSelectionToClipboard(event.clipboardData, text, documentModel, { start, end });
+		if (readOnly) return;
 		editorHistory.push({ text, selectionStart: start, selectionEnd: end });
 		const change = cutSelection(text, { start, end });
 		commitText(change.text, change.selectionStart, change.selectionEnd);
@@ -116,6 +130,7 @@
 
 	function onPaste(event: ClipboardEvent) {
 		event.preventDefault();
+		if (readOnly) return;
 		const pasted = event.clipboardData?.getData('text/plain') ?? '';
 		if (!pasted) return;
 
@@ -138,6 +153,10 @@
 	}
 
 	function onBeforeInput(event: InputEvent) {
+		if (readOnly) {
+			event.preventDefault();
+			return;
+		}
 		const now = Date.now();
 		const isTyping = event.inputType === 'insertText' && !event.data?.includes('\n');
 		const isDeleting =
@@ -190,9 +209,10 @@
 	}
 
 	function onInput() {
-		if (isApplyingControlledEdit) return;
+		if (readOnly || isApplyingControlledEdit) return;
 
 		requestAnimationFrame(() => {
+			if (readOnly || !editor?.isConnected) return;
 			const { start, end } = getTextOffset(editor, documentModel);
 			commitText(extractText(editor), start, end);
 			emitState(start, end);
@@ -200,6 +220,7 @@
 	}
 
 	function onKeydown(event: KeyboardEvent) {
+		if (readOnly) return;
 		const { start, end } = getTextOffset(editor, documentModel);
 
 		if (event.key === 'Tab' && !(event.ctrlKey || event.metaKey)) {
@@ -257,7 +278,7 @@
 		const nextState = initialState;
 		untrack(() => {
 			if (mounted && shouldApplyExternalState(nextState, { text, selectionStart, selectionEnd })) {
-				applyState(nextState);
+				applyExternalState(nextState);
 			}
 		});
 	});
@@ -266,10 +287,10 @@
 <div class="editor">
 	<div
 		class="editable"
-		class:empty={text.length === 0}
+		class:empty={!readOnly && text.length === 0}
 		data-placeholder={placeholder}
-		contenteditable="true"
-		spellcheck={spellcheckEnabled}
+		contenteditable={!readOnly}
+		spellcheck={!readOnly && spellcheckEnabled}
 		bind:this={editor}
 		onbeforeinput={onBeforeInput}
 		oninput={onInput}
@@ -282,7 +303,8 @@
 		onfocusin={onFocusIn}
 		onfocusout={onFocusOut}
 		aria-label="Markdown editor"
-		aria-placeholder={placeholder}
+		aria-placeholder={readOnly ? undefined : placeholder}
+		aria-readonly={readOnly}
 		role="textbox"
 		tabindex="0"
 	></div>

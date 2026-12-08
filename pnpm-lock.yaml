@@ -146,6 +146,9 @@ importers:
       globals:
         specifier: 'catalog:'
         version: 17.5.0
+      js-yaml:
+        specifier: 4.1.1
+        version: 4.1.1
       pdfjs-dist:
         specifier: 5.4.624
         version: 5.4.624
@@ -184,6 +187,13 @@ importers:
         version: 4.1.11(@types/node@22.19.17)(@vitest/browser-playwright@4.1.11)(vite@8.0.10(@types/node@22.19.17)(esbuild@0.28.0)(terser@5.46.2))
 
   apps/api:
+    dependencies:
+      '@ez/version':
+        specifier: workspace:*
+        version: link:../../packages/version
+      yjs:
+        specifier: 13.6.27
+        version: 13.6.27
     devDependencies:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
@@ -218,9 +228,18 @@ importers:
       '@ez/ui':
         specifier: workspace:*
         version: link:../../packages/ui
+      '@ez/version':
+        specifier: workspace:*
+        version: link:../../packages/version
+      '@supabase/realtime-js':
+        specifier: 2.120.0
+        version: 2.120.0
       pdfmake:
         specifier: 0.3.14
         version: 0.3.14
+      yjs:
+        specifier: 13.6.27
+        version: 13.6.27
     devDependencies:
       wrangler:
         specifier: 'catalog:'
@@ -246,6 +265,9 @@ importers:
       '@ez/ui':
         specifier: workspace:*
         version: link:../../packages/ui
+      '@ez/version':
+        specifier: workspace:*
+        version: link:../../packages/version
     devDependencies:
       wrangler:
         specifier: 'catalog:'
@@ -268,6 +290,9 @@ importers:
       '@ez/ui':
         specifier: workspace:*
         version: link:../../packages/ui
+      '@ez/version':
+        specifier: workspace:*
+        version: link:../../packages/version
     devDependencies:
       wrangler:
         specifier: 'catalog:'
@@ -296,6 +321,8 @@ importers:
       svelte:
         specifier: ^5.0.0
         version: 5.55.5(@typescript-eslint/types@8.59.1)
+
+  packages/version: {}
 
 packages:
 
@@ -1462,6 +1489,13 @@ packages:
       storybook: ^10.6.2
       svelte: ^5.0.0
 
+  '@supabase/phoenix@0.4.5':
+    resolution: {integrity: sha512-aAn9H9ovVyeApKy11OWOrrOGq8DV68yWeH4ud2lN9fzn4aO8Zb5GLL9m1pUg9nLqIcT+ZDfAcsZe0E/nqdv2lw==}
+
+  '@supabase/realtime-js@2.120.0':
+    resolution: {integrity: sha512-7cR0pLGlc4hVNROTNeF0WidA+s/UgHKDqADY0fYdCif2rhQxkPmLYIwFnStkI+l9F4tbK+8LX0lsI671a/97Mw==}
+    engines: {node: '>=22.0.0'}
+
   '@sveltejs/acorn-typescript@1.0.9':
     resolution: {integrity: sha512-lVJX6qEgs/4DOcRTpo56tmKzVPtoWAaVbL4hfO7t7NVwl9AAXzQR6cihesW1BmNMPl+bK6dreu2sOKBP2Q9CIA==}
     peerDependencies:
@@ -2124,6 +2158,9 @@ packages:
   isexe@2.0.0:
     resolution: {integrity: sha512-RHxMLp9lnKHGHRng9QFhRCMbYAcVpn69smSGcq3f36xjgVVWThj4qqLbTLlq7Ssj8B+fIQ1EuCEGI2lKsyQeIw==}
 
+  isomorphic.js@0.2.5:
+    resolution: {integrity: sha512-PIeMbHqMt4DnUP3MA/Flc0HElYjMXArsw1qwJZcm9sqR8mq3l8NYizFMty0pWwE/tzIGH3EKK5+jes5mAr85yw==}
+
   js-tokens@4.0.0:
     resolution: {integrity: sha512-RdJUflcE3cUzKiMqQgsCu06FPu9UdIJO0beYbPhHN4k6apgJtifcoCtT9bcxOpYBtpD2kCM6Sbzg4CausW/PKQ==}
 
@@ -2156,6 +2193,11 @@ packages:
   levn@0.4.1:
     resolution: {integrity: sha512-+bT2uH4E5LGE7h/n3evcS/sQlJXCpIp6ym8OWJ5eV6+67Dsql/LaaT7qJBAt2rzfoa/5QBGBhxDix1dMt2kQKQ==}
     engines: {node: '>= 0.8.0'}
+
+  lib0@0.2.120:
+    resolution: {integrity: sha512-/a2eRImR8sZbmMVKe2we1/KukDQkuPyPf8yol6epvCu2PH6hurjcRI3mdGFFAi0uGoRJGyns99JquZgxwW1tQg==}
+    engines: {node: '>=16'}
+    hasBin: true
 
   lightningcss-android-arm64@1.32.0:
     resolution: {integrity: sha512-YK7/ClTt4kAK0vo6w3X+Pnm0D2cf2vPHbhOXdoNti1Ga0al1P4TBZhwjATvjNwLEBCnKvjJc2jQgHXH0NEwlAg==}
@@ -2860,6 +2902,10 @@ packages:
   yaml@1.10.3:
     resolution: {integrity: sha512-vIYeF1u3CjlhAFekPPAk2h/Kv4T3mAkMox5OymRiJQB0spDP10LHvt+K7G9Ny6NuuMAb25/6n1qyUjAcGNf/AA==}
     engines: {node: '>= 6'}
+
+  yjs@13.6.27:
+    resolution: {integrity: sha512-OIDwaflOaq4wC6YlPBy2L6ceKeKuF7DeTxx+jPzv1FHn9tCZ0ZwSRnUBxD05E3yed46fv/FWJbvR+Ud7x0L7zw==}
+    engines: {node: '>=16.0.0', npm: '>=8.0.0'}
 
   yocto-queue@0.1.0:
     resolution: {integrity: sha512-rVksvsnNCdJ/ohGc6xgPwyN8eheCxsiLM8mxuE/t/mOVqJewPuO1miLpTHQiRgTKCLexL4MeAFVagts7HmNZ2Q==}
@@ -3659,6 +3705,13 @@ snapshots:
       ts-dedent: 2.3.0
       type-fest: 5.10.0
 
+  '@supabase/phoenix@0.4.5': {}
+
+  '@supabase/realtime-js@2.120.0':
+    dependencies:
+      '@supabase/phoenix': 0.4.5
+      tslib: 2.8.1
+
   '@sveltejs/acorn-typescript@1.0.9(acorn@8.16.0)':
     dependencies:
       acorn: 8.16.0
@@ -4384,6 +4437,8 @@ snapshots:
 
   isexe@2.0.0: {}
 
+  isomorphic.js@0.2.5: {}
+
   js-tokens@4.0.0: {}
 
   js-yaml@4.1.1:
@@ -4410,6 +4465,10 @@ snapshots:
     dependencies:
       prelude-ls: 1.2.1
       type-check: 0.4.0
+
+  lib0@0.2.120:
+    dependencies:
+      isomorphic.js: 0.2.5
 
   lightningcss-android-arm64@1.32.0:
     optional: true
@@ -5096,6 +5155,10 @@ snapshots:
       sax: 1.6.1
 
   yaml@1.10.3: {}
+
+  yjs@13.6.27:
+    dependencies:
+      lib0: 0.2.120
 
   yocto-queue@0.1.0: {}
 

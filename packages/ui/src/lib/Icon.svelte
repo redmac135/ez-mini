@@ -8,6 +8,8 @@
 		| 'chevron-left'
 		| 'chevron-right'
 		| 'ellipsis-horizontal'
+		| 'export'
+		| 'share'
 		| 'edit'
 		| 'delete'
 		| 'plus'
@@ -86,6 +88,19 @@
 		<path
 			d="M6 10a2 2 0 11-4 0 2 2 0 014 0zm6 0a2 2 0 11-4 0 2 2 0 014 0zm6 0a2 2 0 11-4 0 2 2 0 014 0z"
 			fill="currentColor"
+		></path>
+	</svg>
+{:else if name === 'export' || name === 'share'}
+	<svg viewBox="0 0 24 24" aria-hidden="true">
+		<path
+			d={name === 'share'
+				? 'M7.217 10.907a2.25 2.25 0 1 0 0 2.186m0-2.186a2.25 2.25 0 0 1 0 2.186m0-2.186 9.566-5.314m-9.566 7.5 9.566 5.314M21 4.5a2.25 2.25 0 1 1-4.5 0 2.25 2.25 0 0 1 4.5 0Zm0 15a2.25 2.25 0 1 1-4.5 0 2.25 2.25 0 0 1 4.5 0Z'
+				: 'M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M7.5 12l4.5 4.5m0 0 4.5-4.5M12 16.5V3'}
+			fill="none"
+			stroke="currentColor"
+			stroke-linecap="round"
+			stroke-linejoin="round"
+			stroke-width="1.5"
 		></path>
 	</svg>
 {:else if name === 'edit'}

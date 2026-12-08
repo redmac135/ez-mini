@@ -43,6 +43,16 @@ test('ez-blank build modes include public API URLs from dotenv', async () => {
 
 	assert.equal(parseEnv(developmentEnv).PUBLIC_EZ_API_URL, 'http://localhost:1350/v1');
 	assert.equal(parseEnv(productionEnv).PUBLIC_EZ_API_URL, 'https://mini.api.ethanzhao.ca/v1');
+	assert.equal(
+		parseEnv(developmentEnv).PUBLIC_SUPABASE_URL,
+		'https://nvotqrfyxscapwbqbblv.supabase.co'
+	);
+	assert.equal(
+		parseEnv(productionEnv).PUBLIC_SUPABASE_URL,
+		'https://nvotqrfyxscapwbqbblv.supabase.co'
+	);
+	assert.ok(parseEnv(developmentEnv).PUBLIC_SUPABASE_PUBLISHABLE_KEY.startsWith('sb_publishable_'));
+	assert.ok(parseEnv(productionEnv).PUBLIC_SUPABASE_PUBLISHABLE_KEY.startsWith('sb_publishable_'));
 	assert.equal(config.vars, undefined);
 	assert.equal(config.env?.preview?.vars, undefined);
 	assert.equal(config.preview_urls, undefined);

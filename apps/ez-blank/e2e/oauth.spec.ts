@@ -86,6 +86,31 @@ test('cold offline startup renders the editor and login stays local until reconn
 	await expect.poll(() => [sessionRequests, accountRequests, oauthRequests]).toEqual([0, 0, 0]);
 });
 
+test('Share stays available signed out and opens the offline login prompt locally', async ({
+	page
+}) => {
+	const requests: string[] = [];
+	await page.addInitScript(() => {
+		Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => false });
+	});
+	await mockApi(page, async (route) => {
+		requests.push(route.request().url());
+		await route.abort();
+	});
+	await page.goto('/');
+	await expect(page.getByRole('textbox', { name: 'Markdown editor' })).toBeVisible();
+	await page.getByRole('button', { name: 'Share page' }).click();
+	const share = page.getByRole('dialog', { name: 'Share' });
+	await expect(share.getByText('Log in to share this page.')).toBeVisible();
+	await share.getByRole('button', { name: 'Login' }).click();
+	const login = page.getByRole('dialog', { name: 'Login' });
+	await expect(login).toBeVisible();
+	await expect(
+		login.getByText("You're offline. Connect to the internet to continue.")
+	).toBeVisible();
+	expect(requests).toEqual([]);
+});
+
 test('OAuth startup failure returns to login with an app-visible message', async ({ page }) => {
 	await mockApi(page, async (route) => {
 		const pathname = new URL(route.request().url()).pathname;
@@ -146,6 +171,7 @@ test('OAuth sign-in covers the anonymous context while the first account context
 	await expect(page.getByRole('dialog', { name: 'Switching account' })).toHaveCount(0, {
 		timeout: 3000
 	});
+	await page.mouse.move(20, 20);
 	await page.getByRole('button', { name: 'Open editor settings' }).click();
 	await expect(page.locator('.menu-stat')).toContainText('Taylor');
 	await expect(page.getByText('Signed in successfully')).toHaveCount(0);
@@ -213,6 +239,7 @@ test('OAuth sign-in switches to cached local account data without waiting for sy
 	await expect(editor).toContainText('Cached account content');
 	await expect.poll(() => syncStarted).toBe(true);
 	await expect(page.getByRole('dialog', { name: 'Switching account' })).toHaveCount(0);
+	await page.mouse.move(20, 20);
 	await page.getByRole('button', { name: 'Open editor settings' }).click();
 	await expect(page.locator('.menu-stat')).toContainText('Taylor');
 });
@@ -256,6 +283,7 @@ test('canceling a slow OAuth context load returns to anonymous content', async (
 	await expect(page.getByRole('button', { name: 'Canceling…' })).toBeDisabled();
 	await expect(page.getByRole('dialog', { name: 'Switching account' })).toHaveCount(0);
 	await expect(editor).toContainText('Anonymous local content');
+	await page.mouse.move(20, 20);
 	await page.getByRole('button', { name: 'Open editor settings' }).click();
 	await expect(page.getByRole('button', { name: 'Login' })).toBeVisible();
 });
@@ -793,6 +821,10 @@ async function mockApi(
 				status: 302,
 				headers: { location: `http://localhost:1350/v1/mock-oauth?provider=${provider}` }
 			});
+			return;
+		}
+		if (new URL(route.request().url()).pathname.endsWith('/pages/shared')) {
+			await route.fulfill({ json: { pages: [] } });
 			return;
 		}
 		if (new URL(route.request().url()).pathname.endsWith('/mock-oauth')) {

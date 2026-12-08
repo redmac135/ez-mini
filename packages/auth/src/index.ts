@@ -37,6 +37,8 @@ export interface AuthIdentity {
 export interface AuthClientOptions {
 	apiUrl: string;
 	fetch?: typeof fetch;
+	/** Headers sent with every API request, such as the app's version headers. */
+	headers?: Record<string, string>;
 }
 
 export class AuthApiError extends Error {
@@ -112,8 +114,17 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
 		return fetcher(url, {
 			...init,
 			credentials: 'include',
-			headers: init.headers
+			headers: withDefaultHeaders(init.headers)
 		});
+	}
+
+	function withDefaultHeaders(headers: HeadersInit | undefined) {
+		if (!options.headers) return headers;
+		const merged = new Headers(headers);
+		for (const [name, value] of Object.entries(options.headers)) {
+			if (!merged.has(name)) merged.set(name, value);
+		}
+		return merged;
 	}
 
 	return {

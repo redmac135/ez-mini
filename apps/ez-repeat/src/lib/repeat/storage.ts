@@ -1,7 +1,7 @@
+import { defineLocalSchema } from '@ez/sync';
 import type { Completion, Habit, RepeatSnapshot } from './types';
 
 const REPEAT_DB_NAME = 'repeat';
-const REPEAT_DB_VERSION = 3;
 const HABITS_STORE_NAME = 'habits';
 const COMPLETIONS_STORE_NAME = 'completions';
 const SETTINGS_STORE_NAME = 'settings';
@@ -302,16 +302,23 @@ async function createIndexedDbBackend(): Promise<StorageBackend> {
 	};
 }
 
-function openDatabase(): Promise<IDBDatabase> {
-	return new Promise((resolve, reject) => {
-		const request = indexedDB.open(REPEAT_DB_NAME, REPEAT_DB_VERSION);
-		request.onupgradeneeded = () => {
-			const db = request.result;
+/**
+ * Ordered upgrades for the `repeat` IndexedDB database. Append a step to change stored data;
+ * never edit a released step. docs/versioning.md lists the rules.
+ */
+export const REPEAT_LOCAL_SCHEMA = defineLocalSchema([
+	{
+		version: 3,
+		description:
+			'Baseline: habits keyed by id; completions rebuilt with a [habitId, completedOn] key for databases before version 3; settings keyed by key.',
+		upgrade({ db }) {
 			if (!db.objectStoreNames.contains(HABITS_STORE_NAME)) {
 				const habitsStore = db.createObjectStore(HABITS_STORE_NAME, { keyPath: 'id' });
 				habitsStore.createIndex(USER_ID_INDEX, 'userId', { unique: false });
 				habitsStore.createIndex(UPDATED_AT_INDEX, 'updatedAt', { unique: false });
 			}
+			// Prerelease databases stored completions under another key. Rebuilding the store here
+			// runs only when upgrading from before version 3, never on later upgrades.
 			if (db.objectStoreNames.contains(COMPLETIONS_STORE_NAME)) {
 				db.deleteObjectStore(COMPLETIONS_STORE_NAME);
 			}
@@ -326,6 +333,15 @@ function openDatabase(): Promise<IDBDatabase> {
 			if (!db.objectStoreNames.contains(SETTINGS_STORE_NAME)) {
 				db.createObjectStore(SETTINGS_STORE_NAME, { keyPath: 'key' });
 			}
+		}
+	}
+]);
+
+function openDatabase(): Promise<IDBDatabase> {
+	return new Promise((resolve, reject) => {
+		const request = indexedDB.open(REPEAT_DB_NAME, REPEAT_LOCAL_SCHEMA.version);
+		request.onupgradeneeded = (event) => {
+			REPEAT_LOCAL_SCHEMA.upgrade(request.result, request.transaction!, event.oldVersion);
 		};
 		request.onsuccess = async () => {
 			const db = request.result;
