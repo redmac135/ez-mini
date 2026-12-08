@@ -138,16 +138,69 @@ test('owner shares a page by normalized email with a view or edit role', async (
 	}
 	assert.deepEqual(calls, [
 		{
-			rpc: 'share_page',
+			rpc: 'share_existing_page',
 			token: 'Bearer access-owner',
 			body: { p_page_id: PAGE_ID, p_email: 'friend@example.com', p_role: 'view' }
 		},
 		{
-			rpc: 'share_page',
+			rpc: 'share_existing_page',
 			token: 'Bearer access-owner',
 			body: { p_page_id: PAGE_ID, p_email: 'friend@example.com', p_role: 'edit' }
 		}
 	]);
+});
+
+test('recipient lookup returns only an authenticated exact-email match', async () => {
+	const calls = mockSupabase(({ body }) =>
+		Response.json({ exists: (body as { p_email: string }).p_email === 'friend@example.com' })
+	);
+	for (const [email, exists] of [
+		[' Friend@Example.COM ', true],
+		['missing@example.com', false]
+	] as const) {
+		const response = await call('/pages/shares/lookup', {
+			method: 'POST',
+			session: 'owner-session',
+			body: { email }
+		});
+		assert.equal(response.status, 200);
+		assert.deepEqual(await response.json(), { exists });
+	}
+	assert.deepEqual(calls, [
+		{
+			rpc: 'lookup_share_recipient',
+			token: 'Bearer access-owner',
+			body: { p_email: 'friend@example.com' }
+		},
+		{
+			rpc: 'lookup_share_recipient',
+			token: 'Bearer access-owner',
+			body: { p_email: 'missing@example.com' }
+		}
+	]);
+});
+
+test('rate-limited lookup reports a retryable error, not a missing account', async () => {
+	const message = 'Too many account checks. Wait a moment and try again.';
+	mockSupabase(() => postgrestError(429, 'PT429', message));
+	const response = await call('/pages/shares/lookup', {
+		method: 'POST',
+		session: 'owner-session',
+		body: { email: 'friend@example.com' }
+	});
+	assert.equal(response.status, 429);
+	assert.deepEqual(await response.json(), { error: message });
+});
+
+test('grant reports a recipient who is no longer registered', async () => {
+	mockSupabase(() => Response.json({ no_account: true }));
+	const response = await call(`/pages/${PAGE_ID}/shares`, {
+		method: 'PUT',
+		session: 'owner-session',
+		body: { email: 'missing@example.com', role: 'view' }
+	});
+	assert.equal(response.status, 422);
+	assert.deepEqual(await response.json(), { error: 'No ez account' });
 });
 
 test('owner lists and revokes shares for a page', async () => {
@@ -273,6 +326,7 @@ test('share routes require an active session before contacting Supabase', async 
 	for (const [path, method] of [
 		['/pages/shared', 'GET'],
 		['/pages/shared', 'POST'],
+		['/pages/shares/lookup', 'POST'],
 		[`/pages/${PAGE_ID}/shares`, 'GET'],
 		[`/pages/${PAGE_ID}/shares`, 'PUT'],
 		[`/pages/${PAGE_ID}/shares/a%40example.com`, 'DELETE']
@@ -293,6 +347,9 @@ test('invalid share input is rejected before contacting Supabase', async () => {
 	};
 	const cases: Array<[string, string, unknown]> = [
 		['/pages/page-a/shares', 'GET', undefined],
+		['/pages/shares/lookup', 'POST', { email: '%@' }],
+		['/pages/shares/lookup', 'POST', null],
+		[`/pages/${PAGE_ID}/shares`, 'PUT', null],
 		[`/pages/${PAGE_ID}/shares`, 'PUT', { email: 'not-an-email', role: 'view' }],
 		[`/pages/${PAGE_ID}/shares`, 'PUT', { email: `${'a'.repeat(250)}@example.com`, role: 'view' }],
 		[`/pages/${PAGE_ID}/shares`, 'PUT', { email: 'friend@example.com', role: 'owner' }],

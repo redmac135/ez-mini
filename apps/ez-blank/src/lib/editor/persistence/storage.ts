@@ -363,6 +363,7 @@ function toPageRecord(page: EditorPage, userId: string): PageRecord {
 	return {
 		id: page.id,
 		userId,
+		...(page.sharedRole && { sharedRole: page.sharedRole }),
 		serverRevision: page.serverRevision ?? null,
 		editGeneration: page.editGeneration ?? 0,
 		title: page.title,
@@ -390,6 +391,7 @@ function toEditorPage(page: PageRecord): EditorPage {
 
 	return {
 		...nextPage,
+		...(page.sharedRole && { sharedRole: page.sharedRole }),
 		serverRevision: page.serverRevision ?? null,
 		editGeneration: page.editGeneration ?? 0,
 		title: page.title,

@@ -1,0 +1,502 @@
+<script lang="ts">
+	import { onMount, tick } from 'svelte';
+	import { SvelteMap } from 'svelte/reactivity';
+	import { Button, ChipInput, FloatingMenu, Modal, SegmentedControl } from '@ez/ui';
+	import type { PageShareRole } from './editor/persistence/records';
+	import { normalizeRecipient, type PageShare, type PageSharingApi } from './editor/sharing';
+
+	let {
+		pageId,
+		mode,
+		api,
+		isPublished,
+		publish,
+		isCurrent,
+		onClose,
+		onLogin
+	}: {
+		pageId: string;
+		mode: 'owner' | 'signed-out' | 'recipient';
+		api: PageSharingApi;
+		isPublished: () => boolean;
+		publish: (signal: AbortSignal) => Promise<void>;
+		isCurrent: () => boolean;
+		onClose: () => void;
+		onLogin: () => void;
+	} = $props();
+
+	const roles = [
+		{ value: 'view', label: 'Can view' },
+		{ value: 'edit', label: 'Can edit' }
+	] as const;
+	type Check = 'checking' | 'found' | 'missing' | 'failed' | 'limited';
+	let root: HTMLDivElement;
+	let online = $state(typeof navigator === 'undefined' || navigator.onLine);
+	let network = new AbortController();
+	let values = $state<string[]>([]);
+	const checks = new SvelteMap<string, Check>();
+	const lookupRequests = new SvelteMap<string, AbortController>();
+	let role = $state<PageShareRole>('view');
+	let shares = $state<PageShare[]>([]);
+	let loading = $state(true);
+	let listError = $state('');
+	let actionError = $state('');
+	let grantBusy = $state(false);
+	let pendingRow = $state<string>();
+	let menuEmail = $state<string>();
+	let menuButton: HTMLButtonElement | undefined;
+	let eligible = $derived(values.filter((email) => checks.get(email) === 'found'));
+	let lookupLimited = $derived(values.some((email) => checks.get(email) === 'limited'));
+	let checksFailed = $derived(
+		lookupLimited || values.some((email) => checks.get(email) === 'failed')
+	);
+	let checking = $derived(values.some((email) => checks.get(email) === 'checking'));
+
+	onMount(() => {
+		(root.querySelector('input, [data-initial-focus] button') as HTMLElement | null)?.focus();
+		if (mode === 'owner' && online) void loadList();
+		return () => network.abort();
+	});
+
+	function canRequest() {
+		return mode === 'owner' && online && navigator.onLine && !network.signal.aborted && isCurrent();
+	}
+
+	function stillCurrent(signal: AbortSignal) {
+		return !signal.aborted && isCurrent();
+	}
+
+	function reconnect() {
+		online = navigator.onLine;
+		if (!canRequest()) return;
+		actionError = '';
+		void loadList();
+		for (const email of values) void lookUp(email);
+	}
+
+	function disconnect() {
+		online = false;
+		network.abort();
+		network = new AbortController();
+		lookupRequests.clear();
+		checks.clear();
+		loading = false;
+		grantBusy = false;
+		pendingRow = undefined;
+		closeMenu();
+	}
+
+	function message(error: unknown, fallback: string) {
+		return error instanceof Error && ['Error', 'AuthApiError'].includes(error.name)
+			? error.message
+			: fallback;
+	}
+
+	async function loadList() {
+		if (!canRequest()) return;
+		const { signal } = network;
+		listError = '';
+		loading = true;
+		try {
+			const result = isPublished() ? await api.list(pageId, signal) : { shares: [] };
+			if (stillCurrent(signal)) shares = result.shares;
+		} catch (error) {
+			if (stillCurrent(signal)) listError = message(error, 'Could not load who has access.');
+		} finally {
+			if (stillCurrent(signal)) loading = false;
+		}
+	}
+
+	async function lookUp(email: string) {
+		if (!canRequest() || lookupRequests.has(email)) return;
+		const request = new AbortController();
+		lookupRequests.set(email, request);
+		const signal = AbortSignal.any([network.signal, request.signal]);
+		checks.set(email, 'checking');
+		try {
+			const result = await api.lookup(email, signal);
+			if (typeof result?.exists !== 'boolean') throw new Error('Invalid account lookup response.');
+			if (stillCurrent(signal)) checks.set(email, result.exists ? 'found' : 'missing');
+		} catch (error) {
+			if (stillCurrent(signal)) {
+				const limited =
+					error && typeof error === 'object' && 'status' in error && error.status === 429;
+				checks.set(email, limited ? 'limited' : 'failed');
+			}
+		} finally {
+			if (lookupRequests.get(email) === request) lookupRequests.delete(email);
+		}
+	}
+
+	function addRecipients(emails: string[]) {
+		const added = emails.filter((email) => !values.includes(email));
+		values = [...values, ...added];
+		for (const email of added) void lookUp(email);
+	}
+
+	function removeRecipient(email: string) {
+		lookupRequests.get(email)?.abort();
+		lookupRequests.delete(email);
+		values = values.filter((value) => value !== email);
+		checks.delete(email);
+	}
+
+	function updateShare(share: PageShare) {
+		const index = shares.findIndex(({ email }) => email === share.email);
+		shares = index < 0 ? [...shares, share] : shares.map((row, i) => (i === index ? share : row));
+	}
+
+	async function grantAccess() {
+		if (
+			!canRequest() ||
+			!eligible.length ||
+			grantBusy ||
+			checking ||
+			loading ||
+			listError ||
+			pendingRow
+		)
+			return;
+		closeMenu();
+		grantBusy = true;
+		actionError = '';
+		const { signal } = network;
+		const recipients = [...eligible];
+		const access = role;
+		try {
+			await publish(signal);
+			for (const email of recipients) {
+				if (!stillCurrent(signal) || !canRequest()) return;
+				try {
+					const { share } = await api.grant(pageId, email, access, signal);
+					if (!stillCurrent(signal)) return;
+					updateShare(share);
+					removeRecipient(email);
+				} catch (error) {
+					if (!stillCurrent(signal)) return;
+					if (error && typeof error === 'object' && 'status' in error && error.status === 422) {
+						checks.set(email, 'missing');
+					} else {
+						actionError = `${email}: ${message(error, 'Could not grant access. Try again.')}`;
+						break;
+					}
+				}
+			}
+		} catch (error) {
+			if (stillCurrent(signal))
+				actionError = message(error, 'Could not share this page. Try again.');
+		} finally {
+			if (stillCurrent(signal)) grantBusy = false;
+		}
+	}
+
+	async function changeAccess(email: string, access: PageShareRole | null) {
+		if (!canRequest() || grantBusy || pendingRow) return;
+		const button = menuButton;
+		closeMenu();
+		const { signal } = network;
+		pendingRow = email;
+		actionError = '';
+		try {
+			if (access) {
+				const { share } = await api.grant(pageId, email, access, signal);
+				if (stillCurrent(signal)) updateShare(share);
+			} else {
+				await api.remove(pageId, email, signal);
+				if (stillCurrent(signal)) shares = shares.filter((share) => share.email !== email);
+			}
+		} catch (error) {
+			if (stillCurrent(signal)) actionError = message(error, 'Could not update access. Try again.');
+		} finally {
+			if (stillCurrent(signal)) {
+				pendingRow = undefined;
+				await tick();
+				if (stillCurrent(signal) && document.activeElement === document.body) {
+					(button?.isConnected ? button : root.querySelector('input'))?.focus();
+				}
+			}
+		}
+	}
+
+	function closeMenu(restoreFocus = false) {
+		if (restoreFocus) menuButton?.focus();
+		menuEmail = undefined;
+		menuButton = undefined;
+	}
+
+	async function toggleMenu(share: PageShare, button: HTMLButtonElement) {
+		if (menuEmail === share.email) return closeMenu();
+		menuEmail = share.email;
+		menuButton = button;
+		await tick();
+		if (menuButton !== button) return;
+		const menu = button.parentElement?.querySelector('[role="menu"]');
+		menu?.scrollIntoView({ block: 'nearest' });
+		menu?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus();
+	}
+
+	function handleKeydown(event: KeyboardEvent) {
+		if (event.defaultPrevented) return;
+		if (event.key === 'Escape') {
+			event.preventDefault();
+			if (menuEmail) closeMenu(true);
+			else onClose();
+			return;
+		}
+		const menu = (event.target as HTMLElement).closest('[role="menu"]');
+		if (menu && ['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) {
+			event.preventDefault();
+			const items = [...menu.querySelectorAll<HTMLButtonElement>('button')];
+			const index = items.indexOf(document.activeElement as HTMLButtonElement);
+			const step = event.key === 'ArrowUp' ? -1 : 1;
+			const next =
+				event.key === 'Home'
+					? 0
+					: event.key === 'End'
+						? items.length - 1
+						: (index + step + items.length) % items.length;
+			items[next]?.focus();
+			return;
+		}
+		if (event.key !== 'Tab') return;
+		const focusable = Array.from(
+			root.querySelectorAll<HTMLElement>(
+				'[role="dialog"] :is(button, input):not(:disabled):not([tabindex="-1"])'
+			)
+		).filter((element) => element.getClientRects().length);
+		const index = focusable.indexOf(document.activeElement as HTMLElement);
+		if (index === -1 || (event.shiftKey ? index === 0 : index === focusable.length - 1)) {
+			event.preventDefault();
+			focusable[event.shiftKey ? focusable.length - 1 : 0]?.focus();
+		}
+	}
+</script>
+
+<svelte:window ononline={reconnect} onoffline={disconnect} onkeydown={handleKeydown} />
+
+<div bind:this={root}>
+	<Modal title="Share" {onClose}>
+		{#if mode === 'signed-out'}
+			<p>Log in to share this page.</p>
+		{:else if mode === 'recipient'}
+			<p>Only the owner can share this page.</p>
+		{:else}
+			<div class="form">
+				{#if !online}
+					<div class="offline" role="status">
+						<p>You're offline. Sharing needs a connection.</p>
+						<Button size="sm" onclick={reconnect}>Retry</Button>
+					</div>
+				{/if}
+				<div>
+					<ChipInput
+						{values}
+						validate={normalizeRecipient}
+						oncommit={addRecipients}
+						onremove={removeRecipient}
+						chipHint={(email) => (checks.get(email) === 'missing' ? 'No ez account' : undefined)}
+						label="Email"
+						placeholder="Add an email"
+						invalidMessage="Enter a valid email address."
+						disabled={grantBusy}
+					/>
+					{#if checking}<p class="status" role="status">Checking accounts…</p>{/if}
+					{#if checksFailed}
+						<div class="inline-message">
+							<p class="error" role="alert">
+								{lookupLimited
+									? 'Too many account checks. Wait a moment and try again.'
+									: 'Could not check some accounts.'}
+							</p>
+							<Button
+								size="sm"
+								disabled={grantBusy}
+								onclick={() => {
+									for (const email of values) {
+										const status = checks.get(email);
+										if (status === 'failed' || status === 'limited') void lookUp(email);
+									}
+								}}>Retry</Button
+							>
+						</div>
+					{/if}
+					{#if actionError}<p class="error status" role="alert">{actionError}</p>{/if}
+				</div>
+				<SegmentedControl
+					options={roles}
+					bind:value={role}
+					ariaLabel="Access level"
+					disabled={grantBusy}
+				/>
+				<section aria-labelledby="share-people-heading">
+					<h3 id="share-people-heading">People with access</h3>
+					{#if !online}
+						<p role="status">Unavailable offline</p>
+					{:else if loading}
+						<p role="status">Loading…</p>
+					{:else if listError}
+						<div class="inline-message">
+							<p class="error" role="alert">{listError}</p>
+							<Button size="sm" onclick={loadList}>Retry</Button>
+						</div>
+					{:else}
+						<ul>
+							<li><span>You</span><span>Owner</span></li>
+							{#each shares as share (share.email)}
+								<li>
+									<span class="recipient" title={share.email}>{share.email}</span>
+									<div class="access-menu">
+										<button
+											class="access-chip"
+											type="button"
+											aria-label={`${share.role === 'view' ? 'Can view' : 'Can edit'}: ${share.email}`}
+											aria-haspopup="menu"
+											aria-expanded={menuEmail === share.email}
+											disabled={grantBusy || !!pendingRow}
+											onclick={(event) => void toggleMenu(share, event.currentTarget)}
+											>{pendingRow === share.email
+												? 'Saving…'
+												: share.role === 'view'
+													? 'Can view ▾'
+													: 'Can edit ▾'}</button
+										>
+										{#if menuEmail === share.email}
+											<FloatingMenu
+												label={`Access for ${share.email}`}
+												onDismiss={() => closeMenu()}
+												dismissOnEscape={false}
+											>
+												{#each roles as option (option.value)}
+													<button
+														type="button"
+														role="menuitemradio"
+														aria-checked={share.role === option.value}
+														onclick={() =>
+															share.role === option.value
+																? closeMenu(true)
+																: void changeAccess(share.email, option.value)}
+														>{option.label}{share.role === option.value ? ' ✓' : ''}</button
+													>
+												{/each}
+												<hr />
+												<button
+													class="remove-access"
+													type="button"
+													role="menuitem"
+													onclick={() => void changeAccess(share.email, null)}>Remove access</button
+												>
+											</FloatingMenu>
+										{/if}
+									</div>
+								</li>
+							{/each}
+						</ul>
+					{/if}
+				</section>
+			</div>
+		{/if}
+		<svelte:fragment slot="actions">
+			{#if mode === 'signed-out'}
+				<Button onclick={onClose}>Cancel</Button>
+				<span data-initial-focus><Button variant="primary" onclick={onLogin}>Login</Button></span>
+			{:else if mode === 'recipient'}
+				<span data-initial-focus><Button onclick={onClose}>Done</Button></span>
+			{:else}
+				<Button onclick={onClose}>Done</Button>
+				<Button
+					variant="primary"
+					disabled={!online ||
+						!eligible.length ||
+						checking ||
+						loading ||
+						!!listError ||
+						grantBusy ||
+						!!pendingRow}
+					onclick={grantAccess}
+				>
+					{grantBusy ? 'Sharing…' : 'Share'}
+				</Button>
+			{/if}
+		</svelte:fragment>
+	</Modal>
+</div>
+
+<style>
+	.form {
+		display: grid;
+		gap: var(--space-3);
+	}
+	.offline,
+	.inline-message {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-2);
+	}
+	.offline {
+		padding: var(--space-2);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-2);
+	}
+	.error {
+		color: var(--color-danger);
+		overflow-wrap: anywhere;
+	}
+	.form p.status {
+		margin-top: var(--space-1);
+	}
+	h3 {
+		margin: 0 0 var(--space-2);
+		color: var(--color-fg);
+		font-size: var(--font-size-sm);
+		font-weight: var(--font-weight-normal);
+	}
+	ul {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+	}
+	li {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: var(--space-2);
+		padding: var(--space-2) 0;
+		border-top: 1px solid var(--color-border);
+	}
+	.recipient {
+		color: var(--color-fg);
+		text-overflow: ellipsis;
+		overflow: hidden;
+		white-space: nowrap;
+	}
+	.access-menu {
+		position: relative;
+		flex: none;
+	}
+	.access-chip {
+		padding: var(--space-1) var(--space-2);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-round);
+		background: transparent;
+		color: var(--color-fg);
+		font: inherit;
+		font-size: var(--font-size-sm);
+		cursor: pointer;
+	}
+	.access-chip:hover {
+		background: var(--color-hover);
+	}
+	.access-chip:disabled {
+		opacity: 0.55;
+		cursor: default;
+	}
+	hr {
+		margin: var(--space-1) 0;
+		border: 0;
+		border-top: 1px solid var(--color-border);
+	}
+	.access-menu :global(button.remove-access) {
+		color: var(--color-danger);
+	}
+</style>

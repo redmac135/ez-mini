@@ -26,6 +26,7 @@ export function areEditorSessionsEquivalent(a: EditorSession, b: EditorSession):
 
 		if (
 			left.id !== right.id ||
+			left.sharedRole !== right.sharedRole ||
 			(left.editGeneration ?? 0) !== (right.editGeneration ?? 0) ||
 			(left.serverRevision ?? null) !== (right.serverRevision ?? null) ||
 			left.syncStatus !== right.syncStatus ||
@@ -74,7 +75,7 @@ export function getChangedPageEvents(
 			events.set(`title-updated:${id}`, { type: 'title-updated', id });
 		}
 
-		if (contentChanged || deleteChanged) {
+		if (contentChanged || deleteChanged || previousPage.sharedRole !== nextPage.sharedRole) {
 			events.set(`page-updated:${id}`, { type: 'page-updated', id });
 		}
 	}
