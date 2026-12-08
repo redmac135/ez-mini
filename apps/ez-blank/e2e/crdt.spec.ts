@@ -349,3 +349,46 @@ test('a CRDT page renders from local state and stays editable while remote work 
 		{ timeout: 15000 }
 	);
 });
+
+test('deleting text alone on a CRDT page reaches the server and the other device', async ({
+	browser
+}) => {
+	// Oracle: after one device deletes " world" from "hello world", the merged document and
+	// its plain-text projection must read "hello" everywhere. A delete adds no Yjs item, so a
+	// client that only compares state vectors would wrongly report nothing to push.
+	const api = new FakeApi('hello world');
+	const contexts = [await browser.newContext(), await browser.newContext()];
+	const [a, b] = await Promise.all(
+		contexts.map(async (context) => {
+			await api.attach(context);
+			const page = await context.newPage();
+			await storeLocalPages(page, [pageRecord('hello world')]);
+			await page.goto('/');
+			return page;
+		})
+	);
+	const editorA = a.getByRole('textbox', { name: 'Markdown editor' });
+	const editorB = b.getByRole('textbox', { name: 'Markdown editor' });
+	await expect(editorA).toContainText('hello world', { timeout: 15000 });
+	await expect(editorB).toContainText('hello world', { timeout: 15000 });
+	await expect
+		.poll(() => contexts.every((context) => (api.docReads.get(context) ?? 0) > 0))
+		.toBe(true);
+	const appendsBefore = api.log.length;
+
+	await editorA.click();
+	await a.keyboard.press('Control+End');
+	for (let i = 0; i < ' world'.length; i++) await a.keyboard.press('Backspace');
+	await expect(editorA).not.toContainText('world');
+	await triggerSync(a);
+
+	await expect.poll(() => api.text()).toBe('hello');
+	expect(api.log.length).toBeGreaterThan(appendsBefore);
+	expect(api.rows.get(PAGE_ID)!.content).toBe('hello');
+	await expect.poll(() => storedContent(a)).toBe('hello');
+
+	await triggerSync(b);
+	await expect(editorB).not.toContainText('world', { timeout: 15000 });
+	await expect(editorB).toContainText('hello');
+	await Promise.all(contexts.map((context) => context.close()));
+});
