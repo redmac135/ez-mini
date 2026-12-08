@@ -1,8 +1,4 @@
-export {
-	defineLocalSchema,
-	type LocalSchema,
-	type LocalSchemaStep
-} from './local-schema.ts';
+export { defineLocalSchema, type LocalSchema, type LocalSchemaStep } from './local-schema.ts';
 
 export interface SyncRequestOptions {
 	showSuccessNotice: boolean;

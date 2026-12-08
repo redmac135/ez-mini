@@ -23,6 +23,8 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Check release version and notes
+        run: pnpm release:check
       - run: pnpm exec playwright install --with-deps chromium
       - name: Test account switching and auth regressions
         run: pnpm test:account-flow
@@ -40,15 +42,36 @@ jobs:
           path: test-results/
           if-no-files-found: ignore
 
+  release-unreleased:
+    name: Release version is unreleased
+    if: github.event_name == 'pull_request' && github.base_ref == 'prod'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Require a new release version and its notes
+        run: |
+          node scripts/release.mjs check
+          node scripts/release.mjs check-tag --unreleased
+
   deploy:
     name: Deploy production apps
     if: github.event_name == 'push' && github.ref == 'refs/heads/prod'
     needs: checks
     runs-on: ubuntu-latest
+    concurrency:
+      group: production-deploy
+      cancel-in-progress: false
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: pnpm/action-setup@v4
         with:
           version: 10.33.2
@@ -57,6 +80,10 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Check this commit may ship the release version
+        run: |
+          node scripts/release.mjs check
+          node scripts/release.mjs check-tag --commit "$GITHUB_SHA"
       - name: Deploy all apps to Cloudflare
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -70,4 +97,38 @@ jobs:
             echo "CLOUDFLARE_ACCOUNT_ID repository variable is required to deploy."
             exit 1
           fi
-          pnpm run deploy
+          VERSION="$(node scripts/release.mjs version)"
+          # The Worker goes first: it allows the version headers the new apps send.
+          pnpm --filter @ez/apps-api exec wrangler deploy --tag "v$VERSION" --message "Release v$VERSION ($GITHUB_SHA)"
+          pnpm exec turbo run deploy --filter='./apps/*' --filter='!@ez/apps-api'
+
+  tag-release:
+    name: Tag production release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/prod'
+    needs: deploy
+    runs-on: ubuntu-latest
+    concurrency:
+      group: production-release-tag
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Tag the deployed commit
+        run: |
+          VERSION="$(node scripts/release.mjs version)"
+          node scripts/release.mjs check-tag --commit "$GITHUB_SHA"
+          if git rev-parse --verify --quiet "refs/tags/v$VERSION" >/dev/null; then
+            echo "v$VERSION already tags $GITHUB_SHA."
+            exit 0
+          fi
+          { echo "Release v$VERSION"; echo; node scripts/release.mjs notes; } > "$RUNNER_TEMP/release-notes.md"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "v$VERSION" "$GITHUB_SHA" -F "$RUNNER_TEMP/release-notes.md"
+          git push origin "refs/tags/v$VERSION"

@@ -1,0 +1,170 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+	checkReleaseTag,
+	loadReleaseInput,
+	parseReleaseNotes,
+	readLocalSchemaVersion,
+	validateMigrations,
+	validateRelease
+} from './release.mjs';
+
+const versionModule = {
+	RELEASE_VERSION: '1.2.0',
+	SYNC_PROTOCOL_VERSION: 3,
+	MIN_SYNC_PROTOCOL_VERSION: 2,
+	DATABASE_MIGRATION: '20260102000000_second'
+};
+
+const notes = `# Releases
+
+## v1.2.0
+
+| Component          | Version                         |
+| ------------------ | ------------------------------- |
+| Apps               | 1.2.0                           |
+| API Worker         | 1.2.0                           |
+| Sync protocol      | 3 (oldest supported: 2)         |
+| Database migration | \`20260102000000_second\`       |
+| Local data         | Blank 2, Repeat 3               |
+
+- Adds a thing.
+
+## v1.1.0
+
+| Component  | Version |
+| ---------- | ------- |
+| API Worker | 1.1.0   |
+
+- Earlier thing.
+`;
+
+function input(overrides = {}) {
+	return {
+		packageVersion: '1.2.0',
+		versionModule,
+		releaseNotes: notes,
+		migrationFiles: ['20260101000000_first.sql', '20260102000000_second.sql'],
+		localSchemas: [
+			{ app: 'Blank', version: 2 },
+			{ app: 'Repeat', version: 3 }
+		],
+		...overrides
+	};
+}
+
+test('the repository release version, notes, migrations, and local data agree', async () => {
+	assert.deepEqual(validateRelease(await loadReleaseInput()), []);
+});
+
+test('a consistent release passes', () => {
+	assert.deepEqual(validateRelease(input()), []);
+});
+
+test('the package version and RELEASE_VERSION must match', () => {
+	assert.match(
+		validateRelease(input({ packageVersion: '1.3.0' })).join('\n'),
+		/must match package.json/
+	);
+});
+
+test('a release needs its own notes section, listed first', () => {
+	const errors = validateRelease(
+		input({
+			packageVersion: '1.3.0',
+			versionModule: { ...versionModule, RELEASE_VERSION: '1.3.0' }
+		})
+	);
+	assert.match(errors.join('\n'), /needs a "## v1.3.0" section/);
+
+	const reordered = notes.replace('## v1.2.0', '## v1.0.0');
+	assert.match(validateRelease(input({ releaseNotes: reordered })).join('\n'), /newest first/);
+});
+
+test('release notes must record the Worker, protocol, migration, and local data versions', () => {
+	for (const [find, replace, message] of [
+		['| API Worker         | 1.2.0 ', '| API Worker         | 1.1.0 ', /"API Worker"/],
+		['3 (oldest supported: 2)', '3 (oldest supported: 1)', /"Sync protocol"/],
+		['`20260102000000_second`', '`20260101000000_first`', /"Database migration"/],
+		['Blank 2, Repeat 3', 'Blank 1, Repeat 3', /"Local data"/],
+		['- Adds a thing.', '', /describe what the release contains/]
+	]) {
+		const errors = validateRelease(input({ releaseNotes: notes.replace(find, replace) }));
+		assert.match(errors.join('\n'), message, find);
+	}
+});
+
+test('older releases must still record their Worker version', () => {
+	const errors = validateRelease(
+		input({ releaseNotes: notes.replace('| API Worker | 1.1.0   |', '') })
+	);
+	assert.match(errors.join('\n'), /v1.1.0 must record its API Worker version/);
+});
+
+test('database migrations must be uniquely timestamped and match DATABASE_MIGRATION', () => {
+	assert.deepEqual(validateMigrations(['b.txt', '20260101000000_a.sql']), {
+		errors: [],
+		latest: '20260101000000_a'
+	});
+	assert.match(
+		validateMigrations(['20260101000000_a.sql', '20260101000000_b.sql']).errors.join(),
+		/share the timestamp/
+	);
+	assert.match(validateMigrations(['2026_bad.sql']).errors.join(), /must be named/);
+
+	const errors = validateRelease(
+		input({ migrationFiles: [...input().migrationFiles, '20260103000000_third.sql'] })
+	);
+	assert.match(errors.join('\n'), /must name the newest migration \(20260103000000_third\)/);
+});
+
+test('the protocol minimum cannot pass the current protocol', () => {
+	const errors = validateRelease(
+		input({ versionModule: { ...versionModule, MIN_SYNC_PROTOCOL_VERSION: 4 } })
+	);
+	assert.match(errors.join('\n'), /cannot be newer/);
+});
+
+test('release notes parse into versioned sections with component rows', () => {
+	const [latest, previous] = parseReleaseNotes(notes);
+	assert.equal(latest.version, '1.2.0');
+	assert.equal(latest.rows.get('Sync protocol'), '3 (oldest supported: 2)');
+	assert.equal(latest.rows.has('Component'), false);
+	assert.match(latest.body, /Adds a thing/);
+	assert.equal(previous.rows.get('API Worker'), '1.1.0');
+});
+
+test('local schema versions are read from the newest defineLocalSchema step', () => {
+	const source = `export const SCHEMA = defineLocalSchema([
+	{
+		version: 3,
+		description: 'Baseline',
+		upgrade() {}
+	},
+	{
+		version: 4,
+		description: 'Next',
+		upgrade() {}
+	}
+]);`;
+	assert.equal(readLocalSchemaVersion(source), 4);
+	assert.equal(readLocalSchemaVersion('const x = 1;'), null);
+});
+
+test('a release tag may be created once and only re-tags the same commit', () => {
+	assert.deepEqual(checkReleaseTag({ version: '1.2.0', tagCommit: null, unreleased: true }), {
+		ok: true,
+		tag: 'v1.2.0',
+		exists: false
+	});
+	assert.equal(
+		checkReleaseTag({ version: '1.2.0', tagCommit: 'abc', commit: 'abc', unreleased: false }).ok,
+		true
+	);
+
+	const moved = checkReleaseTag({ version: '1.2.0', tagCommit: 'abc', commit: 'def' });
+	assert.equal(moved.ok, false);
+	assert.match(moved.error, /v1.2.0 is already released from abc. Bump the version/);
+
+	assert.equal(checkReleaseTag({ version: '1.2.0', tagCommit: 'abc', unreleased: true }).ok, false);
+});

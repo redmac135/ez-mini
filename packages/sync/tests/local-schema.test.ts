@@ -70,15 +70,15 @@ test('local schema steps must be sequential and described', () => {
 	assert.throws(() => defineLocalSchema([step(1), step(3)]), /sequential: 1 is followed by 3/);
 	assert.throws(() => defineLocalSchema([step(2), step(1)]), /sequential/);
 	assert.throws(() => defineLocalSchema([step(0)]), /invalid version/);
-	assert.throws(
-		() => defineLocalSchema([{ ...step(1), description: ' ' }]),
-		/needs a description/
-	);
+	assert.throws(() => defineLocalSchema([{ ...step(1), description: ' ' }]), /needs a description/);
 });
 
 test('a database newer than the app is reported instead of silently skipped', () => {
 	const schema = defineLocalSchema<FakeDb, FakeTx>([step(1)]);
-	assert.throws(() => schema.upgrade({ records: new Map() }, { log: [] }, 2), /newer than this app/);
+	assert.throws(
+		() => schema.upgrade({ records: new Map() }, { log: [] }, 2),
+		/newer than this app/
+	);
 });
 
 test('a 426 response marks the client as needing an update unless the browser is offline', () => {

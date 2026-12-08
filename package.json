@@ -1,7 +1,7 @@
 {
 	"name": "ez-mini",
 	"private": true,
-	"version": "0.0.1",
+	"version": "0.1.0",
 	"type": "module",
 	"packageManager": "pnpm@10.33.2",
 	"scripts": {
@@ -19,6 +19,7 @@
 		"test": "pnpm --filter @ez/auth test && pnpm --filter @ez/account test && pnpm --filter @ez/sync test && pnpm --filter @ez/ui test && pnpm --filter @ez/apps-blank test && pnpm --filter @ez/apps-repeat test && pnpm --filter @ez/apps-journey test && pnpm --filter @ez/apps-api test && node --test scripts/*.test.mjs",
 		"check": "pnpm --filter @ez/apps-blank check && pnpm --filter @ez/apps-repeat check && pnpm --filter @ez/apps-journey check && pnpm --filter @ez/apps-api check",
 		"lint": "prettier --check . && eslint .",
+		"release:check": "node scripts/release.mjs check",
 		"format": "prettier --write ."
 	},
 	"pnpm": {
