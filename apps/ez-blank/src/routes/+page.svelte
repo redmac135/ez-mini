@@ -1969,7 +1969,7 @@
 							{@const titleParts = splitSearchMatch(result.title || 'Untitled', searchQuery)}
 							{@const bodyPreview = getSearchPreview(result.content, searchQuery)}
 							{@const previewLines = bodyPreview?.lines ?? [
-								result.content.split(/\r?\n/, 1)[0] || 'No content'
+								result.content.split(/\r?\n/).find((line) => line.trim()) || 'No content'
 							]}
 							<button
 								type="button"
@@ -1984,7 +1984,7 @@
 								<span class:search-context={bodyPreview !== null}>
 									{#each previewLines as line, lineIndex (lineIndex)}
 										<span class="search-preview-line">
-											{#each splitSearchMatch(line, searchQuery) as part}{#if part.matched}<mark
+											{#each splitSearchMatch(line || '\u00a0', searchQuery) as part}{#if part.matched}<mark
 														class="search-match">{part.text}</mark
 													>{:else}{part.text}{/if}{/each}
 										</span>

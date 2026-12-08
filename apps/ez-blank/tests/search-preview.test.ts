@@ -40,3 +40,21 @@ test('matched text remains literal data for safe rendering', () => {
 	]);
 	assert.deepEqual(splitSearchMatch('nothing', 'not found'), [{ text: 'nothing', matched: false }]);
 });
+
+test('highlights stay aligned when lowercasing changes character length', () => {
+	assert.deepEqual(splitSearchMatch('İstanbul needle', 'needle'), [
+		{ text: 'İstanbul ', matched: false },
+		{ text: 'needle', matched: true }
+	]);
+	assert.deepEqual(splitSearchMatch('İİ needle İ needle', 'NEEDLE'), [
+		{ text: 'İİ ', matched: false },
+		{ text: 'needle', matched: true },
+		{ text: ' İ ', matched: false },
+		{ text: 'needle', matched: true }
+	]);
+	assert.deepEqual(splitSearchMatch('xİstanbul', 'i'), [
+		{ text: 'x', matched: false },
+		{ text: 'İ', matched: true },
+		{ text: 'stanbul', matched: false }
+	]);
+});
