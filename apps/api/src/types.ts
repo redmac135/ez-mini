@@ -3,6 +3,7 @@ export interface Env {
 	IDENTITY_UNLINKER: DurableObjectNamespace;
 	SUPABASE_URL: string;
 	SUPABASE_PUBLISHABLE_KEY: string;
+	RESEND_API_KEY?: string;
 	API_PUBLIC_URL?: string;
 	CORS_ORIGINS?: string;
 	COOKIE_DOMAIN?: string;

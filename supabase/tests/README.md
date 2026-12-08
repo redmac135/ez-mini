@@ -13,6 +13,7 @@ docker run --rm --network none --user 100:101 \
     trap "pg_ctl -D /tmp/pgdata -m immediate stop >/dev/null" EXIT
     export PGHOST=/tmp PGUSER=postgres PGDATABASE=postgres
     psql -f /fixture/tests/blank_page_sync_production_fixture.sql
+    sh /fixture/tests/blank_page_invitation_concurrent.sh
     sh /fixture/tests/blank_share_lookup_concurrent.sh
   '
 ```
@@ -25,4 +26,10 @@ It then applies the page sharing and recipient lookup migrations and runs `blank
 which covers confirmed-account lookup, existing-only grants, owner, view, edit, and unauthorized access.
 The lookup budget tests exercise a large paste burst, a limited account, another unaffected account,
 refill, and simultaneous requests in separate sessions sharing one budget.
+The fixture also applies the invitation migration and runs `blank_page_invitations.sql`.
+It tests reservation authorization, retry leases, cancellation, quotas and conversion
+from an unconfirmed to a confirmed matching email using synthetic database rows.
+It also checks that in-flight deliveries hold page share slots against direct shares.
+The concurrency check exercises two owners competing for the last global send slot.
+SQL tests never contact Resend.
 For production rollout requirements and the sync contract, see the [API README](../../apps/api/README.md#api-shape).

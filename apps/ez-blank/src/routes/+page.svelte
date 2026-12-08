@@ -107,6 +107,8 @@
 	let authBusy = false;
 	let authMessage = '';
 	let pendingAnonymousImportSession: EditorSession | null = null;
+	let invitedPageId: string | null = null;
+	let inviteStatus: 'waiting' | 'unavailable' | 'error' = 'waiting';
 	let syncBusy = false;
 	let activeSync: Promise<void> | null = null;
 	let syncAbort: AbortController | null = null;
@@ -1058,6 +1060,11 @@
 		document.addEventListener('visibilitychange', handleDocumentVisibilityChange);
 
 		const cachedAuthSession = readCachedAuthSession();
+		const invite = new URL(window.location.href).searchParams.get('invite');
+		if (invite && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(invite)) {
+			invitedPageId = invite.toLowerCase();
+			if (!isBrowserOnline()) appSyncStatus = 'offline';
+		}
 		showQueuedAppUpdatedNotice();
 		setupNotesChannel();
 		setTimeout(() => void account.initialize({ initialUser: cachedAuthSession }), 0);
@@ -1386,6 +1393,36 @@
 		return activeSync;
 	}
 
+	function dismissInvite() {
+		invitedPageId = null;
+		const url = new URL(window.location.href);
+		url.searchParams.delete('invite');
+		const route: '/' | `/?${string}` | `/#${string}` = url.search
+			? `/?${url.search.slice(1)}${url.hash}`
+			: url.hash
+				? `/#${url.hash.slice(1)}`
+				: '/';
+		replaceState(resolve(route), appPage.state);
+	}
+
+	function openInvitedPage(fresh: EditorSession, sharedSyncFailed: boolean) {
+		if (!invitedPageId) return;
+		if (sharedSyncFailed) {
+			inviteStatus = 'error';
+			return;
+		}
+		// Only open from a fresh, authorized shared-page pull, not a cached page
+		// or a matching UUID in the account's own workspace.
+		if (
+			!fresh.pages.some((page) => page.id === invitedPageId && page.sharedRole && !page.deletedAt)
+		) {
+			inviteStatus = 'unavailable';
+			return;
+		}
+		selectPage(invitedPageId);
+		if (session.activePageId === invitedPageId) dismissInvite();
+	}
+
 	async function performSync(options: { showSuccessNotice: boolean }) {
 		if (!authUser || !loaded || authBusy) {
 			return;
@@ -1422,6 +1459,7 @@
 					persist: true,
 					source: 'executeSync:reconciled-result'
 				});
+				openInvitedPage(result.session, !!result.sharedSyncFailed);
 				// Let the in-flight promise settle before the controller starts the next pass.
 				void activeSync?.then(() => syncController.queueFollowUp(options));
 				return;
@@ -1432,6 +1470,7 @@
 				source: 'executeSync:result'
 			});
 
+			openInvitedPage(result.session, !!result.sharedSyncFailed);
 			if (result.sharedSyncFailed) {
 				appSyncStatus = isBrowserOnline() ? 'error' : 'offline';
 				authMessage = 'Could not sync shared pages. Try syncing again.';
@@ -1458,6 +1497,7 @@
 				return;
 			}
 			appSyncStatus = isBrowserOnline() ? 'error' : 'offline';
+			if (invitedPageId) inviteStatus = 'error';
 			authMessage = getErrorMessage(error, 'Unable to sync pages.');
 		} finally {
 			syncAbort = null;
@@ -1893,10 +1933,62 @@
 			</div>
 		</div>
 	{/if}
+	{#if invitedPageId}
+		<section class="invite-notice" aria-label="Page invitation">
+			<p role="status">
+				{#if appSyncStatus === 'offline'}
+					You're offline. Reconnect to open the invited page.
+				{:else if !authUser}
+					Log in or create an ez account with the invited email to open this page.
+				{:else if syncBusy || inviteStatus === 'waiting'}
+					Looking for the shared page…
+				{:else if inviteStatus === 'unavailable'}
+					This page isn't available to this account. Switch to the account with the invited email.
+				{:else}
+					Could not open the shared page. Try again.
+				{/if}
+			</p>
+			<div class="invite-actions">
+				<Button size="sm" onclick={dismissInvite}>Dismiss</Button>
+				{#if !authUser}
+					<Button size="sm" variant="primary" onclick={() => account.openLoginFlow()}>Login</Button>
+				{:else if !syncBusy && appSyncStatus !== 'offline'}
+					<Button size="sm" onclick={() => requestImmediateSync()}>Retry</Button>
+					{#if inviteStatus === 'unavailable'}
+						<Button size="sm" variant="primary" onclick={openLoginOrAccountList}
+							>Switch account</Button
+						>
+					{/if}
+				{/if}
+			</div>
+		</section>
+	{/if}
 	<ToastStack notices={toastNotices} onDismiss={dismissToast} />
 </AppShell>
 
 <style>
+	.invite-notice {
+		position: fixed;
+		z-index: 29;
+		inset-inline: var(--space-3);
+		bottom: var(--space-3);
+		max-width: 30rem;
+		margin-inline: auto;
+		padding: var(--space-3);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-2);
+		background: var(--color-bg);
+		font-size: var(--font-size-sm);
+	}
+	.invite-notice p {
+		margin: 0 0 var(--space-2);
+	}
+	.invite-actions {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: flex-end;
+		gap: var(--space-1);
+	}
 	.export-formats {
 		display: grid;
 		grid-template-columns: repeat(2, 1fr);

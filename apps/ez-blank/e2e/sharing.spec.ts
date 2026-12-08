@@ -21,7 +21,7 @@ const note = {
 	revision: 1
 };
 
-type Share = { email: string; role: 'view' | 'edit' };
+type Share = { email: string; role: 'view' | 'edit'; pending?: boolean };
 
 async function seedAccount(page: Page, savedNote: boolean, online = true) {
 	await page.addInitScript(
@@ -59,10 +59,11 @@ async function seedAccount(page: Page, savedNote: boolean, online = true) {
 
 async function mockOwner(
 	page: Page,
-	{ published = true, failListOnce = false, limitLookupOnce = false } = {}
+	{ published = true, failListOnce = false, limitLookupOnce = false, failInviteOnce = false } = {}
 ) {
 	const requests: string[] = [];
 	const grants: Share[] = [];
+	const invitations: Share[] = [];
 	let shares: Share[] = [];
 	let remote = published ? note : null;
 	await page.route('http://localhost:1350/v1/**', async (route) => {
@@ -99,11 +100,29 @@ async function mockOwner(
 			return route.fulfill({ json: { shares } });
 		}
 		if (path.endsWith('/shares') && method === 'PUT') {
-			const share: Share = request.postDataJSON();
+			const body: Share = request.postDataJSON();
+			const share = {
+				...body,
+				...(shares.find((row) => row.email === body.email)?.pending ? { pending: true } : {})
+			};
 			if (!remote || path !== `/v1/pages/${remote.id}/shares`) {
 				return route.fulfill({ status: 404, json: { error: 'Page not found' } });
 			}
 			grants.push(share);
+			shares = [...shares.filter((row) => row.email !== share.email), share];
+			return route.fulfill({ json: { share } });
+		}
+		if (method === 'POST' && path === `/v1/pages/${remote?.id}/invitations`) {
+			const invitation: Share = request.postDataJSON();
+			invitations.push(invitation);
+			if (failInviteOnce) {
+				failInviteOnce = false;
+				return route.fulfill({
+					status: 502,
+					json: { error: 'Could not send the invitation. Try again.' }
+				});
+			}
+			const share = { ...invitation, pending: true };
 			shares = [...shares.filter((row) => row.email !== share.email), share];
 			return route.fulfill({ json: { share } });
 		}
@@ -113,7 +132,7 @@ async function mockOwner(
 		}
 		return route.fulfill({ json: {} });
 	});
-	return { requests, grants };
+	return { requests, grants, invitations };
 }
 
 async function openShare(page: Page) {
@@ -124,12 +143,16 @@ async function openShare(page: Page) {
 	return dialog;
 }
 
-test('existing and missing accounts get distinct chips; owner can grant, change and remove access', async ({
+test('mixed batch grants existing accounts and retries, updates, and cancels pending invitations', async ({
 	page
 }) => {
 	await page.setViewportSize({ width: 320, height: 650 });
 	await seedAccount(page, true);
-	const { grants } = await mockOwner(page, { failListOnce: true });
+	const { grants, invitations } = await mockOwner(page, {
+		failListOnce: true,
+		failInviteOnce: true
+	});
+	const unregistered = `${'unregistered'.repeat(5)}@long-domain.example.com`;
 	await page.goto('/');
 	await expect(page.getByRole('textbox', { name: 'Markdown editor' })).toHaveText(note.content, {
 		timeout: 20000
@@ -145,16 +168,13 @@ test('existing and missing accounts get distinct chips; owner can grant, change 
 	await expect(dialog.getByRole('alert')).toHaveText('Enter a valid email address.');
 	await expect(email).toHaveValue('not-an-email');
 	await email.fill('');
-	await email.evaluate(
-		(input, pasted) => {
-			const data = new DataTransfer();
-			data.setData('text/plain', pasted);
-			input.dispatchEvent(
-				new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true })
-			);
-		},
-		` Friend@EXAMPLE.com, ${'unregistered'.repeat(10)}@example.com `
-	);
+	await email.evaluate((input, pasted) => {
+		const data = new DataTransfer();
+		data.setData('text/plain', pasted);
+		input.dispatchEvent(
+			new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true })
+		);
+	}, ` Friend@EXAMPLE.com, ${unregistered} `);
 	const missing = dialog.getByRole('button', { name: /^unregistered/ });
 	await missing.hover();
 	await expect(dialog.getByRole('tooltip')).toHaveText('No ez account');
@@ -167,15 +187,32 @@ test('existing and missing accounts get distinct chips; owner can grant, change 
 	expect(noOverflow).toBe(true);
 	await dialog.getByRole('radio', { name: 'Can view' }).press('ArrowRight');
 	await expect(dialog.getByRole('radio', { name: 'Can edit' })).toBeChecked();
-	await dialog.getByRole('button', { name: 'Share', exact: true }).click();
+	await dialog.getByRole('button', { name: 'Invite', exact: true }).click();
 	await expect(dialog.getByRole('button', { name: 'Can edit: friend@example.com' })).toBeVisible();
-	expect(grants).toEqual([{ email: 'friend@example.com', role: 'edit' }]);
-	await expect(dialog.getByRole('button', { name: 'Share', exact: true })).toBeDisabled();
+	await expect(dialog.getByRole('alert')).toContainText('Could not send the invitation.');
+	await expect(dialog.getByText('Invited', { exact: true })).toHaveCount(0);
 	await email.focus();
 	await email.press('Backspace');
 	await expect(missing).toBeVisible();
 	await email.press('Backspace');
 	await expect(missing).toHaveCount(0);
+	await email.fill(unregistered);
+	await email.press('Enter');
+	await dialog.getByRole('button', { name: 'Invite', exact: true }).click();
+	const pending = dialog.getByRole('listitem').filter({ hasText: unregistered });
+	await expect(pending.getByText('Invited', { exact: true })).toBeVisible();
+	await expect(missing).toHaveCount(0);
+	expect(grants).toEqual([{ email: 'friend@example.com', role: 'edit' }]);
+	expect(invitations).toEqual([
+		{ email: unregistered, role: 'edit' },
+		{ email: unregistered, role: 'edit' }
+	]);
+	await pending.getByRole('button', { name: /^Can edit/ }).click();
+	await dialog.getByRole('menuitemradio', { name: 'Can view' }).click();
+	await pending.getByRole('button', { name: /^Can view/ }).click();
+	await dialog.getByRole('menuitem', { name: 'Remove access' }).click();
+	await expect(pending).toHaveCount(0);
+	expect(invitations).toHaveLength(2);
 	await dialog.getByRole('button', { name: 'Can edit: friend@example.com' }).click();
 	await expect(dialog.getByRole('menuitemradio', { name: /Can edit/ })).toBeFocused();
 	await dialog.getByRole('menuitemradio', { name: 'Can view' }).click();
@@ -255,6 +292,81 @@ test('cached owner can open sharing offline, edit chips, and retry on reconnect'
 	});
 	await expect(dialog.getByRole('button', { name: 'Share', exact: true })).toBeEnabled();
 	await expect(dialog.getByText('Owner', { exact: true })).toBeVisible();
+});
+
+test('invitation link opens Login offline and opens the authorized page after email verification', async ({
+	page
+}) => {
+	const recipient = { ...account, userId: 'invitee', email: 'invitee@example.com' };
+	let verified = false;
+	const authPosts: string[] = [];
+	await page.addInitScript(() => {
+		Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+	});
+	await page.route('http://localhost:1350/v1/**', async (route) => {
+		const request = route.request();
+		const { pathname } = new URL(request.url());
+		if (pathname === '/v1/auth/session' || pathname === '/v1/auth/accounts') {
+			return route.fulfill({
+				json: { activeSession: verified ? recipient : null, sessions: verified ? [recipient] : [] }
+			});
+		}
+		if (pathname === '/v1/auth/login') {
+			authPosts.push(pathname);
+			expect(request.postDataJSON()).toEqual({ email: recipient.email });
+			return route.fulfill({ json: { sent: true } });
+		}
+		if (pathname === '/v1/auth/verify') {
+			authPosts.push(pathname);
+			expect(request.postDataJSON()).toEqual({ email: recipient.email, token: '12345678' });
+			verified = true;
+			return route.fulfill({ json: { activeSession: recipient, sessions: [recipient] } });
+		}
+		if (pathname === '/v1/pages/sync') return route.fulfill({ json: { cursor: '1', pages: [] } });
+		if (pathname === '/v1/pages/shared') {
+			return route.fulfill({ json: { pages: verified ? [{ ...note, role: 'view' }] : [] } });
+		}
+		return route.fulfill({ json: {} });
+	});
+	await page.goto(`/?invite=${note.id}&keep=1`);
+	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
+	await expect(editor).toBeVisible();
+	await expect(editor).not.toHaveText(note.content);
+	const invitation = page.getByRole('region', { name: 'Page invitation' });
+	await expect(invitation).toContainText("You're offline");
+	await invitation.getByRole('button', { name: 'Login' }).click();
+	const login = page.getByRole('dialog', { name: 'Login' });
+	await login.getByLabel('Email', { exact: true }).fill(recipient.email);
+	await login.getByRole('button', { name: 'Send Email' }).click();
+	await expect(login).toContainText(/offline/i);
+	await expect(login.getByLabel('Email', { exact: true })).toHaveValue(recipient.email);
+	expect(authPosts).toEqual([]);
+	await page.evaluate(() => {
+		Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+		window.dispatchEvent(new Event('online'));
+	});
+	await login.getByRole('button', { name: 'Send Email' }).click();
+	await login.getByLabel('8-digit verification code').fill('12345678');
+	await expect(editor).toHaveText(note.content);
+	await expect(editor).toHaveAttribute('aria-readonly', 'true');
+	await expect(invitation).toHaveCount(0);
+	await expect(page).toHaveURL(/\/\?keep=1$/);
+	expect(authPosts).toEqual(['/v1/auth/login', '/v1/auth/verify']);
+});
+
+test('forwarding the link does not open a page for an unrelated signed-in account', async ({
+	page
+}) => {
+	await seedAccount(page, false);
+	await mockOwner(page, { published: false });
+	await page.goto(`/?invite=${note.id}`);
+	const invitation = page.getByRole('region', { name: 'Page invitation' });
+	await expect(invitation).toContainText("This page isn't available to this account.");
+	await expect(invitation.getByRole('button', { name: 'Switch account' })).toBeVisible();
+	await expect(page.getByRole('textbox', { name: 'Markdown editor' })).not.toHaveText(note.content);
+	await invitation.getByRole('button', { name: 'Dismiss' }).click();
+	await expect(invitation).toHaveCount(0);
+	await expect(page).not.toHaveURL(/invite=/);
 });
 
 test('recipient can read, gains edit access, and loses the cached page after revocation', async ({

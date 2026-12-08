@@ -45,7 +45,14 @@
 	let pendingRow = $state<string>();
 	let menuEmail = $state<string>();
 	let menuButton: HTMLButtonElement | undefined;
-	let eligible = $derived(values.filter((email) => checks.get(email) === 'found'));
+	let eligible = $derived(
+		values.filter((email) => {
+			const check = checks.get(email);
+			return check === 'found' || check === 'missing';
+		})
+	);
+	let hasInvitations = $derived(values.some((email) => checks.get(email) === 'missing'));
+	let inviting = $state(false);
 	let lookupLimited = $derived(values.some((email) => checks.get(email) === 'limited'));
 	let checksFailed = $derived(
 		lookupLimited || values.some((email) => checks.get(email) === 'failed')
@@ -159,6 +166,7 @@
 			return;
 		closeMenu();
 		grantBusy = true;
+		inviting = hasInvitations;
 		actionError = '';
 		const { signal } = network;
 		const recipients = [...eligible];
@@ -168,7 +176,10 @@
 			for (const email of recipients) {
 				if (!stillCurrent(signal) || !canRequest()) return;
 				try {
-					const { share } = await api.grant(pageId, email, access, signal);
+					const { share } =
+						checks.get(email) === 'missing'
+							? await api.invite(pageId, email, access, signal)
+							: await api.grant(pageId, email, access, signal);
 					if (!stillCurrent(signal)) return;
 					updateShare(share);
 					removeRecipient(email);
@@ -176,6 +187,7 @@
 					if (!stillCurrent(signal)) return;
 					if (error && typeof error === 'object' && 'status' in error && error.status === 422) {
 						checks.set(email, 'missing');
+						actionError = `${email}: No ez account. Select Invite to send an email invitation.`;
 					} else {
 						actionError = `${email}: ${message(error, 'Could not grant access. Try again.')}`;
 						break;
@@ -344,7 +356,10 @@
 							<li><span>You</span><span>Owner</span></li>
 							{#each shares as share (share.email)}
 								<li>
-									<span class="recipient" title={share.email}>{share.email}</span>
+									<div class="recipient">
+										<span class="recipient-email" title={share.email}>{share.email}</span>
+										{#if share.pending}<span class="invite-status">Invited</span>{/if}
+									</div>
 									<div class="access-menu">
 										<button
 											class="access-chip"
@@ -414,7 +429,7 @@
 						!!pendingRow}
 					onclick={grantAccess}
 				>
-					{grantBusy ? 'Sharing…' : 'Share'}
+					{grantBusy ? (inviting ? 'Inviting…' : 'Sharing…') : hasInvitations ? 'Invite' : 'Share'}
 				</Button>
 			{/if}
 		</svelte:fragment>
@@ -465,6 +480,14 @@
 		border-top: 1px solid var(--color-border);
 	}
 	.recipient {
+		min-width: 0;
+	}
+	.invite-status {
+		font-size: var(--font-size-xs);
+		color: var(--color-muted);
+	}
+	.recipient-email {
+		display: block;
 		color: var(--color-fg);
 		text-overflow: ellipsis;
 		overflow: hidden;
