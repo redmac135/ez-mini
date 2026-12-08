@@ -10,10 +10,10 @@ import { execFileSync } from 'node:child_process';
 import { readFile, readdir } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { join } from 'node:path';
+import { compareReleaseVersions, isReleaseVersion } from '../packages/version/src/index.ts';
 
 export const ROOT = fileURLToPath(new URL('..', import.meta.url));
 
-const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const MIGRATION_FILE = /^(\d{14})_[a-z0-9_]+\.sql$/;
 
 export const LOCAL_SCHEMAS = [
@@ -21,15 +21,6 @@ export const LOCAL_SCHEMAS = [
 	{ app: 'Repeat', file: 'apps/ez-repeat/src/lib/repeat/storage.ts' },
 	{ app: 'Journey', file: 'apps/ez-journey/src/lib/journey/storage.ts' }
 ];
-
-export function compareVersions(left, right) {
-	const a = left.split('.').map(Number);
-	const b = right.split('.').map(Number);
-	for (let index = 0; index < 3; index += 1) {
-		if (a[index] !== b[index]) return Math.sign(a[index] - b[index]);
-	}
-	return 0;
-}
 
 /** Splits docs/releases.md into `## v<version>` sections. */
 export function parseReleaseNotes(markdown) {
@@ -94,7 +85,7 @@ export function validateRelease(input) {
 	const { packageVersion, versionModule, releaseNotes, migrationFiles, localSchemas } = input;
 	const version = versionModule.RELEASE_VERSION;
 
-	if (!SEMVER.test(packageVersion)) {
+	if (!isReleaseVersion(packageVersion)) {
 		errors.push(`package.json version ${packageVersion} must be major.minor.patch.`);
 	}
 	if (version !== packageVersion) {
@@ -117,7 +108,7 @@ export function validateRelease(input) {
 	const releases = parseReleaseNotes(releaseNotes);
 	const seen = new Set();
 	releases.forEach((release, index) => {
-		if (!SEMVER.test(release.version)) {
+		if (!isReleaseVersion(release.version)) {
 			errors.push(`docs/releases.md heading v${release.version} is not a release version.`);
 			return;
 		}
@@ -126,8 +117,8 @@ export function validateRelease(input) {
 		const previous = releases[index - 1];
 		if (
 			previous &&
-			SEMVER.test(previous.version) &&
-			compareVersions(previous.version, release.version) <= 0
+			isReleaseVersion(previous.version) &&
+			compareReleaseVersions(previous.version, release.version) <= 0
 		) {
 			errors.push('docs/releases.md must list releases newest first.');
 		}

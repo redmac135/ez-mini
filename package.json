@@ -44,6 +44,7 @@
 		"eslint-config-prettier": "catalog:",
 		"eslint-plugin-svelte": "catalog:",
 		"globals": "catalog:",
+		"js-yaml": "4.1.1",
 		"pdfjs-dist": "5.4.624",
 		"playwright": "catalog:",
 		"prettier": "catalog:",

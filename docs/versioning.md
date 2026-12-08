@@ -83,6 +83,6 @@ When you add a migration, set `DATABASE_MIGRATION` in `@ez/version` to its file 
 3. Run `pnpm release:check`.
 4. Apply any new database migrations to production.
 5. Open the pull request from `dev` to `prod`. The **Release version is unreleased** check fails if `v<version>` is already tagged.
-6. Merging deploys. The deploy job checks the version again, deploys the Worker before the apps, and tags the deployed commit `v<version>`. The Worker deployment carries the same tag in Cloudflare.
+6. Merging deploys. The tag job checks the version again and pushes the `v<version>` tag for the merged commit. Only then does the deploy job deploy the Worker before the apps. The Worker deployment carries the same tag in Cloudflare.
 
-A push to `prod` with a version that is already tagged on another commit stops before deploying.
+A push to `prod` with a version that is already tagged on another commit stops before deploying. Pushing the tag claims the version: if two pushes to `prod` carry the same version, only the first one to push the tag deploys. If a deploy fails after tagging, re-run it for the same commit, or bump the version to ship a different commit.
