@@ -3,6 +3,7 @@ import { readJson } from '../http/json.ts';
 import { requireActiveSession } from '../auth/session-store.ts';
 import { supabaseRest } from '../supabase/client.ts';
 import type { Env, RemotePageRow, RequestContext } from '../types.ts';
+import { notifyLiveRoom } from './live.ts';
 
 export async function handlePages(
 	request: Request,
@@ -41,11 +42,21 @@ export async function handlePages(
 			(body as { metadata_only?: unknown }).metadata_only === true
 				? normalizePageMetadataPayload(body, active.userId)
 				: normalizePagePayload(body, active.userId);
-		return supabaseRest(env, active, '/rpc/write_page', {
-			method: 'POST',
-			schema: 'blank',
-			body: { p_page: payload, p_expected_revision: body.expected_revision }
-		});
+		const result = await supabaseRest<{ conflict?: boolean } | null>(
+			env,
+			active,
+			'/rpc/write_page',
+			{
+				method: 'POST',
+				schema: 'blank',
+				body: { p_page: payload, p_expected_revision: body.expected_revision }
+			}
+		);
+		// A deleted page closes its live room; nobody can reopen it.
+		if (payload.deleted_at !== null && result?.conflict === false) {
+			await notifyLiveRoom(env, payload.id, { type: 'reauthorize', scope: 'all' });
+		}
+		return result;
 	}
 
 	// Old clients can discard dirty drafts on a read, before attempting a write.

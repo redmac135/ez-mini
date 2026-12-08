@@ -79,9 +79,16 @@
 		reconcileSyncResult,
 		syncUserPages
 	} from '$lib/editor/sync';
-	import { auth, getPageDocTopic, pagesApi, pageSharingApi } from '$lib/api';
+	import { auth, getPageDocTopic, pageLiveUrl, pagesApi, pageSharingApi } from '$lib/api';
 	import { PUBLIC_SUPABASE_PUBLISHABLE_KEY, PUBLIC_SUPABASE_URL } from '$env/static/public';
 	import { connectSupabaseRealtime, createDoorbell } from '$lib/editor/collab/doorbell';
+	import { captureCrdtEdits, syncCrdtPage } from '$lib/editor/collab/crdt-sync';
+	import { createLiveRoom, type LiveJoin, type LivePeer } from '$lib/editor/collab/live-room';
+	import {
+		applyLiveUpdates,
+		encodeLiveCursor,
+		resolveLiveCursors
+	} from '$lib/editor/collab/live-page';
 	import ShareModal from '$lib/ShareModal.svelte';
 	import {
 		clonePageForUser,
@@ -165,6 +172,54 @@
 			requestImmediateSync();
 		}
 	});
+	// Live editing on the open CRDT page: collaborators' cursors and their stored edits
+	// arrive over the page's room, and this device's edits are pushed within a second.
+	// Joined only after load, while online and signed in; the page never waits on it.
+	let liveJoin: (LiveJoin & { pageId: string }) | null = null;
+	let livePeers: LivePeer[] = [];
+	const liveUpdates = new Map<string, Map<string, Uint8Array>>();
+	let liveTask: Promise<void> | null = null;
+	let liveQueued: { pageId: string; pull: boolean } | null = null;
+	let liveAbort: AbortController | null = null;
+	let livePushTimer: ReturnType<typeof setTimeout> | null = null;
+	let livePushDeadline: ReturnType<typeof setTimeout> | null = null;
+	let liveGapTimer: ReturnType<typeof setTimeout> | null = null;
+	let liveCursorTimer: ReturnType<typeof setTimeout> | null = null;
+	const liveRoom = createLiveRoom({
+		url: pageLiveUrl,
+		onJoined(pageId, join) {
+			liveJoin = { ...join, pageId };
+			const page = session.pages.find((entry) => entry.id === pageId);
+			if (!page?.crdt) return;
+			// The room checked access just now; refresh permissions if they moved.
+			if ((page.sharedRole ?? 'owner') !== join.role) requestImmediateSync();
+			if (BigInt(join.head) > BigInt(page.crdt.serverSeq) || page.syncStatus !== 'synced') {
+				requestLiveSync(pageId, { pull: true });
+			}
+			queueLiveCursor();
+		},
+		onPeers(pageId, peers) {
+			livePeers = liveJoin?.pageId === pageId || peers.length === 0 ? peers : livePeers;
+		},
+		onUpdate(pageId, seq, update) {
+			let pending = liveUpdates.get(pageId);
+			if (!pending) liveUpdates.set(pageId, (pending = new Map()));
+			pending.set(seq, update);
+			flushLiveUpdates(pageId);
+		},
+		onAccessChanged() {
+			requestImmediateSync();
+		},
+		onLeft(pageId) {
+			if (liveJoin?.pageId === pageId) liveJoin = null;
+			livePeers = [];
+			liveUpdates.delete(pageId);
+		}
+	});
+	const LIVE_PUSH_DELAY_MS = 250;
+	const LIVE_PUSH_MAX_DELAY_MS = 1000;
+	const LIVE_GAP_PULL_DELAY_MS = 1000;
+	const LIVE_CURSOR_DELAY_MS = 80;
 	let pagesChannel: BroadcastChannel | null = null;
 	let editorIdleTimeout: ReturnType<typeof setTimeout> | null = null;
 	let sidebarSwipeStart: { x: number; y: number } | null = null;
@@ -267,7 +322,11 @@
 	$: authMessage = accountState.authMessage;
 	$: if (shareContext && !matchesShareContext(shareContext, activePage.id, accountState))
 		closeShare();
-	$: if (accountState.authBusy || accountState.contextTransition) syncAbort?.abort();
+	$: if (accountState.authBusy || accountState.contextTransition) {
+		syncAbort?.abort();
+		liveAbort?.abort();
+		liveUpdates.clear();
+	}
 
 	$: if (!hasDocumentContent || drawerOpen || countMenuOpen || settingsMenuOpen || shareContext) {
 		chromeVisible = true;
@@ -296,11 +355,33 @@
 		applyTheme(pageTheme);
 	}
 
+	$: liveRoom.watch(
+		loaded &&
+			authUser &&
+			networkOnline &&
+			!accountState.contextTransition &&
+			activePage.crdt &&
+			activePage.deletedAt === null &&
+			!activePage.isEphemeral
+			? { key: `${authUser.sessionId}:${activePage.id}`, pageId: activePage.id }
+			: null
+	);
+
+	// The live room already delivers each change; the doorbell covers pages without it.
 	$: doorbell.watch(
-		loaded && authUser && networkOnline && activePage.crdt && activePage.deletedAt === null
+		loaded &&
+			authUser &&
+			networkOnline &&
+			activePage.crdt &&
+			activePage.deletedAt === null &&
+			liveJoin?.pageId !== activePage.id
 			? activePage.id
 			: null
 	);
+
+	$: liveOnActivePage = liveJoin !== null && liveJoin.pageId === activePage.id;
+	$: remoteCursors = liveOnActivePage ? resolveLiveCursors(activePage, livePeers) : [];
+	$: if (liveOnActivePage) queueLiveCursor(activePage);
 
 	function getActivePage(currentSession: EditorSession): EditorPage {
 		const visiblePage =
@@ -384,6 +465,7 @@
 				markSavedLocally();
 				scheduleEditorIdleFlush();
 				scheduleDebouncedSync();
+				scheduleLivePush(update.pageId);
 			}
 			void persistWorkspaceState(previousSession, transition.persistedSession);
 		}
@@ -1119,6 +1201,10 @@
 		pagesChannel?.close();
 		pagesChannel = null;
 		doorbell.close();
+		liveRoom.close();
+		liveAbort?.abort();
+		clearLivePushTimers();
+		for (const timer of [liveGapTimer, liveCursorTimer]) if (timer) clearTimeout(timer);
 		account.destroy();
 	});
 
@@ -1417,10 +1503,164 @@
 
 	function executeSync(options: { showSuccessNotice: boolean }): Promise<void> {
 		if (!activeSync)
-			activeSync = performSync(options).finally(() => {
+			activeSync = (async () => {
+				// One pass at a time: a live push finishes before a full sync starts.
+				await liveTask?.catch(() => {});
+				await performSync(options);
+			})().finally(() => {
 				activeSync = null;
+				resumeLiveWork();
 			});
 		return activeSync;
+	}
+
+	function scheduleLivePush(pageId: string) {
+		if (!liveJoin || liveJoin.pageId !== pageId || liveJoin.role === 'view') return;
+		const push = () => {
+			clearLivePushTimers();
+			requestLiveSync(pageId, { pull: false });
+		};
+		if (livePushTimer) clearTimeout(livePushTimer);
+		livePushTimer = setTimeout(push, LIVE_PUSH_DELAY_MS);
+		// Keep collaborators current during continuous typing too.
+		livePushDeadline ??= setTimeout(push, LIVE_PUSH_MAX_DELAY_MS);
+	}
+
+	function clearLivePushTimers() {
+		if (livePushTimer) clearTimeout(livePushTimer);
+		if (livePushDeadline) clearTimeout(livePushDeadline);
+		livePushTimer = livePushDeadline = null;
+	}
+
+	function requestLiveSync(pageId: string, options: { pull: boolean }) {
+		liveQueued =
+			liveQueued?.pageId === pageId
+				? { pageId, pull: liveQueued.pull || options.pull }
+				: { pageId, pull: options.pull };
+		startLiveSync();
+	}
+
+	function startLiveSync() {
+		if (liveTask || activeSync || !liveQueued) return;
+		const { pageId, pull } = liveQueued;
+		liveQueued = null;
+		liveTask = performLiveSync(pageId, pull)
+			.catch(() => {
+				// Unsaved edits stay in the session; the scheduled full sync retries.
+			})
+			.finally(() => {
+				liveTask = null;
+				resumeLiveWork();
+			});
+	}
+
+	function resumeLiveWork() {
+		for (const pageId of liveUpdates.keys()) flushLiveUpdates(pageId);
+		startLiveSync();
+	}
+
+	/** Pushes and pulls only the open page's document, without a full sync pass. */
+	async function performLiveSync(pageId: string, pull: boolean) {
+		const user = authUser;
+		const join = liveJoin;
+		const docs = pagesApi.docs;
+		if (!user || !loaded || authBusy || !docs || !join || join.pageId !== pageId) return;
+		if (!isBrowserOnline()) return;
+		const page = session.pages.find((entry) => entry.id === pageId);
+		if (!page?.crdt || page.deletedAt !== null) return;
+		// Record edits in the document and save that before pushing, as a full sync does.
+		const captured = captureCrdtEdits(page);
+		if (captured !== page) {
+			const previousSession = session;
+			session = {
+				...session,
+				pages: session.pages.map((entry) => (entry.id === pageId ? captured : entry))
+			};
+			await persistWorkspaceState(previousSession, session);
+		}
+		const sourceSession = session;
+		const local = sourceSession.pages.find((entry) => entry.id === pageId);
+		if (!local?.crdt || local.deletedAt !== null) return;
+		const accountKey = sharingAccountKey(user);
+		const controller = new AbortController();
+		liveAbort = controller;
+		const current = () =>
+			!controller.signal.aborted && accountKey === sharingAccountKey(account.getState().user);
+		try {
+			const outcome = await syncCrdtPage(docs, local, null, {
+				canEdit: join.role !== 'view' && local.sharedRole !== 'view',
+				ownerId: join.ownerId,
+				signal: controller.signal,
+				pull
+			});
+			if (!outcome || !current()) return;
+			if (outcome.diverged) {
+				requestImmediateSync();
+				return;
+			}
+			const nextSession = {
+				...session,
+				pages: session.pages.map((entry) => (entry.id === pageId ? outcome.page : entry))
+			};
+			const merged = applyCrdtMerges(nextSession, session, sourceSession, [outcome.merge]);
+			replaceLocalSession(mergeEditorSelections(merged.session, session, merged.mappedIds), {
+				persist: true,
+				source: 'live:sync'
+			});
+			if (!syncBusy) appSyncStatus = getSettledAppSyncStatus(session);
+			queueLiveCursor();
+		} catch (error) {
+			if (!current()) return;
+			if (await account.handleAuthFailure(error)) return;
+			const status = error && typeof error === 'object' && 'status' in error ? error.status : null;
+			// Lost access or a moved page: the full sync keeps unsent work as a copy.
+			if (status === 403 || status === 404 || status === 409) requestImmediateSync();
+			// Anything else: the scheduled full sync retries and reports it.
+		} finally {
+			if (liveAbort === controller) liveAbort = null;
+		}
+	}
+
+	/** Applies stored updates the room relayed, in order, once no sync pass is running. */
+	function flushLiveUpdates(pageId: string) {
+		const pending = liveUpdates.get(pageId);
+		if (!pending?.size || liveTask || activeSync) return;
+		const page = session.pages.find((entry) => entry.id === pageId);
+		if (!page?.crdt || page.deletedAt !== null) {
+			liveUpdates.delete(pageId);
+			return;
+		}
+		const result = applyLiveUpdates(page, pending, page.sharedRole !== 'view');
+		const serverSeq = BigInt(result.page.crdt!.serverSeq);
+		for (const seq of pending.keys()) if (BigInt(seq) <= serverSeq) pending.delete(seq);
+		if (result.page !== page) {
+			replaceLocalSession(
+				{
+					...session,
+					pages: session.pages.map((entry) => (entry.id === pageId ? result.page : entry))
+				},
+				{ persist: true, source: 'live:update' }
+			);
+			if (!syncBusy) appSyncStatus = getSettledAppSyncStatus(session);
+		}
+		if (pending.size > 0 && result.gap && !liveGapTimer) {
+			// A missed update: wait briefly for it, then pull through the document route.
+			liveGapTimer = setTimeout(() => {
+				liveGapTimer = null;
+				if (liveUpdates.get(pageId)?.size) requestLiveSync(pageId, { pull: true });
+			}, LIVE_GAP_PULL_DELAY_MS);
+		}
+	}
+
+	function queueLiveCursor(..._changed: unknown[]) {
+		if (liveCursorTimer) return;
+		liveCursorTimer = setTimeout(() => {
+			liveCursorTimer = null;
+			if (!liveJoin || liveJoin.role === 'view' || liveJoin.pageId !== activePage.id) return;
+			// Null while edits are not yet in the document; the push after them sends it.
+			const cursor = encodeLiveCursor(activePage);
+			if (cursor) liveRoom.sendCursor(cursor);
+		}, LIVE_CURSOR_DELAY_MS);
 	}
 
 	function dismissInvite() {
@@ -1564,6 +1804,7 @@
 		networkOnline = true;
 		appSyncStatus = getSettledAppSyncStatus(session);
 		requestImmediateSync();
+		liveRoom.retry();
 	}
 
 	function handleWindowBeforeUnload() {
@@ -1926,6 +2167,7 @@
 					<Editor
 						readOnly={page.sharedRole === 'view'}
 						resetHistoryOnExternalText
+						remoteCursors={page.id === activePage.id ? remoteCursors : []}
 						initialState={{
 							text: page.content,
 							selectionStart: page.selectionStart,

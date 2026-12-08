@@ -1,0 +1,519 @@
+import { CLIENT_HEADER, CLIENT_PROTOCOL_HEADER } from '@ez/version';
+import { getCorsHeaders } from '../http/cors.ts';
+import { ApiError } from '../http/errors.ts';
+import { requireActiveSession } from '../auth/session-store.ts';
+import { supabaseRest } from '../supabase/client.ts';
+import type { Env, RequestContext, StoredSession } from '../types.ts';
+
+/**
+ * Live editing for one Blank page: a WebSocket room in a Durable Object per page.
+ *
+ * The Worker authorizes every connection as the signed-in account (session cookie, app
+ * origin, and the same access check as the document routes), then hands the room only the
+ * identity it needs. The room relays two things: collaborators' cursors, and document
+ * updates the Worker has already validated and stored. Clients never send document bytes
+ * through the room, so every edit still goes through the validated document routes.
+ */
+
+const LIVE_PATH = /^\/pages\/([^/]+)\/live$/;
+const IDENTITY_HEADER = 'x-ez-live-identity';
+/** A connection is authorized for this long, then reconnects and is checked again. */
+export const LIVE_AUTH_TTL_MS = 5 * 60_000;
+export const MAX_ROOM_CONNECTIONS = 50;
+const MAX_CLIENT_MESSAGE_LENGTH = 1024;
+const MAX_CURSOR_LENGTH = 256;
+const CURSOR_BURST = 40;
+const CURSOR_PER_SECOND = 20;
+const NAME_MAX_LENGTH = 40;
+/** The latest seq the database can hold; asks for no updates, only access and head. */
+const ACCESS_ONLY_SINCE = '9007199254740991';
+
+/** Close codes the app understands. */
+export const LIVE_CLOSE = {
+	/** The authorization window ended; reconnect to be checked again. */
+	reauthorize: 4401,
+	/** Sharing changed; reconnect, and refresh the page's permissions. */
+	accessChanged: 4403,
+	/** The page was deleted. */
+	gone: 4404,
+	/** The room is full. */
+	full: 4429,
+	/** The client broke the protocol. */
+	invalid: 4400
+} as const;
+
+/** Colors for collaborators' cursors, readable on light and dark backgrounds. */
+const CURSOR_COLORS = [
+	'#d94f45',
+	'#2f7fd1',
+	'#2e9c5b',
+	'#b5651d',
+	'#8a56c9',
+	'#c2417f',
+	'#16867f',
+	'#7a7f12'
+] as const;
+
+export type LiveRole = 'owner' | 'edit' | 'view';
+
+export interface LiveIdentity {
+	pageId: string;
+	ownerId: string;
+	userId: string;
+	role: LiveRole;
+	name: string;
+	color: string;
+	head: string;
+	expiresAt: number;
+}
+
+export interface LiveCursor {
+	start: string;
+	end: string;
+}
+
+export type LiveRoomCommand =
+	| { type: 'update'; seq: string; update: string }
+	| { type: 'reauthorize'; scope: 'shared' | 'all' };
+
+export function isPageLivePath(path: string) {
+	return LIVE_PATH.test(path);
+}
+
+/**
+ * Version headers for a live request. A browser cannot set headers on a WebSocket, so the
+ * app sends the same claims as query parameters.
+ */
+export function liveVersionHeaders(url: URL) {
+	const headers = new Headers();
+	const client = url.searchParams.get('client');
+	const protocol = url.searchParams.get('protocol');
+	if (client !== null) headers.set(CLIENT_HEADER, client);
+	if (protocol !== null) headers.set(CLIENT_PROTOCOL_HEADER, protocol);
+	return headers;
+}
+
+export async function handlePageLive(
+	request: Request,
+	env: Env,
+	context: RequestContext,
+	path: string
+): Promise<Response> {
+	if (request.method !== 'GET') throw new ApiError(405, 'Method not allowed.');
+	if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
+		throw new ApiError(426, 'Expected a WebSocket upgrade.');
+	}
+	// Browsers always send Origin on a WebSocket handshake. Requiring an app origin stops
+	// another site from opening a socket with this user's cookies.
+	if (
+		!request.headers.get('origin') ||
+		!getCorsHeaders(request, env).has('access-control-allow-origin')
+	) {
+		throw new ApiError(403, 'App origin is not allowed.');
+	}
+	const pageId = decodePageId(LIVE_PATH.exec(path)![1]!);
+	if (!env.PAGE_LIVE) throw new ApiError(404, 'Live editing is not configured.');
+	const active = await requireActiveSession(env, context);
+	const access = await supabaseRest<{
+		page_id: string;
+		owner_id: string;
+		role: LiveRole;
+		enabled: boolean;
+		head_seq: string;
+	}>(env, active, '/rpc/get_page_doc', {
+		method: 'POST',
+		schema: 'blank',
+		body: { p_page_id: pageId, p_since_seq: ACCESS_ONLY_SINCE }
+	});
+	if (
+		!access ||
+		access.page_id !== pageId ||
+		(access.role !== 'owner' && access.role !== 'edit' && access.role !== 'view') ||
+		typeof access.owner_id !== 'string' ||
+		!/^\d+$/.test(String(access.head_seq))
+	) {
+		throw new ApiError(502, 'Invalid page access response.');
+	}
+	if (!access.enabled) throw new ApiError(409, 'Page document is not seeded yet.');
+
+	const identity: LiveIdentity = {
+		pageId,
+		ownerId: access.owner_id,
+		userId: active.userId,
+		role: access.role,
+		name: liveDisplayName(active),
+		color: liveColor(active.userId),
+		head: String(access.head_seq),
+		expiresAt: Date.now() + LIVE_AUTH_TTL_MS
+	};
+	// A fresh request: nothing from the browser reaches the room except the upgrade.
+	return env.PAGE_LIVE.get(env.PAGE_LIVE.idFromName(pageId)).fetch('https://page-live/connect', {
+		headers: { upgrade: 'websocket', [IDENTITY_HEADER]: JSON.stringify(identity) }
+	});
+}
+
+/** Tells a page's room something happened. Best effort: live updates are an optimization. */
+export async function notifyLiveRoom(env: Env, pageId: string, command: LiveRoomCommand) {
+	if (!env.PAGE_LIVE) return;
+	try {
+		const response = await env.PAGE_LIVE.get(env.PAGE_LIVE.idFromName(pageId)).fetch(
+			'https://page-live/command',
+			{
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify(command)
+			}
+		);
+		await response.body?.cancel();
+	} catch (error) {
+		console.warn(`Live room notice failed for page ${pageId}.`, error);
+	}
+}
+
+/**
+ * The name collaborators see on this account's cursor. A name that is an email address
+ * shows only the part before the @, so recipients of a page do not learn each other's
+ * addresses from it.
+ */
+export function liveDisplayName(session: Pick<StoredSession, 'displayName' | 'username'>) {
+	for (const candidate of [session.displayName, session.username]) {
+		const value = candidate?.replace(/\s+/g, ' ').trim();
+		if (!value) continue;
+		const name = /^[^@\s]+@[^@\s]+$/.test(value) ? value.slice(0, value.indexOf('@')) : value;
+		return Array.from(name).slice(0, NAME_MAX_LENGTH).join('');
+	}
+	return 'Collaborator';
+}
+
+export function liveColor(userId: string) {
+	let hash = 0x811c9dc5;
+	for (let index = 0; index < userId.length; index += 1) {
+		hash = Math.imul(hash ^ userId.charCodeAt(index), 0x01000193);
+	}
+	return CURSOR_COLORS[(hash >>> 0) % CURSOR_COLORS.length]!;
+}
+
+function decodePageId(value: string) {
+	if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)) {
+		throw new ApiError(400, 'Invalid page id.');
+	}
+	return value.toLowerCase();
+}
+
+// ---------------------------------------------------------------------------------------
+// The room
+
+export interface LiveSocket {
+	send(message: string): void;
+	close(code?: number, reason?: string): void;
+	serializeAttachment(value: unknown): void;
+	deserializeAttachment(): unknown;
+}
+
+export interface LiveRoomHost {
+	sockets(): LiveSocket[];
+	now(): number;
+	getAlarm(): number | null | Promise<number | null>;
+	setAlarm(at: number): void | Promise<void>;
+}
+
+interface Connection extends LiveIdentity {
+	id: string;
+	cursor: LiveCursor | null;
+	tokens: number;
+	tokensAt: number;
+}
+
+type Entry = { socket: LiveSocket; connection: Connection };
+
+/** Room logic, separate from the Durable Object so it runs in tests. */
+export class LiveRoomCore {
+	private readonly host: LiveRoomHost;
+
+	constructor(host: LiveRoomHost) {
+		this.host = host;
+	}
+
+	async connect(socket: LiveSocket, identity: LiveIdentity) {
+		const now = this.host.now();
+		const others = this.sweep().filter((entry) => entry.socket !== socket);
+		if (others.length >= MAX_ROOM_CONNECTIONS) {
+			closeQuietly(socket, LIVE_CLOSE.full, 'Room is full.');
+			return;
+		}
+		const connection: Connection = {
+			...identity,
+			id: crypto.randomUUID(),
+			cursor: null,
+			tokens: CURSOR_BURST,
+			tokensAt: now
+		};
+		socket.serializeAttachment(connection);
+		sendQuietly(socket, {
+			type: 'welcome',
+			self: connection.id,
+			role: connection.role,
+			ownerId: connection.ownerId,
+			head: connection.head,
+			peers: others.map(({ connection: peer }) => publicPeer(peer))
+		});
+		sendAll(others, { type: 'join', peer: publicPeer(connection) });
+		await this.scheduleAlarm(connection.expiresAt);
+	}
+
+	async message(socket: LiveSocket, raw: string | ArrayBuffer) {
+		const connection = readConnection(socket);
+		if (!connection) return;
+		const now = this.host.now();
+		if (connection.expiresAt <= now) {
+			this.sweep();
+			return;
+		}
+		if (typeof raw !== 'string' || raw.length > MAX_CLIENT_MESSAGE_LENGTH) {
+			this.end({ socket, connection }, LIVE_CLOSE.invalid, 'Invalid message.');
+			return;
+		}
+		let message: unknown;
+		try {
+			message = JSON.parse(raw);
+		} catch {
+			this.end({ socket, connection }, LIVE_CLOSE.invalid, 'Invalid message.');
+			return;
+		}
+		if (!message || typeof message !== 'object') return;
+		if ((message as { type?: unknown }).type !== 'cursor') return;
+		// View-only collaborators follow along but do not place a cursor.
+		if (connection.role === 'view') return;
+		const cursor = readCursor((message as { cursor?: unknown }).cursor);
+		if (cursor === undefined) {
+			this.end({ socket, connection }, LIVE_CLOSE.invalid, 'Invalid cursor.');
+			return;
+		}
+		connection.tokens = Math.min(
+			CURSOR_BURST,
+			connection.tokens + ((now - connection.tokensAt) / 1000) * CURSOR_PER_SECOND
+		);
+		connection.tokensAt = now;
+		if (connection.tokens < 1) return;
+		connection.tokens -= 1;
+		connection.cursor = cursor;
+		socket.serializeAttachment(connection);
+		this.broadcast({ type: 'cursor', id: connection.id, cursor }, socket);
+	}
+
+	/** The client went away. */
+	closed(socket: LiveSocket) {
+		const connection = readConnection(socket);
+		if (!connection) return;
+		markClosed(socket, connection);
+		this.broadcast({ type: 'leave', id: connection.id }, socket);
+	}
+
+	async command(command: unknown) {
+		if (!command || typeof command !== 'object') return;
+		const { type } = command as { type?: unknown };
+		if (type === 'update') {
+			const { seq, update } = command as { seq?: unknown; update?: unknown };
+			if (typeof seq !== 'string' || !/^\d+$/.test(seq) || typeof update !== 'string') return;
+			this.broadcast({ type: 'update', seq, update });
+			return;
+		}
+		if (type === 'reauthorize') {
+			const all = (command as { scope?: unknown }).scope === 'all';
+			for (const entry of this.sweep()) {
+				if (all) this.end(entry, LIVE_CLOSE.gone, 'The page is no longer available.');
+				else if (entry.connection.userId !== entry.connection.ownerId) {
+					this.end(entry, LIVE_CLOSE.accessChanged, 'Sharing changed.');
+				}
+			}
+		}
+	}
+
+	/** Ends connections whose authorization ran out, so they reconnect and are checked. */
+	async alarm() {
+		const live = this.sweep();
+		const next = live.reduce<number | null>(
+			(soonest, { connection }) =>
+				soonest === null || connection.expiresAt < soonest ? connection.expiresAt : soonest,
+			null
+		);
+		if (next !== null) await this.host.setAlarm(next);
+	}
+
+	/** Closes expired connections and returns the rest. */
+	private sweep(): Entry[] {
+		const now = this.host.now();
+		const live: Entry[] = [];
+		const expired: Entry[] = [];
+		for (const socket of this.host.sockets()) {
+			const connection = readConnection(socket);
+			if (!connection) continue;
+			(connection.expiresAt > now ? live : expired).push({ socket, connection });
+		}
+		for (const entry of expired) {
+			closeQuietly(entry.socket, LIVE_CLOSE.reauthorize, 'Reconnect to continue.');
+			markClosed(entry.socket, entry.connection);
+			sendAll(live, { type: 'leave', id: entry.connection.id });
+		}
+		return live;
+	}
+
+	/** Closes one connection from the server side and tells the others it left. */
+	private end(entry: Entry, code: number, reason: string) {
+		closeQuietly(entry.socket, code, reason);
+		markClosed(entry.socket, entry.connection);
+		this.broadcast({ type: 'leave', id: entry.connection.id }, entry.socket);
+	}
+
+	private broadcast(message: unknown, except?: LiveSocket) {
+		sendAll(
+			this.sweep().filter((entry) => entry.socket !== except),
+			message
+		);
+	}
+
+	private async scheduleAlarm(at: number) {
+		const current = await this.host.getAlarm();
+		if (current !== null && current <= at) return;
+		await this.host.setAlarm(at);
+	}
+}
+
+function sendAll(entries: Entry[], message: unknown) {
+	const data = JSON.stringify(message);
+	for (const { socket } of entries) sendQuietly(socket, data);
+}
+
+function markClosed(socket: LiveSocket, connection: Connection) {
+	try {
+		socket.serializeAttachment({ ...connection, closed: true });
+	} catch {
+		// A closed socket drops out of the room on its own.
+	}
+}
+
+function publicPeer(connection: Connection) {
+	return {
+		id: connection.id,
+		name: connection.name,
+		color: connection.color,
+		role: connection.role,
+		cursor: connection.cursor
+	};
+}
+
+function readConnection(socket: LiveSocket): Connection | null {
+	try {
+		const value = socket.deserializeAttachment() as (Connection & { closed?: boolean }) | null;
+		return value && typeof value === 'object' && typeof value.id === 'string' && !value.closed
+			? value
+			: null;
+	} catch {
+		return null;
+	}
+}
+
+/** A cursor is two encoded Yjs positions, or null. Returns undefined when invalid. */
+function readCursor(value: unknown): LiveCursor | null | undefined {
+	if (value === null) return null;
+	if (!value || typeof value !== 'object') return undefined;
+	const { start, end } = value as { start?: unknown; end?: unknown };
+	const valid = (part: unknown): part is string =>
+		typeof part === 'string' &&
+		part.length > 0 &&
+		part.length <= MAX_CURSOR_LENGTH &&
+		/^[A-Za-z0-9+/]+={0,2}$/.test(part);
+	return valid(start) && valid(end) ? { start, end } : undefined;
+}
+
+function sendQuietly(socket: LiveSocket, message: unknown) {
+	try {
+		socket.send(typeof message === 'string' ? message : JSON.stringify(message));
+	} catch {
+		// A socket that is closing misses this message; it reconnects and catches up.
+	}
+}
+
+function closeQuietly(socket: LiveSocket, code: number, reason: string) {
+	try {
+		socket.close(code, reason);
+	} catch {
+		// Already closed.
+	}
+}
+
+function readIdentity(value: string | null): LiveIdentity | null {
+	if (!value) return null;
+	try {
+		const identity = JSON.parse(value) as LiveIdentity;
+		return identity &&
+			typeof identity.pageId === 'string' &&
+			typeof identity.ownerId === 'string' &&
+			typeof identity.userId === 'string' &&
+			(identity.role === 'owner' || identity.role === 'edit' || identity.role === 'view') &&
+			typeof identity.name === 'string' &&
+			typeof identity.color === 'string' &&
+			typeof identity.head === 'string' &&
+			typeof identity.expiresAt === 'number'
+			? identity
+			: null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * One room per page, reachable only through the Worker's PAGE_LIVE binding. It uses the
+ * hibernation API, so idle rooms cost nothing between messages.
+ */
+export class PageLiveRoom {
+	private readonly state: DurableObjectState;
+	private readonly core: LiveRoomCore;
+
+	constructor(state: DurableObjectState, _env: Env) {
+		this.state = state;
+		state.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
+		this.core = new LiveRoomCore({
+			sockets: () => state.getWebSockets(),
+			now: () => Date.now(),
+			getAlarm: () => state.storage.getAlarm(),
+			setAlarm: (at) => state.storage.setAlarm(at)
+		});
+	}
+
+	async fetch(request: Request) {
+		const url = new URL(request.url);
+		if (url.pathname === '/connect') {
+			const identity = readIdentity(request.headers.get(IDENTITY_HEADER));
+			if (!identity || request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
+				return new Response(null, { status: 400 });
+			}
+			const [client, server] = Object.values(new WebSocketPair());
+			this.state.acceptWebSocket(server!);
+			await this.core.connect(server!, identity);
+			return new Response(null, { status: 101, webSocket: client });
+		}
+		if (url.pathname === '/command' && request.method === 'POST') {
+			await this.core.command(await request.json().catch(() => null));
+			return new Response(null, { status: 204 });
+		}
+		return new Response(null, { status: 404 });
+	}
+
+	async webSocketMessage(socket: WebSocket, message: string | ArrayBuffer) {
+		await this.core.message(socket, message);
+	}
+
+	async webSocketClose(socket: WebSocket, code: number) {
+		this.core.closed(socket);
+		closeQuietly(socket, code === 1005 || code === 1006 ? 1000 : code, 'Closed.');
+	}
+
+	async webSocketError(socket: WebSocket) {
+		this.core.closed(socket);
+	}
+
+	async alarm() {
+		await this.core.alarm();
+	}
+}

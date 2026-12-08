@@ -1,0 +1,537 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as Y from 'yjs';
+import { handleRequest, type Env } from '../src/index.ts';
+import { sessionKey } from '../src/auth/session-store.ts';
+import {
+	LIVE_AUTH_TTL_MS,
+	LIVE_CLOSE,
+	LiveRoomCore,
+	MAX_ROOM_CONNECTIONS,
+	liveColor,
+	liveDisplayName,
+	type LiveIdentity,
+	type LiveSocket
+} from '../src/pages/live.ts';
+
+class MemoryKv {
+	private values = new Map<string, string>();
+
+	async get(key: string, type?: 'json') {
+		const value = this.values.get(key) ?? null;
+		return type === 'json' && value ? JSON.parse(value) : value;
+	}
+
+	async put(key: string, value: string) {
+		this.values.set(key, value);
+	}
+
+	async delete(key: string) {
+		this.values.delete(key);
+	}
+}
+
+const API = 'https://mini.api.ethanzhao.ca/v1';
+const ORIGIN = 'https://blank.ethanzhao.ca';
+const PAGE_ID = '57b177d2-4a84-42df-873d-dbb8e45def49';
+const OTHER_PAGE_ID = '0b6a3c1e-2f4d-4a8b-9c7d-5e6f7a8b9c0d';
+const WORKER_KEY = 'test-worker-key-7f3a9c';
+const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64');
+
+/** Stands in for the PAGE_LIVE namespace and records what each room is sent. */
+class FakeRooms {
+	requests: Array<{ room: string; url: string; headers: Headers; body: string | null }> = [];
+	fail = false;
+
+	idFromName(name: string) {
+		return { name } as unknown as DurableObjectId;
+	}
+
+	get(id: DurableObjectId) {
+		const room = (id as unknown as { name: string }).name;
+		return {
+			fetch: async (input: string, init: RequestInit = {}) => {
+				if (this.fail) throw new Error('room unavailable');
+				this.requests.push({
+					room,
+					url: input,
+					headers: new Headers(init.headers),
+					body: typeof init.body === 'string' ? init.body : null
+				});
+				// Node cannot build a 101; the Worker passes the room's response through as is.
+				return new Response(null, { status: 204, headers: { 'x-room': room } });
+			}
+		};
+	}
+
+	commands() {
+		return this.requests
+			.filter((entry) => entry.url.endsWith('/command'))
+			.map((entry) => ({ room: entry.room, ...JSON.parse(entry.body!) }));
+	}
+}
+
+let rooms: FakeRooms;
+const env = {
+	SESSIONS: new MemoryKv(),
+	SUPABASE_URL: 'https://supabase.example.test',
+	SUPABASE_PUBLISHABLE_KEY: 'publishable',
+	CORS_ORIGINS: ORIGIN,
+	COOKIE_DOMAIN: '.ethanzhao.ca'
+} as unknown as Env;
+
+test.beforeEach(async () => {
+	rooms = new FakeRooms();
+	env.SESSIONS = new MemoryKv() as unknown as KVNamespace;
+	env.PAGE_LIVE = rooms as unknown as DurableObjectNamespace;
+	env.CRDT_WORKER_KEY = WORKER_KEY;
+	delete env.CRDT_TOPIC_SECRET;
+	for (const [sessionId, userId, email, displayName] of [
+		['owner-session', 'owner', 'owner@example.com', 'Olive Owner'],
+		['editor-session', 'editor', 'editor@example.com', 'editor@example.com']
+	] as const) {
+		await env.SESSIONS.put(
+			sessionKey('device-a', sessionId),
+			JSON.stringify({
+				sessionId,
+				deviceId: 'device-a',
+				userId,
+				email,
+				displayName,
+				supabaseAccessToken: `access-${userId}`,
+				supabaseRefreshToken: `refresh-${userId}`,
+				expiresAt: Math.floor(Date.now() / 1000) + 3600,
+				createdAt: 1,
+				lastUsedAt: 1
+			})
+		);
+	}
+});
+
+type RpcCall = { rpc: string; token: string | null; body: Record<string, unknown> };
+
+function mockSupabase(respond: (call: RpcCall) => unknown): RpcCall[] {
+	const calls: RpcCall[] = [];
+	globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+		const request = new Request(input, init);
+		const entry = {
+			rpc: new URL(request.url).pathname.replace('/rest/v1/rpc/', ''),
+			token: request.headers.get('authorization'),
+			body: (await request.json()) as Record<string, unknown>
+		};
+		calls.push(entry);
+		const result = respond(entry);
+		return result instanceof Response ? result : Response.json(result);
+	}) as typeof fetch;
+	return calls;
+}
+
+function access(overrides: Record<string, unknown> = {}) {
+	return {
+		page_id: PAGE_ID,
+		owner_id: 'owner',
+		role: 'owner',
+		enabled: true,
+		revision: 3,
+		title: 'secret title',
+		content: 'secret text',
+		head_seq: '12',
+		compacted_seq: '0',
+		snapshot: null,
+		updates: [],
+		...overrides
+	};
+}
+
+function connect(
+	options: {
+		pageId?: string;
+		session?: string | null;
+		headers?: Record<string, string>;
+		query?: string;
+	} = {}
+) {
+	const session = options.session === undefined ? 'owner-session' : options.session;
+	return handleRequest(
+		new Request(
+			`${API}/pages/${options.pageId ?? PAGE_ID}/live${options.query ?? '?client=blank@0.1.0&protocol=2'}`,
+			{
+				headers: {
+					cookie: session
+						? `ez_mini_device_id=device-a; ez_mini_active_session_id=${session}`
+						: 'ez_mini_device_id=device-a',
+					origin: ORIGIN,
+					upgrade: 'websocket',
+					...options.headers
+				}
+			}
+		),
+		env
+	);
+}
+
+test('an authorized connection reaches only its page room with a server-made identity', async () => {
+	const calls = mockSupabase(() => access({ role: 'edit' }));
+	const response = await connect({
+		session: 'editor-session',
+		headers: { 'x-ez-live-identity': '{"role":"owner","userId":"owner"}' }
+	});
+	assert.equal(response.headers.get('x-room'), PAGE_ID);
+	assert.deepEqual(calls, [
+		{
+			rpc: 'get_page_doc',
+			token: 'Bearer access-editor',
+			body: { p_page_id: PAGE_ID, p_since_seq: '9007199254740991' }
+		}
+	]);
+	const [forwarded] = rooms.requests;
+	assert.equal(forwarded!.url, 'https://page-live/connect');
+	assert.equal(forwarded!.headers.get('upgrade'), 'websocket');
+	assert.equal(forwarded!.headers.get('cookie'), null, 'no browser headers reach the room');
+	const identity = JSON.parse(forwarded!.headers.get('x-ez-live-identity')!) as LiveIdentity;
+	assert.equal(identity.userId, 'editor', 'the identity comes from the session, not the client');
+	assert.equal(identity.role, 'edit');
+	assert.equal(identity.ownerId, 'owner');
+	assert.equal(identity.head, '12');
+	assert.equal(identity.name, 'editor', 'an email-shaped name shows only its local part');
+	assert.equal(identity.color, liveColor('editor'));
+	assert.ok(identity.expiresAt > Date.now() && identity.expiresAt <= Date.now() + LIVE_AUTH_TTL_MS);
+	assert.equal(JSON.stringify(identity).includes('secret'), false, 'no page text reaches the room');
+});
+
+test('live connections are refused before reaching a room', async () => {
+	const cases: Array<[string, Parameters<typeof connect>[0], number, unknown]> = [
+		['plain request', { headers: { upgrade: '' } }, 426, access()],
+		['other site', { headers: { origin: 'https://evil.example' } }, 403, access()],
+		['no origin', { headers: { origin: '' } }, 403, access()],
+		['signed out', { session: null }, 401, access()],
+		['bad page id', { pageId: 'not-a-uuid' }, 400, access()],
+		['newer protocol', { query: '?client=blank@0.1.0&protocol=99' }, 503, access()],
+		['bad version', { query: '?client=blank@x&protocol=2' }, 400, access()],
+		[
+			'no access',
+			{},
+			404,
+			Response.json({ message: 'page not found', code: 'PT404' }, { status: 404 })
+		],
+		['not seeded', {}, 409, access({ enabled: false })],
+		['other page answer', {}, 502, access({ page_id: OTHER_PAGE_ID })]
+	];
+	for (const [name, options, status, answer] of cases) {
+		rooms.requests = [];
+		mockSupabase(() => answer);
+		const response = await connect(options);
+		assert.equal(response.status, status, name);
+		assert.equal(rooms.requests.length, 0, name);
+	}
+
+	delete env.PAGE_LIVE;
+	mockSupabase(() => access());
+	assert.equal((await connect()).status, 404, 'no binding turns live editing off');
+});
+
+test('a stored update is broadcast to the page room as the validated bytes', async () => {
+	const seed = new Y.Doc();
+	seed.clientID = 0;
+	seed.getText('content').insert(0, 'hello');
+	const state = Y.encodeStateAsUpdate(seed);
+	const doc = new Y.Doc();
+	Y.applyUpdate(doc, state);
+	const vector = Y.encodeStateVector(doc);
+	doc.getText('content').insert(5, ' world');
+	const update = Y.encodeStateAsUpdate(doc, vector);
+	mockSupabase(({ rpc }) => {
+		if (rpc === 'get_page_doc') return access({ head_seq: '7', snapshot: b64(state) });
+		if (rpc === 'append_page_update') return { seq: '8', revision: 4 };
+		return { retry: false, head_seq: '8', revision: 5 };
+	});
+	const post = () =>
+		handleRequest(
+			new Request(`${API}/pages/${PAGE_ID}/doc`, {
+				method: 'POST',
+				headers: {
+					cookie: 'ez_mini_device_id=device-a; ez_mini_active_session_id=owner-session',
+					'content-type': 'application/json'
+				},
+				body: JSON.stringify({ update: b64(update), client_id: 9 })
+			}),
+			env
+		);
+	assert.equal((await post()).status, 200);
+	assert.deepEqual(rooms.commands(), [
+		{ room: PAGE_ID, type: 'update', seq: '8', update: b64(update) }
+	]);
+
+	// The room is an optimization: the write still succeeds without it.
+	rooms.fail = true;
+	assert.equal((await post()).status, 200);
+});
+
+test('rejected updates are never broadcast', async () => {
+	mockSupabase(() => access({ role: 'view' }));
+	const response = await handleRequest(
+		new Request(`${API}/pages/${PAGE_ID}/doc`, {
+			method: 'POST',
+			headers: {
+				cookie: 'ez_mini_device_id=device-a; ez_mini_active_session_id=editor-session',
+				'content-type': 'application/json'
+			},
+			body: JSON.stringify({ update: 'AAAA', client_id: 9 })
+		}),
+		env
+	);
+	assert.equal(response.status, 403);
+	assert.deepEqual(rooms.commands(), []);
+});
+
+test('changing sharing or deleting the page makes the room check access again', async () => {
+	const owner = 'ez_mini_device_id=device-a; ez_mini_active_session_id=owner-session';
+	const send = (path: string, method: string, body?: unknown) =>
+		handleRequest(
+			new Request(`${API}${path}`, {
+				method,
+				headers: { cookie: owner, 'content-type': 'application/json' },
+				body: body === undefined ? undefined : JSON.stringify(body)
+			}),
+			env
+		);
+
+	mockSupabase(() => ({ share: { email: 'editor@example.com', role: 'view' } }));
+	await send(`/pages/${PAGE_ID}/shares`, 'PUT', { email: 'editor@example.com', role: 'view' });
+	mockSupabase(() => ({ removed: true }));
+	await send(`/pages/${PAGE_ID}/shares/editor%40example.com`, 'DELETE');
+	assert.deepEqual(rooms.commands(), [
+		{ room: PAGE_ID, type: 'reauthorize', scope: 'shared' },
+		{ room: PAGE_ID, type: 'reauthorize', scope: 'shared' }
+	]);
+
+	rooms.requests = [];
+	const page = {
+		id: PAGE_ID,
+		created_at: '2026-01-01T00:00:00.000Z',
+		updated_at: '2026-01-02T00:00:00.000Z',
+		deleted_at: '2026-01-02T00:00:00.000Z',
+		expected_revision: 3,
+		metadata_only: true
+	};
+	mockSupabase(() => ({ conflict: true, page: null }));
+	await send('/pages/sync', 'POST', page);
+	assert.deepEqual(rooms.commands(), [], 'a refused delete keeps the room open');
+	mockSupabase(() => ({ conflict: false, page: { id: PAGE_ID } }));
+	await send('/pages/sync', 'POST', page);
+	mockSupabase(() => ({ conflict: false, page: { id: PAGE_ID } }));
+	await send('/pages/sync', 'POST', { ...page, deleted_at: null });
+	assert.deepEqual(rooms.commands(), [{ room: PAGE_ID, type: 'reauthorize', scope: 'all' }]);
+});
+
+test('cursor names never show an email address', () => {
+	assert.equal(liveDisplayName({ displayName: 'Ada Lovelace', username: 'ada' }), 'Ada Lovelace');
+	assert.equal(liveDisplayName({ displayName: 'ada@example.com', username: null }), 'ada');
+	assert.equal(liveDisplayName({ displayName: '  ', username: 'gh-ada' }), 'gh-ada');
+	assert.equal(liveDisplayName({ displayName: null, username: null }), 'Collaborator');
+	assert.equal(liveDisplayName({ displayName: 'x'.repeat(100), username: null }).length, 40);
+	assert.match(liveColor('someone'), /^#[0-9a-f]{6}$/);
+});
+
+// ---------------------------------------------------------------------------------------
+// Room behavior
+
+class FakeSocket implements LiveSocket {
+	sent: unknown[] = [];
+	closed: { code?: number; reason?: string } | null = null;
+	private attachment: unknown = null;
+
+	send(message: string) {
+		if (this.closed) throw new Error('closed');
+		this.sent.push(JSON.parse(message));
+	}
+
+	close(code?: number, reason?: string) {
+		this.closed = { code, reason };
+	}
+
+	serializeAttachment(value: unknown) {
+		this.attachment = structuredClone(value);
+	}
+
+	deserializeAttachment() {
+		return this.attachment;
+	}
+
+	take() {
+		const sent = this.sent;
+		this.sent = [];
+		return sent as Array<Record<string, unknown>>;
+	}
+}
+
+function closeCode(socket: FakeSocket) {
+	return socket.closed?.code ?? null;
+}
+
+function room() {
+	const sockets: FakeSocket[] = [];
+	const state = { now: 1_000_000, alarm: null as number | null };
+	const core = new LiveRoomCore({
+		sockets: () => sockets.filter((socket) => !socket.closed),
+		now: () => state.now,
+		getAlarm: () => state.alarm,
+		setAlarm: (at) => {
+			state.alarm = at;
+		}
+	});
+	async function join(identity: Partial<LiveIdentity> = {}) {
+		const socket = new FakeSocket();
+		sockets.push(socket);
+		await core.connect(socket, {
+			pageId: PAGE_ID,
+			ownerId: 'owner',
+			userId: 'owner',
+			role: 'owner',
+			name: 'Owner',
+			color: '#2f7fd1',
+			head: '3',
+			expiresAt: state.now + LIVE_AUTH_TTL_MS,
+			...identity
+		});
+		return socket;
+	}
+	return { core, state, join, sockets };
+}
+
+const cursor = { start: 'AQIDBA==', end: 'BQYHCA==' };
+
+test('collaborators see who is on the page and where their cursors are', async () => {
+	const { core, join } = room();
+	const owner = await join();
+	const [welcome] = owner.take();
+	assert.equal(welcome!.type, 'welcome');
+	assert.equal(welcome!.role, 'owner');
+	assert.equal(welcome!.ownerId, 'owner');
+	assert.equal(welcome!.head, '3');
+	assert.deepEqual(welcome!.peers, []);
+
+	const editor = await join({ userId: 'editor', role: 'edit', name: 'Eddie', color: '#d94f45' });
+	const editorWelcome = editor.take()[0]!;
+	const [ownerPeer] = editorWelcome.peers as Array<Record<string, unknown>>;
+	assert.deepEqual(ownerPeer, {
+		id: welcome!.self,
+		name: 'Owner',
+		color: '#2f7fd1',
+		role: 'owner',
+		cursor: null
+	});
+	assert.equal(
+		JSON.stringify(editorWelcome).includes('"userId"'),
+		false,
+		'account ids stay private'
+	);
+	const [join_] = owner.take();
+	assert.equal(join_!.type, 'join');
+	assert.equal((join_!.peer as { name: string }).name, 'Eddie');
+
+	await core.message(editor, JSON.stringify({ type: 'cursor', cursor }));
+	assert.deepEqual(owner.take(), [{ type: 'cursor', id: editorWelcome.self, cursor }]);
+	assert.deepEqual(editor.take(), [], 'a cursor is not echoed back');
+
+	// A late joiner sees the cursor already placed.
+	const late = await join({ userId: 'late', role: 'edit', name: 'Late' });
+	const latePeers = late.take()[0]!.peers as Array<{ name: string; cursor: unknown }>;
+	assert.deepEqual(latePeers.find((peer) => peer.name === 'Eddie')!.cursor, cursor);
+
+	editor.close(1000);
+	core.closed(editor);
+	assert.deepEqual(owner.take().at(-1), { type: 'leave', id: editorWelcome.self });
+});
+
+test('view-only collaborators follow along without placing a cursor', async () => {
+	const { core, join } = room();
+	const owner = await join();
+	const viewer = await join({ userId: 'viewer', role: 'view', name: 'Vee' });
+	owner.take();
+	viewer.take();
+	await core.message(viewer, JSON.stringify({ type: 'cursor', cursor }));
+	assert.deepEqual(owner.take(), []);
+	await core.command({ type: 'update', seq: '4', update: 'AAAA' });
+	assert.deepEqual(viewer.take(), [{ type: 'update', seq: '4', update: 'AAAA' }]);
+	assert.deepEqual(owner.take(), [{ type: 'update', seq: '4', update: 'AAAA' }]);
+});
+
+test('protocol abuse closes the connection and cursor floods are throttled', async () => {
+	const { core, join } = room();
+	const owner = await join();
+	for (const bad of [
+		'not json',
+		'x'.repeat(2000),
+		JSON.stringify({ type: 'cursor', cursor: { start: '<script>', end: 'AAAA' } }),
+		JSON.stringify({ type: 'cursor', cursor: { start: 'A'.repeat(400), end: 'AAAA' } })
+	]) {
+		const socket = await join({ userId: 'editor', role: 'edit' });
+		await core.message(socket, bad);
+		assert.equal(socket.closed?.code, LIVE_CLOSE.invalid, bad.slice(0, 20));
+	}
+	// Unknown message types, including document bytes, are ignored rather than relayed.
+	const editor = await join({ userId: 'editor', role: 'edit' });
+	owner.take();
+	await core.message(editor, JSON.stringify({ type: 'update', seq: '9', update: 'AAAA' }));
+	assert.deepEqual(owner.take(), []);
+
+	for (let index = 0; index < 100; index += 1) {
+		await core.message(editor, JSON.stringify({ type: 'cursor', cursor }));
+	}
+	const relayed = owner.take().filter((message) => message.type === 'cursor').length;
+	assert.ok(relayed >= 30 && relayed <= 40, `relayed ${relayed}`);
+});
+
+test('authorization expires, and sharing changes make collaborators reconnect', async () => {
+	const { core, state, join } = room();
+	const owner = await join();
+	const editor = await join({
+		userId: 'editor',
+		role: 'edit',
+		expiresAt: state.now + 60_000
+	});
+	assert.equal(state.alarm, state.now + 60_000, 'the alarm follows the soonest expiry');
+	owner.take();
+	editor.take();
+
+	state.now += 61_000;
+	await core.command({ type: 'update', seq: '4', update: 'AAAA' });
+	assert.equal(editor.closed?.code, LIVE_CLOSE.reauthorize);
+	assert.deepEqual(editor.take(), [], 'an expired connection gets no more updates');
+	assert.equal(owner.take()[0]!.type, 'leave');
+	await core.alarm();
+	assert.equal(state.alarm, 1_000_000 + LIVE_AUTH_TTL_MS);
+
+	const viewer = await join({ userId: 'viewer', role: 'view' });
+	const ownerTab = await join();
+	await core.command({ type: 'reauthorize', scope: 'shared' });
+	assert.equal(viewer.closed?.code, LIVE_CLOSE.accessChanged);
+	assert.equal(closeCode(owner), null, "the owner's access does not depend on sharing");
+	assert.equal(closeCode(ownerTab), null);
+
+	await core.command({ type: 'reauthorize', scope: 'all' });
+	assert.equal(closeCode(owner), LIVE_CLOSE.gone);
+	assert.equal(closeCode(ownerTab), LIVE_CLOSE.gone);
+});
+
+test('a full room turns new connections away', async () => {
+	const { join } = room();
+	for (let index = 0; index < MAX_ROOM_CONNECTIONS; index += 1) {
+		await join({ userId: `user-${index}`, role: 'edit' });
+	}
+	const extra = await join({ userId: 'extra', role: 'edit' });
+	assert.equal(extra.closed?.code, LIVE_CLOSE.full);
+});
+
+test('rooms are isolated: one page never hears another page', async () => {
+	const first = room();
+	const second = room();
+	const a = await first.join();
+	const b = await second.join({ pageId: OTHER_PAGE_ID });
+	a.take();
+	b.take();
+	await first.join({ userId: 'editor', role: 'edit' });
+	await first.core.command({ type: 'update', seq: '4', update: 'AAAA' });
+	assert.deepEqual(b.take(), []);
+});

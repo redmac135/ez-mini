@@ -118,7 +118,13 @@ export async function syncCrdtPage(
 	api: PageDocsApi,
 	local: EditorPage,
 	remote: RemoteCrdtHint | null,
-	options: { canEdit: boolean; ownerId: string; signal?: AbortSignal }
+	options: {
+		canEdit: boolean;
+		ownerId: string;
+		signal?: AbortSignal;
+		/** Pull the server's updates even when nothing says there are new ones. */
+		pull?: boolean;
+	}
 ): Promise<CrdtSyncOutcome | null> {
 	const { canEdit, signal } = options;
 	// Without edit access, local changes that never reached the server must not stay
@@ -172,7 +178,11 @@ export async function syncCrdtPage(
 	}
 
 	const remoteSeq = remote?.crdt_seq == null ? null : String(remote.crdt_seq);
-	if (pushed || (remoteSeq && isSeq(remoteSeq) && BigInt(remoteSeq) > BigInt(serverSeq))) {
+	if (
+		pushed ||
+		(options.pull && !pulled) ||
+		(remoteSeq && isSeq(remoteSeq) && BigInt(remoteSeq) > BigInt(serverSeq))
+	) {
 		const fetched = await fetchDoc(api, local.id, serverSeq, options.ownerId, signal);
 		if (!fetched.enabled) throw new Error('Invalid page document response.');
 		applyFetchedDoc(doc, fetched);

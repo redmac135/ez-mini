@@ -25,11 +25,13 @@ import {
 import { handlePages } from './pages/routes.ts';
 import { handlePageDocs, isPageDocPath } from './pages/crdt.ts';
 import { handlePageShares, isPageSharePath } from './pages/shares.ts';
+import { handlePageLive, isPageLivePath, liveVersionHeaders } from './pages/live.ts';
 import { handleJourney } from './journey/routes.ts';
 import { handleRepeat } from './repeat/routes.ts';
 import { handleSettings } from './settings/routes.ts';
 import type { Env } from './types.ts';
 export { IdentityUnlinkCoordinator } from './auth/identity-unlink-coordinator.ts';
+export { PageLiveRoom } from './pages/live.ts';
 
 export type { Env } from './types.ts';
 
@@ -59,7 +61,9 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
 			return json(getVersionInfo(), { headers: responseHeaders });
 		}
 		if (isSyncPath(path)) {
-			assertCompatibleClient(request);
+			assertCompatibleClient(
+				isPageLivePath(path) ? new Request(url, { headers: liveVersionHeaders(url) }) : request
+			);
 		}
 
 		const context = await getRequestContext(request, env, responseHeaders);
@@ -119,6 +123,9 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
 			return json(await unlinkOAuthIdentity(decodeURIComponent(identityId), env, context), {
 				headers: responseHeaders
 			});
+		}
+		if (isPageLivePath(path)) {
+			return await handlePageLive(request, env, context, path);
 		}
 		if (isPageDocPath(path)) {
 			return json(await handlePageDocs(request, env, context, path), { headers: responseHeaders });
