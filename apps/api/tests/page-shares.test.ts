@@ -66,7 +66,12 @@ test.beforeEach(async () => {
 
 function call(
 	path: string,
-	options: { session?: string; method?: string; body?: unknown } = {}
+	options: {
+		session?: string;
+		method?: string;
+		body?: unknown;
+		headers?: Record<string, string>;
+	} = {}
 ): Promise<Response> {
 	const cookie = options.session
 		? `ez_mini_device_id=device-a; ez_mini_active_session_id=${options.session}`
@@ -74,7 +79,7 @@ function call(
 	return handleRequest(
 		new Request(`${API}${path}`, {
 			method: options.method ?? 'GET',
-			headers: { cookie, 'content-type': 'application/json' },
+			headers: { cookie, 'content-type': 'application/json', ...options.headers },
 			body: options.body === undefined ? undefined : JSON.stringify(options.body)
 		}),
 		env
@@ -329,6 +334,7 @@ test('share routes require an active session before contacting Supabase', async 
 		['/pages/shares/lookup', 'POST'],
 		[`/pages/${PAGE_ID}/shares`, 'GET'],
 		[`/pages/${PAGE_ID}/shares`, 'PUT'],
+		[`/pages/${PAGE_ID}/invitations`, 'POST'],
 		[`/pages/${PAGE_ID}/shares/a%40example.com`, 'DELETE']
 	]) {
 		const response = await call(path, { method, body: method === 'GET' ? undefined : {} });
@@ -372,5 +378,132 @@ test('invalid share input is rejected before contacting Supabase', async () => {
 	]) {
 		const response = await call(path, { session: 'owner-session', method, body: {} });
 		assert.equal(response.status, 405, `${method} ${path}`);
+	}
+});
+
+const invitePath = `/pages/${PAGE_ID}/invitations`;
+const invitee = 'new+blank@example.com';
+const deliveredShare = { email: invitee, role: 'view', pending: true };
+const delivery = {
+	delivery_id: 'acf6025b-d7af-4ef6-9388-9055976fe64e',
+	lease_id: 'eda95cac-8d8b-4928-8f32-3aeac4c141be'
+};
+
+function invite(options: Parameters<typeof call>[1] = {}) {
+	return call(invitePath, {
+		session: 'owner-session',
+		method: 'POST',
+		body: { email: '  New+Blank@Example.COM  ', role: 'view', returnTo: 'https://bad.example' },
+		...options
+	});
+}
+
+function mockInviteFetch(mailResponse: () => Response) {
+	const steps: string[] = [];
+	globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+		const request = new Request(input, init);
+		const url = new URL(request.url);
+		steps.push(url.pathname);
+		assert.equal(request.method, 'POST');
+		if (url.origin === 'https://api.resend.com') {
+			assert.equal(url.pathname, '/emails');
+			assert.equal(request.headers.get('authorization'), 'Bearer fake-send-only-key');
+			assert.equal(request.headers.get('idempotency-key'), `blank-invite/${delivery.delivery_id}`);
+			assert.equal(request.redirect, 'error');
+			const body = (await request.json()) as {
+				to: string[];
+				from: string;
+				subject: string;
+				text: string;
+			};
+			assert.deepEqual(body.to, [invitee]);
+			assert.equal(body.from, 'blank@send.ethanzhao.ca');
+			assert.match(body.subject, /ez-blank/);
+			assert.deepEqual(body.text.match(/https:\/\/[^\s]+/g), [
+				`https://blank.ethanzhao.ca/?invite=${PAGE_ID}`
+			]);
+			return mailResponse();
+		}
+		assert.equal(url.origin, 'https://supabase.example.test');
+		assert.equal(request.headers.get('authorization'), 'Bearer access-owner');
+		assert.equal(request.headers.get('content-profile'), 'blank');
+		if (url.pathname === '/rest/v1/rpc/reserve_page_invitation') {
+			assert.deepEqual(await request.json(), {
+				p_page_id: PAGE_ID,
+				p_email: invitee,
+				p_role: 'view'
+			});
+			return Response.json(delivery);
+		}
+		assert.equal(url.pathname, '/rest/v1/rpc/finish_page_invitation');
+		assert.deepEqual(await request.json(), {
+			p_page_id: PAGE_ID,
+			p_email: invitee,
+			p_lease_id: delivery.lease_id
+		});
+		return Response.json({ share: deliveredShare });
+	}) as typeof fetch;
+	return steps;
+}
+
+test('reservation authorizes one fixed email before the server records an invited share', async () => {
+	env.RESEND_API_KEY = 'fake-send-only-key';
+	const steps = mockInviteFetch(() => Response.json({ id: 'provider-accepted' }));
+	const response = await invite({ headers: { origin: 'https://blank.ethanzhao.ca' } });
+	assert.equal(response.status, 200);
+	assert.deepEqual(await response.json(), { share: deliveredShare });
+	assert.deepEqual(steps, [
+		'/rest/v1/rpc/reserve_page_invitation',
+		'/emails',
+		'/rest/v1/rpc/finish_page_invitation'
+	]);
+});
+
+test('provider failure is safe to show, and never finalizes access', async () => {
+	env.RESEND_API_KEY = 'fake-send-only-key';
+	for (const result of [
+		() => Response.json({ error: 'private provider details' }, { status: 400 }),
+		() => Response.json({}),
+		() => {
+			throw new Error('private transport details');
+		}
+	]) {
+		const steps = mockInviteFetch(result);
+		const response = await invite();
+		assert.equal(response.status, 502);
+		assert.deepEqual(await response.json(), {
+			error: 'Could not send the invitation. Wait a moment and try again.'
+		});
+		assert.deepEqual(steps, ['/rest/v1/rpc/reserve_page_invitation', '/emails']);
+	}
+});
+
+test('owner, confirmation, and mail-budget checks precede delivery', async () => {
+	env.RESEND_API_KEY = 'fake-send-only-key';
+	for (const [status, result] of [
+		[404, postgrestError(404, 'PT404', 'page not found')],
+		[403, postgrestError(403, '42501', 'Verify your email before inviting people.')],
+		[429, Response.json({ limited: true })],
+		[200, Response.json({ share: { ...deliveredShare, pending: false } })],
+		[200, Response.json({ share: deliveredShare })]
+	] as const) {
+		const calls = mockSupabase(() => result);
+		assert.equal((await invite()).status, status);
+		assert.deepEqual(
+			calls.map(({ rpc }) => rpc),
+			['reserve_page_invitation']
+		);
+	}
+});
+
+test('invitations fail closed without mail config, and reject browser cross-site posts and malformed mailboxes', async () => {
+	failOnSupabase();
+	delete env.RESEND_API_KEY;
+	assert.equal((await invite()).status, 503);
+	env.RESEND_API_KEY = 'fake-send-only-key';
+	assert.equal((await invite({ headers: { origin: 'https://bad.example' } })).status, 403);
+	assert.equal((await invite({ headers: { 'content-type': 'text/plain' } })).status, 415);
+	for (const email of ['x,y@example.com', '<x@example.com>', 'x@ex\r\nample.com', 'x@localhost']) {
+		assert.equal((await invite({ body: { email, role: 'view' } })).status, 400, email);
 	}
 });

@@ -1,4 +1,6 @@
 import { ApiError } from '../http/errors.ts';
+import { getCorsHeaders } from '../http/cors.ts';
+import { inviteToPage } from './invitations.ts';
 import { readJson } from '../http/json.ts';
 import { requireActiveSession } from '../auth/session-store.ts';
 import { supabaseRest } from '../supabase/client.ts';
@@ -9,9 +11,15 @@ export type PageShareRole = 'view' | 'edit';
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EMAIL_PATTERN = /^[^@\s]+@[^@\s]+$/;
 const SHARES_PATH = /^\/pages\/([^/]+)\/shares(?:\/([^/]+))?$/;
+const INVITATIONS_PATH = /^\/pages\/([^/]+)\/invitations$/;
 
 export function isPageSharePath(path: string) {
-	return path === '/pages/shared' || path === '/pages/shares/lookup' || SHARES_PATH.test(path);
+	return (
+		path === '/pages/shared' ||
+		path === '/pages/shares/lookup' ||
+		SHARES_PATH.test(path) ||
+		INVITATIONS_PATH.test(path)
+	);
 }
 
 /**
@@ -61,6 +69,28 @@ export async function handlePageShares(
 			});
 		}
 		throw new ApiError(405, 'Method not allowed.');
+	}
+
+	const invitation = INVITATIONS_PATH.exec(path);
+	if (invitation) {
+		if (request.method !== 'POST') throw new ApiError(405, 'Method not allowed.');
+		if (
+			request.headers.has('origin') &&
+			!getCorsHeaders(request, env).has('access-control-allow-origin')
+		) {
+			throw new ApiError(403, 'App origin is not allowed.');
+		}
+		const contentType = request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
+		if (contentType !== 'application/json') throw new ApiError(415, 'Expected a JSON request.');
+		const pageId = normalizePageId(decodePathSegment(invitation[1]));
+		const body = await readJson<Record<string, unknown> | null>(request);
+		return inviteToPage(
+			env,
+			active,
+			pageId,
+			normalizeShareEmail(body?.email),
+			normalizeShareRole(body?.role)
+		);
 	}
 
 	const match = SHARES_PATH.exec(path)!;

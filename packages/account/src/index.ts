@@ -407,7 +407,7 @@ export function createAccountDataController<TData>(
 
 	async function submitLogin(email = state.emailDraft) {
 		if (!isOnline()) {
-			setState({ loginModalOpen: true, authMessage: OFFLINE_AUTH_MESSAGE });
+			setState({ loginModalOpen: true, emailDraft: email, authMessage: OFFLINE_AUTH_MESSAGE });
 			return;
 		}
 		if (!options.authClient) {

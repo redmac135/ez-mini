@@ -24,6 +24,14 @@ export const pageSharingApi: PageSharingApi = {
 	grant(pageId, email, role, signal) {
 		return sharingRequest(sharesPath(pageId), 'PUT', { email, role }, signal);
 	},
+	invite(pageId, email, role, signal) {
+		return sharingRequest(
+			`/pages/${encodeURIComponent(pageId)}/invitations`,
+			'POST',
+			{ email, role },
+			signal
+		);
+	},
 	remove(pageId, email, signal) {
 		return sharingRequest(
 			`${sharesPath(pageId)}/${encodeURIComponent(email)}`,

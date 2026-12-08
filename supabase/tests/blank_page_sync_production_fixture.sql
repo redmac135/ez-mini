@@ -132,3 +132,8 @@ begin
 end $$;
 \ir blank_page_sharing.sql
 \ir blank_share_lookup_budget.sql
+
+begin;
+\ir ../migrations/20261208000000_blank_page_invitations.sql
+commit;
+\ir blank_page_invitations.sql
