@@ -1,4 +1,5 @@
 import * as Y from 'yjs';
+import { getCorsHeaders } from '../http/cors.ts';
 import { ApiError } from '../http/errors.ts';
 import { readJson } from '../http/json.ts';
 import { requireActiveSession } from '../auth/session-store.ts';
@@ -53,6 +54,7 @@ export async function handlePageDocs(
 	const pageId = decodePageId(match[1]!);
 	const action = match[2];
 	const active = await requireActiveSession(env, context);
+	if (request.method === 'POST') assertAppJsonRequest(request, env);
 
 	if (action === 'topic') {
 		if (request.method !== 'GET') throw new ApiError(405, 'Method not allowed.');
@@ -243,6 +245,18 @@ async function maybeCompact(
 			p_state_base64: encodeBase64(Y.encodeStateAsUpdate(doc))
 		}
 	});
+}
+
+/** Document writes come only from an allowed app origin, as JSON (so CORS preflights). */
+function assertAppJsonRequest(request: Request, env: Env) {
+	if (
+		request.headers.has('origin') &&
+		!getCorsHeaders(request, env).has('access-control-allow-origin')
+	) {
+		throw new ApiError(403, 'App origin is not allowed.');
+	}
+	const contentType = request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
+	if (contentType !== 'application/json') throw new ApiError(415, 'Expected a JSON request.');
 }
 
 function loadPageDoc(env: Env, active: StoredSession, pageId: string, sinceSeq: string) {

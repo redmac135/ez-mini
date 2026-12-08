@@ -162,6 +162,31 @@ test('document routes reject bad input or a missing session before contacting Su
 	}
 });
 
+test('document writes require an allowed app origin and a JSON body', async () => {
+	globalThis.fetch = (async () => {
+		throw new Error('Supabase must not be called.');
+	}) as typeof fetch;
+	for (const [headers, status] of [
+		[{ origin: 'https://evil.ethanzhao.ca', 'content-type': 'application/json' }, 403],
+		[{ origin: 'https://blank.ethanzhao.ca', 'content-type': 'text/plain' }, 415]
+	] as const) {
+		for (const path of [`/pages/${PAGE_ID}/doc`, `/pages/${PAGE_ID}/doc/seed`]) {
+			const response = await handleRequest(
+				new Request(`${API}${path}`, {
+					method: 'POST',
+					headers: {
+						cookie: 'ez_mini_device_id=device-a; ez_mini_active_session_id=owner-session',
+						...headers
+					},
+					body: JSON.stringify({ expected_revision: 1, update: 'AAAA', client_id: 1 })
+				}),
+				env
+			);
+			assert.equal(response.status, status, `${path} ${JSON.stringify(headers)}`);
+		}
+	}
+});
+
 test('a cursor ahead of the server fails closed', async () => {
 	mockSupabase(() => pageDoc({ head_seq: '1' }));
 	const response = await call(`/pages/${PAGE_ID}/doc?since_seq=5`);
