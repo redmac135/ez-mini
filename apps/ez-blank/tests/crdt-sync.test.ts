@@ -544,3 +544,38 @@ test('text diffs never split surrogate pairs', () => {
 	assert.equal(text.toString(), '');
 	assert.equal(createPage('').crdt, undefined);
 });
+
+test('losing edit access keeps unsent edits as a copy and shows only the server text', async () => {
+	const server = new FakeServer();
+	server.addPage('owner text');
+	server.share(PAGE, EDITOR, 'edit');
+	const editor = new Device(server, EDITOR);
+	await editor.sync();
+	assert.ok(editor.page().crdt);
+	editor.edit((text) => `${text} plus unsent`);
+	editor.session = captureSessionCrdtEdits(editor.session);
+	server.share(PAGE, EDITOR, 'view');
+	await editor.sync();
+	assert.equal(editor.page().sharedRole, 'view');
+	assert.equal(editor.page().content, 'owner text');
+	assert.equal(forks(editor).length, 1);
+	assert.equal(forks(editor)[0]!.content, 'owner text plus unsent');
+	assert.equal(server.text(), 'owner text');
+});
+
+test('a page deleted after the page list keeps the unsent draft instead of failing sync', async () => {
+	const { server, a } = await seededPair('soon gone');
+	a.edit((text) => `${text}, edited`);
+	const api = server.api(OWNER);
+	api.docs!.pushPageDocUpdate = async () => {
+		throw Object.assign(new Error('Page not found.'), { status: 404 });
+	};
+	const result = await syncUserPages(api, OWNER, captureSessionCrdtEdits(a.session));
+	assert.equal(
+		result.session.pages.find((page) => page.id === PAGE),
+		undefined
+	);
+	const copies = result.session.pages.filter((page) => page.title.includes('(Local conflict'));
+	assert.equal(copies.length, 1);
+	assert.equal(copies[0]!.content, 'soon gone, edited');
+});

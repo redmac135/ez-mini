@@ -257,11 +257,19 @@ export async function syncUserPages(
 				await deleteCrdtPage(local, remote);
 				return;
 			}
-			const outcome = await syncCrdtPage(docs!, local, remote ?? null, {
-				canEdit: true,
-				ownerId: userId,
-				signal
-			});
+			let outcome: CrdtSyncOutcome | null;
+			try {
+				outcome = await syncCrdtPage(docs!, local, remote ?? null, {
+					canEdit: true,
+					ownerId: userId,
+					signal
+				});
+			} catch (error) {
+				if (signal?.aborted || httpStatus(error) !== 404) throw error;
+				// Deleted after this pass listed pages. Keep unsynced text as a copy.
+				if (local.syncStatus !== 'synced') await forkDraft(local, true);
+				return;
+			}
 			if (!outcome) {
 				pages.push(local);
 				return;

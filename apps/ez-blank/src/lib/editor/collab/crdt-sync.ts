@@ -120,14 +120,21 @@ export async function syncCrdtPage(
 	options: { canEdit: boolean; ownerId: string; signal?: AbortSignal }
 ): Promise<CrdtSyncOutcome | null> {
 	const { canEdit, signal } = options;
-	let doc = createPageDoc(local.crdt);
-	let serverVector = local.crdt?.serverVector ?? new Uint8Array([0]);
-	let serverSeq = local.crdt?.serverSeq ?? '0';
+	// Without edit access, local changes that never reached the server must not stay
+	// visible as if they were part of the document: start again from the server.
+	const crdt =
+		local.crdt &&
+		(canEdit || !hasPendingChanges(createPageDoc(local.crdt), local.crdt.serverVector))
+			? local.crdt
+			: undefined;
+	let doc = createPageDoc(crdt);
+	let serverVector = crdt?.serverVector ?? new Uint8Array([0]);
+	let serverSeq = crdt?.serverSeq ?? '0';
 	let revision = local.serverRevision ?? remote?.revision ?? null;
 	let pulled = false;
 	let localBase = true;
 
-	if (!local.crdt) {
+	if (!crdt) {
 		const fetched = await fetchDoc(api, local.id, '0', options.ownerId, signal);
 		if (!fetched.enabled) return null;
 		doc = createPageDoc();
