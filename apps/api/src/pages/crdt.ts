@@ -42,7 +42,8 @@ export function isPageDocPath(path: string) {
 
 /**
  * Routes for a page's Yjs document. The browser authenticates with its session cookie;
- * every access check happens in the security-definer RPCs as that account.
+ * every access check happens in the security-definer RPCs as that account. Writes also
+ * carry CRDT_WORKER_KEY in the RPC body, so only bytes this Worker validated are stored.
  */
 export async function handlePageDocs(
 	request: Request,
@@ -76,7 +77,7 @@ export async function handlePageDocs(
 		) {
 			throw new ApiError(400, 'Expected revision is required. Refresh the app and try again.');
 		}
-		return seedPageDoc(env, active, pageId, expectedRevision);
+		return seedPageDoc(env, active, pageId, expectedRevision, requireWorkerKey(env));
 	}
 
 	if (request.method === 'GET') {
@@ -96,7 +97,7 @@ export async function handlePageDocs(
 		if (typeof clientId !== 'number' || !Number.isSafeInteger(clientId) || clientId < 0) {
 			throw new ApiError(400, 'Invalid document client id.');
 		}
-		return appendPageUpdate(env, active, pageId, update, clientId);
+		return appendPageUpdate(env, active, pageId, update, clientId, requireWorkerKey(env));
 	}
 
 	throw new ApiError(405, 'Method not allowed.');
@@ -106,7 +107,8 @@ async function seedPageDoc(
 	env: Env,
 	active: StoredSession,
 	pageId: string,
-	expectedRevision: number
+	expectedRevision: number,
+	workerKey: string
 ) {
 	const server = await loadPageDoc(env, active, pageId, '0');
 	if (server.enabled) return { conflict: false, enabled: true, revision: server.revision };
@@ -132,7 +134,8 @@ async function seedPageDoc(
 			body: {
 				p_page_id: pageId,
 				p_expected_revision: expectedRevision,
-				p_state_base64: encodeBase64(Y.encodeStateAsUpdate(seed))
+				p_state_base64: encodeBase64(Y.encodeStateAsUpdate(seed)),
+				p_worker_key: workerKey
 			}
 		}
 	);
@@ -143,13 +146,15 @@ async function appendPageUpdate(
 	active: StoredSession,
 	pageId: string,
 	update: Uint8Array,
-	clientId: number
+	clientId: number,
+	workerKey: string
 ) {
 	const current = await loadPageDoc(env, active, pageId, '0');
 	if (!current.enabled) throw new ApiError(409, 'Page document is not seeded yet.');
 	if (current.role === 'view') throw new ApiError(403, 'This page is shared view only.');
 	const doc = decodePageDoc(current);
 	applyUpdate(doc, update);
+	assertPageShape(doc);
 	assertPageSize(doc);
 
 	const topic = env.CRDT_TOPIC_SECRET ? await pageTopic(env.CRDT_TOPIC_SECRET, pageId) : null;
@@ -164,7 +169,8 @@ async function appendPageUpdate(
 				p_page_id: pageId,
 				p_update_base64: encodeBase64(update),
 				p_client_id: clientId,
-				p_topic: topic
+				p_topic: topic,
+				p_worker_key: workerKey
 			}
 		}
 	);
@@ -173,7 +179,15 @@ async function appendPageUpdate(
 	// append or projection repairs the plain-text copy.
 	let revision = appended.revision;
 	try {
-		const projected = await projectPageDoc(env, active, pageId, appended.seq, doc, current);
+		const projected = await projectPageDoc(
+			env,
+			active,
+			pageId,
+			appended.seq,
+			doc,
+			current,
+			workerKey
+		);
 		revision = projected.revision;
 	} catch (error) {
 		if (!(error instanceof ApiError) || error.status === 401) throw error;
@@ -187,7 +201,8 @@ async function projectPageDoc(
 	pageId: string,
 	appendedSeq: string,
 	appendedDoc: Y.Doc,
-	beforeAppend: PageDocRecord
+	beforeAppend: PageDocRecord,
+	workerKey: string
 ) {
 	// When nothing else was appended meanwhile, the validated document is exactly the
 	// new head. Otherwise reload and retry until the head stops moving.
@@ -212,12 +227,13 @@ async function projectPageDoc(
 					p_page_id: pageId,
 					p_expected_head: head,
 					p_content: content,
-					p_title: projectedTitle(doc.getText(DOC_TITLE).toString(), content)
+					p_title: projectedTitle(doc.getText(DOC_TITLE).toString(), content),
+					p_worker_key: workerKey
 				}
 			}
 		);
 		if (!projection.retry) {
-			await maybeCompact(env, active, pageId, head, doc, record);
+			await maybeCompact(env, active, pageId, head, doc, record, workerKey);
 			return projection;
 		}
 		doc = null;
@@ -231,7 +247,8 @@ async function maybeCompact(
 	pageId: string,
 	head: string,
 	doc: Y.Doc,
-	record: PageDocRecord
+	record: PageDocRecord,
+	workerKey: string
 ) {
 	const pending = BigInt(head) - BigInt(record.compacted_seq);
 	const logBytes = record.updates.reduce((total, item) => total + (item.update.length * 3) / 4, 0);
@@ -242,9 +259,15 @@ async function maybeCompact(
 		body: {
 			p_page_id: pageId,
 			p_expected_head: head,
-			p_state_base64: encodeBase64(Y.encodeStateAsUpdate(doc))
+			p_state_base64: encodeBase64(Y.encodeStateAsUpdate(doc)),
+			p_worker_key: workerKey
 		}
 	});
+}
+
+function requireWorkerKey(env: Env) {
+	if (!env.CRDT_WORKER_KEY) throw new ApiError(503, 'Page documents are not configured.');
+	return env.CRDT_WORKER_KEY;
 }
 
 /** Document writes come only from an allowed app origin, as JSON (so CORS preflights). */
@@ -282,10 +305,21 @@ function toClientDoc(record: PageDocRecord) {
 	};
 }
 
+/** Decodes a stored document. A bad snapshot fails; a bad logged update is skipped. */
 function decodePageDoc(record: PageDocRecord) {
 	const doc = new Y.Doc({ gc: true });
 	if (record.snapshot) applyUpdate(doc, decodeBase64(record.snapshot));
-	for (const update of record.updates) applyUpdate(doc, decodeBase64(update.update));
+	let invalid = 0;
+	for (const update of record.updates) {
+		try {
+			Y.applyUpdate(doc, decodeBase64(update.update));
+		} catch {
+			invalid += 1;
+		}
+	}
+	if (invalid > 0) {
+		console.warn(`Skipped ${invalid} invalid update(s) in page document ${record.page_id}.`);
+	}
 	return doc;
 }
 
@@ -308,6 +342,26 @@ function normalizeUpdate(value: unknown) {
 	const bytes = decodeBase64(value);
 	if (bytes.byteLength > MAX_UPDATE_BYTES) throw new ApiError(413, 'Page update is too large.');
 	return bytes;
+}
+
+/** A page document holds only the plain `content` and `title` texts. */
+function assertPageShape(doc: Y.Doc) {
+	for (const name of doc.share.keys()) {
+		if (name !== DOC_CONTENT && name !== DOC_TITLE) {
+			throw new ApiError(400, 'Invalid page document update.');
+		}
+	}
+	for (const name of [DOC_CONTENT, DOC_TITLE]) {
+		const text = doc.getText(name);
+		if (
+			text._map.size > 0 ||
+			text.toDelta().some((op: { insert?: unknown; attributes?: unknown }) => {
+				return typeof op.insert !== 'string' || op.attributes !== undefined;
+			})
+		) {
+			throw new ApiError(400, 'Invalid page document update.');
+		}
+	}
 }
 
 function assertPageSize(doc: Y.Doc) {

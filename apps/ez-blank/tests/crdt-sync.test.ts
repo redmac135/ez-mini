@@ -211,6 +211,7 @@ class FakeServer {
 					log.push({ seq: row.crdt_seq, update: unb64(body.update) });
 					this.log.set(pageId, log);
 					this.bump(row);
+					row.updated_at = new Date().toISOString();
 					const doc = this.doc(pageId);
 					row.content = doc.getText('content').toString();
 					row.title = doc.getText('title').toString() || derivePageTitle(row.content);
@@ -578,4 +579,101 @@ test('a page deleted after the page list keeps the unsent draft instead of faili
 	const copies = result.session.pages.filter((page) => page.title.includes('(Local conflict'));
 	assert.equal(copies.length, 1);
 	assert.equal(copies[0]!.content, 'soon gone, edited');
+});
+
+test('a delete-only edit reaches the server and other devices', async () => {
+	const { server, a, b } = await seededPair('hello world');
+	a.edit(() => 'hello');
+	await a.sync();
+	assert.equal(server.text(), 'hello');
+	assert.equal(server.rows.get(PAGE)!.content, 'hello');
+	assert.equal(a.page().syncStatus, 'synced');
+	await b.sync();
+	assert.equal(b.page().content, 'hello');
+});
+
+test('clearing a custom title back to the automatic title is pushed', async () => {
+	const { server, a, b } = await seededPair('first line\nbody');
+	a.session = {
+		...a.session,
+		pages: a.session.pages.map((page) => updatePageTitle(page, 'Pinned'))
+	};
+	await a.sync();
+	await b.sync();
+	assert.equal(b.page().title, 'Pinned');
+
+	a.session = {
+		...a.session,
+		pages: a.session.pages.map((page) => updatePageTitle(page, 'first line'))
+	};
+	await a.sync();
+	assert.equal(server.doc(PAGE).getText('title').toString(), '');
+	assert.equal(server.rows.get(PAGE)!.title, 'first line');
+	await b.sync();
+	assert.equal(b.page().title, 'first line');
+});
+
+test('a delete-only edit typed during a sync pass stays dirty and is sent next pass', async () => {
+	const { server, a, b } = await seededPair('hello world');
+	a.edit((text) => `>${text}`);
+	await a.sync((device) => device.edit((text) => text.replace(' world', '')));
+	assert.equal(a.page().content, '>hello');
+	assert.equal(a.page().syncStatus, 'dirty');
+	assert.equal(server.text(), '>hello world');
+	await a.sync();
+	assert.equal(server.text(), '>hello');
+	assert.equal(a.page().syncStatus, 'synced');
+	await b.sync();
+	assert.equal(b.page().content, '>hello');
+});
+
+test('a delete-only draft is kept as a copy when edit access is lost', async () => {
+	const server = new FakeServer();
+	server.addPage('owner text and more');
+	server.share(PAGE, EDITOR, 'edit');
+	const editor = new Device(server, EDITOR);
+	await editor.sync();
+	editor.edit(() => 'owner text');
+	editor.session = captureSessionCrdtEdits(editor.session);
+	server.share(PAGE, EDITOR, 'view');
+	await editor.sync();
+	assert.equal(editor.page().content, 'owner text and more');
+	assert.equal(forks(editor).length, 1);
+	assert.equal(forks(editor)[0]!.content, 'owner text');
+	assert.equal(server.text(), 'owner text and more');
+});
+
+test('a page saved before deletes were tracked still sends its deletes', async () => {
+	const { server, a, b } = await seededPair('keep this tail');
+	a.session = {
+		...a.session,
+		pages: a.session.pages.map((page) => ({
+			...page,
+			crdt: {
+				state: page.crdt!.state,
+				serverVector: page.crdt!.serverVector,
+				serverSeq: page.crdt!.serverSeq
+			}
+		}))
+	};
+	a.edit(() => 'keep this');
+	await a.sync();
+	assert.equal(server.text(), 'keep this');
+	assert.equal(a.page().syncStatus, 'synced');
+	await a.sync();
+	assert.equal(a.page().syncStatus, 'synced');
+	await b.sync();
+	assert.equal(b.page().content, 'keep this');
+});
+
+test("a receiving device's edit time advances with a remote merged edit", async () => {
+	const { server, a, b } = await seededPair('before');
+	assert.equal(b.page().updatedAt, TIME);
+	a.edit((text) => `${text} after`);
+	await a.sync();
+	const editedAt = server.rows.get(PAGE)!.updated_at;
+	assert.ok(Date.parse(editedAt) > Date.parse(TIME), 'the append moved the server edit time');
+	await b.sync();
+	assert.equal(b.page().content, 'before after');
+	assert.equal(b.page().updatedAt, editedAt);
 });

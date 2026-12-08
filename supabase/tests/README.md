@@ -34,9 +34,12 @@ It also checks that in-flight deliveries hold page share slots against direct sh
 The concurrency check exercises two owners competing for the last global send slot.
 SQL tests never contact Resend.
 The fixture then installs a recording stub for Supabase's `realtime.send`, applies the CRDT
-migration and runs `blank_page_crdt.sql`. It checks direct access denial, revision-guarded
-seeding, owner, editor, viewer and outsider access, the change feed, metadata-only deletes,
+migration and runs `blank_page_crdt.sql`. It inserts a test-only Worker key hash as `postgres`
+and checks direct access denial, that every document write RPC refuses a missing or wrong key
+for owners, editors and viewers, revision-guarded seeding, owner, editor, viewer and outsider access,
+`updated_at` moving with appends, the projection size cap, the change feed, metadata-only deletes,
 projection and compaction guards, and content-free doorbell payloads. It reruns the sync and
 sharing suites against the new functions. The CRDT concurrency check has an owner and an editor
-append from separate sessions and requires gap-free sequences.
+append from separate sessions and requires gap-free sequences, while a concurrent append without
+the Worker key is refused.
 For production rollout requirements and the sync contract, see the [API README](../../apps/api/README.md#api-shape).

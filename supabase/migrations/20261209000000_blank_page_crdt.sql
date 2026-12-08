@@ -4,7 +4,9 @@
 -- log. blank.pages.content and title stay a server-written plain-text projection, so
 -- the change feed, search, export and older readers keep working.
 -- The Worker is the only client of these RPCs. Direct access to the new tables stays
--- revoked, and the browser never receives a Supabase credential.
+-- revoked, and the browser never receives a Supabase credential. Every RPC that writes
+-- a document also requires the Worker's key, because only the Worker validates Yjs
+-- bytes; a direct PostgREST call with a user's own token is refused.
 alter table blank.pages add column if not exists crdt_seq bigint not null default 0;
 alter table blank.pages add column if not exists crdt_enabled boolean not null default false;
 
@@ -27,9 +29,33 @@ create table if not exists blank.page_docs (
   updated_at timestamptz not null default now()
 );
 
+-- SHA-256 hashes of the Worker's CRDT_WORKER_KEY. More than one row allows rotation.
+create table if not exists blank.crdt_worker_keys (
+  key_hash bytea primary key check (octet_length(key_hash) = 32),
+  created_at timestamptz not null default now()
+);
+
 alter table blank.page_doc_updates enable row level security;
 alter table blank.page_docs enable row level security;
-revoke all privileges on table blank.page_doc_updates, blank.page_docs from public, anon, authenticated;
+alter table blank.crdt_worker_keys enable row level security;
+revoke all privileges on table blank.page_doc_updates, blank.page_docs, blank.crdt_worker_keys
+  from public, anon, authenticated;
+
+-- Internal: refuses document writes that did not come through the Worker.
+create or replace function blank.assert_crdt_worker(p_worker_key text)
+returns void
+language plpgsql stable security definer set search_path = ''
+as $$
+begin
+  if p_worker_key is null or not exists (
+    select 1 from blank.crdt_worker_keys k
+      where k.key_hash = pg_catalog.sha256(pg_catalog.convert_to(p_worker_key, 'UTF8'))
+  ) then
+    raise exception 'page documents are written only through the API' using errcode = '42501';
+  end if;
+end;
+$$;
+revoke all on function blank.assert_crdt_worker(text) from public, anon, authenticated;
 
 -- Internal: the caller's access to a live page, or null. Owners get 'owner'; share
 -- recipients get their role from their confirmed account email.
@@ -89,18 +115,27 @@ $$;
 -- Stores the canonical seed. The Worker builds it deterministically from the server's
 -- own text at p_expected_revision, so every client merges onto the same base. The
 -- revision guard stops a seed built from text that changed in the meantime.
-create or replace function blank.seed_page_doc(p_page_id uuid, p_expected_revision bigint, p_state_base64 text)
+create or replace function blank.seed_page_doc(
+  p_page_id uuid,
+  p_expected_revision bigint,
+  p_state_base64 text,
+  p_worker_key text default null
+)
 returns jsonb
 language plpgsql security definer set search_path = ''
 as $$
 declare
+  v_role text;
   v_page blank.pages%rowtype;
 begin
+  perform blank.assert_crdt_worker(p_worker_key);
   if auth.uid() is null then raise exception 'authentication required' using errcode = '42501'; end if;
   if p_state_base64 is null or length(p_state_base64) > 4194304 then
     raise exception 'invalid CRDT seed' using errcode = '22023';
   end if;
-  if blank.page_doc_role(p_page_id) is null then raise exception 'page not found' using errcode = 'PT404'; end if;
+  v_role := blank.page_doc_role(p_page_id);
+  if v_role is null then raise exception 'page not found' using errcode = 'PT404'; end if;
+  if v_role = 'view' then raise exception 'page is shared view only' using errcode = '42501'; end if;
   select * into v_page from blank.pages where id = p_page_id for update;
   if v_page.crdt_enabled then
     return jsonb_build_object('conflict', false, 'enabled', true, 'revision', v_page.revision);
@@ -123,7 +158,8 @@ create or replace function blank.append_page_update(
   p_page_id uuid,
   p_update_base64 text,
   p_client_id bigint,
-  p_topic text default null
+  p_topic text default null,
+  p_worker_key text default null
 )
 returns jsonb
 language plpgsql security definer set search_path = ''
@@ -135,6 +171,7 @@ declare
   v_bytes bytea;
   v_change bigint;
 begin
+  perform blank.assert_crdt_worker(p_worker_key);
   if auth.uid() is null then raise exception 'authentication required' using errcode = '42501'; end if;
   if p_update_base64 is null or length(p_update_base64) > 349528 or p_client_id is null or p_client_id < 0
     or (p_topic is not null and p_topic !~ '^blank:p:[A-Za-z0-9_-]{16,64}$') then
@@ -159,7 +196,8 @@ begin
   if v_role = 'view' then raise exception 'page is shared view only' using errcode = '42501'; end if;
   if not v_page.crdt_enabled then raise exception 'page document is not seeded' using errcode = '22023'; end if;
   update blank.page_change_clock set value = value + 1 where user_id = v_owner returning value into v_change;
-  update blank.pages set crdt_seq = crdt_seq + 1, revision = revision + 1, change_seq = v_change
+  update blank.pages set crdt_seq = crdt_seq + 1, revision = revision + 1, change_seq = v_change,
+      updated_at = now()
     where id = p_page_id returning * into v_page;
   insert into blank.page_doc_updates (page_id, seq, doc_update, author_id, client_id)
     values (p_page_id, v_page.crdt_seq, v_bytes, auth.uid(), p_client_id);
@@ -177,7 +215,8 @@ create or replace function blank.project_page_doc(
   p_page_id uuid,
   p_expected_head bigint,
   p_content text,
-  p_title text
+  p_title text,
+  p_worker_key text default null
 )
 returns jsonb
 language plpgsql security definer set search_path = ''
@@ -188,8 +227,9 @@ declare
   v_page blank.pages%rowtype;
   v_change bigint;
 begin
+  perform blank.assert_crdt_worker(p_worker_key);
   if auth.uid() is null then raise exception 'authentication required' using errcode = '42501'; end if;
-  if p_content is null or p_title is null or char_length(p_title) > 48 then
+  if p_content is null or p_title is null or char_length(p_content) > 1000000 or char_length(p_title) > 48 then
     raise exception 'invalid CRDT projection' using errcode = '22023';
   end if;
   v_role := blank.page_doc_role(p_page_id);
@@ -209,7 +249,8 @@ begin
     return jsonb_build_object('retry', false, 'head_seq', v_page.crdt_seq::text, 'revision', v_page.revision);
   end if;
   update blank.page_change_clock set value = value + 1 where user_id = v_owner returning value into v_change;
-  update blank.pages set title = p_title, content = p_content, revision = revision + 1, change_seq = v_change
+  update blank.pages set title = p_title, content = p_content, revision = revision + 1, change_seq = v_change,
+      updated_at = now()
     where id = p_page_id returning * into v_page;
   return jsonb_build_object('retry', false, 'head_seq', v_page.crdt_seq::text, 'revision', v_page.revision);
 end;
@@ -217,7 +258,12 @@ $$;
 
 -- Folds updates up to p_expected_head into the snapshot. Clients whose cursor is behind
 -- the compacted sequence receive the snapshot on their next read.
-create or replace function blank.compact_page_doc(p_page_id uuid, p_expected_head bigint, p_state_base64 text)
+create or replace function blank.compact_page_doc(
+  p_page_id uuid,
+  p_expected_head bigint,
+  p_state_base64 text,
+  p_worker_key text default null
+)
 returns jsonb
 language plpgsql security definer set search_path = ''
 as $$
@@ -225,6 +271,7 @@ declare
   v_role text;
   v_page blank.pages%rowtype;
 begin
+  perform blank.assert_crdt_worker(p_worker_key);
   if auth.uid() is null then raise exception 'authentication required' using errcode = '42501'; end if;
   if p_state_base64 is null or length(p_state_base64) > 4194304 then
     raise exception 'invalid CRDT snapshot' using errcode = '22023';
@@ -354,12 +401,12 @@ end;
 $$;
 
 revoke all on function blank.get_page_doc(uuid, bigint) from public, anon;
-revoke all on function blank.seed_page_doc(uuid, bigint, text) from public, anon;
-revoke all on function blank.append_page_update(uuid, text, bigint, text) from public, anon;
-revoke all on function blank.project_page_doc(uuid, bigint, text, text) from public, anon;
-revoke all on function blank.compact_page_doc(uuid, bigint, text) from public, anon;
+revoke all on function blank.seed_page_doc(uuid, bigint, text, text) from public, anon;
+revoke all on function blank.append_page_update(uuid, text, bigint, text, text) from public, anon;
+revoke all on function blank.project_page_doc(uuid, bigint, text, text, text) from public, anon;
+revoke all on function blank.compact_page_doc(uuid, bigint, text, text) from public, anon;
 grant execute on function blank.get_page_doc(uuid, bigint) to authenticated;
-grant execute on function blank.seed_page_doc(uuid, bigint, text) to authenticated;
-grant execute on function blank.append_page_update(uuid, text, bigint, text) to authenticated;
-grant execute on function blank.project_page_doc(uuid, bigint, text, text) to authenticated;
-grant execute on function blank.compact_page_doc(uuid, bigint, text) to authenticated;
+grant execute on function blank.seed_page_doc(uuid, bigint, text, text) to authenticated;
+grant execute on function blank.append_page_update(uuid, text, bigint, text, text) to authenticated;
+grant execute on function blank.project_page_doc(uuid, bigint, text, text, text) to authenticated;
+grant execute on function blank.compact_page_doc(uuid, bigint, text, text) to authenticated;

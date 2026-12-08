@@ -7,10 +7,11 @@ import {
 	createPageDoc,
 	encodeDocState,
 	encodePendingUpdate,
-	encodeStateVector,
 	hasPendingChanges,
+	markServerState,
 	readPageText,
-	snapshotPageDoc
+	snapshotPageDoc,
+	type ServerMark
 } from './page-doc';
 
 export interface RemotePageDoc {
@@ -103,7 +104,7 @@ export function captureCrdtEdits(page: EditorPage): EditorPage {
 		return page;
 	}
 	applyLocalPageText(doc, page);
-	const crdt = snapshotPageDoc(doc, page.crdt.serverVector, page.crdt.serverSeq);
+	const crdt = snapshotPageDoc(doc, page.crdt, page.crdt.serverSeq);
 	doc.destroy();
 	return { ...page, crdt };
 }
@@ -123,12 +124,11 @@ export async function syncCrdtPage(
 	// Without edit access, local changes that never reached the server must not stay
 	// visible as if they were part of the document: start again from the server.
 	const crdt =
-		local.crdt &&
-		(canEdit || !hasPendingChanges(createPageDoc(local.crdt), local.crdt.serverVector))
+		local.crdt && (canEdit || !hasPendingChanges(createPageDoc(local.crdt), local.crdt))
 			? local.crdt
 			: undefined;
 	let doc = createPageDoc(crdt);
-	let serverVector = crdt?.serverVector ?? new Uint8Array([0]);
+	let server: ServerMark = crdt ?? { serverVector: new Uint8Array([0]) };
 	let serverSeq = crdt?.serverSeq ?? '0';
 	let revision = local.serverRevision ?? remote?.revision ?? null;
 	let pulled = false;
@@ -139,15 +139,15 @@ export async function syncCrdtPage(
 		if (!fetched.enabled) return null;
 		doc = createPageDoc();
 		applyFetchedDoc(doc, fetched);
-		serverVector = encodeStateVector(doc);
+		server = markServerState(doc);
 		serverSeq = fetched.head_seq;
 		revision = fetched.revision;
 		pulled = true;
-		const server = readPageText(doc);
+		const serverText = readPageText(doc);
 		// The draft can be replayed onto the document only when the server text has not
 		// moved since this device last saw it: every append bumps the revision.
 		localBase =
-			(server.content === local.content && server.title === local.title) ||
+			(serverText.content === local.content && serverText.title === local.title) ||
 			(canEdit && local.serverRevision === fetched.revision);
 	}
 
@@ -157,7 +157,7 @@ export async function syncCrdtPage(
 	const selection = anchorSelection(doc, local);
 
 	let pushed = false;
-	const pending = canEdit ? encodePendingUpdate(doc, serverVector) : null;
+	const pending = canEdit ? encodePendingUpdate(doc, server) : null;
 	if (pending) {
 		const result = await api.pushPageDocUpdate(
 			local.id,
@@ -182,11 +182,11 @@ export async function syncCrdtPage(
 	}
 	if (pushed || pulled) {
 		// Everything local was pushed before this read, so the server now has all of it.
-		serverVector = encodeStateVector(doc);
+		server = markServerState(doc);
 	}
 
 	const text = readPageText(doc);
-	const merged = snapshotPageDoc(doc, serverVector, serverSeq);
+	const merged = snapshotPageDoc(doc, server, serverSeq);
 	const contentChanged = text.content !== local.content || text.title !== local.title;
 	const page: EditorPage = {
 		...local,
@@ -198,11 +198,10 @@ export async function syncCrdtPage(
 		serverRevision: revision,
 		lastSyncedAt: pushed || pulled ? new Date().toISOString() : local.lastSyncedAt,
 		updatedAt:
-			remote && contentChanged && remote.updated_at > local.updatedAt
+			remote && contentChanged && Date.parse(remote.updated_at) > Date.parse(local.updatedAt)
 				? remote.updated_at
 				: local.updatedAt,
-		syncStatus:
-			local.deletedAt === null && !hasPendingChanges(doc, serverVector) ? 'synced' : 'dirty',
+		syncStatus: local.deletedAt === null && !hasPendingChanges(doc, server) ? 'synced' : 'dirty',
 		isEphemeral: false
 	};
 	doc.destroy();
@@ -237,7 +236,7 @@ export function rebaseCrdtPage(
 	const selection = anchorSelection(doc, current);
 	applyRemoteUpdate(doc, merge.merged.state);
 	const text = readPageText(doc);
-	const pending = hasPendingChanges(doc, merge.merged.serverVector);
+	const pending = hasPendingChanges(doc, merge.merged);
 	const changedDuringPass =
 		!!source && (current.content !== source.content || current.title !== source.title);
 	const page: EditorPage = {
@@ -246,7 +245,7 @@ export function rebaseCrdtPage(
 		content: text.content,
 		text: text.content,
 		...selection(),
-		crdt: snapshotPageDoc(doc, merge.merged.serverVector, merge.merged.serverSeq),
+		crdt: snapshotPageDoc(doc, merge.merged, merge.merged.serverSeq),
 		serverRevision: merge.revision ?? next.serverRevision,
 		syncStatus: pending || next.syncStatus !== 'synced' ? 'dirty' : 'synced'
 	};
@@ -279,12 +278,19 @@ async function fetchDoc(
 	return doc;
 }
 
+/** Applies a fetched document. A bad snapshot fails; a bad logged update is skipped. */
 function applyFetchedDoc(doc: ReturnType<typeof createPageDoc>, fetched: RemotePageDoc) {
 	try {
 		if (fetched.snapshot) applyRemoteUpdate(doc, decodeBase64(fetched.snapshot));
-		for (const entry of fetched.updates) applyRemoteUpdate(doc, decodeBase64(entry.update));
 	} catch {
 		throw new Error('Invalid page document response. Your local drafts were preserved.');
+	}
+	for (const entry of fetched.updates) {
+		try {
+			applyRemoteUpdate(doc, decodeBase64(entry.update));
+		} catch {
+			// Skipped: one invalid logged update must not make the whole page unreadable.
+		}
 	}
 }
 

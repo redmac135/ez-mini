@@ -32,11 +32,13 @@ const env = {
 
 const API = 'https://mini.api.ethanzhao.ca/v1';
 const PAGE_ID = '57b177d2-4a84-42df-873d-dbb8e45def49';
+const WORKER_KEY = 'test-worker-key-7f3a9c';
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64');
 
 test.beforeEach(async () => {
 	env.SESSIONS = new MemoryKv() as unknown as KVNamespace;
 	delete env.CRDT_TOPIC_SECRET;
+	env.CRDT_WORKER_KEY = WORKER_KEY;
 	await env.SESSIONS.put(
 		sessionKey('device-a', 'owner-session'),
 		JSON.stringify({
@@ -207,6 +209,8 @@ test('seeding builds the deterministic base from server text at the expected rev
 	assert.equal(calls[1]!.rpc, 'seed_page_doc');
 	assert.equal(calls[1]!.body.p_expected_revision, 3);
 	assert.equal(calls[1]!.body.p_state_base64, b64(seedState('body', 'Pinned')));
+	assert.equal(calls[1]!.body.p_worker_key, WORKER_KEY);
+	assert.equal(calls[0]!.body.p_worker_key, undefined, 'reads never carry the key');
 
 	// Automatic titles stay empty in the document so they follow the merged text.
 	const seeded = mockSupabase(({ rpc }) =>
@@ -258,15 +262,18 @@ test('an update is validated, appended with the doorbell topic, and projected', 
 		p_page_id: PAGE_ID,
 		p_update_base64: b64(update),
 		p_client_id: 42,
-		p_topic: await pageTopic('test-secret', PAGE_ID)
+		p_topic: await pageTopic('test-secret', PAGE_ID),
+		p_worker_key: WORKER_KEY
 	});
 	assert.match(String(calls[1]!.body.p_topic), /^blank:p:[A-Za-z0-9_-]{16,64}$/);
 	assert.deepEqual(calls[2]!.body, {
 		p_page_id: PAGE_ID,
 		p_expected_head: '8',
 		p_content: 'hello world',
-		p_title: 'hello world'
+		p_title: 'hello world',
+		p_worker_key: WORKER_KEY
 	});
+	assert.ok(!JSON.stringify(calls[0]!.body).includes(WORKER_KEY));
 });
 
 test('a projection that raced another append reloads and compacts a long log', async () => {
@@ -312,6 +319,8 @@ test('a projection that raced another append reloads and compacts a long log', a
 	);
 	assert.equal(calls[4]!.body.p_content, '>hello!');
 	assert.equal(calls[5]!.body.p_expected_head, '300');
+	for (const index of [1, 2, 4, 5]) assert.equal(calls[index]!.body.p_worker_key, WORKER_KEY);
+	for (const index of [0, 3]) assert.equal(calls[index]!.body.p_worker_key, undefined);
 	const compacted = new Y.Doc();
 	Y.applyUpdate(compacted, Buffer.from(String(calls[5]!.body.p_state_base64), 'base64'));
 	assert.equal(compacted.getText('content').toString(), '>hello!');
@@ -329,6 +338,128 @@ test('view-only access, unseeded pages and malformed updates never append', asyn
 		assert.equal(response.status, status);
 		assert.ok(!calls.some((entry) => entry.rpc === 'append_page_update'));
 	}
+});
+
+test('without CRDT_WORKER_KEY, document writes fail closed and reads still work', async () => {
+	delete env.CRDT_WORKER_KEY;
+	globalThis.fetch = (async () => {
+		throw new Error('Supabase must not be called.');
+	}) as typeof fetch;
+	const update = b64(editOf(seedState('hello'), (doc) => doc.getText('content').insert(0, 'x')));
+	for (const [path, body] of [
+		[`/pages/${PAGE_ID}/doc/seed`, { expected_revision: 3 }],
+		[`/pages/${PAGE_ID}/doc`, { update, client_id: 1 }]
+	] as const) {
+		const response = await call(path, { method: 'POST', body });
+		assert.equal(response.status, 503, path);
+		assert.equal(
+			((await response.json()) as { error?: string }).error,
+			'Page documents are not configured.'
+		);
+	}
+	const calls = mockSupabase(() => pageDoc());
+	assert.equal((await call(`/pages/${PAGE_ID}/doc`)).status, 200);
+	assert.deepEqual(
+		calls.map((entry) => entry.rpc),
+		['get_page_doc']
+	);
+});
+
+test('the worker key never appears in a response, even when Supabase refuses it', async () => {
+	const update = b64(editOf(seedState('hello'), (doc) => doc.getText('content').insert(0, 'x')));
+	for (const refusal of [
+		{ code: '42501', message: 'page documents are written only through the API' },
+		{ code: '42501', message: 'page is shared view only' }
+	]) {
+		for (const [path, body, doc] of [
+			[`/pages/${PAGE_ID}/doc`, { update, client_id: 1 }, pageDoc()],
+			[
+				`/pages/${PAGE_ID}/doc/seed`,
+				{ expected_revision: 3 },
+				pageDoc({ enabled: false, snapshot: null })
+			]
+		] as const) {
+			const calls = mockSupabase(({ rpc }) =>
+				rpc === 'get_page_doc' ? doc : Response.json(refusal, { status: 403 })
+			);
+			const response = await call(path, { method: 'POST', body });
+			assert.equal(response.status, 403, path);
+			assert.equal(calls[1]!.body.p_worker_key, WORKER_KEY);
+			const text = await response.text();
+			assert.ok(!text.includes(WORKER_KEY), `${path} leaked the key`);
+		}
+	}
+	mockSupabase(({ rpc }) =>
+		rpc === 'get_page_doc'
+			? pageDoc({ head_seq: '1' })
+			: rpc === 'append_page_update'
+				? { seq: '2', revision: 4 }
+				: { retry: false, head_seq: '2', revision: 5 }
+	);
+	const ok = await call(`/pages/${PAGE_ID}/doc`, {
+		method: 'POST',
+		body: { update, client_id: 1 }
+	});
+	assert.equal(ok.status, 200);
+	assert.ok(!(await ok.text()).includes(WORKER_KEY));
+});
+
+test('updates that add anything but plain content and title text are rejected', async () => {
+	const updates = [
+		editOf(seedState('hello'), (doc) => doc.getMap('extra').set('x', 1)),
+		editOf(seedState('hello'), (doc) => doc.getText('content').format(0, 2, { bold: true })),
+		editOf(seedState('hello'), (doc) => doc.getText('content').insertEmbed(0, { image: 'x' })),
+		editOf(seedState('hello'), (doc) => doc.getText('title').insertEmbed(0, new Y.Map()))
+	];
+	for (const update of updates) {
+		const calls = mockSupabase(() => pageDoc());
+		const response = await call(`/pages/${PAGE_ID}/doc`, {
+			method: 'POST',
+			body: { update: b64(update), client_id: 1 }
+		});
+		assert.equal(response.status, 400);
+		assert.deepEqual(
+			calls.map((entry) => entry.rpc),
+			['get_page_doc']
+		);
+	}
+});
+
+test('one undecodable stored update is skipped instead of blocking every append', async () => {
+	const earlier = editOf(seedState('hello'), (doc) => doc.getText('content').insert(5, '!'));
+	const update = editOf(seedState('hello'), (doc) => doc.getText('content').insert(0, '>'));
+	const calls = mockSupabase(({ rpc }) => {
+		if (rpc === 'get_page_doc') {
+			return pageDoc({
+				head_seq: '2',
+				updates: [
+					{ seq: '1', update: b64(new Uint8Array([255, 255, 255, 255])) },
+					{ seq: '2', update: b64(earlier) }
+				]
+			});
+		}
+		if (rpc === 'append_page_update') return { seq: '3', revision: 6 };
+		return { retry: false, head_seq: '3', revision: 7 };
+	});
+	const warn = console.warn;
+	console.warn = () => {};
+	try {
+		const response = await call(`/pages/${PAGE_ID}/doc`, {
+			method: 'POST',
+			body: { update: b64(update), client_id: 1 }
+		});
+		assert.equal(response.status, 200);
+	} finally {
+		console.warn = warn;
+	}
+	assert.equal(calls[2]!.body.p_content, '>hello!');
+
+	mockSupabase(() => pageDoc({ snapshot: b64(new Uint8Array([255, 255, 255, 255])) }));
+	const broken = await call(`/pages/${PAGE_ID}/doc`, {
+		method: 'POST',
+		body: { update: b64(update), client_id: 1 }
+	});
+	assert.equal(broken.status, 400, 'an undecodable snapshot still fails closed');
 });
 
 test('oversized page text is rejected before append', async () => {

@@ -43,29 +43,56 @@ export function applyRemoteUpdate(doc: Y.Doc, update: Uint8Array) {
 	Y.applyUpdate(doc, update);
 }
 
-/** Local changes the server does not have yet, or null when there are none. */
-export function encodePendingUpdate(doc: Y.Doc, serverVector: Uint8Array): Uint8Array | null {
-	return hasPendingChanges(doc, serverVector) ? Y.encodeStateAsUpdate(doc, serverVector) : null;
+/** What the server is known to have: its state vector and its deleted items. */
+export type ServerMark = Pick<PageCrdtState, 'serverVector' | 'serverDeletes'>;
+
+export function markServerState(doc: Y.Doc): Required<ServerMark> {
+	return {
+		serverVector: Y.encodeStateVector(doc),
+		serverDeletes: Y.encodeSnapshot(
+			Y.createSnapshot(Y.createDeleteSetFromStructStore(doc.store), new Map())
+		)
+	};
 }
 
-export function hasPendingChanges(doc: Y.Doc, serverVector: Uint8Array) {
-	const server = Y.decodeStateVector(serverVector);
+/** Local changes the server does not have yet, or null when there are none. */
+export function encodePendingUpdate(doc: Y.Doc, server: ServerMark): Uint8Array | null {
+	return hasPendingChanges(doc, server) ? Y.encodeStateAsUpdate(doc, server.serverVector) : null;
+}
+
+/**
+ * True when the document has an insert past the server's state vector, or a delete the
+ * server does not have. Deletes never move the state vector, so both are checked. A
+ * mark saved without deletes treats every local delete as pending; re-sending is harmless.
+ */
+export function hasPendingChanges(doc: Y.Doc, server: ServerMark) {
+	const vector = Y.decodeStateVector(server.serverVector);
 	for (const [client, clock] of Y.decodeStateVector(Y.encodeStateVector(doc))) {
-		if (clock > (server.get(client) ?? 0)) return true;
+		if (clock > (vector.get(client) ?? 0)) return true;
+	}
+	const known = server.serverDeletes ? Y.decodeSnapshot(server.serverDeletes).ds.clients : null;
+	for (const [client, items] of Y.createDeleteSetFromStructStore(doc.store).clients) {
+		const ranges = [...(known?.get(client) ?? [])].sort((a, b) => a.clock - b.clock);
+		for (const item of items) {
+			let covered = item.clock;
+			const end = item.clock + item.len;
+			for (const range of ranges) {
+				if (range.clock > covered || covered >= end) break;
+				covered = Math.max(covered, range.clock + range.len);
+			}
+			if (covered < end) return true;
+		}
 	}
 	return false;
 }
 
-export function snapshotPageDoc(doc: Y.Doc, serverVector: Uint8Array, serverSeq: string) {
+export function snapshotPageDoc(doc: Y.Doc, server: ServerMark, serverSeq: string) {
 	return {
 		state: Y.encodeStateAsUpdate(doc),
-		serverVector: serverVector.slice(),
+		serverVector: server.serverVector.slice(),
+		...(server.serverDeletes && { serverDeletes: server.serverDeletes.slice() }),
 		serverSeq
 	} satisfies PageCrdtState;
-}
-
-export function encodeStateVector(doc: Y.Doc) {
-	return Y.encodeStateVector(doc);
 }
 
 export function encodeDocState(doc: Y.Doc) {
