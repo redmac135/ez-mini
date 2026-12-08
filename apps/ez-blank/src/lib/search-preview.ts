@@ -16,18 +16,26 @@ export function splitSearchMatch(text: string, query: string): SearchTextPart[] 
 
 	const parts: SearchTextPart[] = [];
 	const needle = normalizedQuery.toLocaleLowerCase();
-	let normalizedText = '';
+	let normalizedText = text.toLocaleLowerCase();
 	const startOf: number[] = [];
 	const endOf: number[] = [];
-	let offset = 0;
-	for (const char of text) {
-		const lowered = char.toLocaleLowerCase();
-		normalizedText += lowered;
-		for (let i = 0; i < lowered.length; i++) {
-			startOf.push(offset);
-			endOf.push(offset + char.length);
+	if (normalizedText.length === text.length) {
+		for (let i = 0; i < text.length; i++) {
+			startOf.push(i);
+			endOf.push(i + 1);
 		}
-		offset += char.length;
+	} else {
+		normalizedText = '';
+		let offset = 0;
+		for (const char of text) {
+			const lowered = char.toLocaleLowerCase();
+			normalizedText += lowered;
+			for (let i = 0; i < lowered.length; i++) {
+				startOf.push(offset);
+				endOf.push(offset + char.length);
+			}
+			offset += char.length;
+		}
 	}
 
 	let cursor = 0;
@@ -51,6 +59,24 @@ export function splitSearchMatch(text: string, query: string): SearchTextPart[] 
 	return parts;
 }
 
+const MATCH_CONTEXT_CHARS = 24;
+
+function clipBeforeFirstMatch(line: string, query: string): string {
+	const parts = splitSearchMatch(line, query);
+	const firstMatch = parts.findIndex((part) => part.matched);
+	const matchStart = parts
+		.slice(0, firstMatch)
+		.reduce((length, part) => length + part.text.length, 0);
+	if (firstMatch === -1 || matchStart <= MATCH_CONTEXT_CHARS) return line;
+
+	const windowStart = matchStart - MATCH_CONTEXT_CHARS;
+	const wordBreak = line.indexOf(' ', windowStart);
+	let cut = wordBreak !== -1 && wordBreak < matchStart ? wordBreak + 1 : windowStart;
+	const code = line.charCodeAt(cut);
+	if (code >= 0xdc00 && code <= 0xdfff) cut++;
+	return `…${line.slice(cut)}`;
+}
+
 /** Return the matching body line and its immediate neighbors, bounded by the document. */
 export function getSearchPreview(content: string, query: string): SearchPreview | null {
 	const normalizedQuery = query.trim().toLocaleLowerCase();
@@ -64,5 +90,7 @@ export function getSearchPreview(content: string, query: string): SearchPreview 
 
 	const startLine = Math.max(0, matchingLine - 1);
 	const endLine = Math.min(lines.length - 1, matchingLine + 1);
-	return { lines: lines.slice(startLine, endLine + 1), startLine, endLine };
+	const previewLines = lines.slice(startLine, endLine + 1);
+	previewLines[matchingLine - startLine] = clipBeforeFirstMatch(lines[matchingLine], query);
+	return { lines: previewLines, startLine, endLine };
 }

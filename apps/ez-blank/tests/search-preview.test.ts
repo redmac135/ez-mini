@@ -58,3 +58,24 @@ test('highlights stay aligned when lowercasing changes character length', () => 
 		{ text: 'stanbul', matched: false }
 	]);
 });
+
+test('context-sensitive lowercasing such as Greek final sigma still underlines the match', () => {
+	assert.equal('ΟΔΟΣ'.toLocaleLowerCase(), 'οδος');
+	assert.deepEqual(splitSearchMatch('ΟΔΟΣ', 'οδος'), [{ text: 'ΟΔΟΣ', matched: true }]);
+});
+
+test('a match deep inside a long line is brought into view with a leading ellipsis', () => {
+	const prose = 'lorem ipsum dolor sit amet '.repeat(12);
+	const preview = getSearchPreview(`Intro\n${prose}needle more text\nOutro`, 'needle');
+	assert.ok(preview);
+	const [before, matchLine, after] = preview.lines;
+	assert.equal(before, 'Intro');
+	assert.equal(after, 'Outro');
+	assert.ok(matchLine.startsWith('…'));
+	assert.ok(matchLine.endsWith('needle more text'));
+	assert.ok(matchLine.indexOf('needle') <= 30, `match starts at ${matchLine.indexOf('needle')}`);
+});
+
+test('a match near the start of a line is not clipped', () => {
+	assert.deepEqual(getSearchPreview('short needle line', 'needle')?.lines, ['short needle line']);
+});
