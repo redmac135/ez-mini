@@ -15,6 +15,7 @@ docker run --rm --network none --user 100:101 \
     psql -f /fixture/tests/blank_page_sync_production_fixture.sql
     sh /fixture/tests/blank_page_invitation_concurrent.sh
     sh /fixture/tests/blank_share_lookup_concurrent.sh
+    sh /fixture/tests/blank_page_crdt_concurrent.sh
   '
 ```
 
@@ -32,4 +33,10 @@ from an unconfirmed to a confirmed matching email using synthetic database rows.
 It also checks that in-flight deliveries hold page share slots against direct shares.
 The concurrency check exercises two owners competing for the last global send slot.
 SQL tests never contact Resend.
+The fixture then installs a recording stub for Supabase's `realtime.send`, applies the CRDT
+migration and runs `blank_page_crdt.sql`. It checks direct access denial, revision-guarded
+seeding, owner, editor, viewer and outsider access, the change feed, metadata-only deletes,
+projection and compaction guards, and content-free doorbell payloads. It reruns the sync and
+sharing suites against the new functions. The CRDT concurrency check has an owner and an editor
+append from separate sessions and requires gap-free sequences.
 For production rollout requirements and the sync contract, see the [API README](../../apps/api/README.md#api-shape).
