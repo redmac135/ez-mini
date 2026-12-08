@@ -1977,14 +1977,14 @@
 								on:click={() => selectSearchResult(result.id)}
 							>
 								<strong>
-									{#each titleParts as part}{#if part.matched}<mark class="search-match"
-												>{part.text}</mark
+									{#each titleParts as part, partIndex (partIndex)}{#if part.matched}<mark
+												class="search-match">{part.text}</mark
 											>{:else}{part.text}{/if}{/each}
 								</strong>
 								<span class:search-context={bodyPreview !== null}>
 									{#each previewLines as line, lineIndex (lineIndex)}
 										<span class="search-preview-line">
-											{#each splitSearchMatch(line || '\u00a0', searchQuery) as part}{#if part.matched}<mark
+											{#each splitSearchMatch(line || '\u00a0', searchQuery) as part, partIndex (partIndex)}{#if part.matched}<mark
 														class="search-match">{part.text}</mark
 													>{:else}{part.text}{/if}{/each}
 										</span>
