@@ -1,4 +1,4 @@
-import { expect, test, type Page } from 'playwright/test';
+import { expect, test, type Locator, type Page } from 'playwright/test';
 
 const account = {
 	sessionId: 'share-session',
@@ -135,6 +135,29 @@ async function mockOwner(
 	return { requests, grants, invitations };
 }
 
+async function expectContentInsideDialog(dialog: Locator) {
+	const overflowing = await dialog.evaluate((element) => {
+		const bounds = element.getBoundingClientRect();
+		return [element, ...element.querySelectorAll('*')]
+			.filter(
+				(node) =>
+					node.scrollWidth > node.clientWidth + 1 &&
+					getComputedStyle(node).overflowX !== 'hidden' &&
+					getComputedStyle(node).overflowX !== 'clip'
+			)
+			.map((node) => node.className)
+			.concat(
+				[...element.querySelectorAll('[role="radio"], label, h3')]
+					.filter((node) => {
+						const box = node.getBoundingClientRect();
+						return box.left < bounds.left || box.right > bounds.right;
+					})
+					.map((node) => node.textContent ?? '')
+			);
+	});
+	expect(overflowing).toEqual([]);
+}
+
 async function openShare(page: Page) {
 	await page.mouse.move(20, 20);
 	await page.getByRole('button', { name: 'Share page' }).click();
@@ -183,8 +206,7 @@ test('mixed batch grants existing accounts and retries, updates, and cancels pen
 	await missing.press('Escape');
 	await expect(dialog).toBeVisible();
 	await expect(dialog.getByRole('tooltip')).toHaveCount(0);
-	const noOverflow = await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth);
-	expect(noOverflow).toBe(true);
+	await expectContentInsideDialog(dialog);
 	await dialog.getByRole('radio', { name: 'Can view' }).press('ArrowRight');
 	await expect(dialog.getByRole('radio', { name: 'Can edit' })).toBeChecked();
 	await dialog.getByRole('button', { name: 'Invite', exact: true }).click();
@@ -203,6 +225,7 @@ test('mixed batch grants existing accounts and retries, updates, and cancels pen
 	await expect(pending.getByText('Invited', { exact: true })).toBeVisible();
 	await expect(missing).toHaveCount(0);
 	expect(grants).toEqual([{ email: 'friend@example.com', role: 'edit' }]);
+	await expectContentInsideDialog(dialog);
 	expect(invitations).toEqual([
 		{ email: unregistered, role: 'edit' },
 		{ email: unregistered, role: 'edit' }
