@@ -41,6 +41,59 @@ as $$
 $$;
 revoke all on function blank.page_share_for_owner(blank.page_shares) from public, anon, authenticated;
 
+-- Shares and unexpired deliveries share one per-page recipient limit, checked under the page lock.
+create or replace function blank.page_share_capacity_full(p_page_id uuid, p_email text)
+returns boolean
+language sql stable set search_path = ''
+as $$
+  select count(*) >= 100 from (
+    select email from blank.page_shares where page_id = p_page_id and email <> p_email
+    union
+    select email from blank.page_invite_deliveries
+      where page_id = p_page_id and email <> p_email and started_at > clock_timestamp() - interval '23 hours'
+  ) recipients;
+$$;
+revoke all on function blank.page_share_capacity_full(uuid, text) from public, anon, authenticated;
+
+create or replace function blank.share_page(p_page_id uuid, p_email text, p_role text)
+returns jsonb
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  v_user uuid := auth.uid();
+  v_email text := lower(btrim(p_email));
+  v_page blank.pages%rowtype;
+  v_share blank.page_shares%rowtype;
+begin
+  if v_user is null then raise exception 'authentication required' using errcode = '42501'; end if;
+  if p_role is null or p_role not in ('view', 'edit') then
+    raise exception 'invalid share role' using errcode = '22023';
+  end if;
+  if v_email is null or char_length(v_email) > 254 or v_email !~ '^[^@\s]+@[^@\s]+$' then
+    raise exception 'invalid email address' using errcode = '22023';
+  end if;
+  select * into v_page from blank.pages where id = p_page_id for update;
+  if not found or v_page.user_id <> v_user or v_page.deleted_at is not null then
+    raise exception 'page not found' using errcode = 'PT404';
+  end if;
+  if exists (select 1 from auth.users u where u.id = v_user and lower(btrim(u.email)) = v_email) then
+    raise exception 'a page cannot be shared with its owner' using errcode = '22023';
+  end if;
+  if not exists (select 1 from blank.page_shares where page_id = p_page_id and email = v_email)
+    and blank.page_share_capacity_full(p_page_id, v_email) then
+    raise exception 'share limit reached' using errcode = 'P0001';
+  end if;
+  insert into blank.page_shares (page_id, email, role, created_by)
+    values (p_page_id, v_email, p_role, v_user)
+    on conflict (page_id, email) do update
+      set role = excluded.role,
+        updated_at = case when blank.page_shares.role = excluded.role
+          then blank.page_shares.updated_at else now() end
+    returning * into v_share;
+  return jsonb_build_object('share', to_jsonb(v_share) - 'created_by');
+end;
+$$;
+
 create or replace function blank.list_page_shares(p_page_id uuid)
 returns jsonb
 language plpgsql stable security definer set search_path = ''
@@ -158,10 +211,7 @@ begin
   if v_delivery.attempted_at > v_now - interval '1 minute' then
     return jsonb_build_object('limited', true);
   end if;
-  if (select count(*) from blank.page_shares where page_id = p_page_id) >= 100 or (
-    v_delivery.delivery_id is null and
-    (select count(*) from blank.page_invite_deliveries where page_id = p_page_id) >= 100
-  ) then
+  if blank.page_share_capacity_full(p_page_id, v_email) then
     raise exception 'share limit reached' using errcode = 'P0001';
   end if;
   insert into blank.page_invite_attempts values (v_now, v_user, v_hash);

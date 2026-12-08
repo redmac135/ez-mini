@@ -137,4 +137,68 @@ begin
     raise exception 'deleted page allowed invitation completion';
   exception when sqlstate 'PT404' then null; end;
 end $$;
+do $$
+declare
+  owner_id constant uuid := '00000000-0000-0000-0000-000000000003';
+  page_id constant uuid := '00000000-0000-0000-0000-000000000020';
+  first jsonb;
+  retry jsonb;
+  response jsonb;
+begin
+  reset role;
+  insert into blank.pages (id, user_id) values (page_id, owner_id);
+  insert into blank.page_shares (page_id, email, role, created_by)
+    select page_id, 'held' || i || '@example.com', 'view', owner_id from generate_series(1, 98) i;
+  set local role authenticated;
+  perform set_config('request.jwt.claim.sub', owner_id::text, true);
+  first := blank.reserve_page_invitation(page_id, 'slot-a@example.com', 'view');
+  if first->>'lease_id' is null then raise exception 'slot 99 was not reserved: %', first; end if;
+  response := blank.reserve_page_invitation(page_id, 'slot-b@example.com', 'view');
+  if response->>'lease_id' is null then raise exception 'slot 100 was not reserved: %', response; end if;
+  begin
+    perform blank.reserve_page_invitation(page_id, 'slot-c@example.com', 'view');
+    raise exception 'an invitation was sent past the page limit';
+  exception when sqlstate 'P0001' then
+    if sqlerrm <> 'share limit reached' then raise; end if;
+  end;
+  begin
+    perform blank.share_page(page_id, 'viewer@example.com', 'view');
+    raise exception 'a direct share took an in-flight invitation slot';
+  exception when sqlstate 'P0001' then
+    if sqlerrm <> 'share limit reached' then raise; end if;
+  end;
+  begin
+    perform blank.share_existing_page(page_id, 'viewer@example.com', 'view');
+    raise exception 'an existing-account share took an in-flight invitation slot';
+  exception when sqlstate 'P0001' then
+    if sqlerrm <> 'share limit reached' then raise; end if;
+  end;
+  if (blank.share_page(page_id, 'held1@example.com', 'edit'))->'share'->>'role' is distinct from 'edit' then
+    raise exception 'an existing role could not change at the page limit';
+  end if;
+
+  reset role;
+  update blank.page_invite_deliveries set attempted_at = clock_timestamp() - interval '61 seconds'
+    where email = 'slot-a@example.com';
+  set local role authenticated;
+  retry := blank.reserve_page_invitation(page_id, 'slot-a@example.com', 'view');
+  if retry->>'delivery_id' is distinct from first->>'delivery_id' then
+    raise exception 'a retry at the page limit did not reuse its slot: %', retry;
+  end if;
+  perform blank.finish_page_invitation(page_id, 'slot-a@example.com', (retry->>'lease_id')::uuid);
+  perform blank.finish_page_invitation(page_id, 'slot-b@example.com', (response->>'lease_id')::uuid);
+  if jsonb_array_length(blank.list_page_shares(page_id)->'shares') <> 100 then
+    raise exception 'accepted deliveries did not all become shares';
+  end if;
+
+  perform blank.unshare_page(page_id, 'held2@example.com');
+  reset role;
+  insert into blank.page_invite_deliveries (page_id, email, role, delivery_id, lease_id, started_at, attempted_at)
+    values (page_id, 'stale@example.com', 'view', gen_random_uuid(), gen_random_uuid(),
+      clock_timestamp() - interval '24 hours', clock_timestamp() - interval '24 hours');
+  set local role authenticated;
+  if blank.share_page(page_id, 'viewer@example.com', 'view')->'share'->>'email' is distinct from 'viewer@example.com' then
+    raise exception 'an expired delivery kept holding a page slot';
+  end if;
+end $$;
 rollback;
