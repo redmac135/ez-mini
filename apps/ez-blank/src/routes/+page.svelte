@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { browser } from '$app/environment';
+	import { getSearchPreview, splitSearchMatch } from '$lib/search-preview';
 	import { replaceState } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page as appPage } from '$app/state';
@@ -1965,13 +1966,30 @@
 						<p class="search-empty">No pages found</p>
 					{:else}
 						{#each searchResults as result (result.id)}
+							{@const titleParts = splitSearchMatch(result.title || 'Untitled', searchQuery)}
+							{@const bodyPreview = getSearchPreview(result.content, searchQuery)}
+							{@const previewLines = bodyPreview?.lines ?? [
+								result.content.split(/\r?\n/, 1)[0] || 'No content'
+							]}
 							<button
 								type="button"
 								class="search-result"
 								on:click={() => selectSearchResult(result.id)}
 							>
-								<strong>{result.title || 'Untitled'}</strong>
-								<span>{result.content.slice(0, 120) || 'No content'}</span>
+								<strong>
+									{#each titleParts as part}{#if part.matched}<mark class="search-match"
+												>{part.text}</mark
+											>{:else}{part.text}{/if}{/each}
+								</strong>
+								<span class:search-context={bodyPreview !== null}>
+									{#each previewLines as line, lineIndex (lineIndex)}
+										<span class="search-preview-line">
+											{#each splitSearchMatch(line, searchQuery) as part}{#if part.matched}<mark
+														class="search-match">{part.text}</mark
+													>{:else}{part.text}{/if}{/each}
+										</span>
+									{/each}
+								</span>
 							</button>
 						{/each}
 					{/if}
@@ -2457,13 +2475,35 @@
 		background: var(--color-hover);
 		outline: 0;
 	}
-	.search-result span,
+	.search-result > span,
 	.search-empty {
-		overflow: hidden;
 		color: var(--color-muted);
+		font-size: var(--font-size-sm);
+	}
+	.search-result > span {
+		display: block;
+		width: 100%;
+	}
+	.search-result > span:not(.search-context) {
+		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		font-size: var(--font-size-sm);
+	}
+	.search-preview-line {
+		display: block;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.search-match {
+		padding: 0;
+		border-radius: 0;
+		background: transparent;
+		color: inherit;
+		text-decoration: underline;
+		text-decoration-color: var(--color-accent, currentColor);
+		text-decoration-thickness: 1px;
+		text-underline-offset: 2px;
 	}
 	.search-empty {
 		padding: var(--space-3);
