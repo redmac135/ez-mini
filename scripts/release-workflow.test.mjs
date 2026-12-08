@@ -76,7 +76,11 @@ test('pull requests to prod must carry an untagged release version', () => {
 test('only the tag job can write to the repository', () => {
 	assert.deepEqual(workflow.permissions, { contents: 'read' });
 	const writers = Object.entries(workflow.jobs)
-		.filter(([, value]) => Object.values(value.permissions ?? {}).includes('write'))
+		.filter(([, { permissions = {} }]) =>
+			typeof permissions === 'string'
+				? permissions === 'write-all'
+				: Object.values(permissions).includes('write')
+		)
 		.map(([name]) => name);
 	assert.deepEqual(writers, ['tag-release']);
 	assert.deepEqual(job('deploy').permissions, { contents: 'read' });
