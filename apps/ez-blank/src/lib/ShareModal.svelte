@@ -156,14 +156,14 @@
 
 	async function loadLinkSettings() {
 		if (!canRequest()) return;
+		if (!isPublished()) {
+			slugDraft ||= normalizeSlug(pageTitle);
+			return;
+		}
 		const { signal } = network;
 		linksLoading = true;
 		linkError = '';
 		try {
-			if (!isPublished()) {
-				await publish(signal);
-				if (!stillCurrent(signal)) return;
-			}
 			const [linkResult, slugResult] = await Promise.all([
 				linkApi.listLinks(pageId, signal),
 				linkApi.getPageSlug(pageId, signal)
@@ -265,11 +265,26 @@
 	}
 
 	async function saveSlug() {
-		if (!canRequest() || slugSaving || slugStatus !== 'available' || !isPublished()) return;
+		const published = isPublished();
+		if (
+			!canRequest() ||
+			slugSaving ||
+			!slugDraft.trim() ||
+			(published && slugStatus !== 'available')
+		)
+			return;
 		const { signal } = network;
 		slugSaving = true;
 		slugError = '';
 		try {
+			if (!published) {
+				const draft = slugDraft;
+				await publish(signal);
+				if (!stillCurrent(signal)) return;
+				await loadLinkSettings();
+				if (!stillCurrent(signal) || !usernameSlug) return;
+				slugDraft = draft;
+			}
 			const result = await linkApi.setPageSlug(pageId, slugDraft, signal);
 			if (!stillCurrent(signal)) return;
 			savedSlug = result.slug;
@@ -377,7 +392,9 @@
 		const recipients = [...eligible];
 		const access = role;
 		try {
+			const wasPublished = isPublished();
 			await publish(signal);
+			if (!wasPublished && stillCurrent(signal)) void loadLinkSettings();
 			for (const email of recipients) {
 				if (!stillCurrent(signal) || !canRequest()) return;
 				try {
@@ -533,7 +550,9 @@
 						page at its selected level.
 					</p>
 					{#if linksLoading}<p role="status">Loading links…</p>{/if}
-					{#if !usernameSlug}<p class="status">
+					{#if !isPublished()}<p class="status">
+							Saving a page URL first saves this page to your account.
+						</p>{:else if !usernameSlug && !linksLoading}<p class="status">
 							Set a username in Profile before enabling a public page URL.
 						</p>{/if}
 					<div class="slug-field">
@@ -544,7 +563,7 @@
 								value={slugDraft}
 								maxlength="96"
 								placeholder="my-page"
-								disabled={!online || !usernameSlug || !isPublished() || slugSaving}
+								disabled={!online || slugSaving || (isPublished() && !usernameSlug)}
 								oninput={(event) => {
 									slugDraft = event.currentTarget.value;
 									slugError = '';
@@ -555,8 +574,8 @@
 								size="sm"
 								disabled={!online ||
 									slugSaving ||
-									slugStatus !== 'available' ||
-									slugDraft === savedSlug}
+									!slugDraft.trim() ||
+									(isPublished() && (slugStatus !== 'available' || slugDraft === savedSlug))}
 								onclick={() => void saveSlug()}
 							>
 								{slugSaving ? 'Saving…' : 'Save URL'}
