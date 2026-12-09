@@ -126,6 +126,63 @@ test('same-profile tab saves merge independently captured CRDT drafts in Indexed
 	seed.destroy();
 });
 
+test('a tab saving its own synced page advances the stored server mark past its dirty draft', async () => {
+	const doc = new Y.Doc({ gc: true });
+	doc.clientID = 1;
+	const serverAtZero = Y.encodeStateVector(doc);
+	doc.getText('content').insert(0, 'draft');
+	const session = createSession('user-a');
+	const page = session.pages.find((entry) => entry.id === 'page-a')!;
+	page.content = page.text = page.title = 'draft';
+	page.syncStatus = 'dirty';
+	page.crdt = { state: Y.encodeStateAsUpdate(doc), serverVector: serverAtZero, serverSeq: '0' };
+	await EditorStorage.saveUserState('user-a', session, { removedPageIds: [], writerId: 'tab' });
+
+	// The draft is pushed and a collaborator's update is pulled: the server is now at seq 2.
+	const peer = new Y.Doc({ gc: true });
+	peer.clientID = 2;
+	Y.applyUpdate(peer, Y.encodeStateAsUpdate(doc));
+	peer.getText('content').insert(5, ' + peer');
+	Y.applyUpdate(doc, Y.encodeStateAsUpdate(peer));
+	page.content = page.text = page.title = 'draft + peer';
+	page.syncStatus = 'synced';
+	page.crdt = {
+		state: Y.encodeStateAsUpdate(doc),
+		serverVector: Y.encodeStateVector(doc),
+		serverSeq: '2'
+	};
+	await EditorStorage.saveUserState('user-a', session, { removedPageIds: [], writerId: 'tab' });
+
+	const reloaded = (await EditorStorage.loadUserPage('user-a', 'page-a'))!;
+	assert.equal(reloaded.crdt?.serverSeq, '2');
+	assert.equal(reloaded.syncStatus, 'synced');
+	assert.equal(reloaded.content, 'draft + peer');
+	doc.destroy();
+	peer.destroy();
+});
+
+test('a later shared-role grant replaces the stored role for a CRDT page', async () => {
+	const doc = new Y.Doc({ gc: true });
+	doc.getText('content').insert(0, 'shared');
+	const session = createSession('user-a');
+	const page = session.pages.find((entry) => entry.id === 'page-a')!;
+	page.content = page.text = page.title = 'shared';
+	page.syncStatus = 'synced';
+	page.sharedRole = 'view';
+	page.crdt = {
+		state: Y.encodeStateAsUpdate(doc),
+		serverVector: Y.encodeStateVector(doc),
+		serverSeq: '1'
+	};
+	await EditorStorage.saveUserState('user-a', session, { removedPageIds: [], writerId: 'tab' });
+
+	page.sharedRole = 'edit';
+	await EditorStorage.saveUserState('user-a', session, { removedPageIds: [], writerId: 'tab' });
+
+	assert.equal((await EditorStorage.loadUserPage('user-a', 'page-a'))?.sharedRole, 'edit');
+	doc.destroy();
+});
+
 test('same-profile stale text-only drafts keep the earlier branch as a local conflict copy', async () => {
 	const base = createSession('user-a');
 	const page = base.pages.find((entry) => entry.id === 'page-a')!;

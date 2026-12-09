@@ -195,9 +195,7 @@
 			if (!page?.crdt) return;
 			// The room checked access just now; refresh permissions if they moved.
 			if ((page.sharedRole ?? 'owner') !== join.role) requestImmediateSync();
-			if (BigInt(join.head) > BigInt(page.crdt.serverSeq) || page.syncStatus !== 'synced') {
-				requestLiveSync(pageId, { pull: true });
-			}
+			requestLiveSync(pageId, { pull: true });
 			queueLiveCursor();
 		},
 		onPeers(pageId, peers) {
@@ -383,7 +381,7 @@
 
 	$: liveOnActivePage = liveJoin !== null && liveJoin.pageId === activePage.id;
 	$: remoteCursors = liveOnActivePage ? resolveLiveCursors(activePage, livePeers) : [];
-	$: if (liveOnActivePage) queueLiveCursor(activePage);
+	$: if (liveOnActivePage && activePage) queueLiveCursor();
 
 	function getActivePage(currentSession: EditorSession): EditorPage {
 		const visiblePage =
@@ -1689,19 +1687,13 @@
 		}
 	}
 
-	function queueLiveCursor(changedPage: EditorPage = activePage) {
+	function queueLiveCursor() {
 		if (liveCursorTimer) return;
 		liveCursorTimer = setTimeout(() => {
 			liveCursorTimer = null;
-			if (
-				!liveJoin ||
-				liveJoin.role === 'view' ||
-				liveJoin.pageId !== changedPage.id ||
-				activePage.id !== changedPage.id
-			)
-				return;
+			if (!liveJoin || liveJoin.role === 'view' || liveJoin.pageId !== activePage.id) return;
 			// Null while edits are not yet in the document; the push after them sends it.
-			const cursor = encodeLiveCursor(changedPage);
+			const cursor = encodeLiveCursor(activePage);
 			if (cursor) liveRoom.sendCursor(cursor);
 		}, LIVE_CURSOR_DELAY_MS);
 	}

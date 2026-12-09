@@ -457,29 +457,24 @@ function mergeConcurrentPageRecord(
 		// replace its sibling's local edits.
 		const doc = createPageDoc(existing.crdt);
 		try {
+			const keepsSiblingEdits =
+				(!existing.writerId || existing.writerId !== incoming.writerId) &&
+				hasPendingChanges(doc, incoming.crdt);
 			Y.applyUpdate(doc, incoming.crdt.state);
 			const text = readPageText(doc);
-			// The lower server sequence is the common synchronization point. Retrying any
-			// server-known update beyond it is safe and idempotent; claiming the higher mark
-			// could incorrectly mark the other tab's update as already stored.
 			const server =
-				BigInt(existing.crdt.serverSeq) <= BigInt(incoming.crdt.serverSeq)
+				keepsSiblingEdits && BigInt(existing.crdt.serverSeq) < BigInt(incoming.crdt.serverSeq)
 					? existing.crdt
 					: incoming.crdt;
 			const crdt = snapshotPageDoc(doc, server, server.serverSeq);
-			const syncStatus = mergePageSyncStatus(existing.syncStatus, incoming.syncStatus);
+			const syncStatus = keepsSiblingEdits
+				? mergePageSyncStatus(existing.syncStatus, incoming.syncStatus)
+				: incoming.syncStatus;
 			const hasPending = hasPendingChanges(doc, server);
-			const sharedRole =
-				existing.sharedRole === 'view' || incoming.sharedRole === 'view'
-					? 'view'
-					: existing.sharedRole === 'edit' || incoming.sharedRole === 'edit'
-						? 'edit'
-						: undefined;
 
 			return {
 				record: {
 					...incoming,
-					...(sharedRole && { sharedRole }),
 					title: text.title,
 					content: text.content,
 					selectionStart: clampOffset(incoming.selectionStart, text.content.length),
