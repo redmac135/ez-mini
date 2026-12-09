@@ -488,15 +488,15 @@
 
 	function closePage(pageId: string) {
 		const deletedPage = session.pages.find((page) => page.id === pageId);
-		if (!deletedPage || deletedPage.sharedRole) {
+		if (!deletedPage || (deletedPage.sharedRole && !deletedPage.link)) {
 			menuPageId = null;
 			deletePageId = null;
 			return;
 		}
 
-		const nextPages = session.pages.map((page) =>
-			page.id === pageId ? markPageDeleted(page) : page
-		);
+		const nextPages = deletedPage.link
+			? session.pages.filter((page) => page.id !== pageId)
+			: session.pages.map((page) => (page.id === pageId ? markPageDeleted(page) : page));
 		const nextVisiblePages = nextPages.filter((page) => page.deletedAt === null);
 		if (nextVisiblePages.length === 0) {
 			const replacementPage = createPage('', { userId: getScopedUserId(), isEphemeral: true });
@@ -773,7 +773,7 @@
 						isEphemeral: false
 					};
 			const outcome = await syncCrdtPage(
-				pageLinkApi.docs(remote.role, linkAuthorLabel()),
+				pageLinkApi.docs(link, linkAuthorLabel()),
 				local,
 				{ revision: remote.revision, updated_at: remote.updated_at },
 				{ canEdit: remote.role === 'edit', ownerId: null }
@@ -858,7 +858,7 @@
 		if (!local?.link) return false;
 		try {
 			const outcome = await syncCrdtPage(
-				pageLinkApi.docs(local.link.role, linkAuthorLabel()),
+				pageLinkApi.docs(local.link, linkAuthorLabel()),
 				local,
 				{
 					revision: local.serverRevision ?? 1,
@@ -878,10 +878,13 @@
 			linkLoadError = '';
 			return true;
 		} catch (error) {
-			linkLoadError = getErrorMessage(
-				error,
-				'Could not sync this shared page. Your local draft remains saved.'
-			);
+			linkLoadError =
+				(error as { status?: unknown } | null)?.status === 404
+					? 'This shared link is no longer available. Your local copy is kept; remove it from the page menu when you no longer need it.'
+					: getErrorMessage(
+							error,
+							'Could not sync this shared page. Your local draft remains saved.'
+						);
 			return false;
 		}
 	}
@@ -2054,9 +2057,11 @@
 
 	{#if deletePage}
 		<ConfirmModal
-			title="Delete page?"
-			message={deletePage.title}
-			actionLabel="Delete"
+			title={deletePage.link ? 'Remove shared page?' : 'Delete page?'}
+			message={deletePage.link && deletePage.syncStatus !== 'synced'
+				? `${deletePage.title}: edits not yet synced to the shared page will be removed from this device.`
+				: deletePage.title}
+			actionLabel={deletePage.link ? 'Remove' : 'Delete'}
 			danger
 			onCancel={closeDeleteModal}
 			onConfirm={() => closePage(deletePage.id)}
@@ -2156,7 +2161,7 @@
 									>{/if}
 							</button>
 						{/if}
-						{#if page.sharedRole !== 'view'}
+						{#if page.sharedRole !== 'view' || page.link}
 							<div class="page-actions">
 								<button
 									type="button"
@@ -2169,12 +2174,14 @@
 								</button>
 								{#if menuPageId === page.id}
 									<FloatingMenu label={`Page menu for ${page.title}`}>
-										<button type="button" on:click={() => startEditingTitle(page.id)}
-											>Edit title</button
-										>
-										{#if !page.sharedRole}<button
+										{#if page.sharedRole !== 'view'}<button
 												type="button"
-												on:click={() => openDeleteModal(page.id)}>Delete</button
+												on:click={() => startEditingTitle(page.id)}>Edit title</button
+											>{/if}
+										{#if !page.sharedRole || page.link}<button
+												type="button"
+												on:click={() => openDeleteModal(page.id)}
+												>{page.link ? 'Remove' : 'Delete'}</button
 											>{/if}
 									</FloatingMenu>
 								{/if}

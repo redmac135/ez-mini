@@ -4,6 +4,7 @@ import { clientVersionHeaders } from '@ez/version';
 import type { PagesApi } from '$lib/editor/sync';
 import type { PageLinkSharingApi, PageSharingApi } from '$lib/editor/sharing';
 import type { PageDocsApi } from '$lib/editor/collab/crdt-sync';
+import type { PageLinkAccess } from '$lib/editor/persistence/records';
 
 const apiUrl = PUBLIC_EZ_API_URL.trim();
 const API_FETCH_TIMEOUT_MS = 8000;
@@ -96,10 +97,12 @@ export const pageLinkApi = {
 		const params = new URLSearchParams({ username, page, role });
 		return linkRequest<ResolvedPageLink>(`/links/resolve?${params}`, 'GET', undefined, signal);
 	},
-	docs(role: 'view' | 'edit', authorLabel: string): PageDocsApi {
+	docs(link: PageLinkAccess, authorLabel: string): PageDocsApi {
+		const [username = '', page = ''] = (link.path.split('?')[0] ?? '').split('/').filter(Boolean);
+		const target = { username, page, role: link.role };
 		return {
 			getPageDoc(pageId, sinceSeq, signal) {
-				const params = new URLSearchParams({ since_seq: sinceSeq, role });
+				const params = new URLSearchParams({ ...target, since_seq: sinceSeq });
 				return linkRequest(
 					`/links/${encodeURIComponent(pageId)}/doc?${params}`,
 					'GET',
@@ -112,7 +115,7 @@ export const pageLinkApi = {
 			},
 			pushPageDocUpdate(pageId, body, signal) {
 				return linkRequest(
-					`/links/${encodeURIComponent(pageId)}/doc?role=edit`,
+					`/links/${encodeURIComponent(pageId)}/doc?${new URLSearchParams({ ...target, role: 'edit' })}`,
 					'POST',
 					body,
 					signal,

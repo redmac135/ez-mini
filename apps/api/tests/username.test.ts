@@ -82,7 +82,7 @@ test('username routes read and claim a global public username independently of d
 	]);
 });
 
-test('a safe provider username is claimed once without changing the display name', async () => {
+test('reading an unclaimed username never claims a provider or display name', async () => {
 	const calls: string[] = [];
 	mockFetch(async (request) => {
 		const path = new URL(request.url).pathname;
@@ -92,22 +92,19 @@ test('a safe provider username is claimed once without changing the display name
 			return Response.json({
 				id: 'user-username',
 				email: 'person@example.com',
-				identities: [{ identity_data: { user_name: 'Taylor.Dev' } }]
+				user_metadata: { full_name: 'Taylor Chen' },
+				identities: [{ identity_data: { user_name: 'Taylor.Dev', full_name: 'Taylor Chen' } }]
 			});
 		}
 		if (path.endsWith('/rpc/claim_username')) {
-			return Response.json({ claimed: true, username: 'Taylor.Dev', slug: 'taylor-dev' });
+			return Response.json({ claimed: true, username: 'Taylor Chen', slug: 'taylor-chen' });
 		}
 		return new Response(null, { status: 404 });
 	});
 	const response = await requestUsername('GET');
 	assert.equal(response.status, 200);
-	assert.deepEqual(await response.json(), { username: 'Taylor.Dev', usernameSlug: 'taylor-dev' });
-	assert.deepEqual(calls, [
-		'/rest/v1/rpc/get_username',
-		'/auth/v1/user',
-		'/rest/v1/rpc/claim_username'
-	]);
+	assert.deepEqual(await response.json(), { username: null, usernameSlug: null });
+	assert.deepEqual(calls, ['/rest/v1/rpc/get_username']);
 });
 
 test('username collisions return conflict without changing account display metadata', async () => {

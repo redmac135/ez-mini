@@ -318,10 +318,9 @@ test('owners save canonical page URLs and manage separate revocable view and edi
 	const editUrl = dialog.getByRole('textbox', { name: 'edit link' });
 	await expect(editUrl).toHaveValue(/\/account\/trip-plans\?access=edit$/);
 	await expect(editUrl).not.toHaveValue(firstViewLink);
-	await viewRow.getByRole('button', { name: 'Change URL & copy' }).click();
-	await expect(viewUrl).toHaveValue(/\/account\/trip-plans-2$/);
-	await expect(editUrl).toHaveValue(/\/account\/trip-plans-2\?access=edit$/);
-	await expect(viewUrl).not.toHaveValue(firstViewLink);
+	await viewRow.getByRole('button', { name: 'Copy URL' }).click();
+	await expect(viewUrl).toHaveValue(firstViewLink);
+	await expect(editUrl).toHaveValue(/\/account\/trip-plans\?access=edit$/);
 	await viewRow.getByRole('button', { name: 'Revoke' }).click();
 	await expect(viewUrl).toHaveCount(0);
 	await expect(viewRow.getByText('Active')).toHaveCount(0);

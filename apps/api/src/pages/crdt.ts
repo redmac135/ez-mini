@@ -4,7 +4,7 @@ import { ApiError } from '../http/errors.ts';
 import { readJson } from '../http/json.ts';
 import { requireActiveSession } from '../auth/session-store.ts';
 import { supabaseRest, supabaseRestPublic } from '../supabase/client.ts';
-import { assertLinkJsonRequest, getLinkVisitorSession, linkRest } from './links.ts';
+import { assertLinkJsonRequest, getLinkVisitorSession, isPublicSlug, linkRest } from './links.ts';
 import type { Env, RequestContext, StoredSession } from '../types.ts';
 
 // A page document holds two Y.Text values. `content` is the page text. `title` is a
@@ -113,15 +113,24 @@ export async function handlePageLinkDocs(
 ) {
 	const match = /^\/links\/([^/]+)\/doc$/.exec(path);
 	if (!match) throw new ApiError(404, 'Not found.');
-	const pageId = decodePageId(match[1]!);
-	const role = new URL(request.url).searchParams.get('role') ?? 'view';
-	if (role !== 'view' && role !== 'edit') throw new ApiError(404, 'Page link not found.');
+	const params = new URL(request.url).searchParams;
+	const role = params.get('role') ?? 'view';
+	const usernameSlug = params.get('username') ?? '';
+	const pageSlug = params.get('page') ?? '';
+	if (
+		(role !== 'view' && role !== 'edit') ||
+		!isPublicSlug(usernameSlug, 32, 3) ||
+		!isPublicSlug(pageSlug, 64)
+	) {
+		throw new ApiError(404, 'Page link not found.');
+	}
+	const link: PageLinkTarget = { pageId: decodePageId(match[1]!), role, usernameSlug, pageSlug };
 	const active = await getLinkVisitorSession(env, context);
 	if (request.method === 'POST') assertLinkJsonRequest(request, env);
 	if (request.method === 'GET') {
-		const since = new URL(request.url).searchParams.get('since_seq') ?? '0';
+		const since = params.get('since_seq') ?? '0';
 		if (!/^(0|[1-9]\d{0,17})$/.test(since)) throw new ApiError(400, 'Invalid document cursor.');
-		const record = await loadLinkPageDoc(env, active, pageId, role, since);
+		const record = await loadLinkPageDoc(env, active, link, since);
 		if (BigInt(since) > BigInt(record.head_seq))
 			throw new ApiError(409, 'Document cursor is ahead of the server.');
 		return toClientDoc(record);
@@ -135,7 +144,7 @@ export async function handlePageLinkDocs(
 	if (typeof clientId !== 'number' || !Number.isSafeInteger(clientId) || clientId < 0) {
 		throw new ApiError(400, 'Invalid document client id.');
 	}
-	const current = await loadLinkPageDoc(env, active, pageId, role, '0');
+	const current = await loadLinkPageDoc(env, active, link, '0');
 	if (!current.enabled) throw new ApiError(409, 'Page document is not seeded yet.');
 	const label = request.headers.get('x-ez-author-label') ?? 'Anonymous';
 	if (label.length > 48 || !/^[A-Za-z][A-Za-z -]*$/.test(label))
@@ -152,8 +161,7 @@ export async function handlePageLinkDocs(
 			method: 'POST',
 			schema: 'blank',
 			body: {
-				p_page_id: pageId,
-				p_role: role,
+				...linkTargetParams(link),
 				p_update_base64: encodeBase64(update),
 				p_client_id: clientId,
 				p_author_label: label,
@@ -163,9 +171,8 @@ export async function handlePageLinkDocs(
 	);
 	let revision = appended.revision;
 	try {
-		revision = (
-			await projectPageLinkDoc(env, active, pageId, role, appended.seq, doc, current, workerKey)
-		).revision;
+		revision = (await projectPageLinkDoc(env, active, link, appended.seq, doc, current, workerKey))
+			.revision;
 	} catch (error) {
 		if (!(error instanceof ApiError) || error.status === 401) throw error;
 	}
@@ -175,8 +182,7 @@ export async function handlePageLinkDocs(
 async function projectPageLinkDoc(
 	env: Env,
 	active: StoredSession | null,
-	pageId: string,
-	role: 'view' | 'edit',
+	link: PageLinkTarget,
 	appendedSeq: string,
 	appendedDoc: Y.Doc,
 	beforeAppend: PageDocRecord,
@@ -187,7 +193,7 @@ async function projectPageLinkDoc(
 	let record = beforeAppend;
 	for (let attempt = 0; attempt < PROJECTION_ATTEMPTS; attempt += 1) {
 		if (!doc) {
-			record = await loadLinkPageDoc(env, active, pageId, role, '0');
+			record = await loadLinkPageDoc(env, active, link, '0');
 			head = record.head_seq;
 			doc = decodePageDoc(record);
 		}
@@ -200,8 +206,7 @@ async function projectPageLinkDoc(
 			method: 'POST',
 			schema: 'blank',
 			body: {
-				p_page_id: pageId,
-				p_role: role,
+				...linkTargetParams(link),
 				p_expected_head: head,
 				p_content: content,
 				p_title: projectedTitle(doc.getText(DOC_TITLE).toString(), content),
@@ -209,7 +214,7 @@ async function projectPageLinkDoc(
 			}
 		});
 		if (!projection.retry) {
-			await maybeCompactPageLink(env, active, pageId, role, head, doc, record, workerKey);
+			await maybeCompactPageLink(env, active, link, head, doc, record, workerKey);
 			return projection;
 		}
 		doc = null;
@@ -220,8 +225,7 @@ async function projectPageLinkDoc(
 async function maybeCompactPageLink(
 	env: Env,
 	active: StoredSession | null,
-	pageId: string,
-	role: 'view' | 'edit',
+	link: PageLinkTarget,
 	head: string,
 	doc: Y.Doc,
 	record: PageDocRecord,
@@ -234,8 +238,7 @@ async function maybeCompactPageLink(
 		method: 'POST',
 		schema: 'blank',
 		body: {
-			p_page_id: pageId,
-			p_role: role,
+			...linkTargetParams(link),
 			p_expected_head: head,
 			p_state_base64: encodeBase64(Y.encodeStateAsUpdate(doc)),
 			p_worker_key: workerKey
@@ -243,17 +246,32 @@ async function maybeCompactPageLink(
 	});
 }
 
+type PageLinkTarget = {
+	pageId: string;
+	role: 'view' | 'edit';
+	usernameSlug: string;
+	pageSlug: string;
+};
+
+function linkTargetParams(link: PageLinkTarget) {
+	return {
+		p_page_id: link.pageId,
+		p_role: link.role,
+		p_username_slug: link.usernameSlug,
+		p_page_slug: link.pageSlug
+	};
+}
+
 function loadLinkPageDoc(
 	env: Env,
 	active: StoredSession | null,
-	pageId: string,
-	role: 'view' | 'edit',
+	link: PageLinkTarget,
 	sinceSeq: string
 ) {
 	return linkRest<PageDocRecord>(env, active, '/rpc/get_page_link_doc', {
 		method: 'POST',
 		schema: 'blank',
-		body: { p_page_id: pageId, p_role: role, p_since_seq: sinceSeq }
+		body: { ...linkTargetParams(link), p_since_seq: sinceSeq }
 	});
 }
 

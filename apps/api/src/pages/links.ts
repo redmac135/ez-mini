@@ -143,7 +143,7 @@ function assertJsonRequest(request: Request, env: Env) {
 	}
 }
 
-function isPublicSlug(value: string, maxLength: number, minLength = 1) {
+export function isPublicSlug(value: string, maxLength: number, minLength = 1) {
 	return (
 		value.length >= minLength &&
 		value.length <= maxLength &&

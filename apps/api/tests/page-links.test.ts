@@ -185,7 +185,7 @@ test('malformed or incomplete vanity URLs fail before Supabase is contacted', as
 
 test('view URL reads its page but cannot append changes', async () => {
 	const calls = mockSupabase(() => documentRecord('view'));
-	const read = await request(`/links/${PAGE_ID}/doc?role=view`);
+	const read = await request(`/links/${PAGE_ID}/doc?role=view&username=bob-marley&page=trip-plans`);
 	assert.equal(read.status, 200);
 	assert.deepEqual(
 		calls.map(({ rpc }) => rpc),
@@ -194,11 +194,16 @@ test('view URL reads its page but cannot append changes', async () => {
 	assert.equal(calls[0]?.authorization, 'Bearer publishable');
 	assert.equal(calls[0]?.body.p_page_id, PAGE_ID);
 	assert.equal(calls[0]?.body.p_role, 'view');
-	const write = await request(`/links/${PAGE_ID}/doc?role=view`, {
-		method: 'POST',
-		author: 'Mango',
-		body: { update: 'AAAA', client_id: 1 }
-	});
+	assert.equal(calls[0]?.body.p_username_slug, 'bob-marley');
+	assert.equal(calls[0]?.body.p_page_slug, 'trip-plans');
+	const write = await request(
+		`/links/${PAGE_ID}/doc?role=view&username=bob-marley&page=trip-plans`,
+		{
+			method: 'POST',
+			author: 'Mango',
+			body: { update: 'AAAA', client_id: 1 }
+		}
+	);
 	assert.equal(write.status, 403);
 	assert.equal(calls.length, 1);
 });
@@ -210,11 +215,14 @@ test('edit URL is validated, appended and projected with the anonymous fruit lab
 		if (rpc === 'append_page_link_update') return { seq: '1', revision: 2 };
 		return { retry: false, head_seq: '1', revision: 3 };
 	});
-	const response = await request(`/links/${PAGE_ID}/doc?role=edit`, {
-		method: 'POST',
-		author: 'Mango',
-		body: { update, client_id: 55 }
-	});
+	const response = await request(
+		`/links/${PAGE_ID}/doc?role=edit&username=bob-marley&page=trip-plans`,
+		{
+			method: 'POST',
+			author: 'Mango',
+			body: { update, client_id: 55 }
+		}
+	);
 	assert.equal(response.status, 200);
 	assert.deepEqual(await response.json(), { seq: '1', revision: 3 });
 	assert.deepEqual(
@@ -227,6 +235,24 @@ test('edit URL is validated, appended and projected with the anonymous fruit lab
 	assert.equal(calls[1]?.body.p_role, 'edit');
 	assert.equal('p_token' in (calls[1]?.body ?? {}), false);
 	assert.equal(calls[2]?.body.p_worker_key, 'worker-secret');
+	for (const call of calls) {
+		assert.equal(call.body.p_username_slug, 'bob-marley');
+		assert.equal(call.body.p_page_slug, 'trip-plans');
+	}
+});
+
+test('document access without the resolved public path is rejected before any database call', async () => {
+	const calls = mockSupabase(() => documentRecord('view'));
+	for (const query of [
+		'role=view',
+		'role=view&username=bob-marley',
+		'role=view&page=trip-plans',
+		'role=view&username=bob%2Fmarley&page=trip-plans'
+	]) {
+		const response = await request(`/links/${PAGE_ID}/doc?${query}`);
+		assert.equal(response.status, 404);
+	}
+	assert.equal(calls.length, 0);
 });
 
 test('CORS permits the anonymous author label but no longer accepts a capability header', async () => {

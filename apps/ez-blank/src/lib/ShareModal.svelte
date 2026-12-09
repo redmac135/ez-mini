@@ -180,23 +180,12 @@
 	async function createLink(access: PageShareRole) {
 		if (!canRequest() || linkActionRole || linksLoading || !publicUrlReady) return;
 		const { signal } = network;
-		let rotatedExistingUrl = false;
 		linkActionRole = access;
 		linkError = '';
 		linkNotice = '';
 		try {
 			await publish(signal);
 			if (!stillCurrent(signal)) return;
-			if (links.some((item) => item.role === access)) {
-				rotatedExistingUrl = true;
-				const rotatedSlug = await rotatePageSlug(signal);
-				if (!stillCurrent(signal)) return;
-				savedSlug = rotatedSlug;
-				slugDraft = rotatedSlug;
-				createdUrls = Object.fromEntries(
-					links.map((item) => [item.role, composeLinkUrl(usernameSlug, rotatedSlug, item.role)])
-				) as Partial<Record<PageShareRole, string>>;
-			}
 			const result = await linkApi.createLink(pageId, access, signal);
 			if (!stillCurrent(signal)) return;
 			links = [
@@ -215,30 +204,16 @@
 			const url = composeLinkUrl(result.username_slug, result.page_slug, access);
 			try {
 				await navigator.clipboard.writeText(url);
-				linkNotice = `${rotatedExistingUrl ? 'Page URL changed; previous URLs no longer resolve. ' : ''}Public ${access} URL copied. Anyone who knows it can ${access === 'view' ? 'view' : 'edit'} this page.`;
+				linkNotice = `Public ${access} URL copied. Anyone who knows it can ${access === 'view' ? 'view' : 'edit'} this page.`;
 			} catch {
-				linkNotice = `${rotatedExistingUrl ? 'Page URL changed; previous URLs no longer resolve. ' : ''}Public URL created. Copy it from the field below; anyone who knows it can access the page.`;
+				linkNotice = `Public URL created. Copy it from the field below; anyone who knows it can access the page.`;
 			}
 		} catch (error) {
-			if (stillCurrent(signal)) {
+			if (stillCurrent(signal))
 				linkError = message(error, 'Could not create the public URL. Try again.');
-				if (rotatedExistingUrl) linkNotice = 'Page URL changed; previous URLs no longer resolve.';
-			}
 		} finally {
 			if (stillCurrent(signal)) linkActionRole = null;
 		}
-	}
-
-	async function rotatePageSlug(signal: AbortSignal) {
-		const base = (savedSlug || normalizeSlug(pageTitle) || 'page').slice(0, 56);
-		for (let version = 2; version < 1000; version += 1) {
-			const candidate = `${base}-${version}`;
-			const availability = await linkApi.checkPageSlug(pageId, candidate, signal);
-			if (!availability.available) continue;
-			const result = await linkApi.setPageSlug(pageId, candidate, signal);
-			return result.slug;
-		}
-		throw new Error('Could not create a fresh page URL. Choose another slug.');
 	}
 
 	async function revokeLink(access: PageShareRole) {
@@ -611,7 +586,7 @@
 									{linkActionRole === option.value
 										? 'Creating…'
 										: activeLink
-											? 'Change URL & copy'
+											? 'Copy URL'
 											: 'Enable & copy'}
 								</Button>
 								{#if activeLink}<Button

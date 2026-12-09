@@ -75,7 +75,7 @@ begin
   if v->>'page_id' <> v_page::text or v->>'role' <> 'view' or v ? 'owner_id' then
     raise exception 'view URL did not resolve to only its page: %', v;
   end if;
-  v := blank.get_page_link_doc(v_page, 'view', 0);
+  v := blank.get_page_link_doc(v_page, 'view', 'bob-marley', 'a-page', 0);
   if v->>'role' <> 'view' or v->>'page_id' <> v_page::text then raise exception 'view document isolation failed: %', v; end if;
   v := blank.resolve_page_link('bob-marley', 'a-page', 'edit');
   if v->>'role' <> 'edit' then raise exception 'active edit URL did not resolve: %', v; end if;
@@ -84,14 +84,14 @@ begin
     raise exception 'an unshared page resolved';
   exception when sqlstate 'PT404' then null; end;
   begin
-    perform blank.get_page_link_doc('00000000-0000-0000-0000-000000000101', 'view', 0);
+    perform blank.get_page_link_doc('00000000-0000-0000-0000-000000000101', 'view', 'bob-marley', 'a-page', 0);
     raise exception 'a public URL read another page';
   exception when sqlstate 'PT404' then null; end;
   begin
-    perform blank.append_page_link_update(v_page, 'view', 'AA==', 41, 'Mango', 'links-test-worker-key');
+    perform blank.append_page_link_update(v_page, 'view', 'bob-marley', 'a-page', 'AA==', 41, 'Mango', 'links-test-worker-key');
     raise exception 'view URL appended an update';
   exception when sqlstate '22023' then null; end;
-  v := blank.append_page_link_update(v_page, 'edit', 'AA==', 42, 'Mango', 'links-test-worker-key');
+  v := blank.append_page_link_update(v_page, 'edit', 'bob-marley', 'a-page', 'AA==', 42, 'Mango', 'links-test-worker-key');
   if v->>'seq' <> '1' then raise exception 'edit URL append failed: %', v; end if;
 end $$;
 reset role;
@@ -125,6 +125,98 @@ do $$ begin
   exception when sqlstate 'PT404' then null; end;
   if blank.resolve_page_link('bob-marley', 'new-page-name', 'view')->>'role' <> 'view' then
     raise exception 'active view role did not follow the changed page slug';
+  end if;
+end $$;
+rollback;
+
+-- A visitor who already resolved a path cannot keep reading or writing the document through it
+-- once the owner changes the page slug or username, or revokes that role.
+begin;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000009', true);
+do $$ begin
+  perform blank.create_page_link('00000000-0000-0000-0000-000000000100', 'edit');
+end $$;
+reset role;
+set local role anon;
+select set_config('request.jwt.claim.sub', '', true);
+do $$ declare v_page uuid := '00000000-0000-0000-0000-000000000100'; begin
+  if blank.get_page_link_doc(v_page, 'edit', 'bob-marley', 'a-page', 0)->>'role' <> 'edit' then
+    raise exception 'current edit path could not read its document';
+  end if;
+  if blank.append_page_link_update(v_page, 'edit', 'bob-marley', 'a-page', 'AA==', 50, 'Mango', 'links-test-worker-key')->>'seq' is null then
+    raise exception 'current edit path could not append';
+  end if;
+end $$;
+reset role;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000009', true);
+do $$ begin
+  perform blank.set_page_slug('00000000-0000-0000-0000-000000000100', 'renamed-page');
+end $$;
+reset role;
+set local role anon;
+select set_config('request.jwt.claim.sub', '', true);
+do $$ declare v_page uuid := '00000000-0000-0000-0000-000000000100'; begin
+  begin
+    perform blank.get_page_link_doc(v_page, 'edit', 'bob-marley', 'a-page', 0);
+    raise exception 'old page slug still read the document';
+  exception when sqlstate 'PT404' then null; end;
+  begin
+    perform blank.append_page_link_update(v_page, 'edit', 'bob-marley', 'a-page', 'AA==', 51, 'Mango', 'links-test-worker-key');
+    raise exception 'old page slug still appended an update';
+  exception when sqlstate 'PT404' then null; end;
+  begin
+    perform blank.project_page_link_doc(v_page, 'edit', 'bob-marley', 'a-page', 1, 'stale', 'Stale', 'links-test-worker-key');
+    raise exception 'old page slug still projected the document';
+  exception when sqlstate 'PT404' then null; end;
+  begin
+    perform blank.compact_page_link_doc(v_page, 'edit', 'bob-marley', 'a-page', 1, 'AA==', 'links-test-worker-key');
+    raise exception 'old page slug still compacted the document';
+  exception when sqlstate 'PT404' then null; end;
+  if blank.get_page_link_doc(v_page, 'edit', 'bob-marley', 'renamed-page', 0)->>'role' <> 'edit' then
+    raise exception 'current page slug lost document access';
+  end if;
+end $$;
+reset role;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000009', true);
+do $$ begin
+  perform blank.claim_username('Robert Marley');
+end $$;
+reset role;
+set local role anon;
+select set_config('request.jwt.claim.sub', '', true);
+do $$ declare v_page uuid := '00000000-0000-0000-0000-000000000100'; begin
+  begin
+    perform blank.get_page_link_doc(v_page, 'edit', 'bob-marley', 'renamed-page', 0);
+    raise exception 'old username still read the document';
+  exception when sqlstate 'PT404' then null; end;
+  begin
+    perform blank.append_page_link_update(v_page, 'edit', 'bob-marley', 'renamed-page', 'AA==', 52, 'Mango', 'links-test-worker-key');
+    raise exception 'old username still appended an update';
+  exception when sqlstate 'PT404' then null; end;
+end $$;
+reset role;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000009', true);
+do $$ begin
+  perform blank.revoke_page_link('00000000-0000-0000-0000-000000000100', 'edit');
+end $$;
+reset role;
+set local role anon;
+select set_config('request.jwt.claim.sub', '', true);
+do $$ declare v_page uuid := '00000000-0000-0000-0000-000000000100'; begin
+  begin
+    perform blank.get_page_link_doc(v_page, 'edit', 'robert-marley', 'renamed-page', 0);
+    raise exception 'revoked edit path still read the document';
+  exception when sqlstate 'PT404' then null; end;
+  begin
+    perform blank.append_page_link_update(v_page, 'edit', 'robert-marley', 'renamed-page', 'AA==', 53, 'Mango', 'links-test-worker-key');
+    raise exception 'revoked edit path still appended an update';
+  exception when sqlstate 'PT404' then null; end;
+  if blank.get_page_link_doc(v_page, 'view', 'robert-marley', 'renamed-page', 0)->>'role' <> 'view' then
+    raise exception 'revoking edit removed the current view path';
   end if;
 end $$;
 rollback;
