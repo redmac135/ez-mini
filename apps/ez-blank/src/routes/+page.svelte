@@ -242,14 +242,7 @@
 		},
 		getErrorMessage,
 		replaceOAuthUrl: (url) => {
-			const nextUrl = new URL(url);
-			// This URL comes from the current app page after removing OAuth callback parameters.
-			const route: '/' | `/?${string}` | `/#${string}` = nextUrl.search
-				? `/?${nextUrl.search.slice(1)}${nextUrl.hash}`
-				: nextUrl.hash
-					? `/#${nextUrl.hash.slice(1)}`
-					: '/';
-			replaceState(resolve(route), appPage.state);
+			replaceState(resolve(appRouteFor(new URL(url))), appPage.state);
 		},
 		onNotice(message) {
 			showStatusNotice(message);
@@ -1676,12 +1669,14 @@
 		invitedPageId = null;
 		const url = new URL(window.location.href);
 		url.searchParams.delete('invite');
-		const route: '/' | `/?${string}` | `/#${string}` = url.search
-			? `/?${url.search.slice(1)}${url.hash}`
-			: url.hash
-				? `/#${url.hash.slice(1)}`
-				: '/';
-		replaceState(resolve(route), appPage.state);
+		replaceState(resolve(appRouteFor(url)), appPage.state);
+	}
+
+	function appRouteFor(url: URL): `/${string}` {
+		const path = pendingPublicLink
+			? `/${pendingPublicLink.usernameSlug}/${pendingPublicLink.pageSlug}`
+			: '/';
+		return `${path}${url.search}${url.hash}`;
 	}
 
 	function openInvitedPage(fresh: EditorSession, sharedSyncFailed: boolean) {
