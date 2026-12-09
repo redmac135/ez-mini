@@ -62,6 +62,13 @@ export interface AccountControllerState<TData> {
 	displayName: string;
 	displayNameDraft: string;
 	displayNameSaving: boolean;
+	usernameEnabled: boolean;
+	username: string | null;
+	usernameSlug: string | null;
+	usernameDraft: string;
+	usernameSaving: boolean;
+	usernameError: string;
+	usernameLoadFailed: boolean;
 }
 
 export interface AccountControllerOptions<TData> {
@@ -97,6 +104,8 @@ export interface AccountController<TData> {
 	unlinkOAuthIdentity(identityId: string): Promise<void>;
 	saveDisplayName(): Promise<void>;
 	setDisplayNameDraft(value: string): void;
+	saveUsername(): Promise<void>;
+	setUsernameDraft(value: string): void;
 	cancelDisplayNameEdit(): void;
 	selectAccountSession(sessionId: string): Promise<void>;
 	useAnonymousAccount(): Promise<void>;
@@ -171,7 +180,14 @@ export function createAccountDataController<TData>(
 		identityBusyId: null,
 		displayName: '',
 		displayNameDraft: '',
-		displayNameSaving: false
+		displayNameSaving: false,
+		usernameEnabled: Boolean(options.authClient?.getUsername && options.authClient.updateUsername),
+		username: null,
+		usernameSlug: null,
+		usernameDraft: '',
+		usernameSaving: false,
+		usernameError: '',
+		usernameLoadFailed: false
 	};
 	const subscribers = new Set<(state: AccountControllerState<TData>) => void>();
 	let requestId = 0;
@@ -529,10 +545,16 @@ export function createAccountDataController<TData>(
 		});
 		const requestedSessionId = state.user.sessionId;
 		try {
-			const [result, profile, accounts] = await Promise.all([
+			const [result, profile, accounts, usernameResult] = await Promise.all([
 				options.authClient.getIdentities(),
 				options.authClient.getProfile?.(),
-				options.authClient.getAccounts().catch(() => null)
+				options.authClient.getAccounts().catch(() => null),
+				options.authClient.getUsername
+					? options.authClient.getUsername().then(
+							(value) => ({ value }),
+							() => null
+						)
+					: { value: null }
 			]);
 			if (state.user?.sessionId !== requestedSessionId) return;
 			const updated =
@@ -545,7 +567,19 @@ export function createAccountDataController<TData>(
 				user: updated ?? state.user,
 				sessions: updated && accounts ? accounts.sessions : state.sessions,
 				displayName,
-				displayNameDraft: displayName
+				displayNameDraft: displayName,
+				...(usernameResult
+					? {
+							username: usernameResult.value?.username ?? null,
+							usernameSlug: usernameResult.value?.usernameSlug ?? null,
+							usernameDraft: usernameResult.value?.username ?? '',
+							usernameError: '',
+							usernameLoadFailed: false
+						}
+					: {
+							usernameError: 'Could not load your public username. Retry before changing it.',
+							usernameLoadFailed: true
+						})
 			});
 			if (updated) options.onAuthChanged?.(updated);
 		} catch (error) {
@@ -596,6 +630,41 @@ export function createAccountDataController<TData>(
 
 	function setDisplayNameDraft(value: string) {
 		setState({ displayNameDraft: value });
+	}
+
+	async function saveUsername() {
+		if (!options.authClient?.updateUsername || state.usernameSaving || state.usernameLoadFailed)
+			return;
+		if (!isOnline()) {
+			setState({ usernameError: OFFLINE_AUTH_MESSAGE });
+			return;
+		}
+		const usernameDraft = state.usernameDraft.trim();
+		const requestedSessionId = state.user?.sessionId;
+		setState({ usernameSaving: true, usernameError: '' });
+		try {
+			const result = await options.authClient.updateUsername(usernameDraft);
+			if (state.user?.sessionId !== requestedSessionId) return;
+			setState({
+				username: result.username,
+				usernameSlug: result.usernameSlug,
+				usernameDraft: result.username,
+				usernameSaving: false,
+				usernameError: ''
+			});
+			options.onNotice?.(`Public username saved: ${result.username}`);
+		} catch (error) {
+			if (state.user?.sessionId !== requestedSessionId) return;
+			setState({
+				usernameSaving: false,
+				usernameError: getAuthErrorMessage(error, 'Unable to save username.')
+			});
+		}
+	}
+
+	function setUsernameDraft(value: string) {
+		if (state.usernameLoadFailed) return;
+		setState({ usernameDraft: value, usernameError: '' });
 	}
 
 	function closeConnectedAccounts() {
@@ -925,11 +994,19 @@ export function createAccountDataController<TData>(
 		}
 
 		const nextUser = response.activeSession ?? null;
+		const usernameContextChanged = (state.user?.userId ?? null) !== (nextUser?.userId ?? null);
 		setState({
 			sessions: response.sessions,
 			user: nextUser,
 			displayName: nextUser?.displayName ?? '',
 			displayNameDraft: nextUser?.displayName ?? '',
+			...(usernameContextChanged && {
+				username: null,
+				usernameSlug: null,
+				usernameDraft: '',
+				usernameError: '',
+				usernameLoadFailed: false
+			}),
 			authMessage: ''
 		});
 		options.onAuthChanged?.(nextUser);
@@ -1002,6 +1079,11 @@ export function createAccountDataController<TData>(
 				user: nextUser,
 				displayName: nextUser?.displayName ?? '',
 				displayNameDraft: nextUser?.displayName ?? '',
+				username: null,
+				usernameSlug: null,
+				usernameDraft: '',
+				usernameError: '',
+				usernameLoadFailed: false,
 				data,
 				phase: 'ready',
 				authBusy: false,
@@ -1360,6 +1442,8 @@ export function createAccountDataController<TData>(
 		unlinkOAuthIdentity,
 		saveDisplayName,
 		setDisplayNameDraft,
+		saveUsername,
+		setUsernameDraft,
 		cancelDisplayNameEdit,
 		selectAccountSession,
 		useAnonymousAccount,

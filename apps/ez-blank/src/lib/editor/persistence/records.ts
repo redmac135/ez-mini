@@ -8,6 +8,12 @@ export const ANONYMOUS_USERID = 'anonymous';
 
 export type PageShareRole = 'view' | 'edit';
 
+export interface PageLinkAccess {
+	/** Public, non-secret vanity route for this intentionally shared page. */
+	path: string;
+	role: PageShareRole;
+}
+
 export type PageSyncStatus = 'synced' | 'dirty' | 'pending_push' | 'conflict';
 
 export interface PageRecord {
@@ -16,6 +22,7 @@ export interface PageRecord {
 	/** Random per-tab id used only to distinguish a continuing draft from a sibling-tab edit. */
 	writerId?: string;
 	sharedRole?: PageShareRole;
+	link?: PageLinkAccess;
 	title: string;
 	content: string;
 	selectionStart: number;

@@ -709,10 +709,10 @@ test('profile can add and remove login methods', async ({ page }) => {
 	await expect(page.getByText('Login method removed')).toBeVisible();
 });
 
-test('profile settings save the display name and cancel closes without saving', async ({
+test('profile display-name settings remain separate and cancel closes without saving', async ({
 	page
 }) => {
-	let savedDisplayName = 'taylor-dev';
+	let savedDisplayName = 'Taylor';
 	await mockApi(
 		page,
 		async (route) => {
@@ -747,12 +747,10 @@ test('profile settings save the display name and cancel closes without saving', 
 	await page.getByRole('button', { name: 'Profile' }).click();
 	let dialog = page.getByRole('dialog', { name: 'Profile' });
 	const displayName = dialog.getByRole('textbox', { name: 'Display name' });
-	await expect(displayName).toHaveValue('taylor-dev');
+	await expect(displayName).toHaveValue('Taylor');
 	await displayName.fill('');
-	await expect(displayName).toHaveAttribute('aria-invalid', 'true');
-	await expect(displayName).toHaveCSS('border-color', 'rgb(180, 35, 24)');
-	await expect(dialog.getByRole('button', { name: 'Save' })).toBeDisabled();
-	await displayName.fill('taylor-dev');
+	await expect(dialog.getByRole('button', { name: 'Save display name' })).toBeDisabled();
+	await displayName.fill('Taylor');
 	const dialogBounds = await dialog.boundingBox();
 	const inputBounds = await displayName.boundingBox();
 	expect(dialogBounds).not.toBeNull();
@@ -768,13 +766,78 @@ test('profile settings save the display name and cancel closes without saving', 
 	await page.getByRole('button', { name: 'Profile' }).click();
 	dialog = page.getByRole('dialog', { name: 'Profile' });
 	const reopenedDisplayName = dialog.getByRole('textbox', { name: 'Display name' });
-	await expect(reopenedDisplayName).toHaveValue('taylor-dev');
-	await reopenedDisplayName.fill('Taylor');
-	await dialog.getByRole('button', { name: 'Save' }).click();
+	await expect(reopenedDisplayName).toHaveValue('Taylor');
+	await reopenedDisplayName.fill('Taylor Chen');
+	await dialog.getByRole('button', { name: 'Save display name' }).click();
 	await expect(dialog).toHaveCount(0);
 	await expect(page.getByText('Profile saved')).toBeVisible();
 	await page.getByRole('button', { name: 'Open editor settings' }).click();
-	await expect(page.locator('.menu-stat')).toContainText('Taylor');
+	await expect(page.locator('.menu-stat')).toContainText('Taylor Chen');
+});
+
+test('Profile claims a unique public username separately from the display name', async ({
+	page
+}) => {
+	let savedUsername: string | null = null;
+	const usernameWrites: unknown[] = [];
+	await mockApi(
+		page,
+		async (route) => {
+			const request = route.request();
+			const pathname = new URL(request.url()).pathname;
+			if (pathname.endsWith('/auth/session') || pathname.endsWith('/auth/accounts')) {
+				await route.fulfill({ json: { activeSession, sessions: [activeSession] } });
+				return;
+			}
+			if (pathname.endsWith('/auth/identities')) {
+				await route.fulfill({ json: { identities } });
+				return;
+			}
+			if (pathname.endsWith('/auth/profile') && request.method() === 'GET') {
+				await route.fulfill({
+					json: { displayName: 'Taylor Chen', customDisplayName: 'Taylor Chen' }
+				});
+				return;
+			}
+			if (pathname.endsWith('/auth/username') && request.method() === 'GET') {
+				await route.fulfill({
+					json: {
+						username: savedUsername,
+						usernameSlug: savedUsername?.toLowerCase().replaceAll(' ', '-') ?? null
+					}
+				});
+				return;
+			}
+			if (pathname.endsWith('/auth/username') && request.method() === 'PUT') {
+				const body = request.postDataJSON();
+				usernameWrites.push(body);
+				savedUsername = body.username.trim();
+				await route.fulfill({ json: { username: savedUsername, usernameSlug: 'bob-marley' } });
+				return;
+			}
+			await route.fulfill({ json: {} });
+		},
+		true
+	);
+	await page.goto('/');
+	await expect(page.getByRole('textbox', { name: 'Markdown editor' })).toBeVisible();
+	const settings = page.getByRole('button', { name: 'Open editor settings' });
+	await expect(settings).toHaveAttribute('aria-expanded', 'false');
+	await settings.click();
+	await expect(settings).toHaveAttribute('aria-expanded', 'true');
+	await page.getByRole('button', { name: 'Profile' }).click();
+	const profile = page.getByRole('dialog', { name: 'Profile' });
+	const displayName = profile.getByRole('textbox', { name: 'Display name' });
+	const username = profile.getByRole('textbox', { name: 'Public username' });
+	await expect(displayName).toHaveValue('Taylor Chen');
+	await expect(username).toHaveValue('');
+	await username.fill('Bob Marley');
+	await profile.getByRole('button', { name: 'Claim username' }).click();
+	await expect(profile.getByText('Your public URL prefix is /bob-marley/')).toBeVisible();
+	await expect(displayName).toHaveValue('Taylor Chen');
+	await expect(usernameWrites).toEqual([{ username: 'Bob Marley' }]);
+	await profile.getByRole('button', { name: 'Done' }).click();
+	await expect(profile).toHaveCount(0);
 });
 
 async function mockApi(
@@ -794,6 +857,7 @@ async function mockApi(
 				pathname.endsWith('/auth/oauth/link') ||
 				pathname.endsWith('/auth/anonymous') ||
 				pathname.endsWith('/auth/profile') ||
+				pathname.endsWith('/auth/username') ||
 				pathname.endsWith('/auth/email/change') ||
 				pathname.endsWith('/pages/sync') ||
 				pathname.endsWith('/auth/login') ||

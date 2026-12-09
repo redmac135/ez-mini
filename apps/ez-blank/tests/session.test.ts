@@ -62,6 +62,29 @@ test('normalizeSession repairs incomplete page data and keeps the most recently 
 	assert.equal(session.activePageId, 'p-2');
 });
 
+test('normalizing an older capability-shaped link strips secret fields from local records', () => {
+	const session = normalizeSession({
+		pages: [
+			{
+				id: 'old-link-page',
+				userId: 'account-a',
+				content: 'local draft',
+				link: {
+					token: 'secret-capability',
+					ownerId: 'another-account',
+					path: '/alice/notes',
+					role: 'edit'
+				}
+			}
+		],
+		activePageId: 'old-link-page'
+	});
+	assert.ok(session);
+	assert.deepEqual(session.pages[0]?.link, { path: '/alice/notes', role: 'edit' });
+	assert.equal('token' in (session.pages[0]?.link ?? {}), false);
+	assert.equal('ownerId' in (session.pages[0]?.link ?? {}), false);
+});
+
 test('createSession seeds a locally-owned dirty ephemeral page by default', () => {
 	const session = createSession();
 	const page = session.pages[0]!;

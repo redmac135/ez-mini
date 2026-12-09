@@ -54,7 +54,7 @@ The browser does not submit document text over the live socket. The authenticate
 
 Editable collaborators send Yjs relative cursor positions, not document text. Peers resolve those positions against their own document and render a colored caret/selection; the collaborator's name appears on hover. Names come from the server-side profile, are length-limited, and email-shaped values are reduced to their local part. Peer messages omit account IDs, email addresses, and page content. Viewers do not publish cursors. The room periodically rechecks access; sharing changes close sockets so clients reconnect and receive their current grant.
 
-Rooms run in the `PageLiveRoom` Durable Object, bound as `PAGE_LIVE` in `apps/api/wrangler.toml` (production and development) with the `v2` SQLite-class migration. Public Supabase Realtime is not used. If the binding is absent, shared pages continue using their existing authorized storage and sync paths.
+Rooms run in the `PageLiveRoom` Durable Object, bound as `PAGE_LIVE` in `apps/api/wrangler.toml` (production and development) with the `v2` SQLite-class migration. Public Supabase Realtime is not used. If the binding is absent, shared pages continue using their existing authorized storage and sync paths. Public `/username/page` link visitors do not join the room; they keep using the link document route, and edits accepted through an edit link are relayed to the room like any other accepted update.
 
 ## Markdown AST and editing model
 

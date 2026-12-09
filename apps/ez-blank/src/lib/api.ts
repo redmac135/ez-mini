@@ -2,7 +2,9 @@ import { PUBLIC_EZ_API_URL } from '$env/static/public';
 import { configureAuth, createApiError } from '@ez/auth';
 import { CLIENT_HEADER, CLIENT_PROTOCOL_HEADER, clientVersionHeaders } from '@ez/version';
 import type { PagesApi } from '$lib/editor/sync';
-import type { PageSharingApi } from '$lib/editor/sharing';
+import type { PageLinkSharingApi, PageSharingApi } from '$lib/editor/sharing';
+import type { PageDocsApi } from '$lib/editor/collab/crdt-sync';
+import type { PageLinkAccess } from '$lib/editor/persistence/records';
 
 const apiUrl = PUBLIC_EZ_API_URL.trim();
 const API_FETCH_TIMEOUT_MS = 8000;
@@ -14,7 +16,8 @@ if (!apiUrl) {
 export const auth = configureAuth({
 	apiUrl,
 	fetch: fetchWithTimeout,
-	headers: clientVersionHeaders('blank')
+	headers: clientVersionHeaders('blank'),
+	publicUsername: true
 });
 
 const sharesPath = (pageId: string) => `/pages/${encodeURIComponent(pageId)}/shares`;
@@ -48,6 +51,84 @@ export const pageSharingApi: PageSharingApi = {
 };
 
 const pageDocPath = (pageId: string) => `/pages/${encodeURIComponent(pageId)}/doc`;
+
+const pageLinksPath = (pageId: string) => `/pages/${encodeURIComponent(pageId)}/links`;
+const pageSlugPath = (pageId: string) => `/pages/${encodeURIComponent(pageId)}/slug`;
+
+export const pageLinkSharingApi: PageLinkSharingApi = {
+	listLinks(pageId, signal) {
+		return sharingRequest(pageLinksPath(pageId), 'GET', undefined, signal);
+	},
+	createLink(pageId, role, signal) {
+		return sharingRequest(pageLinksPath(pageId), 'POST', { role }, signal);
+	},
+	revokeLink(pageId, role, signal) {
+		return sharingRequest(`${pageLinksPath(pageId)}/${role}`, 'DELETE', undefined, signal);
+	},
+	getPageSlug(pageId, signal) {
+		return sharingRequest(pageSlugPath(pageId), 'GET', undefined, signal);
+	},
+	checkPageSlug(pageId, slug, signal) {
+		return sharingRequest(
+			`${pageSlugPath(pageId)}?${new URLSearchParams({ slug })}`,
+			'GET',
+			undefined,
+			signal
+		);
+	},
+	setPageSlug(pageId, slug, signal) {
+		return sharingRequest(pageSlugPath(pageId), 'PUT', { slug }, signal);
+	}
+};
+
+export interface ResolvedPageLink {
+	page_id: string;
+	role: 'view' | 'edit';
+	title: string;
+	content: string;
+	revision: number;
+	updated_at: string;
+	crdt_enabled: boolean;
+	username_slug: string | null;
+	page_slug: string | null;
+}
+
+export const pageLinkApi = {
+	resolve(username: string, page: string, role: 'view' | 'edit', signal?: AbortSignal) {
+		const params = new URLSearchParams({ username, page, role });
+		return linkRequest<ResolvedPageLink>(`/links/resolve?${params}`, 'GET', undefined, signal);
+	},
+	docs(link: PageLinkAccess, authorLabel: string): PageDocsApi {
+		const [username = '', page = ''] = (link.path.split('?')[0] ?? '').split('/').filter(Boolean);
+		const target = { username, page, role: link.role };
+		return {
+			getPageDoc(pageId, sinceSeq, signal) {
+				const params = new URLSearchParams({ ...target, since_seq: sinceSeq });
+				return linkRequest(
+					`/links/${encodeURIComponent(pageId)}/doc?${params}`,
+					'GET',
+					undefined,
+					signal
+				);
+			},
+			seedPageDoc() {
+				return Promise.reject(new Error('A public link cannot seed a page document.'));
+			},
+			pushPageDocUpdate(pageId, body, signal) {
+				return linkRequest(
+					`/links/${encodeURIComponent(pageId)}/doc?${new URLSearchParams({ ...target, role: 'edit' })}`,
+					'POST',
+					body,
+					signal,
+					authorLabel
+				);
+			},
+			writePageMetadata() {
+				return Promise.reject(new Error('A public link cannot change page metadata.'));
+			}
+		};
+	}
+};
 
 export const pagesApi: PagesApi = {
 	shared: {
@@ -127,6 +208,26 @@ export async function getPageDocTopic(pageId: string, signal?: AbortSignal) {
 	if (response.status === 404) return null;
 	const body = await readJson<{ topic?: unknown }>(response);
 	return typeof body.topic === 'string' ? body.topic : null;
+}
+
+async function linkRequest<T>(
+	path: string,
+	method: string,
+	data: unknown,
+	signal?: AbortSignal,
+	authorLabel?: string
+): Promise<T> {
+	return readJson(
+		await auth.authFetch(path, {
+			method,
+			headers: {
+				...(authorLabel ? { 'x-ez-author-label': authorLabel } : {}),
+				...(data ? { 'content-type': 'application/json' } : {})
+			},
+			body: data ? JSON.stringify(data) : undefined,
+			signal
+		})
+	);
 }
 
 async function sharingRequest<T>(

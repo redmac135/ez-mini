@@ -16,6 +16,7 @@ docker run --rm --network none --user 100:101 \
     sh /fixture/tests/blank_page_invitation_concurrent.sh
     sh /fixture/tests/blank_share_lookup_concurrent.sh
     sh /fixture/tests/blank_page_crdt_concurrent.sh
+    sh /fixture/tests/blank_username_concurrent.sh
   '
 ```
 
@@ -42,4 +43,6 @@ projection and compaction guards, and content-free doorbell payloads. It reruns 
 sharing suites against the new functions. The CRDT concurrency check has an owner and an editor
 append from separate sessions and requires gap-free sequences, while a concurrent append without
 the Worker key is refused.
+The link-sharing migration and `blank_page_links.sql` then verify that usernames use canonical collision-resistant slugs (`Bob Marley` and `BOB-MARLEY` cannot both be claimed), page slugs conflict only within one username, only explicitly shared vanity URLs resolve, view URLs cannot append, anonymous edit URLs retain fruit labels, slug changes and revocation stop old URLs from resolving, and link-control tables are not directly readable. `blank_username_concurrent.sh` races two normalized claims and requires exactly one winner.
+
 For production rollout requirements and the sync contract, see the [API README](../../apps/api/README.md#api-shape).

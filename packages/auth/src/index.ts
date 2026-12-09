@@ -39,6 +39,8 @@ export interface AuthClientOptions {
 	fetch?: typeof fetch;
 	/** Headers sent with every API request, such as the app's version headers. */
 	headers?: Record<string, string>;
+	/** Enables the Blank-only public username endpoints. */
+	publicUsername?: boolean;
 }
 
 export class AuthApiError extends Error {
@@ -70,6 +72,8 @@ export interface AuthClient {
 		displayName: string;
 		customDisplayName: string | null;
 	}>;
+	getUsername?(): Promise<{ username: string | null; usernameSlug: string | null }>;
+	updateUsername?(username: string): Promise<{ username: string; usernameSlug: string }>;
 	unlinkIdentity?(identityId: string): Promise<{ identities: AuthIdentity[] }>;
 	authFetch(input: string, init?: RequestInit): Promise<Response>;
 	getBroadcastRelayUrl(): string;
@@ -196,6 +200,17 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
 				body: JSON.stringify({ displayName })
 			});
 		},
+		...(options.publicUsername && {
+			getUsername() {
+				return request('/auth/username');
+			},
+			updateUsername(username: string) {
+				return request('/auth/username', {
+					method: 'PUT',
+					body: JSON.stringify({ username })
+				});
+			}
+		}),
 		unlinkIdentity(identityId) {
 			return request(`/auth/identities/${encodeURIComponent(identityId)}`, { method: 'DELETE' });
 		},

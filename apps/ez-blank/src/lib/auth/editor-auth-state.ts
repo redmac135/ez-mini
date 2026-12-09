@@ -72,7 +72,9 @@ export async function loadEditorAuthState(options: {
 	]);
 	const hasAnonymousData = anonymousSession.pages.some(
 		(page) =>
-			page.deletedAt === null && (page.content.trim().length > 0 || page.title !== 'Untitled')
+			!page.link &&
+			page.deletedAt === null &&
+			(page.content.trim().length > 0 || page.title !== 'Untitled')
 	);
 
 	const baseSession = userLocal ?? createSession(options.user.userId);

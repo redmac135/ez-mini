@@ -152,3 +152,9 @@ commit;
 -- Whole-text sync and sharing behave as before for pages without a document.
 \ir blank_page_sync.sql
 \ir blank_page_sharing.sql
+
+-- Capability links and slug claims are an additive migration after CRDT page sync.
+begin;
+\ir ../migrations/20261210000000_blank_page_links.sql
+commit;
+\ir blank_page_links.sql

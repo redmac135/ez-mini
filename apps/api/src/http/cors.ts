@@ -27,7 +27,7 @@ export function getCorsHeaders(request: Request, env: Env) {
 	headers.set('access-control-allow-methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
 	headers.set(
 		'access-control-allow-headers',
-		['content-type', ...CLIENT_REQUEST_HEADERS].join(',')
+		['content-type', 'x-ez-author-label', ...CLIENT_REQUEST_HEADERS].join(',')
 	);
 	headers.set('access-control-expose-headers', API_RESPONSE_HEADERS.join(','));
 	headers.set('access-control-max-age', String(PREFLIGHT_MAX_AGE_SECONDS));

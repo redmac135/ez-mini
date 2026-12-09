@@ -2,13 +2,22 @@
 	import { onMount, tick } from 'svelte';
 	import { SvelteMap } from 'svelte/reactivity';
 	import { Button, ChipInput, FloatingMenu, Modal, SegmentedControl } from '@ez/ui';
-	import type { PageShareRole } from './editor/persistence/records';
-	import { normalizeRecipient, type PageShare, type PageSharingApi } from './editor/sharing';
+	import type { PageLinkAccess, PageShareRole } from './editor/persistence/records';
+	import {
+		normalizeRecipient,
+		type PageLinkRecord,
+		type PageShare,
+		type PageLinkSharingApi,
+		type PageSharingApi
+	} from './editor/sharing';
 
 	let {
 		pageId,
 		mode,
 		api,
+		linkApi,
+		pageTitle,
+		linkAccess,
 		isPublished,
 		publish,
 		isCurrent,
@@ -18,6 +27,9 @@
 		pageId: string;
 		mode: 'owner' | 'signed-out' | 'recipient';
 		api: PageSharingApi;
+		linkApi: PageLinkSharingApi;
+		pageTitle: string;
+		linkAccess: PageLinkAccess | null;
 		isPublished: () => boolean;
 		publish: (signal: AbortSignal) => Promise<void>;
 		isCurrent: () => boolean;
@@ -57,12 +69,37 @@
 	let checksFailed = $derived(
 		lookupLimited || values.some((email) => checks.get(email) === 'failed')
 	);
+	let links = $state<PageLinkRecord[]>([]);
+	let linksLoading = $state(false);
+	let linkActionRole = $state<PageShareRole | null>(null);
+	let linkError = $state('');
+	let linkNotice = $state('');
+	let createdUrls = $state<Partial<Record<PageShareRole, string>>>({});
+	let slugDraft = $state('');
+	let savedSlug = $state('');
+	let usernameSlug = $state<string | null>(null);
+	let slugStatus = $state<'idle' | 'checking' | 'available' | 'taken' | 'failed'>('idle');
+	let slugSaving = $state(false);
+	let slugError = $state('');
+	let slugRequest: AbortController | null = null;
+	let fruitCopyBusy = $state(false);
 	let checking = $derived(values.some((email) => checks.get(email) === 'checking'));
+	let publicUrlReady = $derived(!!usernameSlug && !!savedSlug && slugDraft === savedSlug);
 
 	onMount(() => {
-		(root.querySelector('input, [data-initial-focus] button') as HTMLElement | null)?.focus();
-		if (mode === 'owner' && online) void loadList();
-		return () => network.abort();
+		const initialFocus =
+			mode === 'owner'
+				? root.querySelector<HTMLElement>('.chip-field input')
+				: root.querySelector<HTMLElement>('input, [data-initial-focus] button');
+		initialFocus?.focus();
+		if (mode === 'owner' && online) {
+			void loadList();
+			void loadLinkSettings();
+		}
+		return () => {
+			network.abort();
+			slugRequest?.abort();
+		};
 	});
 
 	function canRequest() {
@@ -78,6 +115,7 @@
 		if (!canRequest()) return;
 		actionError = '';
 		void loadList();
+		void loadLinkSettings();
 		for (const email of values) void lookUp(email);
 	}
 
@@ -88,6 +126,8 @@
 		lookupRequests.clear();
 		checks.clear();
 		loading = false;
+		linksLoading = false;
+		slugRequest?.abort();
 		grantBusy = false;
 		pendingRow = undefined;
 		closeMenu();
@@ -111,6 +151,186 @@
 			if (stillCurrent(signal)) listError = message(error, 'Could not load who has access.');
 		} finally {
 			if (stillCurrent(signal)) loading = false;
+		}
+	}
+
+	async function loadLinkSettings() {
+		if (!canRequest()) return;
+		if (!isPublished()) {
+			slugDraft ||= normalizeSlug(pageTitle);
+			return;
+		}
+		const { signal } = network;
+		linksLoading = true;
+		linkError = '';
+		try {
+			const [linkResult, slugResult] = await Promise.all([
+				linkApi.listLinks(pageId, signal),
+				linkApi.getPageSlug(pageId, signal)
+			]);
+			if (!stillCurrent(signal)) return;
+			links = Array.isArray(linkResult.links) ? linkResult.links : [];
+			savedSlug = typeof slugResult.slug === 'string' ? slugResult.slug : '';
+			usernameSlug = typeof slugResult.username_slug === 'string' ? slugResult.username_slug : null;
+			slugDraft = savedSlug || normalizeSlug(pageTitle);
+			if (slugDraft) void checkSlug(slugDraft);
+		} catch (error) {
+			if (stillCurrent(signal)) linkError = message(error, 'Could not load link settings.');
+		} finally {
+			if (stillCurrent(signal)) linksLoading = false;
+		}
+	}
+
+	async function createLink(access: PageShareRole) {
+		if (!canRequest() || linkActionRole || linksLoading || !publicUrlReady) return;
+		const { signal } = network;
+		linkActionRole = access;
+		linkError = '';
+		linkNotice = '';
+		try {
+			await publish(signal);
+			if (!stillCurrent(signal)) return;
+			const result = await linkApi.createLink(pageId, access, signal);
+			if (!stillCurrent(signal)) return;
+			links = [
+				...links.filter((item) => item.role !== access),
+				{ role: access, created_at: new Date().toISOString() }
+			];
+			usernameSlug = result.username_slug;
+			savedSlug = result.page_slug;
+			slugDraft = result.page_slug;
+			createdUrls = Object.fromEntries(
+				links.map((item) => [
+					item.role,
+					composeLinkUrl(result.username_slug, result.page_slug, item.role)
+				])
+			) as Partial<Record<PageShareRole, string>>;
+			const url = composeLinkUrl(result.username_slug, result.page_slug, access);
+			try {
+				await navigator.clipboard.writeText(url);
+				linkNotice = `Public ${access} URL copied. Anyone who knows it can ${access === 'view' ? 'view' : 'edit'} this page.`;
+			} catch {
+				linkNotice = `Public URL created. Copy it from the field below; anyone who knows it can access the page.`;
+			}
+		} catch (error) {
+			if (stillCurrent(signal))
+				linkError = message(error, 'Could not create the public URL. Try again.');
+		} finally {
+			if (stillCurrent(signal)) linkActionRole = null;
+		}
+	}
+
+	async function revokeLink(access: PageShareRole) {
+		if (!canRequest() || linkActionRole) return;
+		const { signal } = network;
+		linkActionRole = access;
+		linkError = '';
+		try {
+			await linkApi.revokeLink(pageId, access, signal);
+			if (!stillCurrent(signal)) return;
+			links = links.filter((item) => item.role !== access);
+			delete createdUrls[access];
+			createdUrls = { ...createdUrls };
+			linkNotice = `${access === 'view' ? 'View' : 'Edit'} link revoked.`;
+		} catch (error) {
+			if (stillCurrent(signal)) linkError = message(error, 'Could not revoke the link. Try again.');
+		} finally {
+			if (stillCurrent(signal)) linkActionRole = null;
+		}
+	}
+
+	async function checkSlug(value: string) {
+		slugRequest?.abort();
+		const slug = value.trim();
+		if (!slug || !canRequest() || !isPublished()) {
+			slugStatus = 'idle';
+			return;
+		}
+		const request = new AbortController();
+		slugRequest = request;
+		slugStatus = 'checking';
+		try {
+			const result = await linkApi.checkPageSlug(
+				pageId,
+				slug,
+				AbortSignal.any([network.signal, request.signal])
+			);
+			if (slugRequest !== request || slugDraft.trim() !== slug) return;
+			slugStatus = result.available ? 'available' : 'taken';
+		} catch {
+			if (slugRequest === request && !request.signal.aborted) slugStatus = 'failed';
+		} finally {
+			if (slugRequest === request) slugRequest = null;
+		}
+	}
+
+	async function saveSlug() {
+		const published = isPublished();
+		if (
+			!canRequest() ||
+			slugSaving ||
+			!slugDraft.trim() ||
+			(published && slugStatus !== 'available')
+		)
+			return;
+		const { signal } = network;
+		slugSaving = true;
+		slugError = '';
+		try {
+			if (!published) {
+				const draft = slugDraft;
+				await publish(signal);
+				if (!stillCurrent(signal)) return;
+				await loadLinkSettings();
+				if (!stillCurrent(signal) || !usernameSlug) return;
+				slugDraft = draft;
+			}
+			const result = await linkApi.setPageSlug(pageId, slugDraft, signal);
+			if (!stillCurrent(signal)) return;
+			savedSlug = result.slug;
+			slugDraft = result.slug;
+			if (usernameSlug) {
+				createdUrls = Object.fromEntries(
+					links.map((item) => [item.role, composeLinkUrl(usernameSlug, result.slug, item.role)])
+				) as Partial<Record<PageShareRole, string>>;
+			}
+			linkNotice = `Public URL saved: ${usernameSlug ? `/${usernameSlug}/${result.slug}` : `/${result.slug}`}. Previous URLs no longer resolve.`;
+		} catch (error) {
+			if (stillCurrent(signal))
+				slugError = message(error, 'That page link is unavailable. Choose another.');
+		} finally {
+			if (stillCurrent(signal)) slugSaving = false;
+		}
+	}
+
+	function normalizeSlug(value: string) {
+		return value
+			.trim()
+			.toLowerCase()
+			.replace(/[^a-z0-9]+/g, '-')
+			.replace(/^-|-$/g, '')
+			.slice(0, 64);
+	}
+
+	function composeLinkUrl(username: string | null, page: string | null, role: PageShareRole) {
+		if (!username || !page) return '';
+		const query = role === 'edit' ? '?access=edit' : '';
+		return `${window.location.origin}/${username}/${page}${query}`;
+	}
+
+	async function copyRecipientLink() {
+		if (!linkAccess || fruitCopyBusy) return;
+		fruitCopyBusy = true;
+		try {
+			const rawPath = linkAccess.path.startsWith('/') ? linkAccess.path : `/${linkAccess.path}`;
+			const path = rawPath.split('?')[0] ?? rawPath;
+			const query = linkAccess.role === 'edit' ? '?access=edit' : '';
+			await navigator.clipboard.writeText(`${window.location.origin}${path}${query}`);
+			linkNotice = 'Edit URL copied. Anyone who knows this public URL can edit and pass it on.';
+		} catch {
+			linkError = 'Could not copy the link. Try again.';
+		} finally {
+			fruitCopyBusy = false;
 		}
 	}
 
@@ -172,7 +392,9 @@
 		const recipients = [...eligible];
 		const access = role;
 		try {
+			const wasPublished = isPublished();
 			await publish(signal);
+			if (!wasPublished && stillCurrent(signal)) void loadLinkSettings();
 			for (const email of recipients) {
 				if (!stillCurrent(signal) || !canRequest()) return;
 				try {
@@ -291,7 +513,28 @@
 		{#if mode === 'signed-out'}
 			<p>Log in to share this page.</p>
 		{:else if mode === 'recipient'}
-			<p>Only the owner can share this page.</p>
+			<div class="form">
+				{#if linkAccess}
+					<section aria-labelledby="link-recipient-heading">
+						<h3 id="link-recipient-heading">Shared link</h3>
+						<p>
+							This public URL provides {linkAccess.role === 'view'
+								? 'view-only access'
+								: 'edit access'}; anyone who knows it can use it.
+							{#if linkAccess.role === 'edit'}Anyone with this URL can edit and pass it on.{/if}
+						</p>
+						{#if linkAccess.role === 'edit'}
+							<Button size="sm" disabled={fruitCopyBusy} onclick={() => void copyRecipientLink()}>
+								{fruitCopyBusy ? 'Copying…' : 'Copy edit link'}
+							</Button>
+						{/if}
+					</section>
+				{:else}
+					<p>Only the owner can manage account sharing for this page.</p>
+				{/if}
+				{#if linkError}<p class="error" role="alert">{linkError}</p>{/if}
+				{#if linkNotice}<p class="status" role="status">{linkNotice}</p>{/if}
+			</div>
 		{:else}
 			<div class="form">
 				{#if !online}
@@ -300,6 +543,95 @@
 						<Button size="sm" onclick={reconnect}>Retry</Button>
 					</div>
 				{/if}
+				<section aria-labelledby="share-links-heading" class="link-section">
+					<h3 id="share-links-heading">Share by public URL</h3>
+					<p>
+						Public URLs are not secret. Anyone who knows or guesses an enabled URL can access this
+						page at its selected level.
+					</p>
+					{#if linksLoading}<p role="status">Loading links…</p>{/if}
+					{#if !isPublished()}<p class="status">
+							Saving a page URL first saves this page to your account.
+						</p>{:else if !usernameSlug && !linksLoading}<p class="status">
+							Set a username in Profile before enabling a public page URL.
+						</p>{/if}
+					<div class="slug-field">
+						<label for="page-link-slug">Page URL</label>
+						<div class="inline-message">
+							<input
+								id="page-link-slug"
+								value={slugDraft}
+								maxlength="96"
+								placeholder="my-page"
+								disabled={!online || slugSaving || (isPublished() && !usernameSlug)}
+								oninput={(event) => {
+									slugDraft = event.currentTarget.value;
+									slugError = '';
+									void checkSlug(slugDraft);
+								}}
+							/>
+							<Button
+								size="sm"
+								disabled={!online ||
+									slugSaving ||
+									!slugDraft.trim() ||
+									(isPublished() && (slugStatus !== 'available' || slugDraft === savedSlug))}
+								onclick={() => void saveSlug()}
+							>
+								{slugSaving ? 'Saving…' : 'Save URL'}
+							</Button>
+						</div>
+						{#if slugStatus === 'checking'}<p class="status" role="status">
+								Checking availability…
+							</p>{/if}
+						{#if slugStatus === 'available'}<p class="status" role="status">Available</p>{/if}
+						{#if slugStatus === 'taken'}<p class="error" role="alert">
+								That page URL is already in use for your username.
+							</p>{/if}
+						{#if slugStatus === 'failed'}<p class="error" role="alert">
+								Could not check this page URL. Retry when online.
+							</p>{/if}
+						{#if slugError}<p class="error" role="alert">{slugError}</p>{/if}
+					</div>
+					{#each roles as option (option.value)}
+						{@const activeLink = links.find((entry) => entry.role === option.value)}
+						<div class="link-row">
+							<span
+								>{option.value === 'view' ? 'View link' : 'Edit link'}{#if activeLink}
+									· Active{/if}</span
+							>
+							<div>
+								<Button
+									size="sm"
+									disabled={!online || !publicUrlReady || !!linkActionRole || linksLoading}
+									onclick={() => void createLink(option.value)}
+								>
+									{linkActionRole === option.value
+										? 'Creating…'
+										: activeLink
+											? 'Copy URL'
+											: 'Enable & copy'}
+								</Button>
+								{#if activeLink}<Button
+										size="sm"
+										variant="danger"
+										disabled={!online || !!linkActionRole}
+										onclick={() => void revokeLink(option.value)}
+									>
+										{linkActionRole === option.value ? 'Saving…' : 'Revoke'}
+									</Button>{/if}
+							</div>
+						</div>
+						{#if createdUrls[option.value]}<input
+								class="generated-link"
+								aria-label={`${option.value} link`}
+								readonly
+								value={createdUrls[option.value]}
+							/>{/if}
+					{/each}
+					{#if linkError}<p class="error" role="alert">{linkError}</p>{/if}
+					{#if linkNotice}<p class="status" role="status">{linkNotice}</p>{/if}
+				</section>
 				<div>
 					<ChipInput
 						{values}
@@ -441,6 +773,53 @@
 		display: grid;
 		grid-template-columns: minmax(0, 1fr);
 		gap: var(--space-3);
+	}
+	.link-section {
+		padding-bottom: var(--space-2);
+		border-bottom: 1px solid var(--color-border);
+	}
+	.link-section > p,
+	.slug-field > p {
+		margin: var(--space-1) 0;
+	}
+	.slug-field label {
+		display: block;
+		margin: var(--space-2) 0 var(--space-1);
+		font-size: var(--font-size-sm);
+	}
+	.slug-field input,
+	.generated-link {
+		min-width: 0;
+		width: 100%;
+		box-sizing: border-box;
+		padding: var(--space-2);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-2);
+		background: var(--color-bg);
+		color: var(--color-fg);
+		font: inherit;
+	}
+	.generated-link {
+		margin: 0 0 var(--space-2);
+		font-size: var(--font-size-xs);
+	}
+	.link-row {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-2);
+		padding: var(--space-2) 0;
+		border-top: 1px solid var(--color-border);
+	}
+	.link-row > div {
+		display: flex;
+		gap: var(--space-1);
+		flex-wrap: wrap;
+		justify-content: flex-end;
+	}
+	.status {
+		color: var(--color-muted);
+		font-size: var(--font-size-sm);
 	}
 	.offline,
 	.inline-message {

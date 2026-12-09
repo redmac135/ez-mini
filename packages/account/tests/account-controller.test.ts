@@ -434,6 +434,158 @@ test('display name loads from cached session and saves without changing auth use
 	account.destroy();
 });
 
+test('profiles without the public username opt-in never show or load a username', async () => {
+	const auth = createAuthClient({ activeSession: userA, sessions: [userA] });
+	auth.getIdentities = async () => ({ identities: [] });
+	delete auth.getUsername;
+	delete auth.updateUsername;
+	const account = createAccountDataController({ authClient: auth, adapter: createDataAdapter() });
+	try {
+		await account.initialize();
+		await account.openConnectedAccounts();
+		assert.equal(account.getState().usernameEnabled, false);
+		assert.equal(account.getState().username, null);
+		await account.saveUsername();
+		assert.equal(account.getState().usernameSaving, false);
+	} finally {
+		account.destroy();
+	}
+});
+
+test('public username claims remain separate from display names and surface global conflicts', async () => {
+	const auth = createAuthClient({ activeSession: userA, sessions: [userA] });
+	auth.getIdentities = async () => ({ identities: [] });
+	auth.getUsername = async () => ({ username: null, usernameSlug: null });
+	let submitted = '';
+	auth.updateUsername = async (username) => {
+		submitted = username;
+		return { username, usernameSlug: 'bob-marley' };
+	};
+	const account = createAccountDataController({ authClient: auth, adapter: createDataAdapter() });
+	assert.equal(account.getState().usernameEnabled, true);
+	await account.initialize();
+	await account.openConnectedAccounts();
+	assert.equal(account.getState().username, null);
+	account.setUsernameDraft('Bob Marley');
+	await account.saveUsername();
+	assert.equal(submitted, 'Bob Marley');
+	assert.equal(account.getState().username, 'Bob Marley');
+	assert.equal(account.getState().usernameSlug, 'bob-marley');
+	assert.equal(account.getState().displayName, userA.displayName);
+	assert.equal(account.getState().connectedAccountsOpen, true);
+
+	auth.updateUsername = async () => {
+		throw new Error('That username is already taken. Choose another.');
+	};
+	account.setUsernameDraft('Bob Marley');
+	await account.saveUsername();
+	assert.equal(account.getState().usernameError, 'That username is already taken. Choose another.');
+	assert.equal(account.getState().username, 'Bob Marley');
+	account.destroy();
+});
+
+test('a failed username read keeps the claimed username and blocks new claims until retried', async () => {
+	const auth = createAuthClient({ activeSession: userA, sessions: [userA] });
+	auth.getIdentities = async () => ({ identities: [] });
+	let failRead = false;
+	auth.getUsername = async () => {
+		if (failRead) throw new Error('Service unavailable');
+		return { username: 'Bob Marley', usernameSlug: 'bob-marley' };
+	};
+	let claims = 0;
+	auth.updateUsername = async (username) => {
+		claims += 1;
+		return { username, usernameSlug: 'other' };
+	};
+	const account = createAccountDataController({ authClient: auth, adapter: createDataAdapter() });
+	try {
+		await account.initialize();
+		await account.openConnectedAccounts();
+		assert.equal(account.getState().usernameSlug, 'bob-marley');
+
+		failRead = true;
+		await account.openConnectedAccounts();
+		assert.equal(account.getState().username, 'Bob Marley');
+		assert.equal(account.getState().usernameSlug, 'bob-marley');
+		assert.equal(account.getState().usernameLoadFailed, true);
+		assert.notEqual(account.getState().usernameError, '');
+		account.setUsernameDraft('Someone Else');
+		await account.saveUsername();
+		assert.equal(claims, 0);
+		assert.equal(account.getState().usernameDraft, 'Bob Marley');
+
+		failRead = false;
+		await account.openConnectedAccounts();
+		assert.equal(account.getState().usernameLoadFailed, false);
+		assert.equal(account.getState().usernameError, '');
+	} finally {
+		account.destroy();
+	}
+});
+
+test('a username read that fails on first open does not invite a claim', async () => {
+	const auth = createAuthClient({ activeSession: userA, sessions: [userA] });
+	auth.getIdentities = async () => ({ identities: [] });
+	auth.getUsername = async () => {
+		throw new Error('Service unavailable');
+	};
+	let claims = 0;
+	auth.updateUsername = async (username) => {
+		claims += 1;
+		return { username, usernameSlug: 'claimed' };
+	};
+	const account = createAccountDataController({ authClient: auth, adapter: createDataAdapter() });
+	try {
+		await account.initialize();
+		await account.openConnectedAccounts();
+		assert.equal(account.getState().usernameLoadFailed, true);
+		account.setUsernameDraft('New Name');
+		await account.saveUsername();
+		assert.equal(claims, 0);
+	} finally {
+		account.destroy();
+	}
+});
+
+test('switching accounts clears the cached public username until the new profile is loaded', async () => {
+	const inactiveB = { ...userB, active: false };
+	const activeB = { ...userB, active: true };
+	const auth = createAuthClient({
+		activeSession: userA,
+		sessions: [userA, inactiveB],
+		switchResponse: { activeSession: activeB, sessions: [userA, activeB] }
+	});
+	auth.getIdentities = async () => ({ identities: [] });
+	auth.getUsername = async () => ({ username: 'Alice', usernameSlug: 'alice' });
+	let switchCalls = 0;
+	auth.switchSession = async () => {
+		switchCalls += 1;
+		return { activeSession: activeB, sessions: [userA, activeB] };
+	};
+	const account = createAccountDataController({ authClient: auth, adapter: createDataAdapter() });
+
+	try {
+		await account.initialize();
+		await account.openConnectedAccounts();
+		assert.equal(account.getState().username, 'Alice');
+		assert.equal(account.getState().authBusy, false);
+		assert.equal(
+			account.getState().sessions.find((session) => session.sessionId === activeB.sessionId)
+				?.active,
+			false
+		);
+		await account.selectAccountSession(activeB.sessionId);
+
+		assert.equal(switchCalls, 1);
+		assert.equal(account.getState().user?.userId, activeB.userId);
+		assert.equal(account.getState().username, null);
+		assert.equal(account.getState().usernameSlug, null);
+		assert.equal(account.getState().usernameDraft, '');
+	} finally {
+		account.destroy();
+	}
+});
+
 test('signing in with the current account reuses the account list as a confirmation popup', async () => {
 	const auth = createAuthClient({ activeSession: userA, sessions: [userA] });
 	auth.verify = async () => ({

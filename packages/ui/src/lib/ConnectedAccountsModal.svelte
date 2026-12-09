@@ -21,6 +21,13 @@
 	export let displayName = '';
 	export let displayNameDraft = '';
 	export let displayNameSaving = false;
+	export let showUsername = false;
+	export let username: string | null = null;
+	export let usernameSlug: string | null = null;
+	export let usernameDraft = '';
+	export let usernameSaving = false;
+	export let usernameError = '';
+	export let usernameLoadFailed = false;
 	export let onExportData: (() => void) | undefined = undefined;
 	export let exportDataDisabled = false;
 	export let onClose: () => void = () => {};
@@ -30,6 +37,8 @@
 	export let onDisplayNameInput: (value: string) => void = () => {};
 	export let onSaveDisplayName: () => void = () => {};
 	export let onCancelDisplayName: () => void = () => {};
+	export let onUsernameInput: (value: string) => void = () => {};
+	export let onSaveUsername: () => void = () => {};
 
 	let pendingUnlink: AuthIdentity | null = null;
 	let emailDialogOpen = false;
@@ -85,7 +94,45 @@
 			disabled={loading || displayNameSaving}
 			oninput={(event) => onDisplayNameInput(event.currentTarget.value)}
 		/>
+		{#if showUsername}<Button
+				size="sm"
+				disabled={loading ||
+					displayNameSaving ||
+					!displayNameDraft.trim() ||
+					displayNameDraft.trim() === displayName}
+				onclick={onSaveDisplayName}>{displayNameSaving ? 'Saving…' : 'Save display name'}</Button
+			>{/if}
 	</section>
+	{#if showUsername}<section class="profile-section" aria-labelledby="username-heading">
+			<h3 id="username-heading">Public username</h3>
+			<p class="status">
+				Used in public page URLs. Usernames are globally unique; changing yours changes your public
+				page URLs.
+			</p>
+			<input
+				id="account-username"
+				aria-labelledby="username-heading"
+				value={usernameDraft}
+				maxlength="64"
+				autocomplete="nickname"
+				disabled={loading || usernameSaving || usernameLoadFailed}
+				oninput={(event) => onUsernameInput(event.currentTarget.value)}
+			/>
+			{#if usernameSlug}<p class="status">Your public URL prefix is /{usernameSlug}/</p>{/if}
+			{#if usernameError}<p class="error" role="alert">{usernameError}</p>{/if}
+			{#if usernameLoadFailed}<Button size="sm" disabled={loading} onclick={onRetry}>Retry</Button
+				>{/if}
+			<Button
+				size="sm"
+				disabled={loading ||
+					usernameSaving ||
+					usernameLoadFailed ||
+					!usernameDraft.trim() ||
+					usernameDraft.trim() === username}
+				onclick={onSaveUsername}
+				>{usernameSaving ? 'Saving…' : username ? 'Change username' : 'Claim username'}</Button
+			>
+		</section>{/if}
 	<section class="methods-section" aria-labelledby="login-methods-heading">
 		<h3 id="login-methods-heading">Auth methods</h3>
 		{#if loading}
@@ -151,16 +198,25 @@
 				onClose();
 			}}>Cancel</Button
 		>
-		<Button
-			variant="primary"
-			disabled={loading ||
-				displayNameSaving ||
-				busyIdentityId !== null ||
-				busyProvider !== null ||
-				!displayNameDraft.trim() ||
-				displayNameDraft.trim() === displayName}
-			onclick={onSaveDisplayName}>{displayNameSaving ? 'Saving…' : 'Save'}</Button
-		>
+		{#if showUsername}<Button
+				variant="primary"
+				disabled={usernameSaving ||
+					displayNameSaving ||
+					busyIdentityId !== null ||
+					busyProvider !== null ||
+					(!displayNameDraft.trim() && displayName !== '')}
+				onclick={displayNameDraft.trim() === displayName ? onClose : onSaveDisplayName}
+				>{displayNameSaving ? 'Saving…' : 'Done'}</Button
+			>{:else}<Button
+				variant="primary"
+				disabled={loading ||
+					displayNameSaving ||
+					busyIdentityId !== null ||
+					busyProvider !== null ||
+					!displayNameDraft.trim() ||
+					displayNameDraft.trim() === displayName}
+				onclick={onSaveDisplayName}>{displayNameSaving ? 'Saving…' : 'Save'}</Button
+			>{/if}
 	</svelte:fragment>
 </Modal>
 
@@ -240,6 +296,14 @@
 		font-size: var(--font-size-xs);
 		color: var(--color-muted);
 	}
+	.error {
+		margin: 0;
+		font-size: var(--font-size-xs);
+		color: var(--color-danger);
+	}
+	.profile-section input.invalid {
+		border-color: var(--color-danger);
+	}
 	.load-error {
 		display: flex;
 		align-items: center;
@@ -278,9 +342,6 @@
 	.profile-section input:focus-visible {
 		outline: 2px solid var(--color-fg);
 		outline-offset: 2px;
-	}
-	.profile-section input.invalid {
-		border-color: var(--color-danger);
 	}
 	.methods-section {
 		display: flex;

@@ -6,7 +6,7 @@
  */
 
 /** Release version of every deployed app and the API Worker. Each release is tagged `v<version>`. */
-export const RELEASE_VERSION = '0.1.0';
+export const RELEASE_VERSION = '0.2.0';
 
 /**
  * Wire protocol between app clients and the API. Bump it when an API change needs clients to
@@ -24,7 +24,7 @@ export const MIN_SYNC_PROTOCOL_VERSION = 1;
 export const LEGACY_SYNC_PROTOCOL_VERSION = 1;
 
 /** Newest supabase/migrations file this release's API Worker requires. */
-export const DATABASE_MIGRATION = '20261209000000_blank_page_crdt';
+export const DATABASE_MIGRATION = '20261210000000_blank_page_links';
 
 /** Request header naming the calling app and its release, such as `blank@0.1.0`. */
 export const CLIENT_HEADER = 'x-ez-client';

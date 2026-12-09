@@ -12,6 +12,7 @@ import {
 	unlinkOAuthIdentity
 } from './auth/oauth.ts';
 import { getProfile, updateProfile } from './auth/profile.ts';
+import { getUsername, updateUsername } from './auth/username.ts';
 import { beginEmailChange, completeEmailChange } from './auth/email-change.ts';
 import { getCorsHeaders, stripApiPrefix } from './http/cors.ts';
 import { ApiError } from './http/errors.ts';
@@ -23,7 +24,13 @@ import {
 	setApiVersionHeaders
 } from './http/versioning.ts';
 import { handlePages } from './pages/routes.ts';
-import { handlePageDocs, isPageDocPath } from './pages/crdt.ts';
+import { handlePageDocs, handlePageLinkDocs, isPageDocPath } from './pages/crdt.ts';
+import {
+	handlePageLinks,
+	isLinkVisitorPath,
+	isPageLinkPath,
+	resolvePageLink
+} from './pages/links.ts';
 import { handlePageShares, isPageSharePath } from './pages/shares.ts';
 import { handlePageLive, isPageLivePath, liveVersionHeaders } from './pages/live.ts';
 import { handleJourney } from './journey/routes.ts';
@@ -118,6 +125,12 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
 		if (request.method === 'PUT' && path === '/auth/profile') {
 			return json(await updateProfile(request, env, context), { headers: responseHeaders });
 		}
+		if (request.method === 'GET' && path === '/auth/username') {
+			return json(await getUsername(env, context), { headers: responseHeaders });
+		}
+		if (request.method === 'PUT' && path === '/auth/username') {
+			return json(await updateUsername(request, env, context), { headers: responseHeaders });
+		}
 		if (request.method === 'DELETE' && path.startsWith('/auth/identities/')) {
 			const identityId = path.slice('/auth/identities/'.length);
 			return json(await unlinkOAuthIdentity(decodeURIComponent(identityId), env, context), {
@@ -127,8 +140,20 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
 		if (isPageLivePath(path)) {
 			return await handlePageLive(request, env, context, path);
 		}
+		if (path === '/links/resolve') {
+			if (request.method !== 'GET') throw new ApiError(405, 'Method not allowed.');
+			return json(await resolvePageLink(request, env, context), { headers: responseHeaders });
+		}
+		if (isLinkVisitorPath(path)) {
+			return json(await handlePageLinkDocs(request, env, context, path), {
+				headers: responseHeaders
+			});
+		}
 		if (isPageDocPath(path)) {
 			return json(await handlePageDocs(request, env, context, path), { headers: responseHeaders });
+		}
+		if (isPageLinkPath(path)) {
+			return json(await handlePageLinks(request, env, context, path), { headers: responseHeaders });
 		}
 		if (path === '/pages' || path === '/pages/sync') {
 			return json(await handlePages(request, env, context, path), { headers: responseHeaders });
@@ -162,6 +187,7 @@ function isSyncPath(path: string) {
 	return (
 		path === '/pages' ||
 		path.startsWith('/pages/') ||
+		path.startsWith('/links/') ||
 		path === '/settings' ||
 		path.startsWith('/journey/') ||
 		path.startsWith('/repeat/')
