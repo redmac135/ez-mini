@@ -16,7 +16,7 @@ import {
 
 export interface RemotePageDoc {
 	page_id: string;
-	owner_id: string;
+	owner_id?: string;
 	role: 'owner' | 'edit' | 'view';
 	enabled: boolean;
 	revision: number;
@@ -118,7 +118,7 @@ export async function syncCrdtPage(
 	api: PageDocsApi,
 	local: EditorPage,
 	remote: RemoteCrdtHint | null,
-	options: { canEdit: boolean; ownerId: string; signal?: AbortSignal }
+	options: { canEdit: boolean; ownerId: string | null; signal?: AbortSignal }
 ): Promise<CrdtSyncOutcome | null> {
 	const { canEdit, signal } = options;
 	// Without edit access, local changes that never reached the server must not stay
@@ -257,14 +257,14 @@ async function fetchDoc(
 	api: PageDocsApi,
 	pageId: string,
 	sinceSeq: string,
-	ownerId: string,
+	ownerId: string | null,
 	signal?: AbortSignal
 ) {
 	const doc = await api.getPageDoc(pageId, sinceSeq, signal);
 	if (
 		!doc ||
 		doc.page_id !== pageId ||
-		doc.owner_id !== ownerId ||
+		(ownerId !== null && doc.owner_id !== ownerId) ||
 		typeof doc.enabled !== 'boolean' ||
 		!Number.isSafeInteger(doc.revision) ||
 		!isSeq(doc.head_seq) ||

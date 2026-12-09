@@ -68,7 +68,6 @@ async function mockOwner(
 	let pageLinks: Array<{ role: 'view' | 'edit'; created_at: string }> = [];
 	const usernameSlug: string | null = 'account';
 	let pageSlug: string | null = null;
-	let linkGeneration = 1;
 	let remote = published ? note : null;
 	await page.route('http://localhost:1350/v1/**', async (route) => {
 		const request = route.request();
@@ -93,12 +92,7 @@ async function mockOwner(
 				{ role, created_at: timestamp }
 			];
 			return route.fulfill({
-				json: {
-					role,
-					token: (linkGeneration++ % 16).toString(16).repeat(64),
-					username_slug: usernameSlug,
-					page_slug: pageSlug
-				}
+				json: { role, username_slug: usernameSlug, page_slug: pageSlug }
 			});
 		}
 		if (path === `/v1/pages/${note.id}/links/view` || path === `/v1/pages/${note.id}/links/edit`) {
@@ -116,7 +110,7 @@ async function mockOwner(
 						.replace(/[^a-z0-9]+/g, '-')
 						.replace(/^-|-$/g, '');
 					return route.fulfill({
-						json: { available: !pageSlug || pageSlug === normalized, slug: normalized }
+						json: { available: true, slug: normalized }
 					});
 				}
 				return route.fulfill({ json: { slug: pageSlug, username_slug: usernameSlug } });
@@ -310,21 +304,23 @@ test('owners save canonical page URLs and manage separate revocable view and edi
 	await pageUrl.fill('Trip Plans');
 	await expect(dialog.getByText('Available', { exact: true })).toBeVisible();
 	await dialog.getByRole('button', { name: 'Save URL' }).click();
-	await expect(dialog.getByRole('status').filter({ hasText: 'Page link saved' })).toContainText(
+	await expect(dialog.getByRole('status').filter({ hasText: 'Public URL saved' })).toContainText(
 		'/account/trip-plans'
 	);
 
 	const viewRow = dialog.locator('.link-row').filter({ hasText: 'View link' });
 	const editRow = dialog.locator('.link-row').filter({ hasText: 'Edit link' });
-	await viewRow.getByRole('button', { name: 'Create & copy' }).click();
+	await viewRow.getByRole('button', { name: 'Enable & copy' }).click();
 	const viewUrl = dialog.getByRole('textbox', { name: 'view link' });
-	await expect(viewUrl).toHaveValue(/\/account\/trip-plans#link=[a-f0-9]{64}$/);
+	await expect(viewUrl).toHaveValue(/\/account\/trip-plans$/);
 	const firstViewLink = await viewUrl.inputValue();
-	await editRow.getByRole('button', { name: 'Create & copy' }).click();
+	await editRow.getByRole('button', { name: 'Enable & copy' }).click();
 	const editUrl = dialog.getByRole('textbox', { name: 'edit link' });
-	await expect(editUrl).toHaveValue(/\/account\/trip-plans#link=[a-f0-9]{64}$/);
+	await expect(editUrl).toHaveValue(/\/account\/trip-plans\?access=edit$/);
 	await expect(editUrl).not.toHaveValue(firstViewLink);
-	await viewRow.getByRole('button', { name: 'Regenerate & copy' }).click();
+	await viewRow.getByRole('button', { name: 'Change URL & copy' }).click();
+	await expect(viewUrl).toHaveValue(/\/account\/trip-plans-2$/);
+	await expect(editUrl).toHaveValue(/\/account\/trip-plans-2\?access=edit$/);
 	await expect(viewUrl).not.toHaveValue(firstViewLink);
 	await viewRow.getByRole('button', { name: 'Revoke' }).click();
 	await expect(viewUrl).toHaveCount(0);

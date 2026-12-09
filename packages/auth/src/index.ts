@@ -70,6 +70,8 @@ export interface AuthClient {
 		displayName: string;
 		customDisplayName: string | null;
 	}>;
+	getUsername?(): Promise<{ username: string | null; usernameSlug: string | null }>;
+	updateUsername?(username: string): Promise<{ username: string; usernameSlug: string }>;
 	unlinkIdentity?(identityId: string): Promise<{ identities: AuthIdentity[] }>;
 	authFetch(input: string, init?: RequestInit): Promise<Response>;
 	getBroadcastRelayUrl(): string;
@@ -193,7 +195,16 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
 		updateProfile(displayName: string) {
 			return request('/auth/profile', {
 				method: 'PUT',
-				body: JSON.stringify({ username: displayName })
+				body: JSON.stringify({ displayName })
+			});
+		},
+		getUsername() {
+			return request('/auth/username');
+		},
+		updateUsername(username: string) {
+			return request('/auth/username', {
+				method: 'PUT',
+				body: JSON.stringify({ username })
 			});
 		},
 		unlinkIdentity(identityId) {

@@ -28,7 +28,7 @@
 
 <script lang="ts">
 	let actionMessage = $state('');
-	let profileDraft = $state('taylor-dev');
+	let profileDraft = $state('Taylor Zhao');
 </script>
 
 <Story
@@ -37,14 +37,16 @@
 		identities,
 		primaryEmail: 'taylor@example.com',
 		onChangeEmail: async () => {},
-		displayName: 'taylor-dev',
-		displayNameDraft: 'taylor-dev'
+		displayName: 'Taylor Zhao',
+		displayNameDraft: 'Taylor Zhao',
+		username: 'taylor-dev',
+		usernameSlug: 'taylor-dev',
+		usernameDraft: 'taylor-dev'
 	}}
 	play={async ({ canvas }) => {
 		await expect(canvas.getByText('Email')).toBeVisible();
 		await expect(canvas.getByText('GitHub')).toBeVisible();
-		await expect(canvas.queryByText('Taylor')).not.toBeInTheDocument();
-		await expect(canvas.queryByText('taylor-dev')).not.toBeInTheDocument();
+		await expect(canvas.getByText('Public username')).toBeVisible();
 		await expect(canvas.getByRole('button', { name: 'Change' })).toBeVisible();
 		await expect(canvas.getByRole('button', { name: 'Connect' })).toBeVisible();
 		await expect(canvas.getByRole('button', { name: 'Disconnect' })).toBeVisible();
@@ -57,14 +59,13 @@
 
 <Story
 	name="Edit display name"
-	args={{ identities, displayName: 'taylor-dev', displayNameDraft: 'taylor-dev' }}
+	args={{ identities, displayName: 'Taylor Zhao', displayNameDraft: 'Taylor Zhao' }}
 	play={async ({ canvas, userEvent }) => {
-		const input = canvas.getByRole('textbox', { name: 'Username' });
+		const input = canvas.getByRole('textbox', { name: 'Display name' });
 		await userEvent.clear(input);
-		await expect(input).toHaveAttribute('aria-invalid', 'true');
-		await expect(canvas.getByRole('button', { name: 'Save' })).toBeDisabled();
-		await userEvent.type(input, 'Taylor');
-		await expect(canvas.getByRole('button', { name: 'Save' })).toBeEnabled();
+		await expect(canvas.getByRole('button', { name: 'Save display name' })).toBeDisabled();
+		await userEvent.type(input, 'Taylor Chen');
+		await expect(canvas.getByRole('button', { name: 'Save display name' })).toBeEnabled();
 	}}
 >
 	{#snippet template(args)}
@@ -74,7 +75,7 @@
 			onClose={() => {}}
 			onDisplayNameInput={(value) => (profileDraft = value)}
 			onSaveDisplayName={() => (actionMessage = 'Saved Taylor')}
-			onCancelDisplayName={() => (profileDraft = 'taylor-dev')}
+			onCancelDisplayName={() => (profileDraft = 'Taylor Zhao')}
 		/>
 		<p aria-live="polite">{actionMessage}</p>
 	{/snippet}

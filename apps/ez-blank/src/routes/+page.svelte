@@ -93,6 +93,7 @@
 	import { PUBLIC_SUPABASE_PUBLISHABLE_KEY, PUBLIC_SUPABASE_URL } from '$env/static/public';
 	import { connectSupabaseRealtime, createDoorbell } from '$lib/editor/collab/doorbell';
 	import ShareModal from '$lib/ShareModal.svelte';
+	import { mergeScopedLinkPages } from '$lib/editor/sharing';
 	import {
 		clonePageForUser,
 		createPage,
@@ -148,7 +149,8 @@
 		accountKey: string;
 		mode: 'owner' | 'signed-out' | 'recipient';
 	};
-	let pendingLinkToken: string | null = null;
+	type PublicLinkRoute = { usernameSlug: string; pageSlug: string; role: 'view' | 'edit' };
+	let pendingPublicLink: PublicLinkRoute | null = null;
 	let linkState: 'idle' | 'loading' | 'offline' | 'error' | 'ready' = 'idle';
 	let linkLoadError = '';
 	let linkAuthorName = '';
@@ -711,8 +713,17 @@
 		}
 	}
 
-	async function openPageLink(token: string) {
-		if (!browser || !loaded || !token || linkState === 'loading') return;
+	function publicLinkPath(route: PublicLinkRoute) {
+		return `/${route.usernameSlug}/${route.pageSlug}${route.role === 'edit' ? '?access=edit' : ''}`;
+	}
+
+	function linkAuthorLabel() {
+		if (authUser) return 'Account user';
+		return linkAuthorName || getAnonymousFruitName(window.localStorage);
+	}
+
+	async function openPageLink(route: PublicLinkRoute) {
+		if (!browser || !loaded || !route || linkState === 'loading') return;
 		if (!isBrowserOnline()) {
 			linkState = 'offline';
 			linkLoadError = 'You are offline. Reconnect and retry to open this shared page.';
@@ -721,44 +732,53 @@
 		linkState = 'loading';
 		linkLoadError = '';
 		try {
-			const remote = await pageLinkApi.resolve(token);
+			const remote = await pageLinkApi.resolve(route.usernameSlug, route.pageSlug, route.role);
+			if (remote.role !== route.role)
+				throw new Error('This page link no longer has that access level.');
 			if (!remote.crdt_enabled)
 				throw new Error(
 					'This page is not ready to open with a link. Ask the owner to retry sharing.'
 				);
-			const existing = session.pages.find((page) => page.link?.token === token);
-			const path = window.location.pathname;
-			const link = { token, ownerId: remote.owner_id, path, role: remote.role };
-			let local: EditorPage = existing ?? {
-				...createPage(remote.content, {
-					id: remote.page_id,
-					userId: getScopedUserId(),
-					isEphemeral: false
-				}),
-				title: remote.title,
-				serverRevision: remote.revision,
-				updatedAt: remote.updated_at,
-				lastKnownRemoteUpdatedAt: remote.updated_at,
-				sharedRole: remote.role,
-				link,
-				syncStatus: 'synced',
-				isEphemeral: false
-			};
-			local = {
-				...local,
-				userId: getScopedUserId(),
-				sharedRole: remote.role,
-				link,
-				serverRevision: local.serverRevision ?? remote.revision
-			};
+
+			const existing = session.pages.find((page) => page.id === remote.page_id);
+			if (existing && !existing.link) {
+				// Never replace an owned or account-shared page with a public-link copy.
+				replaceLocalSession({ ...session, activePageId: existing.id });
+				linkState = 'ready';
+				return;
+			}
+
+			const link = { path: publicLinkPath(route), role: remote.role } as const;
+			const local: EditorPage = existing
+				? {
+						...existing,
+						userId: getScopedUserId(),
+						sharedRole: remote.role,
+						link,
+						serverRevision: existing.serverRevision ?? remote.revision
+					}
+				: {
+						...createPage(remote.content, {
+							id: remote.page_id,
+							userId: getScopedUserId(),
+							isEphemeral: false
+						}),
+						title: remote.title,
+						serverRevision: remote.revision,
+						updatedAt: remote.updated_at,
+						lastKnownRemoteUpdatedAt: remote.updated_at,
+						sharedRole: remote.role,
+						link,
+						syncStatus: 'synced',
+						isEphemeral: false
+					};
 			const outcome = await syncCrdtPage(
-				pageLinkApi.docs(token, linkAuthorName),
+				pageLinkApi.docs(remote.role, linkAuthorLabel()),
 				local,
 				{ revision: remote.revision, updated_at: remote.updated_at },
-				{ canEdit: remote.role === 'edit', ownerId: remote.owner_id }
+				{ canEdit: remote.role === 'edit', ownerId: null }
 			);
-			if (!outcome)
-				throw new Error('This page does not support link sharing yet. Ask the owner to try again.');
+			if (!outcome) throw new Error('This page is unavailable. Ask the owner to try again.');
 			if (outcome.diverged && local.syncStatus !== 'synced') {
 				linkLoadError =
 					'The shared page changed while you were offline. Your local draft was kept; retry to merge it.';
@@ -780,10 +800,10 @@
 	}
 
 	function retryPageLink() {
-		if (pendingLinkToken) {
+		if (pendingPublicLink) {
 			linkState = 'idle';
 			linkLoadError = '';
-			void openPageLink(pendingLinkToken);
+			void openPageLink(pendingPublicLink);
 		}
 	}
 
@@ -838,14 +858,14 @@
 		if (!local?.link) return false;
 		try {
 			const outcome = await syncCrdtPage(
-				pageLinkApi.docs(local.link.token, linkAuthorName),
+				pageLinkApi.docs(local.link.role, linkAuthorLabel()),
 				local,
 				{
 					revision: local.serverRevision ?? 1,
 					updated_at: local.updatedAt,
 					crdt_seq: local.crdt?.serverSeq
 				},
-				{ canEdit: true, ownerId: local.link.ownerId }
+				{ canEdit: true, ownerId: null }
 			);
 			if (!outcome)
 				throw new Error('The shared page is unavailable. Your local draft remains saved.');
@@ -1269,13 +1289,19 @@
 		networkOnline = isBrowserOnline();
 
 		const cachedAuthSession = readCachedAuthSession();
-		const linkToken = new URL(window.location.href).hash
-			.slice(1)
-			.split('&')
-			.map((part) => part.split('='))
-			.find(([key]) => key === 'link')?.[1];
-		if (linkToken && /^[a-f0-9]{64}$/.test(linkToken)) {
-			pendingLinkToken = linkToken;
+		const currentUrl = new URL(window.location.href);
+		const pathSegments = currentUrl.pathname.split('/').filter(Boolean);
+		const requestedRole = currentUrl.searchParams.get('access') ?? 'view';
+		if (
+			pathSegments.length === 2 &&
+			pathSegments.every((part) => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(part)) &&
+			(requestedRole === 'view' || requestedRole === 'edit')
+		) {
+			pendingPublicLink = {
+				usernameSlug: pathSegments[0]!,
+				pageSlug: pathSegments[1]!,
+				role: requestedRole
+			};
 			linkAuthorName = getAnonymousFruitName(window.localStorage);
 		}
 		const invite = new URL(window.location.href).searchParams.get('invite');
@@ -1317,6 +1343,14 @@
 		user: AuthSessionSummary | null,
 		options: { signal?: AbortSignal } = {}
 	) {
+		const sourceSession = session;
+		const sourceWasAnonymous = authUser === null;
+		const anonymousLinksToCarry =
+			user && sourceWasAnonymous
+				? sourceSession.pages
+						.filter((page) => page.link && page.userId === ANONYMOUS_USERID)
+						.map((page) => ({ ...page, userId: user.userId }))
+				: [];
 		if (user) {
 			appSyncStatus = isBrowserOnline() ? 'syncing' : 'offline';
 		}
@@ -1339,9 +1373,16 @@
 				appSyncStatus: localSyncStatus
 			}) {
 				const hydrated = applyHydratedSession(localSession);
-				session = mergeEditorSelections(hydrated.session, session);
+				const localIds = new Set(hydrated.session.pages.map((page) => page.id));
+				const carried = anonymousLinksToCarry.filter((page) => !localIds.has(page.id));
+				const withCarriedLinks = {
+					...hydrated.session,
+					pages: [...hydrated.session.pages, ...carried]
+				};
+				session = mergeEditorSelections(withCarriedLinks, sourceSession);
 				loaded = hydrated.loaded;
-				if (loaded && pendingLinkToken && linkState === 'idle') void openPageLink(pendingLinkToken);
+				if (loaded && pendingPublicLink && linkState === 'idle')
+					void openPageLink(pendingPublicLink);
 				preferences = localPreferences;
 				appSyncStatus = localSyncStatus;
 				applyTheme(localPreferences.themeMode);
@@ -1354,21 +1395,15 @@
 		preferences = loadedAuthState.preferences;
 		applyTheme(preferences.themeMode);
 
-		const linkedPages = session.pages.filter((page) => page.link);
-		const accountPages = loadedAuthState.session.pages.filter(
-			(page) => !linkedPages.some((linked) => linked.id === page.id)
+		const targetUserId = loadedAuthState.user?.userId ?? ANONYMOUS_USERID;
+		const accountSessionWithLinks = mergeScopedLinkPages(
+			loadedAuthState.session,
+			session,
+			targetUserId
 		);
-		const accountSessionWithLinks: EditorSession = {
-			...loadedAuthState.session,
-			pages: [...accountPages, ...linkedPages],
-			activePageId: linkedPages.some(
-				(page) => page.id === session.activePageId && page.deletedAt === null
-			)
-				? session.activePageId
-				: loadedAuthState.session.activePageId
-		};
 		if (!areEditorSessionsEquivalent(accountSessionWithLinks, session)) {
 			replaceLocalSession(mergeEditorSelections(accountSessionWithLinks, session), {
+				persist: true,
 				source: loadedAuthState.user
 					? 'accountController:authenticated-session'
 					: 'accountController:anonymous-session'
@@ -1936,7 +1971,7 @@
 		</Navbar>
 	</div>
 
-	{#if pendingLinkToken && (linkState === 'loading' || linkState === 'offline' || linkState === 'error' || linkState === 'ready')}
+	{#if pendingPublicLink && (linkState === 'loading' || linkState === 'offline' || linkState === 'error' || linkState === 'ready')}
 		<div
 			class="page-link-status"
 			role={linkState === 'error' || linkState === 'offline' ? 'alert' : 'status'}
@@ -1949,12 +1984,14 @@
 					>Retry</Button
 				>
 			{:else if activePage.link}
-				{activePage.sharedRole === 'edit' ? `Editing as ${linkAuthorName}` : 'Viewing shared page'}
+				{activePage.sharedRole === 'edit'
+					? `Editing as ${linkAuthorLabel()}`
+					: 'Viewing shared page'}
 				{#if linkLoadError}<span role="alert">{linkLoadError}</span><Button
 						size="sm"
 						onclick={() => scheduleLinkSync(activePage.id)}>Retry sync</Button
 					>{/if}
-			{/if}
+			{:else}This page is already in your workspace.{/if}
 		</div>
 	{/if}
 

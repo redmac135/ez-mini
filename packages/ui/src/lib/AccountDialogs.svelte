@@ -45,6 +45,11 @@
 		displayName: string;
 		displayNameDraft: string;
 		displayNameSaving: boolean;
+		username: string | null;
+		usernameSlug: string | null;
+		usernameDraft: string;
+		usernameSaving: boolean;
+		usernameError: string;
 	}
 
 	interface AccountDialogController {
@@ -65,6 +70,8 @@
 		unlinkOAuthIdentity(identityId: string): Promise<void>;
 		saveDisplayName(): Promise<void>;
 		setDisplayNameDraft(value: string): void;
+		saveUsername(): Promise<void>;
+		setUsernameDraft(value: string): void;
 		cancelDisplayNameEdit(): void;
 		selectAccountSession(sessionId: string): Promise<void>;
 		useAnonymousAccount(): Promise<void>;
@@ -179,6 +186,11 @@
 		displayName={state.displayName}
 		displayNameDraft={state.displayNameDraft}
 		displayNameSaving={state.displayNameSaving}
+		username={state.username}
+		usernameSlug={state.usernameSlug}
+		usernameDraft={state.usernameDraft}
+		usernameSaving={state.usernameSaving}
+		usernameError={state.usernameError}
 		onClose={controller.closeConnectedAccounts}
 		onRetry={() => void controller.openConnectedAccounts()}
 		onConnect={controller.connectOAuthProvider}
@@ -187,6 +199,8 @@
 		onDisplayNameInput={controller.setDisplayNameDraft}
 		onSaveDisplayName={controller.saveDisplayName}
 		onCancelDisplayName={controller.cancelDisplayNameEdit}
+		onUsernameInput={controller.setUsernameDraft}
+		onSaveUsername={controller.saveUsername}
 	/>
 {/if}
 

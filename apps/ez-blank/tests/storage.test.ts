@@ -47,15 +47,13 @@ test('EditorStorage saves and loads anonymous state through the blank database s
 	assert.equal(loaded.pages[0]?.isEphemeral, false);
 });
 
-test('EditorStorage keeps link capabilities and unsynced drafts local across reloads', async () => {
+test('EditorStorage keeps public-link drafts local across reloads', async () => {
 	const session = createSession(ANONYMOUS_USERID);
 	const page = session.pages[0]!;
 	page.content = 'offline link draft';
 	page.sharedRole = 'edit';
 	page.link = {
-		token: 'a'.repeat(64),
-		ownerId: 'owner-account',
-		path: '/bob-marley/trip-plans',
+		path: '/bob-marley/trip-plans?access=edit',
 		role: 'edit'
 	};
 	page.syncStatus = 'dirty';

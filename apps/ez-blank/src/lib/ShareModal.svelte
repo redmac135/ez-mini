@@ -84,6 +84,7 @@
 	let slugRequest: AbortController | null = null;
 	let fruitCopyBusy = $state(false);
 	let checking = $derived(values.some((email) => checks.get(email) === 'checking'));
+	let publicUrlReady = $derived(!!usernameSlug && !!savedSlug && slugDraft === savedSlug);
 
 	onMount(() => {
 		const initialFocus =
@@ -177,14 +178,25 @@
 	}
 
 	async function createLink(access: PageShareRole) {
-		if (!canRequest() || linkActionRole || linksLoading) return;
+		if (!canRequest() || linkActionRole || linksLoading || !publicUrlReady) return;
 		const { signal } = network;
+		let rotatedExistingUrl = false;
 		linkActionRole = access;
 		linkError = '';
 		linkNotice = '';
 		try {
 			await publish(signal);
 			if (!stillCurrent(signal)) return;
+			if (links.some((item) => item.role === access)) {
+				rotatedExistingUrl = true;
+				const rotatedSlug = await rotatePageSlug(signal);
+				if (!stillCurrent(signal)) return;
+				savedSlug = rotatedSlug;
+				slugDraft = rotatedSlug;
+				createdUrls = Object.fromEntries(
+					links.map((item) => [item.role, composeLinkUrl(usernameSlug, rotatedSlug, item.role)])
+				) as Partial<Record<PageShareRole, string>>;
+			}
 			const result = await linkApi.createLink(pageId, access, signal);
 			if (!stillCurrent(signal)) return;
 			links = [
@@ -192,22 +204,41 @@
 				{ role: access, created_at: new Date().toISOString() }
 			];
 			usernameSlug = result.username_slug;
-			savedSlug = result.page_slug ?? '';
-			if (!slugDraft) slugDraft = savedSlug || normalizeSlug(pageTitle);
-			const url = composeLinkUrl(result.username_slug, result.page_slug, result.token);
-			createdUrls = { ...createdUrls, [access]: url };
+			savedSlug = result.page_slug;
+			slugDraft = result.page_slug;
+			createdUrls = Object.fromEntries(
+				links.map((item) => [
+					item.role,
+					composeLinkUrl(result.username_slug, result.page_slug, item.role)
+				])
+			) as Partial<Record<PageShareRole, string>>;
+			const url = composeLinkUrl(result.username_slug, result.page_slug, access);
 			try {
 				await navigator.clipboard.writeText(url);
-				linkNotice = `${access === 'view' ? 'View' : 'Edit'} link copied. Anyone with this link can ${access === 'view' ? 'view' : 'edit and share'} the page.`;
+				linkNotice = `${rotatedExistingUrl ? 'Page URL changed; previous URLs no longer resolve. ' : ''}Public ${access} URL copied. Anyone who knows it can ${access === 'view' ? 'view' : 'edit'} this page.`;
 			} catch {
-				linkNotice =
-					'Link created. Copy it from the field below; it will not be shown again after you close this dialog.';
+				linkNotice = `${rotatedExistingUrl ? 'Page URL changed; previous URLs no longer resolve. ' : ''}Public URL created. Copy it from the field below; anyone who knows it can access the page.`;
 			}
 		} catch (error) {
-			if (stillCurrent(signal)) linkError = message(error, 'Could not create the link. Try again.');
+			if (stillCurrent(signal)) {
+				linkError = message(error, 'Could not create the public URL. Try again.');
+				if (rotatedExistingUrl) linkNotice = 'Page URL changed; previous URLs no longer resolve.';
+			}
 		} finally {
 			if (stillCurrent(signal)) linkActionRole = null;
 		}
+	}
+
+	async function rotatePageSlug(signal: AbortSignal) {
+		const base = (savedSlug || normalizeSlug(pageTitle) || 'page').slice(0, 56);
+		for (let version = 2; version < 1000; version += 1) {
+			const candidate = `${base}-${version}`;
+			const availability = await linkApi.checkPageSlug(pageId, candidate, signal);
+			if (!availability.available) continue;
+			const result = await linkApi.setPageSlug(pageId, candidate, signal);
+			return result.slug;
+		}
+		throw new Error('Could not create a fresh page URL. Choose another slug.');
 	}
 
 	async function revokeLink(access: PageShareRole) {
@@ -264,7 +295,12 @@
 			if (!stillCurrent(signal)) return;
 			savedSlug = result.slug;
 			slugDraft = result.slug;
-			linkNotice = `Page link saved: ${usernameSlug ? `/${usernameSlug}/${result.slug}` : `/${result.slug}`}`;
+			if (usernameSlug) {
+				createdUrls = Object.fromEntries(
+					links.map((item) => [item.role, composeLinkUrl(usernameSlug, result.slug, item.role)])
+				) as Partial<Record<PageShareRole, string>>;
+			}
+			linkNotice = `Public URL saved: ${usernameSlug ? `/${usernameSlug}/${result.slug}` : `/${result.slug}`}. Previous URLs no longer resolve.`;
 		} catch (error) {
 			if (stillCurrent(signal))
 				slugError = message(error, 'That page link is unavailable. Choose another.');
@@ -282,20 +318,21 @@
 			.slice(0, 64);
 	}
 
-	function composeLinkUrl(username: string | null, page: string | null, token: string) {
-		const path = username && page ? `/${username}/${page}` : '/';
-		return `${window.location.origin}${path}#link=${token}`;
+	function composeLinkUrl(username: string | null, page: string | null, role: PageShareRole) {
+		if (!username || !page) return '';
+		const query = role === 'edit' ? '?access=edit' : '';
+		return `${window.location.origin}/${username}/${page}${query}`;
 	}
 
 	async function copyRecipientLink() {
 		if (!linkAccess || fruitCopyBusy) return;
 		fruitCopyBusy = true;
 		try {
-			const path = linkAccess.path.startsWith('/') ? linkAccess.path : `/${linkAccess.path}`;
-			await navigator.clipboard.writeText(
-				`${window.location.origin}${path}#link=${linkAccess.token}`
-			);
-			linkNotice = 'Edit link copied. Anyone with this link can edit and pass it on.';
+			const rawPath = linkAccess.path.startsWith('/') ? linkAccess.path : `/${linkAccess.path}`;
+			const path = rawPath.split('?')[0] ?? rawPath;
+			const query = linkAccess.role === 'edit' ? '?access=edit' : '';
+			await navigator.clipboard.writeText(`${window.location.origin}${path}${query}`);
+			linkNotice = 'Edit URL copied. Anyone who knows this public URL can edit and pass it on.';
 		} catch {
 			linkError = 'Could not copy the link. Try again.';
 		} finally {
@@ -485,10 +522,10 @@
 					<section aria-labelledby="link-recipient-heading">
 						<h3 id="link-recipient-heading">Shared link</h3>
 						<p>
-							This page is shared with {linkAccess.role === 'view'
+							This public URL provides {linkAccess.role === 'view'
 								? 'view-only access'
-								: 'edit access'}.
-							{#if linkAccess.role === 'edit'}Anyone with this link can edit and pass it on.{/if}
+								: 'edit access'}; anyone who knows it can use it.
+							{#if linkAccess.role === 'edit'}Anyone with this URL can edit and pass it on.{/if}
 						</p>
 						{#if linkAccess.role === 'edit'}
 							<Button size="sm" disabled={fruitCopyBusy} onclick={() => void copyRecipientLink()}>
@@ -511,11 +548,14 @@
 					</div>
 				{/if}
 				<section aria-labelledby="share-links-heading" class="link-section">
-					<h3 id="share-links-heading">Share by link</h3>
-					<p>Anyone with a link can open this page. Edit links can be passed on.</p>
+					<h3 id="share-links-heading">Share by public URL</h3>
+					<p>
+						Public URLs are not secret. Anyone who knows or guesses an enabled URL can access this
+						page at its selected level.
+					</p>
 					{#if linksLoading}<p role="status">Loading links…</p>{/if}
 					{#if !usernameSlug}<p class="status">
-							Set a username in Profile to use a custom page URL.
+							Set a username in Profile before enabling a public page URL.
 						</p>{/if}
 					<div class="slug-field">
 						<label for="page-link-slug">Page URL</label>
@@ -525,7 +565,7 @@
 								value={slugDraft}
 								maxlength="96"
 								placeholder="my-page"
-								disabled={!online || !isPublished() || slugSaving}
+								disabled={!online || !usernameSlug || !isPublished() || slugSaving}
 								oninput={(event) => {
 									slugDraft = event.currentTarget.value;
 									slugError = '';
@@ -565,14 +605,14 @@
 							<div>
 								<Button
 									size="sm"
-									disabled={!online || !!linkActionRole || linksLoading}
+									disabled={!online || !publicUrlReady || !!linkActionRole || linksLoading}
 									onclick={() => void createLink(option.value)}
 								>
 									{linkActionRole === option.value
 										? 'Creating…'
 										: activeLink
-											? 'Regenerate & copy'
-											: 'Create & copy'}
+											? 'Change URL & copy'
+											: 'Enable & copy'}
 								</Button>
 								{#if activeLink}<Button
 										size="sm"

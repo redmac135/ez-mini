@@ -8,6 +8,7 @@ import {
 	type EditorSession
 } from '../src/lib/editor/core/session.ts';
 import { EditorStorage } from '../src/lib/editor/persistence/storage.ts';
+import { mergeScopedLinkPages } from '../src/lib/editor/sharing.ts';
 import {
 	reconcileSyncResult,
 	syncUserPages,
@@ -54,6 +55,69 @@ async function cachedShared(override: Partial<RemoteSharedPage> = {}) {
 	return session.pages.find((page) => page.id === remote.id)!;
 }
 
+test('link pages remain scoped to their local account and retain unsynced drafts', () => {
+	const oldAccountPage = createPage('saved value', {
+		id: 'page-account-a',
+		userId: 'account-a',
+		isEphemeral: false
+	});
+	oldAccountPage.link = { path: '/alice/notes?access=edit', role: 'edit' };
+	const currentAccountPage = { ...oldAccountPage, content: 'offline draft' };
+	currentAccountPage.text = currentAccountPage.content;
+	const loadedAccountBPage = createPage('account B content', {
+		id: 'page-account-b',
+		userId: 'account-b',
+		isEphemeral: false
+	});
+	const loadedB: EditorSession = {
+		pages: [loadedAccountBPage],
+		activePageId: loadedAccountBPage.id
+	};
+	const bWithCurrent = mergeScopedLinkPages(
+		loadedB,
+		{ pages: [currentAccountPage], activePageId: currentAccountPage.id },
+		'account-b'
+	);
+	assert.deepEqual(
+		bWithCurrent.pages.map((page) => page.id),
+		['page-account-b']
+	);
+
+	const carriedAnonymousLink = {
+		...currentAccountPage,
+		id: 'anonymous-link',
+		userId: 'account-b',
+		content: 'carried offline draft'
+	};
+	carriedAnonymousLink.text = carriedAnonymousLink.content;
+	const bWithCarriedLink = mergeScopedLinkPages(
+		loadedB,
+		{ pages: [carriedAnonymousLink], activePageId: carriedAnonymousLink.id },
+		'account-b'
+	);
+	assert.equal(
+		bWithCarriedLink.pages.some((page) => page.id === carriedAnonymousLink.id),
+		true
+	);
+	assert.equal(bWithCarriedLink.activePageId, carriedAnonymousLink.id);
+	assert.equal(
+		bWithCarriedLink.pages.find((page) => page.id === carriedAnonymousLink.id)?.content,
+		'carried offline draft'
+	);
+
+	const loadedAccountA: EditorSession = {
+		pages: [oldAccountPage],
+		activePageId: oldAccountPage.id
+	};
+	const aWithDraft = mergeScopedLinkPages(
+		loadedAccountA,
+		{ pages: [currentAccountPage], activePageId: currentAccountPage.id },
+		'account-a'
+	);
+	assert.equal(aWithDraft.pages[0]?.content, 'offline draft');
+	assert.equal(aWithDraft.pages[0]?.userId, 'account-a');
+});
+
 test('link-shared drafts stay local and do not enter account-based page sharing sync', async () => {
 	const linked = createPage('offline edit', {
 		id: 'linked-page',
@@ -63,9 +127,7 @@ test('link-shared drafts stay local and do not enter account-based page sharing 
 	});
 	linked.sharedRole = 'edit';
 	linked.link = {
-		token: 'a'.repeat(64),
-		ownerId: 'owner-account',
-		path: '/bob-marley/trip-plans',
+		path: '/bob-marley/trip-plans?access=edit',
 		role: 'edit'
 	};
 	linked.syncStatus = 'dirty';
@@ -74,7 +136,7 @@ test('link-shared drafts stay local and do not enter account-based page sharing 
 		listSharedPages: async () => ({ pages: [] }),
 		writeSharedPage: async () => {
 			sharedWrites += 1;
-			return assert.fail('Capability links must not use account-based sharing writes.');
+			return assert.fail('Public-link pages must not use account-based sharing writes.');
 		}
 	});
 	const result = await syncUserPages(api, recipient, {
@@ -86,6 +148,32 @@ test('link-shared drafts stay local and do not enter account-based page sharing 
 	assert.deepEqual(preserved?.link, linked.link);
 	assert.equal(preserved?.content, 'offline edit');
 	assert.equal(preserved?.syncStatus, 'dirty');
+});
+
+test('account sync never uploads or carries public-link pages owned by another local account', async () => {
+	const foreignLink = createPage('account A local draft', {
+		id: 'account-a-link',
+		userId: 'account-a',
+		isEphemeral: false
+	});
+	foreignLink.link = { path: '/alice/notes?access=edit', role: 'edit' };
+	let uploaded = false;
+	const api = createApi({
+		listSharedPages: async () => ({ pages: [] }),
+		writeSharedPage: async () => {
+			uploaded = true;
+			return assert.fail('A foreign account link must never be uploaded.');
+		}
+	});
+	const result = await syncUserPages(api, 'account-b', {
+		pages: [blank, foreignLink],
+		activePageId: blank.id
+	});
+	assert.equal(uploaded, false);
+	assert.equal(
+		result.session.pages.some((page) => page.id === foreignLink.id),
+		false
+	);
 });
 
 test('view shares survive recipient hydration, are not owned, and reject local mutations', async () => {

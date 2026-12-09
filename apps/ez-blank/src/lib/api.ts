@@ -81,7 +81,6 @@ export const pageLinkSharingApi: PageLinkSharingApi = {
 
 export interface ResolvedPageLink {
 	page_id: string;
-	owner_id: string;
 	role: 'view' | 'edit';
 	title: string;
 	content: string;
@@ -93,28 +92,27 @@ export interface ResolvedPageLink {
 }
 
 export const pageLinkApi = {
-	resolve(token: string, signal?: AbortSignal) {
-		return linkRequest<ResolvedPageLink>('/links/resolve', token, 'GET', undefined, signal);
+	resolve(username: string, page: string, role: 'view' | 'edit', signal?: AbortSignal) {
+		const params = new URLSearchParams({ username, page, role });
+		return linkRequest<ResolvedPageLink>(`/links/resolve?${params}`, 'GET', undefined, signal);
 	},
-	docs(token: string, authorLabel: string): PageDocsApi {
+	docs(role: 'view' | 'edit', authorLabel: string): PageDocsApi {
 		return {
 			getPageDoc(pageId, sinceSeq, signal) {
-				const params = new URLSearchParams({ since_seq: sinceSeq });
+				const params = new URLSearchParams({ since_seq: sinceSeq, role });
 				return linkRequest(
 					`/links/${encodeURIComponent(pageId)}/doc?${params}`,
-					token,
 					'GET',
 					undefined,
 					signal
 				);
 			},
 			seedPageDoc() {
-				return Promise.reject(new Error('A page link cannot seed a page document.'));
+				return Promise.reject(new Error('A public link cannot seed a page document.'));
 			},
 			pushPageDocUpdate(pageId, body, signal) {
 				return linkRequest(
-					`/links/${encodeURIComponent(pageId)}/doc`,
-					token,
+					`/links/${encodeURIComponent(pageId)}/doc?role=edit`,
 					'POST',
 					body,
 					signal,
@@ -122,7 +120,7 @@ export const pageLinkApi = {
 				);
 			},
 			writePageMetadata() {
-				return Promise.reject(new Error('A page link cannot change page metadata.'));
+				return Promise.reject(new Error('A public link cannot change page metadata.'));
 			}
 		};
 	}
@@ -197,7 +195,6 @@ export async function getPageDocTopic(pageId: string, signal?: AbortSignal) {
 
 async function linkRequest<T>(
 	path: string,
-	token: string,
 	method: string,
 	data: unknown,
 	signal?: AbortSignal,
@@ -207,7 +204,6 @@ async function linkRequest<T>(
 		await auth.authFetch(path, {
 			method,
 			headers: {
-				'x-ez-page-link': token,
 				...(authorLabel ? { 'x-ez-author-label': authorLabel } : {}),
 				...(data ? { 'content-type': 'application/json' } : {})
 			},

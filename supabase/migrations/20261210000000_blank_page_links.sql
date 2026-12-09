@@ -1,6 +1,6 @@
--- Capability links for Blank pages, plus globally unique username and per-user page slugs.
--- Existing account shares and page ownership remain unchanged. Link secrets are stored
--- only as SHA-256 hashes; the cleartext secret is returned only when a link is created.
+-- Public links for Blank pages, plus globally unique username and per-user page slugs.
+-- A public URL is deliberately guessable; only pages with an active link row resolve.
+-- Existing account shares and page ownership remain unchanged.
 
 create table if not exists blank.usernames (
   user_id uuid primary key references auth.users(id) on delete cascade,
@@ -24,9 +24,10 @@ create index if not exists blank_page_slugs_user_idx on blank.page_slugs (user_i
 create table if not exists blank.page_links (
   page_id uuid not null references blank.pages(id) on delete cascade,
   role text not null check (role in ('view', 'edit')),
-  token_hash bytea not null unique check (octet_length(token_hash) = 32),
+  active boolean not null default true,
   created_by uuid not null references auth.users(id) on delete cascade,
   created_at timestamptz not null default now(),
+  revoked_at timestamptz,
   primary key (page_id, role)
 );
 alter table blank.usernames enable row level security;
@@ -34,8 +35,8 @@ alter table blank.page_slugs enable row level security;
 alter table blank.page_links enable row level security;
 revoke all privileges on table blank.usernames, blank.page_slugs, blank.page_links from public, anon, authenticated;
 
--- Link edit authors may be unauthenticated. Preserve the existing actor ID when present,
--- and record a client-generated fruit label for anonymous capability-link edits.
+-- Public-link edit authors may be unauthenticated. Preserve the existing actor ID when
+-- present, and record a fruit label for anonymous edits.
 alter table blank.page_doc_updates alter column author_id drop not null;
 alter table blank.page_doc_updates add column if not exists author_label text;
 
@@ -181,7 +182,7 @@ begin
     raise exception 'page not found' using errcode = 'PT404';
   end if;
   select coalesce(jsonb_agg(jsonb_build_object('role', l.role, 'created_at', l.created_at)
-    order by l.role), '[]'::jsonb) into v_links from blank.page_links l where l.page_id = p_page_id;
+    order by l.role), '[]'::jsonb) into v_links from blank.page_links l where l.page_id = p_page_id and l.active;
   return jsonb_build_object('links', v_links);
 end;
 $$;
@@ -190,7 +191,7 @@ create or replace function blank.create_page_link(p_page_id uuid, p_role text)
 returns jsonb
 language plpgsql security definer set search_path = ''
 as $$
-declare v_user uuid := auth.uid(); v_page blank.pages%rowtype; v_token text; v_username text; v_slug text;
+declare v_user uuid := auth.uid(); v_page blank.pages%rowtype; v_username text; v_slug text;
 begin
   if v_user is null then raise exception 'authentication required' using errcode = '42501'; end if;
   if p_role not in ('view', 'edit') then raise exception 'invalid link role' using errcode = '22023'; end if;
@@ -201,13 +202,17 @@ begin
   if not v_page.crdt_enabled or not exists (select 1 from blank.page_docs d where d.page_id = p_page_id) then
     raise exception 'page must be synced before creating a link' using errcode = '22023';
   end if;
-  v_token := replace(pg_catalog.gen_random_uuid()::text, '-', '') || replace(pg_catalog.gen_random_uuid()::text, '-', '');
-  insert into blank.page_links (page_id, role, token_hash, created_by)
-    values (p_page_id, p_role, pg_catalog.sha256(pg_catalog.convert_to(v_token, 'UTF8')), v_user)
-    on conflict (page_id, role) do update set token_hash = excluded.token_hash, created_by = excluded.created_by, created_at = now();
-  select u.slug into v_username from blank.usernames u where u.user_id = v_user;
-  select s.slug into v_slug from blank.page_slugs s where s.page_id = p_page_id and s.user_id = v_user;
-  return jsonb_build_object('role', p_role, 'token', v_token, 'username_slug', v_username, 'page_slug', v_slug);
+  select u.slug, s.slug into v_username, v_slug
+    from blank.usernames u join blank.page_slugs s on s.user_id = u.user_id
+    where u.user_id = v_user and s.page_id = p_page_id;
+  if v_username is null or v_slug is null then
+    raise exception 'username and page URL must be set before sharing' using errcode = '22023';
+  end if;
+  insert into blank.page_links (page_id, role, active, created_by, created_at, revoked_at)
+    values (p_page_id, p_role, true, v_user, now(), null)
+    on conflict (page_id, role) do update set active = true, created_by = excluded.created_by,
+      created_at = now(), revoked_at = null;
+  return jsonb_build_object('role', p_role, 'username_slug', v_username, 'page_slug', v_slug);
 end;
 $$;
 
@@ -221,46 +226,49 @@ begin
   if p_role not in ('view', 'edit') then raise exception 'invalid link role' using errcode = '22023'; end if;
   perform 1 from blank.pages where id = p_page_id and user_id = v_user and deleted_at is null for update;
   if not found then raise exception 'page not found' using errcode = 'PT404'; end if;
-  delete from blank.page_links where page_id = p_page_id and role = p_role;
+  update blank.page_links set active = false, revoked_at = now()
+    where page_id = p_page_id and role = p_role and active;
   v_removed := found;
   return jsonb_build_object('removed', v_removed);
 end;
 $$;
 
--- This resolver exposes only the page the valid bearer link authorizes. It never returns
--- other pages, owner account metadata, or the stored token hash.
-create or replace function blank.resolve_page_link(p_token text)
+-- Only pages with an active public role resolve. The vanity path is intentionally not secret.
+create or replace function blank.resolve_page_link(p_username_slug text, p_page_slug text, p_role text)
 returns jsonb
 language plpgsql stable security definer set search_path = ''
 as $$
 declare v_result jsonb;
 begin
-  if p_token is null or p_token !~ '^[a-f0-9]{64}$' then raise exception 'page link not found' using errcode = 'PT404'; end if;
-  select jsonb_build_object('page_id', p.id, 'owner_id', p.user_id, 'role', l.role,
+  if p_role not in ('view', 'edit') or p_username_slug is null or p_page_slug is null then
+    raise exception 'page link not found' using errcode = 'PT404';
+  end if;
+  select jsonb_build_object('page_id', p.id, 'role', l.role,
       'title', p.title, 'content', p.content, 'revision', p.revision,
       'updated_at', p.updated_at, 'crdt_enabled', p.crdt_enabled,
       'username_slug', u.slug, 'page_slug', s.slug)
     into v_result
     from blank.page_links l join blank.pages p on p.id = l.page_id
-      left join blank.usernames u on u.user_id = p.user_id
-      left join blank.page_slugs s on s.page_id = p.id and s.user_id = p.user_id
-    where l.token_hash = pg_catalog.sha256(pg_catalog.convert_to(p_token, 'UTF8')) and p.deleted_at is null;
+      join blank.usernames u on u.user_id = p.user_id
+      join blank.page_slugs s on s.page_id = p.id and s.user_id = p.user_id
+    where l.role = p_role and l.active and u.slug = p_username_slug and s.slug = p_page_slug
+      and p.deleted_at is null;
   if v_result is null then raise exception 'page link not found' using errcode = 'PT404'; end if;
   return v_result;
 end;
 $$;
 
-create or replace function blank.get_page_link_doc(p_page_id uuid, p_token text, p_since_seq bigint default 0)
+create or replace function blank.get_page_link_doc(p_page_id uuid, p_role text, p_since_seq bigint default 0)
 returns jsonb
 language plpgsql stable security definer set search_path = ''
 as $$
 declare v_link blank.page_links%rowtype; v_page blank.pages%rowtype; v_doc blank.page_docs%rowtype; v_updates jsonb;
 begin
-  if p_since_seq < 0 or p_token is null or p_token !~ '^[a-f0-9]{64}$' then
+  if p_since_seq < 0 or p_role not in ('view', 'edit') then
     raise exception 'invalid document cursor' using errcode = '22023';
   end if;
   select l.* into v_link from blank.page_links l where l.page_id = p_page_id
-    and l.token_hash = pg_catalog.sha256(pg_catalog.convert_to(p_token, 'UTF8'));
+    and l.role = p_role and l.active;
   if not found then raise exception 'page link not found' using errcode = 'PT404'; end if;
   select * into v_page from blank.pages where id = p_page_id and deleted_at is null;
   if not found then raise exception 'page link not found' using errcode = 'PT404'; end if;
@@ -268,7 +276,7 @@ begin
   select coalesce(jsonb_agg(jsonb_build_object('seq', u.seq::text, 'update', encode(u.doc_update, 'base64')) order by u.seq), '[]'::jsonb)
     into v_updates from blank.page_doc_updates u
     where u.page_id = p_page_id and u.seq > greatest(p_since_seq, coalesce(v_doc.compacted_seq, 0));
-  return jsonb_build_object('page_id', v_page.id, 'owner_id', v_page.user_id, 'role', v_link.role,
+  return jsonb_build_object('page_id', v_page.id, 'role', v_link.role,
     'enabled', v_page.crdt_enabled, 'revision', v_page.revision, 'title', v_page.title, 'content', v_page.content,
     'head_seq', v_page.crdt_seq::text, 'compacted_seq', coalesce(v_doc.compacted_seq, 0)::text,
     'snapshot', case when v_doc.page_id is not null and (p_since_seq = 0 or p_since_seq < v_doc.compacted_seq)
@@ -277,7 +285,7 @@ end;
 $$;
 
 create or replace function blank.append_page_link_update(
-  p_page_id uuid, p_token text, p_update_base64 text, p_client_id bigint,
+  p_page_id uuid, p_role text, p_update_base64 text, p_client_id bigint,
   p_author_label text, p_worker_key text default null
 )
 returns jsonb
@@ -286,7 +294,7 @@ as $$
 declare v_link blank.page_links%rowtype; v_page blank.pages%rowtype; v_owner uuid; v_change bigint; v_bytes bytea;
 begin
   perform blank.assert_crdt_worker(p_worker_key);
-  if p_token is null or p_token !~ '^[a-f0-9]{64}$' or p_update_base64 is null
+  if p_role <> 'edit' or p_update_base64 is null
     or length(p_update_base64) > 349528 or p_client_id is null or p_client_id < 0
     or p_author_label is null or char_length(p_author_label) > 48
     or p_author_label !~ '^[A-Za-z][A-Za-z -]*$' then
@@ -294,21 +302,17 @@ begin
   end if;
   v_bytes := decode(p_update_base64, 'base64');
   if octet_length(v_bytes) not between 1 and 262144 then raise exception 'invalid page link update' using errcode = '22023'; end if;
-  select l.* into v_link from blank.page_links l where l.page_id = p_page_id
-    and l.token_hash = pg_catalog.sha256(pg_catalog.convert_to(p_token, 'UTF8'));
+  select l.* into v_link from blank.page_links l where l.page_id = p_page_id and l.role = 'edit' and l.active;
   if not found then raise exception 'page link not found' using errcode = 'PT404'; end if;
-  if v_link.role <> 'edit' then raise exception 'page link is view only' using errcode = '42501'; end if;
   select user_id into v_owner from blank.pages where id = p_page_id and deleted_at is null;
   if not found then raise exception 'page link not found' using errcode = 'PT404'; end if;
   insert into blank.page_change_clock (user_id, value) values (v_owner, 0) on conflict (user_id) do nothing;
   perform 1 from blank.page_change_clock where user_id = v_owner for update;
   select * into v_page from blank.pages where id = p_page_id for update;
-  select l.* into v_link from blank.page_links l where l.page_id = p_page_id
-    and l.token_hash = pg_catalog.sha256(pg_catalog.convert_to(p_token, 'UTF8'));
+  select l.* into v_link from blank.page_links l where l.page_id = p_page_id and l.role = 'edit' and l.active;
   if not found or v_page.deleted_at is not null or v_page.user_id is distinct from v_owner then
     raise exception 'page link not found' using errcode = 'PT404';
   end if;
-  if v_link.role <> 'edit' then raise exception 'page link is view only' using errcode = '42501'; end if;
   if not v_page.crdt_enabled then raise exception 'page document is not seeded' using errcode = '22023'; end if;
   update blank.page_change_clock set value = value + 1 where user_id = v_owner returning value into v_change;
   update blank.pages set crdt_seq = crdt_seq + 1, revision = revision + 1, change_seq = v_change, updated_at = now()
@@ -320,7 +324,7 @@ end;
 $$;
 
 create or replace function blank.project_page_link_doc(
-  p_page_id uuid, p_token text, p_expected_head bigint, p_content text, p_title text, p_worker_key text default null
+  p_page_id uuid, p_role text, p_expected_head bigint, p_content text, p_title text, p_worker_key text default null
 )
 returns jsonb
 language plpgsql security definer set search_path = ''
@@ -328,24 +332,20 @@ as $$
 declare v_link blank.page_links%rowtype; v_page blank.pages%rowtype; v_owner uuid; v_change bigint;
 begin
   perform blank.assert_crdt_worker(p_worker_key);
-  if p_content is null or p_title is null or char_length(p_content) > 1000000 or char_length(p_title) > 48 then
+  if p_role <> 'edit' or p_content is null or p_title is null or char_length(p_content) > 1000000 or char_length(p_title) > 48 then
     raise exception 'invalid CRDT projection' using errcode = '22023';
   end if;
-  select l.* into v_link from blank.page_links l where l.page_id = p_page_id
-    and l.token_hash = pg_catalog.sha256(pg_catalog.convert_to(p_token, 'UTF8'));
+  select l.* into v_link from blank.page_links l where l.page_id = p_page_id and l.role = 'edit' and l.active;
   if not found then raise exception 'page link not found' using errcode = 'PT404'; end if;
-  if v_link.role <> 'edit' then raise exception 'page link is view only' using errcode = '42501'; end if;
   select user_id into v_owner from blank.pages where id = p_page_id and deleted_at is null;
   if not found then raise exception 'page link not found' using errcode = 'PT404'; end if;
   insert into blank.page_change_clock (user_id, value) values (v_owner, 0) on conflict (user_id) do nothing;
   perform 1 from blank.page_change_clock where user_id = v_owner for update;
   select * into v_page from blank.pages where id = p_page_id for update;
-  select l.* into v_link from blank.page_links l where l.page_id = p_page_id
-    and l.token_hash = pg_catalog.sha256(pg_catalog.convert_to(p_token, 'UTF8'));
+  select l.* into v_link from blank.page_links l where l.page_id = p_page_id and l.role = 'edit' and l.active;
   if not found or v_page.deleted_at is not null or v_page.user_id is distinct from v_owner or not v_page.crdt_enabled then
     raise exception 'page link not found' using errcode = 'PT404';
   end if;
-  if v_link.role <> 'edit' then raise exception 'page link is view only' using errcode = '42501'; end if;
   if v_page.crdt_seq <> p_expected_head then return jsonb_build_object('retry', true, 'head_seq', v_page.crdt_seq::text, 'revision', v_page.revision); end if;
   if v_page.content = p_content and v_page.title = p_title then return jsonb_build_object('retry', false, 'head_seq', v_page.crdt_seq::text, 'revision', v_page.revision); end if;
   update blank.page_change_clock set value = value + 1 where user_id = v_owner returning value into v_change;
@@ -356,7 +356,7 @@ end;
 $$;
 
 create or replace function blank.compact_page_link_doc(
-  p_page_id uuid, p_token text, p_expected_head bigint, p_state_base64 text, p_worker_key text default null
+  p_page_id uuid, p_role text, p_expected_head bigint, p_state_base64 text, p_worker_key text default null
 )
 returns jsonb
 language plpgsql security definer set search_path = ''
@@ -364,16 +364,15 @@ as $$
 declare v_link blank.page_links%rowtype; v_page blank.pages%rowtype;
 begin
   perform blank.assert_crdt_worker(p_worker_key);
-  if p_state_base64 is null or length(p_state_base64) > 4194304 then raise exception 'invalid CRDT snapshot' using errcode = '22023'; end if;
-  select l.* into v_link from blank.page_links l where l.page_id = p_page_id
-    and l.token_hash = pg_catalog.sha256(pg_catalog.convert_to(p_token, 'UTF8'));
+  if p_role <> 'edit' or p_state_base64 is null or length(p_state_base64) > 4194304 then
+    raise exception 'invalid CRDT snapshot' using errcode = '22023';
+  end if;
+  select l.* into v_link from blank.page_links l where l.page_id = p_page_id and l.role = 'edit' and l.active;
   if not found then raise exception 'page link not found' using errcode = 'PT404'; end if;
-  if v_link.role <> 'edit' then raise exception 'page link is view only' using errcode = '42501'; end if;
   select * into v_page from blank.pages where id = p_page_id and deleted_at is null for update;
   if not found then raise exception 'page link not found' using errcode = 'PT404'; end if;
-  select l.* into v_link from blank.page_links l where l.page_id = p_page_id
-    and l.token_hash = pg_catalog.sha256(pg_catalog.convert_to(p_token, 'UTF8'));
-  if not found or v_link.role <> 'edit' then raise exception 'page link not found' using errcode = 'PT404'; end if;
+  select l.* into v_link from blank.page_links l where l.page_id = p_page_id and l.role = 'edit' and l.active;
+  if not found then raise exception 'page link not found' using errcode = 'PT404'; end if;
   if v_page.crdt_seq <> p_expected_head then return jsonb_build_object('retry', true, 'head_seq', v_page.crdt_seq::text); end if;
   update blank.page_docs set state = decode(p_state_base64, 'base64'), compacted_seq = p_expected_head, updated_at = now()
     where page_id = p_page_id and compacted_seq < p_expected_head;
@@ -391,7 +390,7 @@ revoke all on function blank.get_page_slug(uuid) from public, anon;
 revoke all on function blank.list_page_links(uuid) from public, anon;
 revoke all on function blank.create_page_link(uuid, text) from public, anon;
 revoke all on function blank.revoke_page_link(uuid, text) from public, anon;
-revoke all on function blank.resolve_page_link(text) from public, authenticated;
+revoke all on function blank.resolve_page_link(text, text, text) from public, authenticated;
 revoke all on function blank.get_page_link_doc(uuid, text, bigint) from public, authenticated;
 revoke all on function blank.append_page_link_update(uuid, text, text, bigint, text, text) from public, authenticated;
 revoke all on function blank.project_page_link_doc(uuid, text, bigint, text, text, text) from public, authenticated;
@@ -406,7 +405,7 @@ grant execute on function blank.get_page_slug(uuid) to authenticated;
 grant execute on function blank.list_page_links(uuid) to authenticated;
 grant execute on function blank.create_page_link(uuid, text) to authenticated;
 grant execute on function blank.revoke_page_link(uuid, text) to authenticated;
-grant execute on function blank.resolve_page_link(text) to anon, authenticated;
+grant execute on function blank.resolve_page_link(text, text, text) to anon, authenticated;
 grant execute on function blank.get_page_link_doc(uuid, text, bigint) to anon, authenticated;
 grant execute on function blank.append_page_link_update(uuid, text, text, bigint, text, text) to anon, authenticated;
 grant execute on function blank.project_page_link_doc(uuid, text, bigint, text, text, text) to anon, authenticated;

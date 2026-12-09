@@ -55,22 +55,13 @@ test.beforeEach(async () => {
 	);
 });
 
-test('profile claims its initial provider name after that identity is removed', async () => {
+test('profile persists its initial provider name after that identity is removed', async () => {
 	let userMetadata: Record<string, unknown> = {};
-	let usernameClaimed = false;
 	let identities = [
 		{ identity_id: 'g', provider: 'github', identity_data: { user_name: 'person-dev' } }
 	];
 	mockFetch(async (request) => {
-		const path = new URL(request.url).pathname;
-		if (path.endsWith('/rpc/get_username')) {
-			return Response.json(usernameClaimed ? { username: 'person-dev', slug: 'person-dev' } : {});
-		}
-		if (path.endsWith('/rpc/claim_username')) {
-			usernameClaimed = true;
-			return Response.json({ claimed: true, username: 'person-dev', slug: 'person-dev' });
-		}
-		assert.equal(path, '/auth/v1/user');
+		assert.equal(new URL(request.url).pathname, '/auth/v1/user');
 		assert.equal(request.headers.get('authorization'), 'Bearer access-profile');
 		if (request.method === 'PUT') {
 			const body = (await request.json()) as { data: Record<string, unknown> };
@@ -87,30 +78,22 @@ test('profile claims its initial provider name after that identity is removed', 
 	assert.equal(response.status, 200);
 	assert.deepEqual(await response.json(), {
 		displayName: 'person-dev',
-		customDisplayName: 'person-dev',
-		username: 'person-dev',
-		usernameSlug: 'person-dev'
+		customDisplayName: 'person-dev'
 	});
 	identities = [];
 	const afterUnlink = await requestProfile('GET');
 	assert.deepEqual(await afterUnlink.json(), {
 		displayName: 'person-dev',
-		customDisplayName: 'person-dev',
-		username: 'person-dev',
-		usernameSlug: 'person-dev'
+		customDisplayName: 'person-dev'
 	});
 });
 
-test('profile updates Supabase user metadata and limits username length', async () => {
+test('profile updates Supabase user metadata and limits display name length', async () => {
 	let updateBody: unknown;
 	let profileReads = 0;
 	mockFetch(async (request) => {
-		const path = new URL(request.url).pathname;
-		if (path.endsWith('/rpc/claim_username')) {
-			return Response.json({ claimed: true, username: 'Taylor Zhao', slug: 'taylor-zhao' });
-		}
 		if (request.method === 'PUT') updateBody = await request.json();
-		else if (request.method === 'GET' && path === '/auth/v1/user') profileReads += 1;
+		else profileReads += 1;
 		return Response.json({
 			id: 'user-profile',
 			email: 'person@example.com',
@@ -118,14 +101,12 @@ test('profile updates Supabase user metadata and limits username length', async 
 			user_metadata: { display_name: 'Taylor Zhao' }
 		});
 	});
-	const saved = await requestProfile('PUT', { username: '  Taylor Zhao  ' });
+	const saved = await requestProfile('PUT', { displayName: '  Taylor Zhao  ' });
 	assert.equal(saved.status, 200);
 	assert.deepEqual(updateBody, { data: { display_name: 'Taylor Zhao' } });
 	assert.deepEqual(await saved.json(), {
 		displayName: 'Taylor Zhao',
-		customDisplayName: 'Taylor Zhao',
-		username: 'Taylor Zhao',
-		usernameSlug: 'taylor-zhao'
+		customDisplayName: 'Taylor Zhao'
 	});
 	const sessions = await handleRequest(
 		new Request('https://mini.api.ethanzhao.ca/v1/auth/session', {
@@ -176,27 +157,11 @@ test('profile updates Supabase user metadata and limits username length', async 
 	)) as { displayName: string };
 	assert.equal(updatedOtherDeviceSession.displayName, 'Taylor Zhao');
 
-	const tooLong = await requestProfile('PUT', { username: 'x'.repeat(81) });
+	const tooLong = await requestProfile('PUT', { displayName: 'x'.repeat(81) });
 	assert.equal(tooLong.status, 400);
 	assert.deepEqual(await tooLong.json(), {
-		error: 'Username must be 80 characters or fewer.'
+		error: 'Display name must be 80 characters or fewer.'
 	});
-});
-
-test('profile rejects normalized username collisions before changing Supabase metadata', async () => {
-	const calls: string[] = [];
-	mockFetch(async (request) => {
-		const path = new URL(request.url).pathname;
-		calls.push(`${request.method} ${path}`);
-		assert.equal(path, '/rest/v1/rpc/claim_username');
-		return Response.json({ claimed: false, slug: 'bob-marley' });
-	});
-	const response = await requestProfile('PUT', { username: 'BOB-MARLEY' });
-	assert.equal(response.status, 409);
-	assert.deepEqual(await response.json(), {
-		error: 'That username link is already taken. Choose another.'
-	});
-	assert.deepEqual(calls, ['POST /rest/v1/rpc/claim_username']);
 });
 
 test('profile routes require an active session', async () => {

@@ -9,8 +9,7 @@ export const ANONYMOUS_USERID = 'anonymous';
 export type PageShareRole = 'view' | 'edit';
 
 export interface PageLinkAccess {
-	token: string;
-	ownerId: string;
+	/** Public, non-secret vanity route for this intentionally shared page. */
 	path: string;
 	role: PageShareRole;
 }
