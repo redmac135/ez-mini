@@ -3,7 +3,7 @@ import { getCorsHeaders } from '../http/cors.ts';
 import { ApiError } from '../http/errors.ts';
 import { readJson } from '../http/json.ts';
 import { requireActiveSession } from '../auth/session-store.ts';
-import { supabaseRest, supabaseRestPublic } from '../supabase/client.ts';
+import { supabaseRest } from '../supabase/client.ts';
 import { assertLinkJsonRequest, getLinkVisitorSession, isPublicSlug, linkRest } from './links.ts';
 import type { Env, RequestContext, StoredSession } from '../types.ts';
 
