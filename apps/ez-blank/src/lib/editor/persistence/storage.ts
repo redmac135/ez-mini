@@ -31,7 +31,8 @@ import {
 	createPageDoc,
 	hasPendingChanges,
 	readPageText,
-	snapshotPageDoc
+	snapshotPageDoc,
+	type PageText
 } from '../collab/page-doc';
 
 export class EditorStorage {
@@ -429,56 +430,74 @@ function mergeConcurrentPageRecord(
 ): PageRecord {
 	if (!existing || existing.userId !== incoming.userId) return incoming;
 
-	if (existing.crdt && incoming.crdt && !sameCrdtState(existing.crdt, incoming.crdt)) {
-		// Same-profile tabs may save from the same IndexedDB snapshot. Merge their captured
-		// Yjs states in the readwrite transaction instead of letting the last stale snapshot
-		// replace its sibling's local edits.
-		const doc = createPageDoc(existing.crdt);
-		try {
-			const keepsSiblingEdits =
-				(!existing.writerId || existing.writerId !== incoming.writerId) &&
-				hasPendingChanges(doc, incoming.crdt);
-			Y.applyUpdate(doc, incoming.crdt.state);
-			const text = readPageText(doc);
-			const server =
-				keepsSiblingEdits && BigInt(existing.crdt.serverSeq) < BigInt(incoming.crdt.serverSeq)
-					? existing.crdt
-					: incoming.crdt;
-			const crdt = snapshotPageDoc(doc, server, server.serverSeq);
-			const syncStatus = keepsSiblingEdits
-				? mergePageSyncStatus(existing.syncStatus, incoming.syncStatus)
-				: incoming.syncStatus;
-			const hasPending = hasPendingChanges(doc, server);
+	if (existing.crdt && incoming.crdt) {
+		const merged = sameCrdtState(existing.crdt, incoming.crdt)
+			? { text: incoming, crdt: incoming.crdt, syncStatus: incoming.syncStatus }
+			: mergeCrdtStates(existing, existing.crdt, incoming, incoming.crdt);
+		const syncStatus =
+			existing.deletedAt && !incoming.deletedAt
+				? mergePageSyncStatus(existing.syncStatus, merged.syncStatus)
+				: merged.syncStatus;
 
-			return {
-				...incoming,
-				title: text.title,
-				content: text.content,
-				selectionStart: clampOffset(incoming.selectionStart, text.content.length),
-				selectionEnd: clampOffset(incoming.selectionEnd, text.content.length),
-				createdAt: earliestTimestamp(existing.createdAt, incoming.createdAt),
-				updatedAt: latestTimestamp(existing.updatedAt, incoming.updatedAt),
-				deletedAt: existing.deletedAt ?? incoming.deletedAt,
-				lastSyncedAt: latestNullableTimestamp(existing.lastSyncedAt, incoming.lastSyncedAt),
-				serverRevision: latestRevision(existing.serverRevision, incoming.serverRevision),
-				editGeneration: Math.max(existing.editGeneration ?? 0, incoming.editGeneration ?? 0),
-				lastKnownRemoteUpdatedAt: latestNullableTimestamp(
-					existing.lastKnownRemoteUpdatedAt,
-					incoming.lastKnownRemoteUpdatedAt
-				),
-				lastKnownRemoteDeletedAt: latestNullableTimestamp(
-					existing.lastKnownRemoteDeletedAt,
-					incoming.lastKnownRemoteDeletedAt
-				),
-				syncStatus: hasPending && syncStatus !== 'conflict' ? 'dirty' : syncStatus,
-				crdt
-			};
-		} finally {
-			doc.destroy();
-		}
+		return {
+			...incoming,
+			title: merged.text.title,
+			content: merged.text.content,
+			selectionStart: clampOffset(incoming.selectionStart, merged.text.content.length),
+			selectionEnd: clampOffset(incoming.selectionEnd, merged.text.content.length),
+			createdAt: earliestTimestamp(existing.createdAt, incoming.createdAt),
+			updatedAt: latestTimestamp(existing.updatedAt, incoming.updatedAt),
+			deletedAt: existing.deletedAt ?? incoming.deletedAt,
+			lastSyncedAt: latestNullableTimestamp(existing.lastSyncedAt, incoming.lastSyncedAt),
+			serverRevision: latestRevision(existing.serverRevision, incoming.serverRevision),
+			editGeneration: Math.max(existing.editGeneration ?? 0, incoming.editGeneration ?? 0),
+			lastKnownRemoteUpdatedAt: latestNullableTimestamp(
+				existing.lastKnownRemoteUpdatedAt,
+				incoming.lastKnownRemoteUpdatedAt
+			),
+			lastKnownRemoteDeletedAt: latestNullableTimestamp(
+				existing.lastKnownRemoteDeletedAt,
+				incoming.lastKnownRemoteDeletedAt
+			),
+			syncStatus,
+			crdt: merged.crdt
+		};
 	}
 
 	return incoming;
+}
+
+// Same-profile tabs may save from the same IndexedDB snapshot. Merge their captured Yjs
+// states in the readwrite transaction instead of letting the last stale snapshot replace
+// its sibling's local edits.
+function mergeCrdtStates(
+	existing: PageRecord,
+	existingCrdt: PageCrdtState,
+	incoming: PageRecord,
+	incomingCrdt: PageCrdtState
+): { text: PageText; crdt: PageCrdtState; syncStatus: PageRecord['syncStatus'] } {
+	const doc = createPageDoc(existingCrdt);
+	try {
+		const keepsSiblingEdits =
+			(!existing.writerId || existing.writerId !== incoming.writerId) &&
+			hasPendingChanges(doc, incomingCrdt);
+		Y.applyUpdate(doc, incomingCrdt.state);
+		const server =
+			keepsSiblingEdits && BigInt(existingCrdt.serverSeq) < BigInt(incomingCrdt.serverSeq)
+				? existingCrdt
+				: incomingCrdt;
+		const syncStatus = keepsSiblingEdits
+			? mergePageSyncStatus(existing.syncStatus, incoming.syncStatus)
+			: incoming.syncStatus;
+		return {
+			text: readPageText(doc),
+			crdt: snapshotPageDoc(doc, server, server.serverSeq),
+			syncStatus:
+				hasPendingChanges(doc, server) && syncStatus !== 'conflict' ? 'dirty' : syncStatus
+		};
+	} finally {
+		doc.destroy();
+	}
 }
 
 function sameCrdtState(left: PageCrdtState, right: PageCrdtState) {

@@ -161,6 +161,38 @@ test('a tab saving its own synced page advances the stored server mark past its 
 	peer.destroy();
 });
 
+test('a stale same-profile save of an unchanged CRDT page keeps the stored deletion', async () => {
+	const doc = new Y.Doc({ gc: true });
+	doc.getText('content').insert(0, 'shared');
+	const base = createSession('user-a');
+	const page = base.pages.find((entry) => entry.id === 'page-a')!;
+	page.content = page.text = page.title = 'shared';
+	page.syncStatus = 'synced';
+	page.crdt = {
+		state: Y.encodeStateAsUpdate(doc),
+		serverVector: Y.encodeStateVector(doc),
+		serverSeq: '1'
+	};
+	await EditorStorage.saveUserState('user-a', base);
+
+	const deleting = (await EditorStorage.loadUserState('user-a'))!;
+	const stale = (await EditorStorage.loadUserState('user-a'))!;
+	const deleted = deleting.pages.find((entry) => entry.id === 'page-a')!;
+	deleted.deletedAt = '2026-04-16T00:00:00.000Z';
+	deleted.syncStatus = 'dirty';
+	await EditorStorage.saveUserState('user-a', deleting, {
+		removedPageIds: [],
+		writerId: 'deleting-tab'
+	});
+	stale.pages.find((entry) => entry.id === 'page-b')!.content = 'beta edited';
+	await EditorStorage.saveUserState('user-a', stale, { removedPageIds: [], writerId: 'stale-tab' });
+
+	const saved = (await EditorStorage.loadUserPage('user-a', 'page-a'))!;
+	assert.equal(saved.deletedAt, '2026-04-16T00:00:00.000Z');
+	assert.equal(saved.syncStatus, 'dirty');
+	doc.destroy();
+});
+
 test('a later shared-role grant replaces the stored role for a CRDT page', async () => {
 	const doc = new Y.Doc({ gc: true });
 	doc.getText('content').insert(0, 'shared');
