@@ -13,6 +13,8 @@ export type PageSyncStatus = 'synced' | 'dirty' | 'pending_push' | 'conflict';
 export interface PageRecord {
 	id: string;
 	userId: string;
+	/** Random per-tab id used only to distinguish a continuing draft from a sibling-tab edit. */
+	writerId?: string;
 	sharedRole?: PageShareRole;
 	title: string;
 	content: string;

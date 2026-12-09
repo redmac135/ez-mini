@@ -14,17 +14,9 @@ CORS_ORIGINS = "https://blank.ethanzhao.ca,https://action.ethanzhao.ca,https://r
 name = "IDENTITY_UNLINKER"
 class_name = "IdentityUnlinkCoordinator"
 
-[[durable_objects.bindings]]
-name = "PAGE_LIVE"
-class_name = "PageLiveRoom"
-
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["IdentityUnlinkCoordinator"]
-
-[[migrations]]
-tag = "v2"
-new_sqlite_classes = ["PageLiveRoom"]
 
 [env.development.vars]
 SUPABASE_URL = "https://nvotqrfyxscapwbqbblv.supabase.co"
@@ -40,10 +32,6 @@ preview_id = "0a2b6ee740ed46bcae3beb226d77cc3e"
 [[env.development.durable_objects.bindings]]
 name = "IDENTITY_UNLINKER"
 class_name = "IdentityUnlinkCoordinator"
-
-[[env.development.durable_objects.bindings]]
-name = "PAGE_LIVE"
-class_name = "PageLiveRoom"
 
 [[routes]]
 pattern = "mini.api.ethanzhao.ca"

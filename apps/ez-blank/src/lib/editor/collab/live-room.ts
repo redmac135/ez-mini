@@ -91,6 +91,7 @@ export function createLiveRoom(options: LiveRoomOptions): LiveRoom {
 	let joined = false;
 	let failures = 0;
 	let gaveUp = false;
+	let gone = false;
 	let retryTimer: unknown = null;
 	let heartbeatTimer: unknown = null;
 	let cursorTimer: unknown = null;
@@ -162,7 +163,11 @@ export function createLiveRoom(options: LiveRoomOptions): LiveRoom {
 		if (target !== closed) return;
 		if (code === CLOSE_ACCESS_CHANGED || code === CLOSE_GONE) {
 			options.onAccessChanged(closed.pageId);
-			if (code === CLOSE_GONE) return;
+			if (code === CLOSE_GONE) {
+				gone = true;
+				gaveUp = true;
+				return;
+			}
 		}
 		if (code === CLOSE_INVALID) {
 			gaveUp = true;
@@ -310,6 +315,7 @@ export function createLiveRoom(options: LiveRoomOptions): LiveRoom {
 			cursor = null;
 			failures = 0;
 			gaveUp = false;
+			gone = false;
 			connect();
 		},
 		sendCursor(next) {
@@ -321,7 +327,7 @@ export function createLiveRoom(options: LiveRoomOptions): LiveRoom {
 			}, CURSOR_SEND_DELAY_MS);
 		},
 		retry() {
-			if (!target || socket) return;
+			if (!target || socket || gone) return;
 			gaveUp = false;
 			failures = 0;
 			if (retryTimer !== null) {

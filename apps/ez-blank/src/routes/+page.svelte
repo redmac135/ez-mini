@@ -7,6 +7,7 @@
 	import type { AuthSessionSummary } from '@ez/auth';
 	import { createAccountDataController } from '@ez/account';
 	import { onDestroy, onMount, tick } from 'svelte';
+	import { SvelteMap } from 'svelte/reactivity';
 	import { fade } from 'svelte/transition';
 	import { Editor, type EditorDocument } from '@ez/editor';
 	import {
@@ -160,6 +161,7 @@
 	let toastNotices: Array<{ id: number; message: string }> = [];
 	const toastController = createToastController((notices) => (toastNotices = notices));
 	let workspacePersistQueue: Promise<void> = Promise.resolve();
+	let workspaceWriterId: string | null = null;
 	let networkOnline = true;
 	// Live notices for the open CRDT page. Joined only after load, while online and signed
 	// in; a ring just starts a normal sync, so nothing ever waits on this socket.
@@ -177,7 +179,7 @@
 	// Joined only after load, while online and signed in; the page never waits on it.
 	let liveJoin: (LiveJoin & { pageId: string }) | null = null;
 	let livePeers: LivePeer[] = [];
-	const liveUpdates = new Map<string, Map<string, Uint8Array>>();
+	const liveUpdates = new SvelteMap<string, SvelteMap<string, Uint8Array>>();
 	let liveTask: Promise<void> | null = null;
 	let liveQueued: { pageId: string; pull: boolean } | null = null;
 	let liveAbort: AbortController | null = null;
@@ -203,7 +205,7 @@
 		},
 		onUpdate(pageId, seq, update) {
 			let pending = liveUpdates.get(pageId);
-			if (!pending) liveUpdates.set(pageId, (pending = new Map()));
+			if (!pending) liveUpdates.set(pageId, (pending = new SvelteMap()));
 			pending.set(seq, update);
 			flushLiveUpdates(pageId);
 		},
@@ -1341,13 +1343,48 @@
 			syncCursor: nextSession.syncCursor,
 			pages: nextSession.pages.map((page) => ({ ...page, userId: targetUserId }))
 		};
-		const changedEvents = getChangedPageEvents(previousSession, sessionSnapshot);
+		// Capture CRDT-backed local edits before the IndexedDB write. The transaction can
+		// then merge this tab's update with a sibling tab's saved document instead of
+		// replacing it with a stale text-only snapshot.
+		const persistedSnapshot = captureSessionCrdtEdits(sessionSnapshot);
+		const changedEvents = getChangedPageEvents(previousSession, persistedSnapshot);
+		const nextPageIds = new Set(persistedSnapshot.pages.map((page) => page.id));
+		const removedPageIds =
+			targetUserId === getScopedUserId()
+				? previousSession.pages
+						.filter((page) => page.userId === targetUserId && !nextPageIds.has(page.id))
+						.map((page) => page.id)
+				: [];
+		workspaceWriterId ??= crypto.randomUUID();
+
+		if (targetUserId === getScopedUserId() && persistedSnapshot !== sessionSnapshot) {
+			const capturedPages = new Map(persistedSnapshot.pages.map((page) => [page.id, page]));
+			let updated = false;
+			const pages = session.pages.map((page) => {
+				const captured = capturedPages.get(page.id);
+				if (
+					!captured ||
+					page.content !== captured.content ||
+					page.title !== captured.title ||
+					page.crdt === captured.crdt
+				)
+					return page;
+				updated = true;
+				return { ...page, crdt: captured.crdt };
+			});
+			if (updated) session = { ...session, pages };
+		}
 
 		await queueWorkspacePersist(async () => {
+			const saveOptions = {
+				removedPageIds,
+				writerId: workspaceWriterId!,
+				basePages: previousSession.pages.filter((page) => page.userId === targetUserId)
+			};
 			if (targetUserId === ANONYMOUS_USERID) {
-				await EditorStorage.saveAnonymousState(sessionSnapshot);
+				await EditorStorage.saveAnonymousState(persistedSnapshot, saveOptions);
 			} else {
-				await EditorStorage.saveUserState(targetUserId, sessionSnapshot);
+				await EditorStorage.saveUserState(targetUserId, persistedSnapshot, saveOptions);
 			}
 
 			broadcastPageUpdates(changedEvents, targetUserId);
@@ -1652,13 +1689,19 @@
 		}
 	}
 
-	function queueLiveCursor(..._changed: unknown[]) {
+	function queueLiveCursor(changedPage: EditorPage = activePage) {
 		if (liveCursorTimer) return;
 		liveCursorTimer = setTimeout(() => {
 			liveCursorTimer = null;
-			if (!liveJoin || liveJoin.role === 'view' || liveJoin.pageId !== activePage.id) return;
+			if (
+				!liveJoin ||
+				liveJoin.role === 'view' ||
+				liveJoin.pageId !== changedPage.id ||
+				activePage.id !== changedPage.id
+			)
+				return;
 			// Null while edits are not yet in the document; the push after them sends it.
-			const cursor = encodeLiveCursor(activePage);
+			const cursor = encodeLiveCursor(changedPage);
 			if (cursor) liveRoom.sendCursor(cursor);
 		}, LIVE_CURSOR_DELAY_MS);
 	}

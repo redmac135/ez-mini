@@ -1,4 +1,11 @@
-import { expect, test, type BrowserContext, type Page, type Route } from 'playwright/test';
+import {
+	expect,
+	test,
+	type BrowserContext,
+	type Page,
+	type Route,
+	type WebSocketRoute
+} from 'playwright/test';
 import * as Y from 'yjs';
 
 const PAGE_ID = '57b177d2-4a84-42df-873d-dbb8e45def49';
@@ -40,6 +47,7 @@ function firstLine(content: string) {
 /** The Worker and database for one account, as the API would answer the browser. */
 class FakeApi {
 	clock = 1;
+	live: FakeLiveRoom | null = null;
 	rows = new Map<string, Row>();
 	seed: Uint8Array | null = null;
 	log: Uint8Array[] = [];
@@ -142,8 +150,10 @@ class FakeApi {
 				});
 			}
 			if (method === 'POST') {
-				this.log.push(new Uint8Array(Buffer.from(request.postDataJSON().update, 'base64')));
+				const update = new Uint8Array(Buffer.from(request.postDataJSON().update, 'base64'));
+				this.log.push(update);
 				row.crdt_seq = this.log.length;
+				this.live?.publishUpdate(String(row.crdt_seq), update);
 				row.content = this.text();
 				row.title = firstLine(row.content);
 				row.revision += 1;
@@ -170,6 +180,85 @@ class FakeApi {
 		}
 		if (path === '/pages/shared') return route.fulfill({ json: { pages: [] } });
 		return route.fulfill({ json: null });
+	}
+}
+
+/** A page-scoped WebSocket room that models the Worker's welcome, cursor, and update frames. */
+class FakeLiveRoom {
+	private peers = new Map<
+		WebSocketRoute,
+		{ id: string; name: string; color: string; role: 'owner' | 'edit' | 'view'; cursor: unknown }
+	>();
+	private nextId = 0;
+
+	constructor(private readonly api: FakeApi) {}
+
+	attach(context: BrowserContext, name: string, role: 'owner' | 'edit' | 'view' = 'owner') {
+		return context.routeWebSocket(
+			(url) => url.pathname === `/v1/pages/${PAGE_ID}/live`,
+			(socket) => this.connect(socket, name, role)
+		);
+	}
+
+	get connections() {
+		return [...this.peers.values()];
+	}
+
+	publishUpdate(seq: string, update: Uint8Array) {
+		this.broadcast({ type: 'update', seq, update: b64(update) });
+	}
+
+	private connect(socket: WebSocketRoute, name: string, role: 'owner' | 'edit' | 'view') {
+		const peer = {
+			id: `peer-${++this.nextId}`,
+			name,
+			color: '#2f7fd1',
+			role,
+			cursor: null as unknown
+		};
+		const others = [...this.peers.values()];
+		this.peers.set(socket, peer);
+		socket.send(
+			JSON.stringify({
+				type: 'welcome',
+				self: peer.id,
+				role,
+				ownerId: account.userId,
+				head: String(this.api.log.length),
+				peers: others
+			})
+		);
+		for (const other of others) this.send(other, { type: 'join', peer });
+		socket.onMessage((raw) => {
+			if (typeof raw !== 'string') return;
+			let message: Record<string, unknown>;
+			try {
+				message = JSON.parse(raw) as Record<string, unknown>;
+			} catch {
+				return;
+			}
+			if (message.type !== 'cursor' || role === 'view') return;
+			peer.cursor = message.cursor;
+			this.broadcast({ type: 'cursor', id: peer.id, cursor: peer.cursor }, socket);
+		});
+		socket.onClose(() => {
+			if (!this.peers.delete(socket)) return;
+			this.broadcast({ type: 'leave', id: peer.id });
+		});
+	}
+
+	private send(
+		peer: { id: string; name: string; color: string; role: string; cursor: unknown },
+		message: unknown
+	) {
+		const socket = [...this.peers.entries()].find(([, value]) => value === peer)?.[0];
+		if (socket) socket.send(JSON.stringify(message));
+	}
+
+	private broadcast(message: unknown, except?: WebSocketRoute) {
+		for (const socket of this.peers.keys()) {
+			if (socket !== except) socket.send(JSON.stringify(message));
+		}
 	}
 }
 
@@ -248,6 +337,33 @@ function storedContent(page: Page) {
 				};
 			}),
 		PAGE_ID
+	);
+}
+
+function storedPageRecords(page: Page) {
+	return page.evaluate(
+		() =>
+			new Promise<Array<{ id: string; content: string; syncStatus: string; writerId?: string }>>(
+				(resolve) => {
+					const request = indexedDB.open('blank');
+					request.onsuccess = () => {
+						const read = request.result
+							.transaction('pages')
+							.objectStore('pages')
+							.index('userId')
+							.getAll('user-a');
+						read.onsuccess = () =>
+							resolve(
+								read.result.map((record) => ({
+									id: record.id,
+									content: record.content,
+									syncStatus: record.syncStatus,
+									writerId: record.writerId
+								}))
+							);
+					};
+				}
+			)
 	);
 }
 
@@ -390,5 +506,155 @@ test('deleting text alone on a CRDT page reaches the server and the other device
 	await triggerSync(b);
 	await expect(editorB).not.toContainText('world', { timeout: 15000 });
 	await expect(editorB).toContainText('hello');
+	await Promise.all(contexts.map((context) => context.close()));
+});
+
+test('same-profile offline tabs preserve both local edits in IndexedDB', async ({ browser }) => {
+	const context = await browser.newContext();
+	const api = new FakeApi('shared');
+	api.blocked = true;
+	await api.attach(context);
+	await context.addInitScript(() => {
+		if (typeof BroadcastChannel !== 'undefined') {
+			Object.defineProperty(BroadcastChannel.prototype, 'onmessage', {
+				configurable: true,
+				get: () => null,
+				set: () => {}
+			});
+		}
+	});
+	const seed = new Y.Doc({ gc: true });
+	seed.clientID = 0;
+	seed.getText('content').insert(0, 'shared');
+	const crdt = {
+		state: [...Y.encodeStateAsUpdate(seed)],
+		serverVector: [...Y.encodeStateVector(seed)],
+		serverSeq: '0'
+	};
+	const first = await context.newPage();
+	await storeLocalPages(first, [pageRecord('shared', { crdt, serverRevision: 2 })]);
+	await first.goto('/');
+	const second = await context.newPage();
+	await second.goto('/');
+	const editorA = first.getByRole('textbox', { name: 'Markdown editor' });
+	const editorB = second.getByRole('textbox', { name: 'Markdown editor' });
+	await expect(editorA).toHaveText('shared', { timeout: 15000 });
+	await expect(editorB).toHaveText('shared', { timeout: 15000 });
+	await context.setOffline(true);
+
+	// No server or BroadcastChannel can help these two tabs: the only shared state is
+	// their IndexedDB record. Both loaded the same CRDT snapshot before either edit.
+	await editorA.click();
+	await first.keyboard.press('Control+End');
+	await first.keyboard.type(' from left');
+	await editorB.click();
+	await second.keyboard.press('Control+End');
+	await second.keyboard.type(' from right');
+	await expect(editorA).toContainText('from left');
+	await expect(editorB).toContainText('from right');
+	await expect
+		.poll(async () => {
+			const content = await storedContent(first);
+			return content?.includes('from left') && content.includes('from right');
+		})
+		.toBe(true);
+	await context.close();
+	seed.destroy();
+});
+
+test('same-profile offline tabs preserve divergent text-only drafts as local copies', async ({
+	browser
+}) => {
+	const context = await browser.newContext();
+	const api = new FakeApi('shared');
+	api.blocked = true;
+	await api.attach(context);
+	await context.addInitScript(() => {
+		if (typeof BroadcastChannel !== 'undefined') {
+			Object.defineProperty(BroadcastChannel.prototype, 'onmessage', {
+				configurable: true,
+				get: () => null,
+				set: () => {}
+			});
+		}
+	});
+	const first = await context.newPage();
+	await storeLocalPages(first, [pageRecord('shared', { serverRevision: 2 })]);
+	await first.goto('/');
+	const second = await context.newPage();
+	await second.goto('/');
+	const editorA = first.getByRole('textbox', { name: 'Markdown editor' });
+	const editorB = second.getByRole('textbox', { name: 'Markdown editor' });
+	await expect(editorA).toHaveText('shared', { timeout: 15000 });
+	await expect(editorB).toHaveText('shared', { timeout: 15000 });
+	await context.setOffline(true);
+
+	await editorA.click();
+	await first.keyboard.press('Control+End');
+	await first.keyboard.type(' from left');
+	await expect(editorA).toContainText('from left');
+	await expect.poll(() => storedContent(first)).toBe('shared from left');
+	await editorB.fill('shared from right');
+	await expect(editorB).toContainText('from right');
+	await expect
+		.poll(
+			async () => {
+				const records = await storedPageRecords(first);
+				return (
+					records.some((record) => record.content.includes('from left')) &&
+					records.some((record) => record.content.includes('from right'))
+				);
+			},
+			{ timeout: 15000 }
+		)
+		.toBe(true);
+	await context.close();
+});
+
+test('two browser clients exchange edits and show a collaborator name on cursor hover', async ({
+	browser
+}) => {
+	const api = new FakeApi('alpha beta\n');
+	api.live = new FakeLiveRoom(api);
+	const contexts = [await browser.newContext(), await browser.newContext()];
+	const [owner, editor] = await Promise.all(
+		contexts.map(async (context, index) => {
+			await api.attach(context);
+			await api.live!.attach(context, index === 0 ? 'Olive Owner' : 'Eddie Editor');
+			const page = await context.newPage();
+			await storeLocalPages(page, [pageRecord('alpha beta\n')]);
+			await page.goto('/');
+			return page;
+		})
+	);
+	const ownerEditor = owner.getByRole('textbox', { name: 'Markdown editor' });
+	const editing = editor.getByRole('textbox', { name: 'Markdown editor' });
+	await expect(ownerEditor).toContainText('alpha beta', { timeout: 15000 });
+	await expect(editing).toContainText('alpha beta', { timeout: 15000 });
+	await expect
+		.poll(() => contexts.every((context) => (api.docReads.get(context) ?? 0) > 0))
+		.toBe(true);
+	await expect.poll(() => api.live!.connections.length).toBe(2);
+
+	// The editor's selection is sent as a relative Yjs position; the owner renders it on
+	// the corresponding text and reveals the server-provided name only when hovered.
+	await editing.click();
+	await editor.keyboard.press('Control+Home');
+	await editor.keyboard.press('ArrowRight');
+	const remoteCaret = owner.locator('[data-remote-cursor="Eddie Editor"]');
+	await expect(remoteCaret).toHaveCount(1, { timeout: 10000 });
+	const label = remoteCaret.locator('.remote-caret-label');
+	await expect(label).toBeHidden();
+	await remoteCaret.hover();
+	await expect(label).toBeVisible();
+	await expect(label).toHaveText('Eddie Editor');
+
+	// Stored document updates arrive through the live room without waiting for a later pull.
+	await editing.click();
+	await editor.keyboard.press('Control+End');
+	await editor.keyboard.type(' and shared');
+	await expect.poll(() => api.text(), { timeout: 15000 }).toBe('alpha beta\n and shared');
+	await expect(ownerEditor).toContainText('and shared', { timeout: 15000 });
+	await expect(editing).toContainText('and shared');
 	await Promise.all(contexts.map((context) => context.close()));
 });

@@ -470,7 +470,7 @@ export class PageLiveRoom {
 	private readonly state: DurableObjectState;
 	private readonly core: LiveRoomCore;
 
-	constructor(state: DurableObjectState, _env: Env) {
+	constructor(state: DurableObjectState) {
 		this.state = state;
 		state.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
 		this.core = new LiveRoomCore({
