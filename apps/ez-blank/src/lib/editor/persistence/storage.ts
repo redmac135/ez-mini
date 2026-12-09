@@ -157,8 +157,6 @@ export interface SaveSessionOptions {
 	removedPageIds?: string[];
 	/** Random per-tab identity; it never participates in the server document identity. */
 	writerId?: string;
-	/** State immediately before this save, used to distinguish a sibling edit from the stored base. */
-	basePages?: EditorPage[];
 }
 
 interface StorageBackend {
@@ -178,11 +176,6 @@ function createMemoryBackend(): StorageBackend {
 		async saveSession(userId: string, session: EditorSession, options?: SaveSessionOptions) {
 			const nextKeys = new Set(session.pages.map((page) => buildCompositeKey(userId, page.id)));
 			const explicitRemovals = options?.removedPageIds && new Set(options.removedPageIds);
-			const basePages = new Map(
-				(options?.basePages ?? [])
-					.filter((page) => page.userId === userId)
-					.map((page) => [page.id, page])
-			);
 			for (const [key, page] of pages) {
 				if (
 					key.startsWith(`${userId}::`) &&
@@ -196,11 +189,7 @@ function createMemoryBackend(): StorageBackend {
 			for (const page of session.pages) {
 				const key = buildCompositeKey(userId, page.id);
 				const record = toPageRecord(page, userId, options?.writerId);
-				const merged = mergeConcurrentPageRecord(pages.get(key), record, basePages.get(page.id));
-				pages.set(key, merged.record);
-				if (merged.conflictCopy) {
-					pages.set(buildCompositeKey(userId, merged.conflictCopy.id), merged.conflictCopy);
-				}
+				pages.set(key, mergeConcurrentPageRecord(pages.get(key), record));
 			}
 
 			settings.set(
@@ -273,11 +262,6 @@ async function createIndexedDbBackend(): Promise<StorageBackend> {
 			const existingById = new Map(existing.map((page) => [page.id, page]));
 			const nextIds = new Set(session.pages.map((page) => page.id));
 			const explicitRemovals = options?.removedPageIds && new Set(options.removedPageIds);
-			const basePages = new Map(
-				(options?.basePages ?? [])
-					.filter((page) => page.userId === userId)
-					.map((page) => [page.id, page])
-			);
 
 			for (const page of existing) {
 				if (!nextIds.has(page.id) && (explicitRemovals ? explicitRemovals.has(page.id) : true)) {
@@ -287,13 +271,7 @@ async function createIndexedDbBackend(): Promise<StorageBackend> {
 
 			for (const page of session.pages) {
 				const record = toPageRecord(page, userId, options?.writerId);
-				const merged = mergeConcurrentPageRecord(
-					existingById.get(page.id),
-					record,
-					basePages.get(page.id)
-				);
-				pagesStore.put(merged.record);
-				if (merged.conflictCopy) pagesStore.put(merged.conflictCopy);
+				pagesStore.put(mergeConcurrentPageRecord(existingById.get(page.id), record));
 			}
 
 			settingsStore.put(createSettingRecord(userId, SETTING_ACTIVE_PAGE_ID, session.activePageId));
@@ -446,10 +424,9 @@ function toPageRecord(page: EditorPage, userId: string, writerId?: string): Page
 
 function mergeConcurrentPageRecord(
 	existing: PageRecord | undefined,
-	incoming: PageRecord,
-	basePage?: EditorPage
-): { record: PageRecord; conflictCopy?: PageRecord } {
-	if (!existing || existing.userId !== incoming.userId) return { record: incoming };
+	incoming: PageRecord
+): PageRecord {
+	if (!existing || existing.userId !== incoming.userId) return incoming;
 
 	if (existing.crdt && incoming.crdt) {
 		// Same-profile tabs may save from the same IndexedDB snapshot. Merge their captured
@@ -473,69 +450,34 @@ function mergeConcurrentPageRecord(
 			const hasPending = hasPendingChanges(doc, server);
 
 			return {
-				record: {
-					...incoming,
-					title: text.title,
-					content: text.content,
-					selectionStart: clampOffset(incoming.selectionStart, text.content.length),
-					selectionEnd: clampOffset(incoming.selectionEnd, text.content.length),
-					createdAt: earliestTimestamp(existing.createdAt, incoming.createdAt),
-					updatedAt: latestTimestamp(existing.updatedAt, incoming.updatedAt),
-					deletedAt: existing.deletedAt ?? incoming.deletedAt,
-					lastSyncedAt: latestNullableTimestamp(existing.lastSyncedAt, incoming.lastSyncedAt),
-					serverRevision: latestRevision(existing.serverRevision, incoming.serverRevision),
-					editGeneration: Math.max(existing.editGeneration ?? 0, incoming.editGeneration ?? 0),
-					lastKnownRemoteUpdatedAt: latestNullableTimestamp(
-						existing.lastKnownRemoteUpdatedAt,
-						incoming.lastKnownRemoteUpdatedAt
-					),
-					lastKnownRemoteDeletedAt: latestNullableTimestamp(
-						existing.lastKnownRemoteDeletedAt,
-						incoming.lastKnownRemoteDeletedAt
-					),
-					syncStatus: hasPending && syncStatus !== 'conflict' ? 'dirty' : syncStatus,
-					crdt
-				}
+				...incoming,
+				title: text.title,
+				content: text.content,
+				selectionStart: clampOffset(incoming.selectionStart, text.content.length),
+				selectionEnd: clampOffset(incoming.selectionEnd, text.content.length),
+				createdAt: earliestTimestamp(existing.createdAt, incoming.createdAt),
+				updatedAt: latestTimestamp(existing.updatedAt, incoming.updatedAt),
+				deletedAt: existing.deletedAt ?? incoming.deletedAt,
+				lastSyncedAt: latestNullableTimestamp(existing.lastSyncedAt, incoming.lastSyncedAt),
+				serverRevision: latestRevision(existing.serverRevision, incoming.serverRevision),
+				editGeneration: Math.max(existing.editGeneration ?? 0, incoming.editGeneration ?? 0),
+				lastKnownRemoteUpdatedAt: latestNullableTimestamp(
+					existing.lastKnownRemoteUpdatedAt,
+					incoming.lastKnownRemoteUpdatedAt
+				),
+				lastKnownRemoteDeletedAt: latestNullableTimestamp(
+					existing.lastKnownRemoteDeletedAt,
+					incoming.lastKnownRemoteDeletedAt
+				),
+				syncStatus: hasPending && syncStatus !== 'conflict' ? 'dirty' : syncStatus,
+				crdt
 			};
 		} finally {
 			doc.destroy();
 		}
 	}
 
-	const existingStillMatchesBase =
-		basePage !== undefined &&
-		!existing.crdt &&
-		!basePage.crdt &&
-		existing.content === basePage.content &&
-		existing.title === basePage.title &&
-		existing.deletedAt === basePage.deletedAt;
-	if (
-		existing.writerId !== incoming.writerId &&
-		!existingStillMatchesBase &&
-		existing.syncStatus !== 'synced' &&
-		incoming.syncStatus !== 'synced' &&
-		(existing.content !== incoming.content || existing.title !== incoming.title)
-	) {
-		// Legacy/text-only pages have no mergeable operation history. Keep the earlier
-		// branch as a visible local copy before accepting this tab's snapshot.
-		return { record: incoming, conflictCopy: createLocalConflictCopy(existing) };
-	}
-
-	return { record: incoming };
-}
-
-function createLocalConflictCopy(page: PageRecord): PageRecord {
-	const timestamp = new Date().toISOString();
-	const source = toEditorPage(page);
-	const copy = createPage(source.content, {
-		userId: page.userId,
-		now: timestamp,
-		isEphemeral: false
-	});
-	copy.title = `${source.title} (Local conflict copy ${timestamp})`;
-	copy.selectionStart = source.selectionStart;
-	copy.selectionEnd = source.selectionEnd;
-	return toPageRecord(copy, page.userId);
+	return incoming;
 }
 
 function mergePageSyncStatus(

@@ -42,11 +42,11 @@ flowchart LR
 
 Tabs in one browser profile share an IndexedDB database but have independent in-memory snapshots and persistence queues. A `BroadcastChannel` message is only a change notice; it is not a lock or merge algorithm. Each save therefore uses a read-write IndexedDB transaction to inspect the latest stored page records before applying the tab's session:
 
-- If both page records have CRDT state, the transaction applies the incoming Yjs update to the stored document and saves the merged state. The lower server sequence is retained as the retry point, so an unsent update is not accidentally marked as server-accepted.
-- If two different tab writers have divergent unsynced text-only snapshots, the transaction preserves the prior branch as a new dirty local conflict copy before saving the incoming branch. Each save also supplies the calling tab's immediately preceding page snapshot: if the stored record still matches that base, a new tab instance is simply continuing the stored draft; if it has diverged, both drafts are retained. A random per-tab `writerId` distinguishes later writes from the same tab, preventing each keystroke from becoming another conflict copy. It is local storage metadata, **not** a Yjs client ID or an authorization identity.
+- If both page records have CRDT state, the transaction applies the incoming Yjs update to the stored document and saves the merged state. The incoming server mark and sync status are kept, except when the stored record came from a different (or unidentified) writer and holds updates the incoming server vector does not cover: then the lower server sequence is kept as the retry point, so that sibling's unsent update is not marked as server-accepted. A random per-tab `writerId` identifies the writer; it is local storage metadata, **not** a Yjs client ID or an authorization identity. The shared role always comes from the incoming record, the latest grant the tab received.
+- Pages without CRDT state are saved as the incoming snapshot.
 - A stale session cannot prune a page created by another tab merely because that page is missing from its snapshot. Actual page removals are passed explicitly to storage.
 
-This is a local durability safeguard, not a replacement for server synchronization. Edits to CRDT pages converge in the document; legacy text-only conflicts may appear as separate local drafts to avoid silently dropping either branch. Separate devices and incognito/private contexts have separate IndexedDB databases and converge through the authenticated server sync after connectivity returns.
+This is a local durability safeguard, not a replacement for server synchronization. Edits to CRDT pages converge in the document. Separate devices and incognito/private contexts have separate IndexedDB databases and converge through the authenticated server sync after connectivity returns.
 
 ### Server and live transport
 
@@ -54,7 +54,7 @@ The browser does not submit document text over the live socket. The authenticate
 
 Editable collaborators send Yjs relative cursor positions, not document text. Peers resolve those positions against their own document and render a colored caret/selection; the collaborator's name appears on hover. Names come from the server-side profile, are length-limited, and email-shaped values are reduced to their local part. Peer messages omit account IDs, email addresses, and page content. Viewers do not publish cursors. The room periodically rechecks access; sharing changes close sockets so clients reconnect and receive their current grant.
 
-The Worker room binding is optional. This change does not provision or deploy a Durable Object binding or production migration, and does not enable public Supabase Realtime. Without the binding, shared pages continue using their existing authorized storage and sync paths.
+Rooms run in the `PageLiveRoom` Durable Object, bound as `PAGE_LIVE` in `apps/api/wrangler.toml` (production and development) with the `v2` SQLite-class migration. Public Supabase Realtime is not used. If the binding is absent, shared pages continue using their existing authorized storage and sync paths.
 
 ## Markdown AST and editing model
 

@@ -183,47 +183,6 @@ test('a later shared-role grant replaces the stored role for a CRDT page', async
 	doc.destroy();
 });
 
-test('same-profile stale text-only drafts keep the earlier branch as a local conflict copy', async () => {
-	const base = createSession('user-a');
-	const page = base.pages.find((entry) => entry.id === 'page-a')!;
-	page.serverRevision = 1;
-	page.lastSyncedAt = '2026-04-14T00:00:00.000Z';
-	page.lastKnownRemoteUpdatedAt = '2026-04-14T00:00:00.000Z';
-	page.syncStatus = 'synced';
-	await EditorStorage.saveUserState('user-a', base);
-
-	const left = (await EditorStorage.loadUserState('user-a'))!;
-	const right = (await EditorStorage.loadUserState('user-a'))!;
-	const leftPage = left.pages.find((entry) => entry.id === 'page-a')!;
-	const rightPage = right.pages.find((entry) => entry.id === 'page-a')!;
-	leftPage.content = leftPage.text = 'alpha from left';
-	leftPage.title = 'alpha from left';
-	leftPage.syncStatus = 'dirty';
-	rightPage.content = rightPage.text = 'alpha from right';
-	rightPage.title = 'alpha from right';
-	rightPage.syncStatus = 'dirty';
-
-	await EditorStorage.saveUserState('user-a', left, {
-		removedPageIds: [],
-		writerId: 'left-tab',
-		basePages: left.pages
-	});
-	await EditorStorage.saveUserState('user-a', right, {
-		removedPageIds: [],
-		writerId: 'right-tab',
-		basePages: right.pages
-	});
-
-	const saved = (await EditorStorage.loadUserState('user-a'))!;
-	assert.equal(saved.pages.find((entry) => entry.id === 'page-a')?.content, 'alpha from right');
-	const conflict = saved.pages.find(
-		(entry) => entry.id !== 'page-a' && entry.content === 'alpha from left'
-	);
-	assert.ok(conflict, 'the earlier offline branch should survive as a local copy');
-	assert.equal(conflict.syncStatus, 'dirty');
-	assert.equal(conflict.serverRevision, null);
-});
-
 test('reload edits continue a stored dirty draft without creating a duplicate local copy', async () => {
 	const initial = createSession('user-a');
 	const page = initial.pages.find((entry) => entry.id === 'page-a')!;
@@ -236,15 +195,13 @@ test('reload edits continue a stored dirty draft without creating a duplicate lo
 	});
 
 	const reloaded = (await EditorStorage.loadUserState('user-a'))!;
-	const basePages = reloaded.pages.map((entry) => ({ ...entry }));
 	const editedPage = reloaded.pages.find((entry) => entry.id === 'page-a')!;
 	editedPage.content = editedPage.text = 'persisted offline draft continued';
 	editedPage.title = 'persisted offline draft continued';
 	editedPage.syncStatus = 'dirty';
 	await EditorStorage.saveUserState('user-a', reloaded, {
 		removedPageIds: [],
-		writerId: 'new-tab-instance',
-		basePages
+		writerId: 'new-tab-instance'
 	});
 
 	const saved = (await EditorStorage.loadUserState('user-a'))!;

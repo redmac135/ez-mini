@@ -1376,8 +1376,7 @@
 		await queueWorkspacePersist(async () => {
 			const saveOptions = {
 				removedPageIds,
-				writerId: workspaceWriterId!,
-				basePages: previousSession.pages.filter((page) => page.userId === targetUserId)
+				writerId: workspaceWriterId!
 			};
 			if (targetUserId === ANONYMOUS_USERID) {
 				await EditorStorage.saveAnonymousState(persistedSnapshot, saveOptions);
