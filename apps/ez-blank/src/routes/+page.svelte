@@ -1673,7 +1673,7 @@
 	}
 
 	function appRouteFor(url: URL): `/${string}` {
-		const path = pendingPublicLink
+		const path: `/${string}` = pendingPublicLink
 			? `/${pendingPublicLink.usernameSlug}/${pendingPublicLink.pageSlug}`
 			: '/';
 		return `${path}${url.search}${url.hash}`;
