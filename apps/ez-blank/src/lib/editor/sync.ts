@@ -112,6 +112,19 @@ export function reconcileSyncResult(
 					currentPage.syncStatus !== 'synced' &&
 					(!sourcePage || hasPageChangedSinceSource(currentPage, sourcePage))
 				) {
+					const earlierFork =
+						sourcePage && sourcePage.syncStatus !== 'synced'
+							? syncedSession.pages.find(
+									(page) =>
+										!sourceById.has(page.id) &&
+										!page.link &&
+										page.serverRevision == null &&
+										page.syncStatus === 'dirty' &&
+										page.content === sourcePage.content &&
+										page.title.startsWith(sourcePage.title)
+								)
+							: undefined;
+					if (earlierFork) seenPageIds.add(earlierFork.id);
 					mergedPages.push(forkConflictPage(currentPage));
 				}
 				mergedPages.push(preserveLocalSelection(syncedPage, currentPage));

@@ -199,6 +199,38 @@ test('an account share of a linked page replaces the link copy and keeps its uns
 	assert.equal(fork.sharedRole, undefined);
 });
 
+test('editing a colliding link draft during sync keeps only the newest conflict copy', async () => {
+	const linked = createPage('first draft', {
+		id: remote.id,
+		userId: recipient,
+		isEphemeral: false
+	});
+	linked.sharedRole = 'edit';
+	linked.link = { path: '/bob-marley/trip-plans?access=edit', role: 'edit' };
+	linked.syncStatus = 'dirty';
+	const source: EditorSession = { pages: [blank, linked], activePageId: linked.id };
+	const result = await syncUserPages(createApi({}), recipient, source);
+	const edited = updatePageState(linked, {
+		text: 'second draft',
+		selectionStart: 0,
+		selectionEnd: 0
+	});
+	const reconciled = reconcileSyncResult(
+		{ pages: [blank, edited], activePageId: edited.id },
+		source,
+		result.session
+	);
+	const drafts = reconciled.pages.filter((page) => page.id !== remote.id && page.id !== blank.id);
+	assert.deepEqual(
+		drafts.map((page) => page.content),
+		['second draft']
+	);
+	assert.equal(drafts[0]?.link, undefined);
+	const copies = reconciled.pages.filter((page) => page.id === remote.id);
+	assert.equal(copies.length, 1);
+	assert.equal(copies[0]?.link, undefined);
+});
+
 test('a link page refreshed while account sync is in flight keeps its refreshed copy', async () => {
 	const stale = createPage('old shared text', {
 		id: 'refreshed-link-page',
