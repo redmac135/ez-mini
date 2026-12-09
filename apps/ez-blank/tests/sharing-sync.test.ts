@@ -54,6 +54,40 @@ async function cachedShared(override: Partial<RemoteSharedPage> = {}) {
 	return session.pages.find((page) => page.id === remote.id)!;
 }
 
+test('link-shared drafts stay local and do not enter account-based page sharing sync', async () => {
+	const linked = createPage('offline edit', {
+		id: 'linked-page',
+		userId: recipient,
+		now: '2026-06-02T00:00:00.000Z',
+		isEphemeral: false
+	});
+	linked.sharedRole = 'edit';
+	linked.link = {
+		token: 'a'.repeat(64),
+		ownerId: 'owner-account',
+		path: '/bob-marley/trip-plans',
+		role: 'edit'
+	};
+	linked.syncStatus = 'dirty';
+	let sharedWrites = 0;
+	const api = createApi({
+		listSharedPages: async () => ({ pages: [] }),
+		writeSharedPage: async () => {
+			sharedWrites += 1;
+			return assert.fail('Capability links must not use account-based sharing writes.');
+		}
+	});
+	const result = await syncUserPages(api, recipient, {
+		pages: [blank, linked],
+		activePageId: linked.id
+	});
+	const preserved = result.session.pages.find((page) => page.id === linked.id);
+	assert.equal(sharedWrites, 0);
+	assert.deepEqual(preserved?.link, linked.link);
+	assert.equal(preserved?.content, 'offline edit');
+	assert.equal(preserved?.syncStatus, 'dirty');
+});
+
 test('view shares survive recipient hydration, are not owned, and reject local mutations', async () => {
 	EditorStorage.resetForTests();
 	const page = await cachedShared({ role: 'view' });

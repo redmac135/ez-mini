@@ -8,12 +8,20 @@ export const ANONYMOUS_USERID = 'anonymous';
 
 export type PageShareRole = 'view' | 'edit';
 
+export interface PageLinkAccess {
+	token: string;
+	ownerId: string;
+	path: string;
+	role: PageShareRole;
+}
+
 export type PageSyncStatus = 'synced' | 'dirty' | 'pending_push' | 'conflict';
 
 export interface PageRecord {
 	id: string;
 	userId: string;
 	sharedRole?: PageShareRole;
+	link?: PageLinkAccess;
 	title: string;
 	content: string;
 	selectionStart: number;

@@ -709,9 +709,7 @@ test('profile can add and remove login methods', async ({ page }) => {
 	await expect(page.getByText('Login method removed')).toBeVisible();
 });
 
-test('profile settings save the display name and cancel closes without saving', async ({
-	page
-}) => {
+test('profile settings save the username and cancel closes without saving', async ({ page }) => {
 	let savedDisplayName = 'taylor-dev';
 	await mockApi(
 		page,
@@ -731,7 +729,7 @@ test('profile settings save the display name and cancel closes without saving', 
 				return;
 			}
 			if (pathname.endsWith('/auth/profile') && request.method() === 'PUT') {
-				savedDisplayName = request.postDataJSON().displayName.trim();
+				savedDisplayName = request.postDataJSON().username.trim();
 				await route.fulfill({
 					json: { displayName: savedDisplayName, customDisplayName: savedDisplayName }
 				});
@@ -746,7 +744,7 @@ test('profile settings save the display name and cancel closes without saving', 
 	await page.getByRole('button', { name: 'Open editor settings' }).click();
 	await page.getByRole('button', { name: 'Profile' }).click();
 	let dialog = page.getByRole('dialog', { name: 'Profile' });
-	const displayName = dialog.getByRole('textbox', { name: 'Display name' });
+	const displayName = dialog.getByRole('textbox', { name: 'Username' });
 	await expect(displayName).toHaveValue('taylor-dev');
 	await displayName.fill('');
 	await expect(displayName).toHaveAttribute('aria-invalid', 'true');
@@ -767,7 +765,7 @@ test('profile settings save the display name and cancel closes without saving', 
 	await page.getByRole('button', { name: 'Open editor settings' }).click();
 	await page.getByRole('button', { name: 'Profile' }).click();
 	dialog = page.getByRole('dialog', { name: 'Profile' });
-	const reopenedDisplayName = dialog.getByRole('textbox', { name: 'Display name' });
+	const reopenedDisplayName = dialog.getByRole('textbox', { name: 'Username' });
 	await expect(reopenedDisplayName).toHaveValue('taylor-dev');
 	await reopenedDisplayName.fill('Taylor');
 	await dialog.getByRole('button', { name: 'Save' }).click();

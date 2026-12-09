@@ -2,7 +2,8 @@ import { PUBLIC_EZ_API_URL } from '$env/static/public';
 import { configureAuth, createApiError } from '@ez/auth';
 import { clientVersionHeaders } from '@ez/version';
 import type { PagesApi } from '$lib/editor/sync';
-import type { PageSharingApi } from '$lib/editor/sharing';
+import type { PageLinkSharingApi, PageSharingApi } from '$lib/editor/sharing';
+import type { PageDocsApi } from '$lib/editor/collab/crdt-sync';
 
 const apiUrl = PUBLIC_EZ_API_URL.trim();
 const API_FETCH_TIMEOUT_MS = 8000;
@@ -48,6 +49,84 @@ export const pageSharingApi: PageSharingApi = {
 };
 
 const pageDocPath = (pageId: string) => `/pages/${encodeURIComponent(pageId)}/doc`;
+
+const pageLinksPath = (pageId: string) => `/pages/${encodeURIComponent(pageId)}/links`;
+const pageSlugPath = (pageId: string) => `/pages/${encodeURIComponent(pageId)}/slug`;
+
+export const pageLinkSharingApi: PageLinkSharingApi = {
+	listLinks(pageId, signal) {
+		return sharingRequest(pageLinksPath(pageId), 'GET', undefined, signal);
+	},
+	createLink(pageId, role, signal) {
+		return sharingRequest(pageLinksPath(pageId), 'POST', { role }, signal);
+	},
+	revokeLink(pageId, role, signal) {
+		return sharingRequest(`${pageLinksPath(pageId)}/${role}`, 'DELETE', undefined, signal);
+	},
+	getPageSlug(pageId, signal) {
+		return sharingRequest(pageSlugPath(pageId), 'GET', undefined, signal);
+	},
+	checkPageSlug(pageId, slug, signal) {
+		return sharingRequest(
+			`${pageSlugPath(pageId)}?${new URLSearchParams({ slug })}`,
+			'GET',
+			undefined,
+			signal
+		);
+	},
+	setPageSlug(pageId, slug, signal) {
+		return sharingRequest(pageSlugPath(pageId), 'PUT', { slug }, signal);
+	}
+};
+
+export interface ResolvedPageLink {
+	page_id: string;
+	owner_id: string;
+	role: 'view' | 'edit';
+	title: string;
+	content: string;
+	revision: number;
+	updated_at: string;
+	crdt_enabled: boolean;
+	username_slug: string | null;
+	page_slug: string | null;
+}
+
+export const pageLinkApi = {
+	resolve(token: string, signal?: AbortSignal) {
+		return linkRequest<ResolvedPageLink>('/links/resolve', token, 'GET', undefined, signal);
+	},
+	docs(token: string, authorLabel: string): PageDocsApi {
+		return {
+			getPageDoc(pageId, sinceSeq, signal) {
+				const params = new URLSearchParams({ since_seq: sinceSeq });
+				return linkRequest(
+					`/links/${encodeURIComponent(pageId)}/doc?${params}`,
+					token,
+					'GET',
+					undefined,
+					signal
+				);
+			},
+			seedPageDoc() {
+				return Promise.reject(new Error('A page link cannot seed a page document.'));
+			},
+			pushPageDocUpdate(pageId, body, signal) {
+				return linkRequest(
+					`/links/${encodeURIComponent(pageId)}/doc`,
+					token,
+					'POST',
+					body,
+					signal,
+					authorLabel
+				);
+			},
+			writePageMetadata() {
+				return Promise.reject(new Error('A page link cannot change page metadata.'));
+			}
+		};
+	}
+};
 
 export const pagesApi: PagesApi = {
 	shared: {
@@ -114,6 +193,28 @@ export async function getPageDocTopic(pageId: string, signal?: AbortSignal) {
 	if (response.status === 404) return null;
 	const body = await readJson<{ topic?: unknown }>(response);
 	return typeof body.topic === 'string' ? body.topic : null;
+}
+
+async function linkRequest<T>(
+	path: string,
+	token: string,
+	method: string,
+	data: unknown,
+	signal?: AbortSignal,
+	authorLabel?: string
+): Promise<T> {
+	return readJson(
+		await auth.authFetch(path, {
+			method,
+			headers: {
+				'x-ez-page-link': token,
+				...(authorLabel ? { 'x-ez-author-label': authorLabel } : {}),
+				...(data ? { 'content-type': 'application/json' } : {})
+			},
+			body: data ? JSON.stringify(data) : undefined,
+			signal
+		})
+	);
 }
 
 async function sharingRequest<T>(

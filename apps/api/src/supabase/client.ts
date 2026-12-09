@@ -27,9 +27,27 @@ export async function supabaseRest<T>(
 	path: string,
 	options: { method?: string; body?: unknown; prefer?: string; schema?: string } = {}
 ): Promise<T> {
+	return supabaseRestWithToken(env, session.supabaseAccessToken, path, options);
+}
+
+/** Supabase REST access using only the publishable key, for RPCs explicitly granted to anon. */
+export async function supabaseRestPublic<T>(
+	env: Env,
+	path: string,
+	options: { method?: string; body?: unknown; prefer?: string; schema?: string } = {}
+): Promise<T> {
+	return supabaseRestWithToken(env, env.SUPABASE_PUBLISHABLE_KEY, path, options);
+}
+
+async function supabaseRestWithToken<T>(
+	env: Env,
+	accessToken: string,
+	path: string,
+	options: { method?: string; body?: unknown; prefer?: string; schema?: string } = {}
+): Promise<T> {
 	const headers: Record<string, string> = {
 		apikey: env.SUPABASE_PUBLISHABLE_KEY,
-		authorization: `Bearer ${session.supabaseAccessToken}`,
+		authorization: `Bearer ${accessToken}`,
 		accept: 'application/json'
 	};
 	if (options.body !== undefined) {

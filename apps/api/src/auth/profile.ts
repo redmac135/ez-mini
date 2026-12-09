@@ -1,5 +1,5 @@
 import { ApiError } from '../http/errors.ts';
-import { supabaseAuth } from '../supabase/client.ts';
+import { supabaseAuth, supabaseRest } from '../supabase/client.ts';
 import type {
 	Env,
 	RequestContext,
@@ -8,7 +8,21 @@ import type {
 } from '../types.ts';
 import { listDeviceSessions, putSession, requireActiveSession } from './session-store.ts';
 
-const DISPLAY_NAME_MAX_LENGTH = 80;
+const USERNAME_MAX_LENGTH = 80;
+const RESERVED_USERNAME_SLUGS = new Set([
+	'admin',
+	'api',
+	'assets',
+	'auth',
+	'login',
+	'logout',
+	'pages',
+	'profile',
+	'settings',
+	'share',
+	'static',
+	'www'
+]);
 
 export async function getProfile(env: Env, context: RequestContext) {
 	const session = await requireActiveSession(env, context);
@@ -22,10 +36,29 @@ export async function getProfile(env: Env, context: RequestContext) {
 		displayName = await persistInitialDisplayName(env, session.supabaseAccessToken, user);
 		customDisplayName = displayName;
 	}
-	await cacheDisplayName(env, context.deviceId, user.id, displayName);
+	let claimed = await supabaseRest<{ username?: string; slug?: string } | Record<string, never>>(
+		env,
+		session,
+		'/rpc/get_username',
+		{ method: 'POST', schema: 'blank', body: {} }
+	);
+	if (!claimed.slug && canClaimUsername(displayName)) {
+		const initialClaim = await supabaseRest<{ claimed: boolean; username?: string; slug?: string }>(
+			env,
+			session,
+			'/rpc/claim_username',
+			{ method: 'POST', schema: 'blank', body: { p_username: displayName } }
+		);
+		if (initialClaim.claimed) claimed = initialClaim;
+	}
+	const username = typeof claimed.username === 'string' ? claimed.username : displayName;
+	const usernameSlug = typeof claimed.slug === 'string' ? claimed.slug : null;
+	await cacheDisplayName(env, context.deviceId, user.id, username);
 	return {
-		displayName,
-		customDisplayName
+		displayName: username,
+		customDisplayName: usernameSlug ? username : customDisplayName,
+		username,
+		usernameSlug
 	};
 }
 
@@ -51,17 +84,26 @@ export async function updateProfile(request: Request, env: Env, context: Request
 	try {
 		body = await request.json();
 	} catch {
-		throw new ApiError(400, 'A display name is required.');
+		throw new ApiError(400, 'A username is required.');
 	}
-	const rawDisplayName =
-		body && typeof body === 'object' ? (body as Record<string, unknown>).displayName : null;
-	if (typeof rawDisplayName !== 'string') {
-		throw new ApiError(400, 'A display name is required.');
+	const rawUsername =
+		body && typeof body === 'object'
+			? ((body as Record<string, unknown>).username ??
+				(body as Record<string, unknown>).displayName)
+			: null;
+	if (typeof rawUsername !== 'string') throw new ApiError(400, 'A username is required.');
+	const displayName = rawUsername.trim();
+	if (displayName.length > USERNAME_MAX_LENGTH) {
+		throw new ApiError(400, `Username must be ${USERNAME_MAX_LENGTH} characters or fewer.`);
 	}
-	const displayName = rawDisplayName.trim();
-	if (displayName.length > DISPLAY_NAME_MAX_LENGTH) {
-		throw new ApiError(400, `Display name must be ${DISPLAY_NAME_MAX_LENGTH} characters or fewer.`);
-	}
+	const claim = await supabaseRest<{ claimed: boolean; username?: string; slug?: string }>(
+		env,
+		session,
+		'/rpc/claim_username',
+		{ method: 'POST', schema: 'blank', body: { p_username: displayName } }
+	);
+	if (!claim.claimed)
+		throw new ApiError(409, 'That username link is already taken. Choose another.');
 
 	const user = await supabaseAuth<SupabaseUserProfile>(env, '/user', {
 		method: 'PUT',
@@ -73,7 +115,9 @@ export async function updateProfile(request: Request, env: Env, context: Request
 	await cacheDisplayName(env, context.deviceId, user.id, resolvedDisplayName);
 	return {
 		displayName: resolvedDisplayName,
-		customDisplayName
+		customDisplayName,
+		username: claim.username ?? displayName,
+		usernameSlug: claim.slug ?? null
 	};
 }
 
@@ -89,6 +133,16 @@ async function cacheDisplayName(env: Env, deviceId: string, userId: string, disp
 function readCustomDisplayName(metadata: Record<string, unknown> | undefined) {
 	const value = metadata?.display_name;
 	return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+function canClaimUsername(value: string) {
+	if (value.length > 64 || !/^[A-Za-z0-9 ._-]+$/.test(value)) return false;
+	const slug = value
+		.trim()
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, '-')
+		.replace(/^-|-$/g, '');
+	return slug.length >= 3 && slug.length <= 32 && !RESERVED_USERNAME_SLUGS.has(slug);
 }
 
 export function getInitialUsername(user: SupabaseUserProfile) {

@@ -65,6 +65,10 @@ async function mockOwner(
 	const grants: Share[] = [];
 	const invitations: Share[] = [];
 	let shares: Share[] = [];
+	let pageLinks: Array<{ role: 'view' | 'edit'; created_at: string }> = [];
+	const usernameSlug: string | null = 'account';
+	let pageSlug: string | null = null;
+	let linkGeneration = 1;
 	let remote = published ? note : null;
 	await page.route('http://localhost:1350/v1/**', async (route) => {
 		const request = route.request();
@@ -81,6 +85,50 @@ async function mockOwner(
 			return route.fulfill({ json: { conflict: false, page: remote } });
 		}
 		if (path === '/v1/pages/shared') return route.fulfill({ json: { pages: [] } });
+		if (path === `/v1/pages/${note.id}/links`) {
+			if (method === 'GET') return route.fulfill({ json: { links: pageLinks } });
+			const { role } = request.postDataJSON();
+			pageLinks = [
+				...pageLinks.filter((link) => link.role !== role),
+				{ role, created_at: timestamp }
+			];
+			return route.fulfill({
+				json: {
+					role,
+					token: (linkGeneration++ % 16).toString(16).repeat(64),
+					username_slug: usernameSlug,
+					page_slug: pageSlug
+				}
+			});
+		}
+		if (path === `/v1/pages/${note.id}/links/view` || path === `/v1/pages/${note.id}/links/edit`) {
+			const role = path.endsWith('/view') ? 'view' : 'edit';
+			if (method === 'DELETE') pageLinks = pageLinks.filter((link) => link.role !== role);
+			return route.fulfill({ json: { removed: true } });
+		}
+		if (path === `/v1/pages/${note.id}/slug`) {
+			if (method === 'GET') {
+				const requestedSlug = new URL(request.url()).searchParams.get('slug');
+				if (requestedSlug !== null) {
+					const normalized = requestedSlug
+						.trim()
+						.toLowerCase()
+						.replace(/[^a-z0-9]+/g, '-')
+						.replace(/^-|-$/g, '');
+					return route.fulfill({
+						json: { available: !pageSlug || pageSlug === normalized, slug: normalized }
+					});
+				}
+				return route.fulfill({ json: { slug: pageSlug, username_slug: usernameSlug } });
+			}
+			const requestedSlug = request.postDataJSON().slug as string;
+			pageSlug = requestedSlug
+				.trim()
+				.toLowerCase()
+				.replace(/[^a-z0-9]+/g, '-')
+				.replace(/^-|-$/g, '');
+			return route.fulfill({ json: { slug: pageSlug } });
+		}
 		if (path === '/v1/pages/shares/lookup') {
 			if (limitLookupOnce) {
 				limitLookupOnce = false;
@@ -244,6 +292,43 @@ test('mixed batch grants existing accounts and retries, updates, and cancels pen
 	await expect(dialog.getByText('friend@example.com', { exact: true })).toHaveCount(0);
 	await dialog.getByRole('button', { name: 'Done' }).click();
 	await expect(page.getByRole('button', { name: 'Share page' })).toBeFocused();
+});
+
+test('owners save canonical page URLs and manage separate revocable view and edit links', async ({
+	page
+}) => {
+	await seedAccount(page, true);
+	await mockOwner(page);
+	await page.goto('/');
+	await expect(page.getByRole('textbox', { name: 'Markdown editor' })).toHaveText(note.content, {
+		timeout: 20000
+	});
+	const dialog = await openShare(page);
+	const pageUrl = dialog.getByRole('textbox', { name: 'Page URL' });
+	await expect(pageUrl).toHaveValue('trip-plans');
+	await expect(dialog.getByText('Available', { exact: true })).toBeVisible();
+	await pageUrl.fill('Trip Plans');
+	await expect(dialog.getByText('Available', { exact: true })).toBeVisible();
+	await dialog.getByRole('button', { name: 'Save URL' }).click();
+	await expect(dialog.getByRole('status').filter({ hasText: 'Page link saved' })).toContainText(
+		'/account/trip-plans'
+	);
+
+	const viewRow = dialog.locator('.link-row').filter({ hasText: 'View link' });
+	const editRow = dialog.locator('.link-row').filter({ hasText: 'Edit link' });
+	await viewRow.getByRole('button', { name: 'Create & copy' }).click();
+	const viewUrl = dialog.getByRole('textbox', { name: 'view link' });
+	await expect(viewUrl).toHaveValue(/\/account\/trip-plans#link=[a-f0-9]{64}$/);
+	const firstViewLink = await viewUrl.inputValue();
+	await editRow.getByRole('button', { name: 'Create & copy' }).click();
+	const editUrl = dialog.getByRole('textbox', { name: 'edit link' });
+	await expect(editUrl).toHaveValue(/\/account\/trip-plans#link=[a-f0-9]{64}$/);
+	await expect(editUrl).not.toHaveValue(firstViewLink);
+	await viewRow.getByRole('button', { name: 'Regenerate & copy' }).click();
+	await expect(viewUrl).not.toHaveValue(firstViewLink);
+	await viewRow.getByRole('button', { name: 'Revoke' }).click();
+	await expect(viewUrl).toHaveCount(0);
+	await expect(viewRow.getByText('Active')).toHaveCount(0);
 });
 
 test('typing checks only the committed address and a limited lookup can be retried', async ({

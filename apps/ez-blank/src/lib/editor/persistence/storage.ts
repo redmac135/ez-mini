@@ -379,6 +379,7 @@ function toPageRecord(page: EditorPage, userId: string): PageRecord {
 		id: page.id,
 		userId,
 		...(page.sharedRole && { sharedRole: page.sharedRole }),
+		...(page.link && { link: page.link }),
 		serverRevision: page.serverRevision ?? null,
 		...(page.crdt && { crdt: page.crdt }),
 		editGeneration: page.editGeneration ?? 0,
@@ -408,6 +409,7 @@ function toEditorPage(page: PageRecord): EditorPage {
 	return {
 		...nextPage,
 		...(page.sharedRole && { sharedRole: page.sharedRole }),
+		...(page.link && { link: page.link }),
 		serverRevision: page.serverRevision ?? null,
 		...(isPageCrdtState(page.crdt) && { crdt: page.crdt }),
 		editGeneration: page.editGeneration ?? 0,

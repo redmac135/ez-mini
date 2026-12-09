@@ -7,6 +7,7 @@
 	import type { AuthSessionSummary } from '@ez/auth';
 	import { createAccountDataController } from '@ez/account';
 	import { onDestroy, onMount, tick } from 'svelte';
+	import { SvelteMap } from 'svelte/reactivity';
 	import { fade } from 'svelte/transition';
 	import { Editor, type EditorDocument } from '@ez/editor';
 	import {
@@ -72,6 +73,7 @@
 	} from '$lib/editor/core/preferences';
 	import { EditorStorage } from '$lib/editor/persistence/storage';
 	import { ANONYMOUS_USERID } from '$lib/editor/persistence/records';
+	import { getAnonymousFruitName } from '$lib/editor/anonymous-name';
 	import {
 		applyCrdtMerges,
 		captureSessionCrdtEdits,
@@ -79,7 +81,15 @@
 		reconcileSyncResult,
 		syncUserPages
 	} from '$lib/editor/sync';
-	import { auth, getPageDocTopic, pagesApi, pageSharingApi } from '$lib/api';
+	import {
+		auth,
+		getPageDocTopic,
+		pageLinkApi,
+		pageLinkSharingApi,
+		pagesApi,
+		pageSharingApi
+	} from '$lib/api';
+	import { captureCrdtEdits, syncCrdtPage } from '$lib/editor/collab/crdt-sync';
 	import { PUBLIC_SUPABASE_PUBLISHABLE_KEY, PUBLIC_SUPABASE_URL } from '$env/static/public';
 	import { connectSupabaseRealtime, createDoorbell } from '$lib/editor/collab/doorbell';
 	import ShareModal from '$lib/ShareModal.svelte';
@@ -138,6 +148,12 @@
 		accountKey: string;
 		mode: 'owner' | 'signed-out' | 'recipient';
 	};
+	let pendingLinkToken: string | null = null;
+	let linkState: 'idle' | 'loading' | 'offline' | 'error' | 'ready' = 'idle';
+	let linkLoadError = '';
+	let linkAuthorName = '';
+	const linkSyncTimers = new SvelteMap<string, ReturnType<typeof setTimeout>>();
+	const activeLinkSyncs = new SvelteMap<string, Promise<void>>();
 	let shareContext: ShareContext | null = null;
 	let exportOpen = false;
 	const exportFormats = ['Formatted', 'Markdown'] as const;
@@ -384,6 +400,7 @@
 				markSavedLocally();
 				scheduleEditorIdleFlush();
 				scheduleDebouncedSync();
+				if (nextPage.link?.role === 'edit') scheduleLinkSync(nextPage.id);
 			}
 			void persistWorkspaceState(previousSession, transition.persistedSession);
 		}
@@ -593,7 +610,9 @@
 				...session,
 				pages: [
 					...session.pages,
-					...pendingAnonymousImportSession.pages.map((page) => clonePageForUser(page, targetUserId))
+					...pendingAnonymousImportSession.pages
+						.filter((page) => !page.link)
+						.map((page) => clonePageForUser(page, targetUserId))
 				],
 				activePageId: session.activePageId
 			};
@@ -692,6 +711,161 @@
 		}
 	}
 
+	async function openPageLink(token: string) {
+		if (!browser || !loaded || !token || linkState === 'loading') return;
+		if (!isBrowserOnline()) {
+			linkState = 'offline';
+			linkLoadError = 'You are offline. Reconnect and retry to open this shared page.';
+			return;
+		}
+		linkState = 'loading';
+		linkLoadError = '';
+		try {
+			const remote = await pageLinkApi.resolve(token);
+			if (!remote.crdt_enabled)
+				throw new Error(
+					'This page is not ready to open with a link. Ask the owner to retry sharing.'
+				);
+			const existing = session.pages.find((page) => page.link?.token === token);
+			const path = window.location.pathname;
+			const link = { token, ownerId: remote.owner_id, path, role: remote.role };
+			let local: EditorPage = existing ?? {
+				...createPage(remote.content, {
+					id: remote.page_id,
+					userId: getScopedUserId(),
+					isEphemeral: false
+				}),
+				title: remote.title,
+				serverRevision: remote.revision,
+				updatedAt: remote.updated_at,
+				lastKnownRemoteUpdatedAt: remote.updated_at,
+				sharedRole: remote.role,
+				link,
+				syncStatus: 'synced',
+				isEphemeral: false
+			};
+			local = {
+				...local,
+				userId: getScopedUserId(),
+				sharedRole: remote.role,
+				link,
+				serverRevision: local.serverRevision ?? remote.revision
+			};
+			const outcome = await syncCrdtPage(
+				pageLinkApi.docs(token, linkAuthorName),
+				local,
+				{ revision: remote.revision, updated_at: remote.updated_at },
+				{ canEdit: remote.role === 'edit', ownerId: remote.owner_id }
+			);
+			if (!outcome)
+				throw new Error('This page does not support link sharing yet. Ask the owner to try again.');
+			if (outcome.diverged && local.syncStatus !== 'synced') {
+				linkLoadError =
+					'The shared page changed while you were offline. Your local draft was kept; retry to merge it.';
+				linkState = 'error';
+				return;
+			}
+			const page = { ...outcome.page, userId: getScopedUserId(), sharedRole: remote.role, link };
+			const pages = session.pages.some((entry) => entry.id === page.id)
+				? session.pages.map((entry) => (entry.id === page.id ? page : entry))
+				: [...session.pages, page];
+			replaceLocalSession(ensureValidActivePage({ ...session, pages, activePageId: page.id }), {
+				persist: true
+			});
+			linkState = 'ready';
+		} catch (error) {
+			linkState = isBrowserOnline() ? 'error' : 'offline';
+			linkLoadError = getErrorMessage(error, 'Could not open this page link. Retry when online.');
+		}
+	}
+
+	function retryPageLink() {
+		if (pendingLinkToken) {
+			linkState = 'idle';
+			linkLoadError = '';
+			void openPageLink(pendingLinkToken);
+		}
+	}
+
+	function scheduleLinkSync(pageId: string) {
+		if (!isBrowserOnline()) return;
+		const oldTimer = linkSyncTimers.get(pageId);
+		if (oldTimer) clearTimeout(oldTimer);
+		linkSyncTimers.set(
+			pageId,
+			setTimeout(() => {
+				linkSyncTimers.delete(pageId);
+				void syncLinkedPage(pageId);
+			}, 500)
+		);
+	}
+
+	function syncLinkedPage(pageId: string): Promise<void> {
+		const active = activeLinkSyncs.get(pageId);
+		if (active) return active;
+		const task = performLinkSync(pageId)
+			.then((synced) => {
+				const page = session.pages.find((entry) => entry.id === pageId);
+				if (
+					synced &&
+					page?.link?.role === 'edit' &&
+					page.syncStatus !== 'synced' &&
+					isBrowserOnline()
+				) {
+					scheduleLinkSync(pageId);
+				}
+			})
+			.finally(() => activeLinkSyncs.delete(pageId));
+		activeLinkSyncs.set(pageId, task);
+		return task;
+	}
+
+	async function performLinkSync(pageId: string): Promise<boolean> {
+		if (!isBrowserOnline()) return false;
+		const original = session.pages.find((page) => page.id === pageId);
+		if (!original?.link || original.link.role !== 'edit') return false;
+		const captured = captureCrdtEdits(original);
+		if (captured !== original) {
+			const previous = session;
+			session = {
+				...session,
+				pages: session.pages.map((page) => (page.id === pageId ? captured : page))
+			};
+			await persistWorkspaceState(previous, session);
+		}
+		const sourceSession = session;
+		const local = sourceSession.pages.find((page) => page.id === pageId);
+		if (!local?.link) return false;
+		try {
+			const outcome = await syncCrdtPage(
+				pageLinkApi.docs(local.link.token, linkAuthorName),
+				local,
+				{
+					revision: local.serverRevision ?? 1,
+					updated_at: local.updatedAt,
+					crdt_seq: local.crdt?.serverSeq
+				},
+				{ canEdit: true, ownerId: local.link.ownerId }
+			);
+			if (!outcome)
+				throw new Error('The shared page is unavailable. Your local draft remains saved.');
+			const nextSession = {
+				...session,
+				pages: session.pages.map((page) => (page.id === pageId ? outcome.page : page))
+			};
+			const merged = applyCrdtMerges(nextSession, session, sourceSession, [outcome.merge]);
+			replaceLocalSession(merged.session, { persist: true });
+			linkLoadError = '';
+			return true;
+		} catch (error) {
+			linkLoadError = getErrorMessage(
+				error,
+				'Could not sync this shared page. Your local draft remains saved.'
+			);
+			return false;
+		}
+	}
+
 	function sharingAccountKey(user: AuthSessionSummary | null) {
 		return user ? JSON.stringify([user.userId, user.sessionId, user.email]) : '';
 	}
@@ -722,7 +896,13 @@
 		shareContext = {
 			pageId: activePage.id,
 			accountKey: sharingAccountKey(authUser),
-			mode: !authUser ? 'signed-out' : activePage.sharedRole ? 'recipient' : 'owner'
+			mode: activePage.link
+				? 'recipient'
+				: !authUser
+					? 'signed-out'
+					: activePage.sharedRole
+						? 'recipient'
+						: 'owner'
 		};
 	}
 
@@ -1089,6 +1269,15 @@
 		networkOnline = isBrowserOnline();
 
 		const cachedAuthSession = readCachedAuthSession();
+		const linkToken = new URL(window.location.href).hash
+			.slice(1)
+			.split('&')
+			.map((part) => part.split('='))
+			.find(([key]) => key === 'link')?.[1];
+		if (linkToken && /^[a-f0-9]{64}$/.test(linkToken)) {
+			pendingLinkToken = linkToken;
+			linkAuthorName = getAnonymousFruitName(window.localStorage);
+		}
 		const invite = new URL(window.location.href).searchParams.get('invite');
 		if (invite && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(invite)) {
 			invitedPageId = invite.toLowerCase();
@@ -1108,6 +1297,8 @@
 	onDestroy(() => {
 		clearHideChromeTimeout();
 		clearEditorIdleFlush();
+		for (const timer of linkSyncTimers.values()) clearTimeout(timer);
+		linkSyncTimers.clear();
 		syncController.cancel();
 		syncAbort?.abort();
 		activePageController.cancel();
@@ -1150,6 +1341,7 @@
 				const hydrated = applyHydratedSession(localSession);
 				session = mergeEditorSelections(hydrated.session, session);
 				loaded = hydrated.loaded;
+				if (loaded && pendingLinkToken && linkState === 'idle') void openPageLink(pendingLinkToken);
 				preferences = localPreferences;
 				appSyncStatus = localSyncStatus;
 				applyTheme(localPreferences.themeMode);
@@ -1162,8 +1354,21 @@
 		preferences = loadedAuthState.preferences;
 		applyTheme(preferences.themeMode);
 
-		if (!areEditorSessionsEquivalent(loadedAuthState.session, session)) {
-			replaceLocalSession(mergeEditorSelections(loadedAuthState.session, session), {
+		const linkedPages = session.pages.filter((page) => page.link);
+		const accountPages = loadedAuthState.session.pages.filter(
+			(page) => !linkedPages.some((linked) => linked.id === page.id)
+		);
+		const accountSessionWithLinks: EditorSession = {
+			...loadedAuthState.session,
+			pages: [...accountPages, ...linkedPages],
+			activePageId: linkedPages.some(
+				(page) => page.id === session.activePageId && page.deletedAt === null
+			)
+				? session.activePageId
+				: loadedAuthState.session.activePageId
+		};
+		if (!areEditorSessionsEquivalent(accountSessionWithLinks, session)) {
+			replaceLocalSession(mergeEditorSelections(accountSessionWithLinks, session), {
 				source: loadedAuthState.user
 					? 'accountController:authenticated-session'
 					: 'accountController:anonymous-session'
@@ -1564,6 +1769,10 @@
 		networkOnline = true;
 		appSyncStatus = getSettledAppSyncStatus(session);
 		requestImmediateSync();
+		if (linkState === 'offline') retryPageLink();
+		for (const page of session.pages) {
+			if (page.link?.role === 'edit' && page.syncStatus !== 'synced') scheduleLinkSync(page.id);
+		}
 	}
 
 	function handleWindowBeforeUnload() {
@@ -1727,6 +1936,28 @@
 		</Navbar>
 	</div>
 
+	{#if pendingLinkToken && (linkState === 'loading' || linkState === 'offline' || linkState === 'error' || linkState === 'ready')}
+		<div
+			class="page-link-status"
+			role={linkState === 'error' || linkState === 'offline' ? 'alert' : 'status'}
+		>
+			{#if linkState === 'loading'}Opening shared page…
+			{:else if linkState === 'offline'}{linkLoadError}<Button size="sm" onclick={retryPageLink}
+					>Retry</Button
+				>
+			{:else if linkState === 'error'}{linkLoadError}<Button size="sm" onclick={retryPageLink}
+					>Retry</Button
+				>
+			{:else if activePage.link}
+				{activePage.sharedRole === 'edit' ? `Editing as ${linkAuthorName}` : 'Viewing shared page'}
+				{#if linkLoadError}<span role="alert">{linkLoadError}</span><Button
+						size="sm"
+						onclick={() => scheduleLinkSync(activePage.id)}>Retry sync</Button
+					>{/if}
+			{/if}
+		</div>
+	{/if}
+
 	{#if drawerOpen}
 		<button
 			class="scrim"
@@ -1745,6 +1976,9 @@
 			pageId={context.pageId}
 			mode={context.mode}
 			api={pageSharingApi}
+			linkApi={pageLinkSharingApi}
+			pageTitle={session.pages.find((page) => page.id === context.pageId)?.title ?? ''}
+			linkAccess={session.pages.find((page) => page.id === context.pageId)?.link ?? null}
 			isPublished={() => isSharePagePublished(context.pageId)}
 			publish={(signal) => publishSharePage(context, signal)}
 			isCurrent={() => isShareCurrent(context)}
@@ -2032,6 +2266,23 @@
 </AppShell>
 
 <style>
+	.page-link-status {
+		position: fixed;
+		z-index: 28;
+		inset-inline: var(--space-3);
+		bottom: var(--space-3);
+		max-width: 36rem;
+		margin-inline: auto;
+		padding: var(--space-2) var(--space-3);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-2);
+		background: var(--color-bg);
+		box-shadow: var(--shadow-2);
+		font-size: var(--font-size-sm);
+	}
+	.page-link-status :global(button) {
+		margin-inline-start: var(--space-2);
+	}
 	.invite-notice {
 		position: fixed;
 		z-index: 29;

@@ -193,7 +193,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
 		updateProfile(displayName: string) {
 			return request('/auth/profile', {
 				method: 'PUT',
-				body: JSON.stringify({ displayName })
+				body: JSON.stringify({ username: displayName })
 			});
 		},
 		unlinkIdentity(identityId) {

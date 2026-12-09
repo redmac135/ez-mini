@@ -315,6 +315,7 @@ function normalizePage(value: unknown, index: number, userId: string): EditorPag
 		...(value.sharedRole === 'view' || value.sharedRole === 'edit'
 			? { sharedRole: value.sharedRole }
 			: {}),
+		...(isPageLinkAccess(value.link) ? { link: value.link } : {}),
 		title:
 			typeof value.title === 'string' && value.title.trim().length > 0
 				? value.title.trim()
@@ -349,6 +350,17 @@ function normalizePage(value: unknown, index: number, userId: string): EditorPag
 
 function isLegacyEditorState(value: object): value is EditorState {
 	return 'text' in value && 'selectionStart' in value && 'selectionEnd' in value;
+}
+
+function isPageLinkAccess(value: unknown): value is PageRecord['link'] {
+	if (!isRecord(value)) return false;
+	return (
+		typeof value.token === 'string' &&
+		/^[a-f0-9]{64}$/.test(value.token) &&
+		typeof value.ownerId === 'string' &&
+		typeof value.path === 'string' &&
+		(value.role === 'view' || value.role === 'edit')
+	);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

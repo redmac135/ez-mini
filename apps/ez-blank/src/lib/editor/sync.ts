@@ -377,7 +377,10 @@ export async function syncUserPages(
 				}
 			}
 		}
-		const shared = localSession.pages.filter((page) => page.userId === userId && page.sharedRole);
+		const shared = localSession.pages.filter(
+			(page) => page.userId === userId && page.sharedRole && !page.link
+		);
+		const linked = localSession.pages.filter((page) => page.userId === userId && page.link);
 		let sharedSyncFailed = false;
 		if (api.shared && options.includeShared !== false) {
 			try {
@@ -390,7 +393,7 @@ export async function syncUserPages(
 					now,
 					signal
 				);
-				pages.push(...result.pages);
+				pages.push(...result.pages, ...linked);
 				pushedIds.push(...result.pushedIds);
 				pulledIds.push(...result.pulledIds);
 				conflictIds.push(...result.conflictIds);
@@ -399,11 +402,11 @@ export async function syncUserPages(
 				sharedSyncFailed = result.failed;
 			} catch (error) {
 				if (signal?.aborted || httpStatus(error) === 401) throw error;
-				pages.push(...shared);
+				pages.push(...shared, ...linked);
 				sharedSyncFailed = true;
 			}
 		} else {
-			pages.push(...shared);
+			pages.push(...shared, ...linked);
 		}
 		if (!pages.some((page) => page.deletedAt === null)) {
 			pages.push(createPage('', { userId, isEphemeral: true }));

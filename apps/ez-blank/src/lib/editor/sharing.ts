@@ -6,6 +6,38 @@ export interface PageShare {
 	pending?: boolean;
 }
 
+export interface PageLinkRecord {
+	role: PageShareRole;
+	created_at: string;
+}
+
+export interface CreatedPageLink {
+	role: PageShareRole;
+	token: string;
+	username_slug: string | null;
+	page_slug: string | null;
+}
+
+export interface PageLinkSharingApi {
+	listLinks(pageId: string, signal: AbortSignal): Promise<{ links: PageLinkRecord[] }>;
+	createLink(pageId: string, role: PageShareRole, signal: AbortSignal): Promise<CreatedPageLink>;
+	revokeLink(
+		pageId: string,
+		role: PageShareRole,
+		signal: AbortSignal
+	): Promise<{ removed: boolean }>;
+	getPageSlug(
+		pageId: string,
+		signal: AbortSignal
+	): Promise<{ slug: string | null; username_slug: string | null }>;
+	checkPageSlug(
+		pageId: string,
+		slug: string,
+		signal: AbortSignal
+	): Promise<{ available: boolean; slug: string | null }>;
+	setPageSlug(pageId: string, slug: string, signal: AbortSignal): Promise<{ slug: string }>;
+}
+
 export interface PageSharingApi {
 	lookup(email: string, signal: AbortSignal): Promise<{ exists: boolean }>;
 	list(pageId: string, signal: AbortSignal): Promise<{ shares: PageShare[] }>;

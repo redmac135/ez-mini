@@ -59,7 +59,7 @@
 	name="Edit display name"
 	args={{ identities, displayName: 'taylor-dev', displayNameDraft: 'taylor-dev' }}
 	play={async ({ canvas, userEvent }) => {
-		const input = canvas.getByRole('textbox', { name: 'Display name' });
+		const input = canvas.getByRole('textbox', { name: 'Username' });
 		await userEvent.clear(input);
 		await expect(input).toHaveAttribute('aria-invalid', 'true');
 		await expect(canvas.getByRole('button', { name: 'Save' })).toBeDisabled();

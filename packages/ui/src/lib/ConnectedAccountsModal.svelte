@@ -72,14 +72,15 @@
 			<Button size="sm" onclick={onRetry}>Retry</Button>
 		</div>
 	{/if}
-	<section class="profile-section" aria-labelledby="display-name-heading">
-		<h3 id="display-name-heading">Display name</h3>
+	<section class="profile-section" aria-labelledby="username-heading">
+		<h3 id="username-heading">Username</h3>
 		<input
-			id="account-display-name"
-			aria-labelledby="display-name-heading"
+			id="account-username"
+			aria-labelledby="username-heading"
 			aria-invalid={!displayNameDraft.trim()}
 			class:invalid={!displayNameDraft.trim()}
 			value={displayNameDraft}
+			title={displayName ? `Current username: ${displayName}` : undefined}
 			maxlength="80"
 			autocomplete="nickname"
 			disabled={loading || displayNameSaving}
@@ -157,8 +158,7 @@
 				displayNameSaving ||
 				busyIdentityId !== null ||
 				busyProvider !== null ||
-				!displayNameDraft.trim() ||
-				displayNameDraft.trim() === displayName}
+				!displayNameDraft.trim()}
 			onclick={onSaveDisplayName}>{displayNameSaving ? 'Saving…' : 'Save'}</Button
 		>
 	</svelte:fragment>
