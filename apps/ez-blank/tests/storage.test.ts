@@ -47,6 +47,26 @@ test('EditorStorage saves and loads anonymous state through the blank database s
 	assert.equal(loaded.pages[0]?.isEphemeral, false);
 });
 
+test('EditorStorage keeps public-link drafts local across reloads', async () => {
+	const session = createSession(ANONYMOUS_USERID);
+	const page = session.pages[0]!;
+	page.content = 'offline link draft';
+	page.sharedRole = 'edit';
+	page.link = {
+		path: '/bob-marley/trip-plans?access=edit',
+		role: 'edit'
+	};
+	page.syncStatus = 'dirty';
+
+	await EditorStorage.saveAnonymousState(session);
+
+	const loaded = await EditorStorage.loadAnonymousState();
+	const restored = loaded.pages.find((entry) => entry.id === page.id);
+	assert.equal(restored?.content, 'offline link draft');
+	assert.equal(restored?.syncStatus, 'dirty');
+	assert.deepEqual(restored?.link, page.link);
+});
+
 test('EditorStorage persists anonymous edits separately from signed-in accounts', async () => {
 	const anonymousSession = createSession(ANONYMOUS_USERID, 'page-a');
 	anonymousSession.pages[0]!.content = 'anonymous draft';

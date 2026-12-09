@@ -27,6 +27,7 @@ export function areEditorSessionsEquivalent(a: EditorSession, b: EditorSession):
 		if (
 			left.id !== right.id ||
 			left.sharedRole !== right.sharedRole ||
+			JSON.stringify(left.link ?? null) !== JSON.stringify(right.link ?? null) ||
 			(left.editGeneration ?? 0) !== (right.editGeneration ?? 0) ||
 			(left.serverRevision ?? null) !== (right.serverRevision ?? null) ||
 			left.syncStatus !== right.syncStatus ||
@@ -75,7 +76,12 @@ export function getChangedPageEvents(
 			events.set(`title-updated:${id}`, { type: 'title-updated', id });
 		}
 
-		if (contentChanged || deleteChanged || previousPage.sharedRole !== nextPage.sharedRole) {
+		if (
+			contentChanged ||
+			deleteChanged ||
+			previousPage.sharedRole !== nextPage.sharedRole ||
+			JSON.stringify(previousPage.link ?? null) !== JSON.stringify(nextPage.link ?? null)
+		) {
 			events.set(`page-updated:${id}`, { type: 'page-updated', id });
 		}
 	}

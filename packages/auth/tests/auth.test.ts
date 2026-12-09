@@ -28,6 +28,33 @@ test('auth client sends credentials and normalizes API URL', async () => {
 	assert.equal(requests[0]?.headers.get('content-type'), 'application/json');
 });
 
+test('public username endpoints exist only for clients that opt in', async () => {
+	const requests: Request[] = [];
+	const fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+		requests.push(new Request(input, init));
+		return Response.json({ username: 'Bob Marley', usernameSlug: 'bob-marley' });
+	};
+	const defaultClient = createAuthClient({ apiUrl: 'https://api.example.test/v1', fetch });
+	assert.equal(defaultClient.getUsername, undefined);
+	assert.equal(defaultClient.updateUsername, undefined);
+
+	const blankClient = createAuthClient({
+		apiUrl: 'https://api.example.test/v1',
+		fetch,
+		publicUsername: true
+	});
+	await blankClient.getUsername?.();
+	await blankClient.updateUsername?.('Bob Marley');
+	assert.deepEqual(
+		requests.map((request) => `${request.method} ${request.url}`),
+		[
+			'GET https://api.example.test/v1/auth/username',
+			'PUT https://api.example.test/v1/auth/username'
+		]
+	);
+	assert.deepEqual(await requests[1]?.json(), { username: 'Bob Marley' });
+});
+
 test('session lookup forwards an abort signal to fetch', async () => {
 	let requestSignal: AbortSignal | null = null;
 	const client = createAuthClient({

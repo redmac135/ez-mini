@@ -7,6 +7,7 @@
 	import type { AuthSessionSummary } from '@ez/auth';
 	import { createAccountDataController } from '@ez/account';
 	import { onDestroy, onMount, tick } from 'svelte';
+	import { SvelteMap } from 'svelte/reactivity';
 	import { fade } from 'svelte/transition';
 	import { Editor, type EditorDocument } from '@ez/editor';
 	import {
@@ -72,6 +73,7 @@
 	} from '$lib/editor/core/preferences';
 	import { EditorStorage } from '$lib/editor/persistence/storage';
 	import { ANONYMOUS_USERID } from '$lib/editor/persistence/records';
+	import { getAnonymousFruitName } from '$lib/editor/anonymous-name';
 	import {
 		applyCrdtMerges,
 		captureSessionCrdtEdits,
@@ -79,10 +81,19 @@
 		reconcileSyncResult,
 		syncUserPages
 	} from '$lib/editor/sync';
-	import { auth, getPageDocTopic, pagesApi, pageSharingApi } from '$lib/api';
+	import {
+		auth,
+		getPageDocTopic,
+		pageLinkApi,
+		pageLinkSharingApi,
+		pagesApi,
+		pageSharingApi
+	} from '$lib/api';
+	import { captureCrdtEdits, syncCrdtPage } from '$lib/editor/collab/crdt-sync';
 	import { PUBLIC_SUPABASE_PUBLISHABLE_KEY, PUBLIC_SUPABASE_URL } from '$env/static/public';
 	import { connectSupabaseRealtime, createDoorbell } from '$lib/editor/collab/doorbell';
 	import ShareModal from '$lib/ShareModal.svelte';
+	import { mergeScopedLinkPages } from '$lib/editor/sharing';
 	import {
 		clonePageForUser,
 		createPage,
@@ -138,6 +149,13 @@
 		accountKey: string;
 		mode: 'owner' | 'signed-out' | 'recipient';
 	};
+	type PublicLinkRoute = { usernameSlug: string; pageSlug: string; role: 'view' | 'edit' };
+	let pendingPublicLink: PublicLinkRoute | null = null;
+	let linkState: 'idle' | 'loading' | 'offline' | 'error' | 'ready' = 'idle';
+	let linkLoadError = '';
+	let linkAuthorName = '';
+	const linkSyncTimers = new SvelteMap<string, ReturnType<typeof setTimeout>>();
+	const activeLinkSyncs = new SvelteMap<string, Promise<void>>();
 	let shareContext: ShareContext | null = null;
 	let exportOpen = false;
 	const exportFormats = ['Formatted', 'Markdown'] as const;
@@ -224,14 +242,7 @@
 		},
 		getErrorMessage,
 		replaceOAuthUrl: (url) => {
-			const nextUrl = new URL(url);
-			// This URL comes from the current app page after removing OAuth callback parameters.
-			const route: '/' | `/?${string}` | `/#${string}` = nextUrl.search
-				? `/?${nextUrl.search.slice(1)}${nextUrl.hash}`
-				: nextUrl.hash
-					? `/#${nextUrl.hash.slice(1)}`
-					: '/';
-			replaceState(resolve(route), appPage.state);
+			replaceState(resolve(appRouteFor(new URL(url))), appPage.state);
 		},
 		onNotice(message) {
 			showStatusNotice(message);
@@ -384,6 +395,7 @@
 				markSavedLocally();
 				scheduleEditorIdleFlush();
 				scheduleDebouncedSync();
+				if (nextPage.link?.role === 'edit') scheduleLinkSync(nextPage.id);
 			}
 			void persistWorkspaceState(previousSession, transition.persistedSession);
 		}
@@ -469,15 +481,15 @@
 
 	function closePage(pageId: string) {
 		const deletedPage = session.pages.find((page) => page.id === pageId);
-		if (!deletedPage || deletedPage.sharedRole) {
+		if (!deletedPage || (deletedPage.sharedRole && !deletedPage.link)) {
 			menuPageId = null;
 			deletePageId = null;
 			return;
 		}
 
-		const nextPages = session.pages.map((page) =>
-			page.id === pageId ? markPageDeleted(page) : page
-		);
+		const nextPages = deletedPage.link
+			? session.pages.filter((page) => page.id !== pageId)
+			: session.pages.map((page) => (page.id === pageId ? markPageDeleted(page) : page));
 		const nextVisiblePages = nextPages.filter((page) => page.deletedAt === null);
 		if (nextVisiblePages.length === 0) {
 			const replacementPage = createPage('', { userId: getScopedUserId(), isEphemeral: true });
@@ -593,7 +605,9 @@
 				...session,
 				pages: [
 					...session.pages,
-					...pendingAnonymousImportSession.pages.map((page) => clonePageForUser(page, targetUserId))
+					...pendingAnonymousImportSession.pages
+						.filter((page) => !page.link)
+						.map((page) => clonePageForUser(page, targetUserId))
 				],
 				activePageId: session.activePageId
 			};
@@ -692,6 +706,188 @@
 		}
 	}
 
+	function publicLinkPath(route: PublicLinkRoute) {
+		return `/${route.usernameSlug}/${route.pageSlug}${route.role === 'edit' ? '?access=edit' : ''}`;
+	}
+
+	function linkAuthorLabel() {
+		if (authUser) return 'Account user';
+		return linkAuthorName || getAnonymousFruitName(window.localStorage);
+	}
+
+	async function openPageLink(route: PublicLinkRoute) {
+		if (!browser || !loaded || !route || linkState === 'loading') return;
+		if (!isBrowserOnline()) {
+			linkState = 'offline';
+			linkLoadError = 'You are offline. Reconnect and retry to open this shared page.';
+			return;
+		}
+		linkState = 'loading';
+		linkLoadError = '';
+		try {
+			const remote = await pageLinkApi.resolve(route.usernameSlug, route.pageSlug, route.role);
+			if (remote.role !== route.role)
+				throw new Error('This page link no longer has that access level.');
+			if (!remote.crdt_enabled)
+				throw new Error(
+					'This page is not ready to open with a link. Ask the owner to retry sharing.'
+				);
+
+			const existing = session.pages.find((page) => page.id === remote.page_id);
+			if (existing && !existing.link) {
+				// Never replace an owned or account-shared page with a public-link copy.
+				replaceLocalSession({ ...session, activePageId: existing.id });
+				linkState = 'ready';
+				return;
+			}
+
+			const link = { path: publicLinkPath(route), role: remote.role } as const;
+			const local: EditorPage = existing
+				? {
+						...existing,
+						userId: getScopedUserId(),
+						sharedRole: remote.role,
+						link,
+						serverRevision: existing.serverRevision ?? remote.revision
+					}
+				: {
+						...createPage(remote.content, {
+							id: remote.page_id,
+							userId: getScopedUserId(),
+							isEphemeral: false
+						}),
+						title: remote.title,
+						serverRevision: remote.revision,
+						updatedAt: remote.updated_at,
+						lastKnownRemoteUpdatedAt: remote.updated_at,
+						sharedRole: remote.role,
+						link,
+						syncStatus: 'synced',
+						isEphemeral: false
+					};
+			const outcome = await syncCrdtPage(
+				pageLinkApi.docs(link, linkAuthorLabel()),
+				local,
+				{ revision: remote.revision, updated_at: remote.updated_at },
+				{ canEdit: remote.role === 'edit', ownerId: null }
+			);
+			if (!outcome) throw new Error('This page is unavailable. Ask the owner to try again.');
+			if (outcome.diverged && local.syncStatus !== 'synced') {
+				linkLoadError =
+					'The shared page changed while you were offline. Your local draft was kept; retry to merge it.';
+				linkState = 'error';
+				return;
+			}
+			const current = session.pages.find((entry) => entry.id === remote.page_id);
+			if (current && !current.link) {
+				replaceLocalSession({ ...session, activePageId: current.id });
+				linkState = 'ready';
+				return;
+			}
+			const page = { ...outcome.page, userId: getScopedUserId(), sharedRole: remote.role, link };
+			const pages = session.pages.some((entry) => entry.id === page.id)
+				? session.pages.map((entry) => (entry.id === page.id ? page : entry))
+				: [...session.pages, page];
+			replaceLocalSession(ensureValidActivePage({ ...session, pages, activePageId: page.id }), {
+				persist: true
+			});
+			linkState = 'ready';
+		} catch (error) {
+			linkState = isBrowserOnline() ? 'error' : 'offline';
+			linkLoadError = getErrorMessage(error, 'Could not open this page link. Retry when online.');
+		}
+	}
+
+	function retryPageLink() {
+		if (pendingPublicLink) {
+			linkState = 'idle';
+			linkLoadError = '';
+			void openPageLink(pendingPublicLink);
+		}
+	}
+
+	function scheduleLinkSync(pageId: string) {
+		if (!isBrowserOnline()) return;
+		const oldTimer = linkSyncTimers.get(pageId);
+		if (oldTimer) clearTimeout(oldTimer);
+		linkSyncTimers.set(
+			pageId,
+			setTimeout(() => {
+				linkSyncTimers.delete(pageId);
+				void syncLinkedPage(pageId);
+			}, 500)
+		);
+	}
+
+	function syncLinkedPage(pageId: string): Promise<void> {
+		const active = activeLinkSyncs.get(pageId);
+		if (active) return active;
+		const task = performLinkSync(pageId)
+			.then((synced) => {
+				const page = session.pages.find((entry) => entry.id === pageId);
+				if (
+					synced &&
+					page?.link?.role === 'edit' &&
+					page.syncStatus !== 'synced' &&
+					isBrowserOnline()
+				) {
+					scheduleLinkSync(pageId);
+				}
+			})
+			.finally(() => activeLinkSyncs.delete(pageId));
+		activeLinkSyncs.set(pageId, task);
+		return task;
+	}
+
+	async function performLinkSync(pageId: string): Promise<boolean> {
+		if (!isBrowserOnline()) return false;
+		const original = session.pages.find((page) => page.id === pageId);
+		if (!original?.link || original.link.role !== 'edit') return false;
+		const captured = captureCrdtEdits(original);
+		if (captured !== original) {
+			const previous = session;
+			session = {
+				...session,
+				pages: session.pages.map((page) => (page.id === pageId ? captured : page))
+			};
+			await persistWorkspaceState(previous, session);
+		}
+		const sourceSession = session;
+		const local = sourceSession.pages.find((page) => page.id === pageId);
+		if (!local?.link) return false;
+		try {
+			const outcome = await syncCrdtPage(
+				pageLinkApi.docs(local.link, linkAuthorLabel()),
+				local,
+				{
+					revision: local.serverRevision ?? 1,
+					updated_at: local.updatedAt,
+					crdt_seq: local.crdt?.serverSeq
+				},
+				{ canEdit: true, ownerId: null }
+			);
+			if (!outcome)
+				throw new Error('The shared page is unavailable. Your local draft remains saved.');
+			const nextSession = {
+				...session,
+				pages: session.pages.map((page) => (page.id === pageId ? outcome.page : page))
+			};
+			const merged = applyCrdtMerges(nextSession, session, sourceSession, [outcome.merge]);
+			replaceLocalSession(merged.session, { persist: true });
+			linkLoadError = '';
+			return true;
+		} catch (error) {
+			linkLoadError =
+				(error as { status?: unknown } | null)?.status === 404
+					? 'This shared link is no longer available. Your local copy is kept; remove it from the page menu when you no longer need it.'
+					: getErrorMessage(
+							error,
+							'Could not sync this shared page. Your local draft remains saved.'
+						);
+			return false;
+		}
+	}
+
 	function sharingAccountKey(user: AuthSessionSummary | null) {
 		return user ? JSON.stringify([user.userId, user.sessionId, user.email]) : '';
 	}
@@ -722,7 +918,13 @@
 		shareContext = {
 			pageId: activePage.id,
 			accountKey: sharingAccountKey(authUser),
-			mode: !authUser ? 'signed-out' : activePage.sharedRole ? 'recipient' : 'owner'
+			mode: activePage.link
+				? 'recipient'
+				: !authUser
+					? 'signed-out'
+					: activePage.sharedRole
+						? 'recipient'
+						: 'owner'
 		};
 	}
 
@@ -765,7 +967,7 @@
 		}
 		let page = currentPage();
 		const { title, content } = page;
-		if (page.serverRevision != null && page.syncStatus === 'synced') return;
+		if (page.serverRevision != null && page.syncStatus === 'synced' && page.crdt) return;
 		if (page.isEphemeral) {
 			const saved = materializePage(page);
 			persistSession({
@@ -775,7 +977,7 @@
 		}
 		if (activeSync) await activeSync;
 		page = currentPage();
-		if (page.serverRevision == null || page.syncStatus !== 'synced') {
+		if (page.serverRevision == null || page.syncStatus !== 'synced' || !page.crdt) {
 			await executeSync({ showSuccessNotice: false });
 			page = currentPage();
 		}
@@ -1089,6 +1291,21 @@
 		networkOnline = isBrowserOnline();
 
 		const cachedAuthSession = readCachedAuthSession();
+		const currentUrl = new URL(window.location.href);
+		const pathSegments = currentUrl.pathname.split('/').filter(Boolean);
+		const requestedRole = currentUrl.searchParams.get('access') ?? 'view';
+		if (
+			pathSegments.length === 2 &&
+			pathSegments.every((part) => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(part)) &&
+			(requestedRole === 'view' || requestedRole === 'edit')
+		) {
+			pendingPublicLink = {
+				usernameSlug: pathSegments[0]!,
+				pageSlug: pathSegments[1]!,
+				role: requestedRole
+			};
+			linkAuthorName = getAnonymousFruitName(window.localStorage);
+		}
 		const invite = new URL(window.location.href).searchParams.get('invite');
 		if (invite && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(invite)) {
 			invitedPageId = invite.toLowerCase();
@@ -1108,6 +1325,8 @@
 	onDestroy(() => {
 		clearHideChromeTimeout();
 		clearEditorIdleFlush();
+		for (const timer of linkSyncTimers.values()) clearTimeout(timer);
+		linkSyncTimers.clear();
 		syncController.cancel();
 		syncAbort?.abort();
 		activePageController.cancel();
@@ -1126,6 +1345,14 @@
 		user: AuthSessionSummary | null,
 		options: { signal?: AbortSignal } = {}
 	) {
+		const sourceSession = session;
+		const sourceWasAnonymous = authUser === null;
+		const anonymousLinksToCarry =
+			user && sourceWasAnonymous
+				? sourceSession.pages
+						.filter((page) => page.link && page.userId === ANONYMOUS_USERID)
+						.map((page) => ({ ...page, userId: user.userId }))
+				: [];
 		if (user) {
 			appSyncStatus = isBrowserOnline() ? 'syncing' : 'offline';
 		}
@@ -1148,8 +1375,16 @@
 				appSyncStatus: localSyncStatus
 			}) {
 				const hydrated = applyHydratedSession(localSession);
-				session = mergeEditorSelections(hydrated.session, session);
+				const localIds = new Set(hydrated.session.pages.map((page) => page.id));
+				const carried = anonymousLinksToCarry.filter((page) => !localIds.has(page.id));
+				const withCarriedLinks = {
+					...hydrated.session,
+					pages: [...hydrated.session.pages, ...carried]
+				};
+				session = mergeEditorSelections(withCarriedLinks, sourceSession);
 				loaded = hydrated.loaded;
+				if (loaded && pendingPublicLink && linkState === 'idle')
+					void openPageLink(pendingPublicLink);
 				preferences = localPreferences;
 				appSyncStatus = localSyncStatus;
 				applyTheme(localPreferences.themeMode);
@@ -1162,8 +1397,15 @@
 		preferences = loadedAuthState.preferences;
 		applyTheme(preferences.themeMode);
 
-		if (!areEditorSessionsEquivalent(loadedAuthState.session, session)) {
-			replaceLocalSession(mergeEditorSelections(loadedAuthState.session, session), {
+		const targetUserId = loadedAuthState.user?.userId ?? ANONYMOUS_USERID;
+		const accountSessionWithLinks = mergeScopedLinkPages(
+			loadedAuthState.session,
+			session,
+			targetUserId
+		);
+		if (!areEditorSessionsEquivalent(accountSessionWithLinks, session)) {
+			replaceLocalSession(mergeEditorSelections(accountSessionWithLinks, session), {
+				persist: true,
 				source: loadedAuthState.user
 					? 'accountController:authenticated-session'
 					: 'accountController:anonymous-session'
@@ -1427,12 +1669,14 @@
 		invitedPageId = null;
 		const url = new URL(window.location.href);
 		url.searchParams.delete('invite');
-		const route: '/' | `/?${string}` | `/#${string}` = url.search
-			? `/?${url.search.slice(1)}${url.hash}`
-			: url.hash
-				? `/#${url.hash.slice(1)}`
-				: '/';
-		replaceState(resolve(route), appPage.state);
+		replaceState(resolve(appRouteFor(url)), appPage.state);
+	}
+
+	function appRouteFor(url: URL): `/${string}` {
+		const path: `/${string}` = pendingPublicLink
+			? `/${pendingPublicLink.usernameSlug}/${pendingPublicLink.pageSlug}`
+			: '/';
+		return `${path}${url.search}${url.hash}`;
 	}
 
 	function openInvitedPage(fresh: EditorSession, sharedSyncFailed: boolean) {
@@ -1564,6 +1808,10 @@
 		networkOnline = true;
 		appSyncStatus = getSettledAppSyncStatus(session);
 		requestImmediateSync();
+		if (linkState === 'offline') retryPageLink();
+		for (const page of session.pages) {
+			if (page.link?.role === 'edit' && page.syncStatus !== 'synced') scheduleLinkSync(page.id);
+		}
 	}
 
 	function handleWindowBeforeUnload() {
@@ -1727,6 +1975,30 @@
 		</Navbar>
 	</div>
 
+	{#if pendingPublicLink && (linkState === 'loading' || linkState === 'offline' || linkState === 'error' || linkState === 'ready')}
+		<div
+			class="page-link-status"
+			role={linkState === 'error' || linkState === 'offline' ? 'alert' : 'status'}
+		>
+			{#if linkState === 'loading'}Opening shared page…
+			{:else if linkState === 'offline'}{linkLoadError}<Button size="sm" onclick={retryPageLink}
+					>Retry</Button
+				>
+			{:else if linkState === 'error'}{linkLoadError}<Button size="sm" onclick={retryPageLink}
+					>Retry</Button
+				>
+			{:else if activePage.link}
+				{activePage.sharedRole === 'edit'
+					? `Editing as ${linkAuthorLabel()}`
+					: 'Viewing shared page'}
+				{#if linkLoadError}<span role="alert">{linkLoadError}</span><Button
+						size="sm"
+						onclick={() => scheduleLinkSync(activePage.id)}>Retry sync</Button
+					>{/if}
+			{:else}This page is already in your workspace.{/if}
+		</div>
+	{/if}
+
 	{#if drawerOpen}
 		<button
 			class="scrim"
@@ -1745,6 +2017,9 @@
 			pageId={context.pageId}
 			mode={context.mode}
 			api={pageSharingApi}
+			linkApi={pageLinkSharingApi}
+			pageTitle={session.pages.find((page) => page.id === context.pageId)?.title ?? ''}
+			linkAccess={session.pages.find((page) => page.id === context.pageId)?.link ?? null}
 			isPublished={() => isSharePagePublished(context.pageId)}
 			publish={(signal) => publishSharePage(context, signal)}
 			isCurrent={() => isShareCurrent(context)}
@@ -1783,9 +2058,11 @@
 
 	{#if deletePage}
 		<ConfirmModal
-			title="Delete page?"
-			message={deletePage.title}
-			actionLabel="Delete"
+			title={deletePage.link ? 'Remove shared page?' : 'Delete page?'}
+			message={deletePage.link && deletePage.syncStatus !== 'synced'
+				? `${deletePage.title}: edits not yet synced to the shared page will be removed from this device.`
+				: deletePage.title}
+			actionLabel={deletePage.link ? 'Remove' : 'Delete'}
 			danger
 			onCancel={closeDeleteModal}
 			onConfirm={() => closePage(deletePage.id)}
@@ -1885,7 +2162,7 @@
 									>{/if}
 							</button>
 						{/if}
-						{#if page.sharedRole !== 'view'}
+						{#if page.sharedRole !== 'view' || page.link}
 							<div class="page-actions">
 								<button
 									type="button"
@@ -1898,12 +2175,14 @@
 								</button>
 								{#if menuPageId === page.id}
 									<FloatingMenu label={`Page menu for ${page.title}`}>
-										<button type="button" on:click={() => startEditingTitle(page.id)}
-											>Edit title</button
-										>
-										{#if !page.sharedRole}<button
+										{#if page.sharedRole !== 'view'}<button
 												type="button"
-												on:click={() => openDeleteModal(page.id)}>Delete</button
+												on:click={() => startEditingTitle(page.id)}>Edit title</button
+											>{/if}
+										{#if !page.sharedRole || page.link}<button
+												type="button"
+												on:click={() => openDeleteModal(page.id)}
+												>{page.link ? 'Remove' : 'Delete'}</button
 											>{/if}
 									</FloatingMenu>
 								{/if}
@@ -2032,6 +2311,23 @@
 </AppShell>
 
 <style>
+	.page-link-status {
+		position: fixed;
+		z-index: 28;
+		inset-inline: var(--space-3);
+		bottom: var(--space-3);
+		max-width: 36rem;
+		margin-inline: auto;
+		padding: var(--space-2) var(--space-3);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-2);
+		background: var(--color-bg);
+		box-shadow: var(--shadow-2);
+		font-size: var(--font-size-sm);
+	}
+	.page-link-status :global(button) {
+		margin-inline-start: var(--space-2);
+	}
 	.invite-notice {
 		position: fixed;
 		z-index: 29;

@@ -28,7 +28,9 @@
 
 <script lang="ts">
 	let actionMessage = $state('');
-	let profileDraft = $state('taylor-dev');
+	let blankMessage = $state('');
+	let blankDraft = $state('Taylor Zhao');
+	let profileDraft = $state('Taylor Zhao');
 </script>
 
 <Story
@@ -37,14 +39,17 @@
 		identities,
 		primaryEmail: 'taylor@example.com',
 		onChangeEmail: async () => {},
-		displayName: 'taylor-dev',
-		displayNameDraft: 'taylor-dev'
+		displayName: 'Taylor Zhao',
+		displayNameDraft: 'Taylor Zhao',
+		showUsername: true,
+		username: 'taylor-dev',
+		usernameSlug: 'taylor-dev',
+		usernameDraft: 'taylor-dev'
 	}}
 	play={async ({ canvas }) => {
 		await expect(canvas.getByText('Email')).toBeVisible();
 		await expect(canvas.getByText('GitHub')).toBeVisible();
-		await expect(canvas.queryByText('Taylor')).not.toBeInTheDocument();
-		await expect(canvas.queryByText('taylor-dev')).not.toBeInTheDocument();
+		await expect(canvas.getByText('Public username')).toBeVisible();
 		await expect(canvas.getByRole('button', { name: 'Change' })).toBeVisible();
 		await expect(canvas.getByRole('button', { name: 'Connect' })).toBeVisible();
 		await expect(canvas.getByRole('button', { name: 'Disconnect' })).toBeVisible();
@@ -57,13 +62,14 @@
 
 <Story
 	name="Edit display name"
-	args={{ identities, displayName: 'taylor-dev', displayNameDraft: 'taylor-dev' }}
+	args={{ identities, displayName: 'Taylor Zhao', displayNameDraft: 'Taylor Zhao' }}
 	play={async ({ canvas, userEvent }) => {
 		const input = canvas.getByRole('textbox', { name: 'Display name' });
 		await userEvent.clear(input);
 		await expect(input).toHaveAttribute('aria-invalid', 'true');
 		await expect(canvas.getByRole('button', { name: 'Save' })).toBeDisabled();
-		await userEvent.type(input, 'Taylor');
+		await expect(canvas.queryByText('Public username')).not.toBeInTheDocument();
+		await userEvent.type(input, 'Taylor Chen');
 		await expect(canvas.getByRole('button', { name: 'Save' })).toBeEnabled();
 	}}
 >
@@ -74,11 +80,63 @@
 			onClose={() => {}}
 			onDisplayNameInput={(value) => (profileDraft = value)}
 			onSaveDisplayName={() => (actionMessage = 'Saved Taylor')}
-			onCancelDisplayName={() => (profileDraft = 'taylor-dev')}
+			onCancelDisplayName={() => (profileDraft = 'Taylor Zhao')}
 		/>
 		<p aria-live="polite">{actionMessage}</p>
 	{/snippet}
 </Story>
+
+<Story
+	name="Blank Done saves a changed display name"
+	args={{
+		identities,
+		showUsername: true,
+		displayName: 'Taylor Zhao',
+		displayNameDraft: 'Taylor Zhao',
+		username: 'taylor-dev',
+		usernameSlug: 'taylor-dev',
+		usernameDraft: 'taylor-dev'
+	}}
+	play={async ({ canvas, userEvent }) => {
+		const input = canvas.getByRole('textbox', { name: 'Display name' });
+		await userEvent.clear(input);
+		await expect(canvas.getByRole('button', { name: 'Done' })).toBeDisabled();
+		await userEvent.type(input, 'Taylor Chen');
+		await userEvent.click(canvas.getByRole('button', { name: 'Done' }));
+		await expect(canvas.getByText('Saved Taylor Chen')).toBeVisible();
+		await expect(canvas.queryByText('Closed')).not.toBeInTheDocument();
+	}}
+>
+	{#snippet template(args)}
+		<ConnectedAccountsModal
+			{...args}
+			displayNameDraft={blankDraft}
+			onClose={() => (blankMessage = 'Closed')}
+			onDisplayNameInput={(value) => (blankDraft = value)}
+			onSaveDisplayName={() => (blankMessage = `Saved ${blankDraft}`)}
+		/>
+		<p aria-live="polite">{blankMessage}</p>
+	{/snippet}
+</Story>
+
+<Story
+	name="Blank username load failure"
+	args={{
+		identities,
+		showUsername: true,
+		displayName: 'Taylor Zhao',
+		displayNameDraft: 'Taylor Zhao',
+		usernameLoadFailed: true,
+		usernameError: 'Could not load your public username. Retry before changing it.'
+	}}
+	play={async ({ canvas }) => {
+		await expect(canvas.getByRole('alert')).toHaveTextContent(
+			'Could not load your public username'
+		);
+		await expect(canvas.getByRole('button', { name: 'Claim username' })).toBeDisabled();
+		await expect(canvas.getByRole('button', { name: 'Retry' })).toBeEnabled();
+	}}
+/>
 
 <Story
 	name="Add Microsoft login method"

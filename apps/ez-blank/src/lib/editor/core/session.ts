@@ -307,6 +307,7 @@ function normalizePage(value: unknown, index: number, userId: string): EditorPag
 	const createdAt = readTimestamp(value.createdAt, value.created_at);
 	const updatedAt = readTimestamp(value.updatedAt, value.updated_at) ?? createdAt;
 	const deletedAt = readNullableTimestamp(value.deletedAt, value.deleted_at);
+	const link = normalizePageLinkAccess(value.link);
 
 	return {
 		id:
@@ -315,6 +316,7 @@ function normalizePage(value: unknown, index: number, userId: string): EditorPag
 		...(value.sharedRole === 'view' || value.sharedRole === 'edit'
 			? { sharedRole: value.sharedRole }
 			: {}),
+		...(link ? { link } : {}),
 		title:
 			typeof value.title === 'string' && value.title.trim().length > 0
 				? value.title.trim()
@@ -349,6 +351,12 @@ function normalizePage(value: unknown, index: number, userId: string): EditorPag
 
 function isLegacyEditorState(value: object): value is EditorState {
 	return 'text' in value && 'selectionStart' in value && 'selectionEnd' in value;
+}
+
+function normalizePageLinkAccess(value: unknown): PageRecord['link'] | null {
+	if (!isRecord(value) || typeof value.path !== 'string') return null;
+	if (value.role !== 'view' && value.role !== 'edit') return null;
+	return { path: value.path, role: value.role };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

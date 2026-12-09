@@ -40,6 +40,10 @@ Open **Share page** in the toolbar, enter one or more email addresses, and choos
 
 Recipients find shared pages in **Pages**. View-only notes remain selectable but cannot be edited, renamed, deleted, or shared again. Shared edits merge with the owner's and other editors' edits. Unsynced edits that can no longer be saved, for example after losing edit access, are preserved as local conflict copies rather than replacing the owner's content. Changes to permissions appear on the next sync. Sharing needs a connection, but cached pages and local edits stay available offline.
 
+### Public URLs
+
+Public page URLs have the form `/{username}/{page}` (view) or `/{username}/{page}?access=edit` (edit). They are not secret: anyone who knows or guesses an enabled URL can open the page at that level, so enable only what you intend to publish. First claim a **Public username** in Profile; it is globally unique and separate from your display name. Then, in **Share page** → **Share by public URL**, save a **Page URL** and choose **Enable & copy** for the view or edit link. Saving a page URL also saves an unsaved page to your account. A URL that has not been enabled never reveals the page. **Revoke** stops a role immediately, and changing your username or the page URL stops old URLs from working. Visitors don't need to sign in: view links are read-only, and edits through an edit link are labelled with a random fruit name. A visitor's copy and unsynced edits are saved locally and sent when back online. Account sharing above is unaffected. API and database details are in the [API README](../api/README.md#api-shape).
+
 ## Scripts
 
 - `pnpm --filter @ez/apps-blank dev` - start Vite.
