@@ -173,6 +173,64 @@ test('a link page removed while account sync is in flight stays removed', async 
 	);
 });
 
+test('an account share of a linked page replaces the link copy and keeps its unsynced draft', async () => {
+	const linked = createPage('link draft', {
+		id: remote.id,
+		userId: recipient,
+		isEphemeral: false
+	});
+	linked.sharedRole = 'edit';
+	linked.link = { path: '/bob-marley/trip-plans?access=edit', role: 'edit' };
+	linked.syncStatus = 'dirty';
+	const result = await syncUserPages(createApi({}), recipient, {
+		pages: [blank, linked],
+		activePageId: linked.id
+	});
+	const copies = result.session.pages.filter((page) => page.id === remote.id);
+	assert.equal(copies.length, 1);
+	assert.equal(copies[0]?.link, undefined);
+	assert.equal(copies[0]?.sharedRole, 'edit');
+	assert.equal(copies[0]?.content, 'First version');
+	const fork = result.session.pages.find(
+		(page) => page.id !== remote.id && page.content === 'link draft'
+	);
+	assert.ok(fork);
+	assert.equal(fork.link, undefined);
+	assert.equal(fork.sharedRole, undefined);
+});
+
+test('a link page refreshed while account sync is in flight keeps its refreshed copy', async () => {
+	const stale = createPage('old shared text', {
+		id: 'refreshed-link-page',
+		userId: recipient,
+		isEphemeral: false
+	});
+	stale.sharedRole = 'view';
+	stale.link = { path: '/bob-marley/trip-plans', role: 'view' };
+	stale.syncStatus = 'synced';
+	const source: EditorSession = { pages: [blank, stale], activePageId: stale.id };
+	const result = await syncUserPages(
+		createApi({ listSharedPages: async () => ({ pages: [] }) }),
+		recipient,
+		source
+	);
+	const refreshed = {
+		...stale,
+		content: 'fresh shared text',
+		sharedRole: 'edit' as const,
+		link: { path: '/bob-marley/trip-plans?access=edit', role: 'edit' as const }
+	};
+	const reconciled = reconcileSyncResult(
+		{ pages: [blank, refreshed], activePageId: refreshed.id },
+		source,
+		result.session
+	);
+	const page = reconciled.pages.find((entry) => entry.id === stale.id);
+	assert.equal(page?.content, 'fresh shared text');
+	assert.equal(page?.sharedRole, 'edit');
+	assert.deepEqual(page?.link, refreshed.link);
+});
+
 test('account sync never uploads or carries public-link pages owned by another local account', async () => {
 	const foreignLink = createPage('account A local draft', {
 		id: 'account-a-link',

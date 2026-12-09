@@ -106,6 +106,22 @@ export function reconcileSyncResult(
 		const sourcePage = sourceById.get(currentPage.id) ?? null;
 		const syncedPage = syncedById.get(currentPage.id) ?? null;
 
+		if (currentPage.link) {
+			if (syncedPage && !syncedPage.link) {
+				if (
+					currentPage.syncStatus !== 'synced' &&
+					(!sourcePage || hasPageChangedSinceSource(currentPage, sourcePage))
+				) {
+					mergedPages.push(forkConflictPage(currentPage));
+				}
+				mergedPages.push(preserveLocalSelection(syncedPage, currentPage));
+			} else {
+				mergedPages.push(currentPage);
+			}
+			seenPageIds.add(currentPage.id);
+			continue;
+		}
+
 		// Never restore a cached grant after a server-side removal or downgrade.
 		if (sourcePage?.sharedRole && (!syncedPage || syncedPage.sharedRole === 'view')) {
 			if (currentPage.sharedRole === 'edit' && hasPageChangedSinceSource(currentPage, sourcePage)) {
@@ -393,7 +409,7 @@ export async function syncUserPages(
 					now,
 					signal
 				);
-				pages.push(...result.pages, ...linked);
+				pages.push(...result.pages);
 				pushedIds.push(...result.pushedIds);
 				pulledIds.push(...result.pulledIds);
 				conflictIds.push(...result.conflictIds);
@@ -402,11 +418,16 @@ export async function syncUserPages(
 				sharedSyncFailed = result.failed;
 			} catch (error) {
 				if (signal?.aborted || httpStatus(error) === 401) throw error;
-				pages.push(...shared, ...linked);
+				pages.push(...shared);
 				sharedSyncFailed = true;
 			}
 		} else {
-			pages.push(...shared, ...linked);
+			pages.push(...shared);
+		}
+		const syncedPageIds = new Set(pages.map((page) => page.id));
+		for (const page of linked) {
+			if (!syncedPageIds.has(page.id)) pages.push(page);
+			else if (page.syncStatus !== 'synced') pages.push(forkConflictPage(page, now));
 		}
 		if (!pages.some((page) => page.deletedAt === null)) {
 			pages.push(createPage('', { userId, isEphemeral: true }));
