@@ -785,6 +785,12 @@
 				linkState = 'error';
 				return;
 			}
+			const current = session.pages.find((entry) => entry.id === remote.page_id);
+			if (current && !current.link) {
+				replaceLocalSession({ ...session, activePageId: current.id });
+				linkState = 'ready';
+				return;
+			}
 			const page = { ...outcome.page, userId: getScopedUserId(), sharedRole: remote.role, link };
 			const pages = session.pages.some((entry) => entry.id === page.id)
 				? session.pages.map((entry) => (entry.id === page.id ? page : entry))
