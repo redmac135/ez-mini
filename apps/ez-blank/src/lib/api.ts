@@ -1,6 +1,6 @@
 import { PUBLIC_EZ_API_URL } from '$env/static/public';
 import { configureAuth, createApiError } from '@ez/auth';
-import { clientVersionHeaders } from '@ez/version';
+import { CLIENT_HEADER, CLIENT_PROTOCOL_HEADER, clientVersionHeaders } from '@ez/version';
 import type { PagesApi } from '$lib/editor/sync';
 import type { PageLinkSharingApi, PageSharingApi } from '$lib/editor/sharing';
 import type { PageDocsApi } from '$lib/editor/collab/crdt-sync';
@@ -188,6 +188,19 @@ export const pagesApi: PagesApi = {
 		);
 	}
 };
+
+/**
+ * The page's live room. A browser cannot set headers on a WebSocket, so the version claims
+ * the other requests send as headers travel as query parameters; cookies authenticate it.
+ */
+export function pageLiveUrl(pageId: string) {
+	const url = new URL(`${apiUrl.replace(/\/+$/, '')}/pages/${encodeURIComponent(pageId)}/live`);
+	url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+	const version = clientVersionHeaders('blank');
+	url.searchParams.set('client', version[CLIENT_HEADER]!);
+	url.searchParams.set('protocol', version[CLIENT_PROTOCOL_HEADER]!);
+	return url.toString();
+}
 
 /** The page's live-update topic, or null when the API has live updates turned off. */
 export async function getPageDocTopic(pageId: string, signal?: AbortSignal) {

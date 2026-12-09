@@ -215,16 +215,33 @@ test('edit URL is validated, appended and projected with the anonymous fruit lab
 		if (rpc === 'append_page_link_update') return { seq: '1', revision: 2 };
 		return { retry: false, head_seq: '1', revision: 3 };
 	});
-	const response = await request(
-		`/links/${PAGE_ID}/doc?role=edit&username=bob-marley&page=trip-plans`,
-		{
-			method: 'POST',
-			author: 'Mango',
-			body: { update, client_id: 55 }
-		}
-	);
+	// Live-room members do not poll, so an accepted link edit must reach the page room.
+	const roomCommands: Array<{ room: string; body: unknown }> = [];
+	env.PAGE_LIVE = {
+		idFromName: (name: string) => ({ name }),
+		get: ({ name }: { name: string }) => ({
+			fetch: async (_url: string, init: RequestInit = {}) => {
+				roomCommands.push({ room: name, body: JSON.parse(String(init.body)) });
+				return new Response(null, { status: 204 });
+			}
+		})
+	} as unknown as DurableObjectNamespace;
+	let response: Response;
+	try {
+		response = await request(
+			`/links/${PAGE_ID}/doc?role=edit&username=bob-marley&page=trip-plans`,
+			{
+				method: 'POST',
+				author: 'Mango',
+				body: { update, client_id: 55 }
+			}
+		);
+	} finally {
+		delete env.PAGE_LIVE;
+	}
 	assert.equal(response.status, 200);
 	assert.deepEqual(await response.json(), { seq: '1', revision: 3 });
+	assert.deepEqual(roomCommands, [{ room: PAGE_ID, body: { type: 'update', seq: '1', update } }]);
 	assert.deepEqual(
 		calls.map(({ rpc }) => rpc),
 		['get_page_link_doc', 'append_page_link_update', 'project_page_link_doc']

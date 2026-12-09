@@ -5,6 +5,7 @@ import { readJson } from '../http/json.ts';
 import { requireActiveSession } from '../auth/session-store.ts';
 import { supabaseRest } from '../supabase/client.ts';
 import type { Env, RequestContext } from '../types.ts';
+import { notifyLiveRoom } from './live.ts';
 
 export type PageShareRole = 'view' | 'edit';
 
@@ -84,13 +85,15 @@ export async function handlePageShares(
 		if (contentType !== 'application/json') throw new ApiError(415, 'Expected a JSON request.');
 		const pageId = normalizePageId(decodePathSegment(invitation[1]));
 		const body = await readJson<Record<string, unknown> | null>(request);
-		return inviteToPage(
+		const result = await inviteToPage(
 			env,
 			active,
 			pageId,
 			normalizeShareEmail(body?.email),
 			normalizeShareRole(body?.role)
 		);
+		await reauthorizeLiveRoom(env, pageId);
+		return result;
 	}
 
 	const match = SHARES_PATH.exec(path)!;
@@ -122,19 +125,30 @@ export async function handlePageShares(
 				}
 			);
 			if (result?.no_account === true) throw new ApiError(422, 'No ez account');
+			await reauthorizeLiveRoom(env, pageId);
 			return result;
 		}
 		throw new ApiError(405, 'Method not allowed.');
 	}
 
 	if (request.method === 'DELETE') {
-		return supabaseRest(env, active, '/rpc/unshare_page', {
+		const result = await supabaseRest(env, active, '/rpc/unshare_page', {
 			method: 'POST',
 			schema: 'blank',
 			body: { p_page_id: pageId, p_email: normalizeShareEmail(decodePathSegment(emailSegment)) }
 		});
+		await reauthorizeLiveRoom(env, pageId);
+		return result;
 	}
 	throw new ApiError(405, 'Method not allowed.');
+}
+
+/**
+ * Collaborators connected to the page's live room reconnect, so a changed or removed share
+ * takes effect at once instead of when their connection's authorization runs out.
+ */
+function reauthorizeLiveRoom(env: Env, pageId: string) {
+	return notifyLiveRoom(env, pageId, { type: 'reauthorize', scope: 'shared' });
 }
 
 export function normalizeShareEmail(value: unknown) {

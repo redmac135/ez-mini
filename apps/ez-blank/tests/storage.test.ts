@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import * as Y from 'yjs';
 import { DEFAULT_PREFERENCES } from '../src/lib/editor/core/preferences.ts';
 import { createPage, type EditorSession } from '../src/lib/editor/core/session.ts';
 import { EditorStorage } from '../src/lib/editor/persistence/storage.ts';
 import { ANONYMOUS_USERID } from '../src/lib/editor/persistence/records.ts';
+import { captureSessionCrdtEdits } from '../src/lib/editor/sync.ts';
+import { createPageDoc, readPageText } from '../src/lib/editor/collab/page-doc.ts';
 
 function createSession(userId: string, activePageId = 'page-a'): EditorSession {
 	const pageA = createPage('alpha', {
@@ -94,6 +97,207 @@ test('EditorStorage persists anonymous edits separately from signed-in accounts'
 		loadedUser?.pages.some((page) => page.content === 'anonymous draft'),
 		false
 	);
+});
+
+test('same-profile tab saves merge independently captured CRDT drafts in IndexedDB state', async () => {
+	const base = createSession('user-a');
+	const seed = new Y.Doc({ gc: true });
+	seed.clientID = 0;
+	seed.getText('content').insert(0, 'shared');
+	const page = base.pages.find((entry) => entry.id === 'page-a')!;
+	page.content = 'shared';
+	page.text = 'shared';
+	page.title = 'shared';
+	page.crdt = {
+		state: Y.encodeStateAsUpdate(seed),
+		serverVector: Y.encodeStateVector(seed),
+		serverSeq: '0'
+	};
+	await EditorStorage.saveUserState('user-a', base);
+
+	const left = (await EditorStorage.loadUserState('user-a'))!;
+	const right = (await EditorStorage.loadUserState('user-a'))!;
+	const leftPage = left.pages.find((entry) => entry.id === 'page-a')!;
+	const rightPage = right.pages.find((entry) => entry.id === 'page-a')!;
+	leftPage.content = leftPage.text = 'shared from left';
+	leftPage.title = 'shared from left';
+	leftPage.syncStatus = 'dirty';
+	rightPage.content = rightPage.text = 'shared from right';
+	rightPage.title = 'shared from right';
+	rightPage.syncStatus = 'dirty';
+
+	// Each tab starts from the same IndexedDB snapshot and persists offline in turn.
+	await EditorStorage.saveUserState('user-a', captureSessionCrdtEdits(left), {
+		removedPageIds: [],
+		writerId: 'left-tab'
+	});
+	await EditorStorage.saveUserState('user-a', captureSessionCrdtEdits(right), {
+		removedPageIds: [],
+		writerId: 'right-tab'
+	});
+
+	const merged = (await EditorStorage.loadUserPage('user-a', 'page-a'))!;
+	assert.match(merged.content, /from left/);
+	assert.match(merged.content, /from right/);
+	assert.equal(merged.syncStatus, 'dirty');
+	const document = createPageDoc(merged.crdt);
+	assert.equal(readPageText(document).content, merged.content);
+	document.destroy();
+	seed.destroy();
+});
+
+test('a tab saving its own synced page advances the stored server mark past its dirty draft', async () => {
+	const doc = new Y.Doc({ gc: true });
+	doc.clientID = 1;
+	const serverAtZero = Y.encodeStateVector(doc);
+	doc.getText('content').insert(0, 'draft');
+	const session = createSession('user-a');
+	const page = session.pages.find((entry) => entry.id === 'page-a')!;
+	page.content = page.text = page.title = 'draft';
+	page.syncStatus = 'dirty';
+	page.crdt = { state: Y.encodeStateAsUpdate(doc), serverVector: serverAtZero, serverSeq: '0' };
+	await EditorStorage.saveUserState('user-a', session, { removedPageIds: [], writerId: 'tab' });
+
+	// The draft is pushed and a collaborator's update is pulled: the server is now at seq 2.
+	const peer = new Y.Doc({ gc: true });
+	peer.clientID = 2;
+	Y.applyUpdate(peer, Y.encodeStateAsUpdate(doc));
+	peer.getText('content').insert(5, ' + peer');
+	Y.applyUpdate(doc, Y.encodeStateAsUpdate(peer));
+	page.content = page.text = page.title = 'draft + peer';
+	page.syncStatus = 'synced';
+	page.crdt = {
+		state: Y.encodeStateAsUpdate(doc),
+		serverVector: Y.encodeStateVector(doc),
+		serverSeq: '2'
+	};
+	await EditorStorage.saveUserState('user-a', session, { removedPageIds: [], writerId: 'tab' });
+
+	const reloaded = (await EditorStorage.loadUserPage('user-a', 'page-a'))!;
+	assert.equal(reloaded.crdt?.serverSeq, '2');
+	assert.equal(reloaded.syncStatus, 'synced');
+	assert.equal(reloaded.content, 'draft + peer');
+	doc.destroy();
+	peer.destroy();
+});
+
+test('a stale same-profile save of an unchanged CRDT page keeps the stored deletion', async () => {
+	const doc = new Y.Doc({ gc: true });
+	doc.getText('content').insert(0, 'shared');
+	const base = createSession('user-a');
+	const page = base.pages.find((entry) => entry.id === 'page-a')!;
+	page.content = page.text = page.title = 'shared';
+	page.syncStatus = 'synced';
+	page.crdt = {
+		state: Y.encodeStateAsUpdate(doc),
+		serverVector: Y.encodeStateVector(doc),
+		serverSeq: '1'
+	};
+	await EditorStorage.saveUserState('user-a', base);
+
+	const deleting = (await EditorStorage.loadUserState('user-a'))!;
+	const stale = (await EditorStorage.loadUserState('user-a'))!;
+	const deleted = deleting.pages.find((entry) => entry.id === 'page-a')!;
+	deleted.deletedAt = '2026-04-16T00:00:00.000Z';
+	deleted.syncStatus = 'dirty';
+	await EditorStorage.saveUserState('user-a', deleting, {
+		removedPageIds: [],
+		writerId: 'deleting-tab'
+	});
+	stale.pages.find((entry) => entry.id === 'page-b')!.content = 'beta edited';
+	await EditorStorage.saveUserState('user-a', stale, { removedPageIds: [], writerId: 'stale-tab' });
+
+	const saved = (await EditorStorage.loadUserPage('user-a', 'page-a'))!;
+	assert.equal(saved.deletedAt, '2026-04-16T00:00:00.000Z');
+	assert.equal(saved.syncStatus, 'dirty');
+	doc.destroy();
+});
+
+test('a later shared-role grant replaces the stored role for a CRDT page', async () => {
+	const doc = new Y.Doc({ gc: true });
+	doc.getText('content').insert(0, 'shared');
+	const session = createSession('user-a');
+	const page = session.pages.find((entry) => entry.id === 'page-a')!;
+	page.content = page.text = page.title = 'shared';
+	page.syncStatus = 'synced';
+	page.sharedRole = 'view';
+	page.crdt = {
+		state: Y.encodeStateAsUpdate(doc),
+		serverVector: Y.encodeStateVector(doc),
+		serverSeq: '1'
+	};
+	await EditorStorage.saveUserState('user-a', session, { removedPageIds: [], writerId: 'tab' });
+
+	page.sharedRole = 'edit';
+	await EditorStorage.saveUserState('user-a', session, { removedPageIds: [], writerId: 'tab' });
+
+	assert.equal((await EditorStorage.loadUserPage('user-a', 'page-a'))?.sharedRole, 'edit');
+	doc.destroy();
+});
+
+test('reload edits continue a stored dirty draft without creating a duplicate local copy', async () => {
+	const initial = createSession('user-a');
+	const page = initial.pages.find((entry) => entry.id === 'page-a')!;
+	page.content = page.text = 'persisted offline draft';
+	page.title = 'persisted offline draft';
+	page.syncStatus = 'dirty';
+	await EditorStorage.saveUserState('user-a', initial, {
+		removedPageIds: [],
+		writerId: 'previous-tab'
+	});
+
+	const reloaded = (await EditorStorage.loadUserState('user-a'))!;
+	const editedPage = reloaded.pages.find((entry) => entry.id === 'page-a')!;
+	editedPage.content = editedPage.text = 'persisted offline draft continued';
+	editedPage.title = 'persisted offline draft continued';
+	editedPage.syncStatus = 'dirty';
+	await EditorStorage.saveUserState('user-a', reloaded, {
+		removedPageIds: [],
+		writerId: 'new-tab-instance'
+	});
+
+	const saved = (await EditorStorage.loadUserState('user-a'))!;
+	assert.equal(saved.pages.length, initial.pages.length);
+	assert.equal(
+		saved.pages.find((entry) => entry.id === 'page-a')?.content,
+		'persisted offline draft continued'
+	);
+});
+
+test('session writes keep database pages missing from a stale tab snapshot', async () => {
+	const base = createSession('user-a');
+	await EditorStorage.saveUserState('user-a', base);
+	const left = (await EditorStorage.loadUserState('user-a'))!;
+	const right = (await EditorStorage.loadUserState('user-a'))!;
+	left.pages.push(
+		createPage('added in left tab', {
+			id: 'page-left',
+			userId: 'user-a',
+			isEphemeral: false
+		})
+	);
+
+	await EditorStorage.saveUserState('user-a', left, {
+		removedPageIds: [],
+		writerId: 'left-tab'
+	});
+	await EditorStorage.saveUserState('user-a', right, {
+		removedPageIds: [],
+		writerId: 'right-tab'
+	});
+
+	const saved = (await EditorStorage.loadUserState('user-a'))!;
+	assert.equal(saved.pages.find((entry) => entry.id === 'page-left')?.content, 'added in left tab');
+});
+
+test('explicit page removals still delete selected local records', async () => {
+	const session = createSession('user-a');
+	await EditorStorage.saveUserState('user-a', session);
+	const next = (await EditorStorage.loadUserState('user-a'))!;
+	next.pages = next.pages.filter((page) => page.id !== 'page-a');
+	await EditorStorage.saveUserState('user-a', next, { removedPageIds: ['page-a'] });
+	assert.equal(await EditorStorage.loadUserPage('user-a', 'page-a'), null);
+	assert.ok(await EditorStorage.loadUserPage('user-a', 'page-b'));
 });
 
 test('EditorStorage persists revision, edit generation and account-scoped feed cursor', async () => {

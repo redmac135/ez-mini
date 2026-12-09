@@ -13,6 +13,11 @@
 	import { EditorHistory, type EditorState } from './basic/history';
 	import { replaceRange } from './basic/text';
 	import { shouldApplyExternalState } from './basic/state-sync';
+	import {
+		measureRemoteCursors,
+		type MeasuredRemoteCursor,
+		type RemoteCursor
+	} from './basic/remote-cursors';
 
 	type Props = {
 		initialState?: EditorState;
@@ -27,6 +32,8 @@
 		 * from another device. Undo then never reverts text this editor did not type.
 		 */
 		resetHistoryOnExternalText?: boolean;
+		/** Collaborators' selections, drawn over the text with their names on hover. */
+		remoteCursors?: RemoteCursor[];
 	};
 
 	let {
@@ -37,7 +44,8 @@
 		onFocusChange = () => {},
 		spellcheckEnabled = true,
 		readOnly = false,
-		resetHistoryOnExternalText = false
+		resetHistoryOnExternalText = false,
+		remoteCursors = []
 	}: Props = $props();
 
 	let text = $state('');
@@ -45,8 +53,11 @@
 	let selectionEnd = $state(0);
 	let documentModel: EditorDocument = buildDocument('');
 	let editor: HTMLDivElement;
+	let container: HTMLDivElement;
 	let editorHistory: EditorHistory;
 	let mounted = $state(false);
+	let layoutVersion = $state(0);
+	let measuredCursors = $state<MeasuredRemoteCursor[]>([]);
 
 	type EditType = 'typing' | 'deleting' | 'command';
 	let lastEditType: EditType | null = null;
@@ -54,7 +65,12 @@
 	const TYPING_WINDOW = 750;
 	let isApplyingControlledEdit = false;
 
-	function commitText(nextText: string, nextSelectionStart?: number, nextSelectionEnd?: number) {
+	function commitText(
+		nextText: string,
+		nextSelectionStart?: number,
+		nextSelectionEnd?: number,
+		restoreSelection = true
+	) {
 		const previousDocument = documentModel;
 		const nextDocument = buildDocument(nextText);
 
@@ -67,7 +83,7 @@
 		const end = Math.max(0, Math.min(nextSelectionEnd ?? start, nextDocument.text.length));
 		selectionStart = start;
 		selectionEnd = end;
-		restoreTextOffset(editor, documentModel, start, end);
+		if (restoreSelection) restoreTextOffset(editor, documentModel, start, end);
 	}
 
 	function applyState(state: EditorState, forceRerender = false) {
@@ -99,7 +115,10 @@
 
 	function applyExternalState(state: EditorState) {
 		if (resetHistoryOnExternalText && state.text !== text) editorHistory.clear();
-		applyState(state);
+		// Text merged from elsewhere must not move the browser's selection into this editor
+		// while someone is typing in another field, such as the page title.
+		const focused = editor.contains(document.activeElement);
+		commitText(state.text, state.selectionStart, state.selectionEnd, focused);
 	}
 
 	function onFocusIn() {
@@ -272,6 +291,23 @@
 		applyState(initialState, true);
 		mounted = true;
 		editor.focus();
+
+		// Text reflows when the editor resizes or fonts load; cursors follow it.
+		const relayout = () => (layoutVersion += 1);
+		const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(relayout);
+		observer?.observe(editor);
+		void document.fonts?.ready.then(relayout);
+		return () => observer?.disconnect();
+	});
+
+	$effect(() => {
+		const cursors = remoteCursors;
+		void text;
+		void layoutVersion;
+		if (!mounted) return;
+		untrack(() => {
+			measuredCursors = measureRemoteCursors(editor, container, documentModel, cursors);
+		});
 	});
 
 	$effect(() => {
@@ -284,7 +320,7 @@
 	});
 </script>
 
-<div class="editor">
+<div class="editor" bind:this={container}>
 	<div
 		class="editable"
 		class:empty={!readOnly && text.length === 0}
@@ -308,6 +344,32 @@
 		role="textbox"
 		tabindex="0"
 	></div>
+	{#if measuredCursors.length > 0}
+		<div class="remote-cursors" aria-hidden="true">
+			{#each measuredCursors as cursor (cursor.id)}
+				{#each cursor.selection as box, index (index)}
+					<div
+						class="remote-selection"
+						style:left="{box.left}px"
+						style:top="{box.top}px"
+						style:width="{box.width}px"
+						style:height="{box.height}px"
+						style:--remote-color={cursor.color}
+					></div>
+				{/each}
+				<div
+					class="remote-caret"
+					data-remote-cursor={cursor.name}
+					style:left="{cursor.caret.left}px"
+					style:top="{cursor.caret.top}px"
+					style:height="{cursor.caret.height}px"
+					style:--remote-color={cursor.color}
+				>
+					<span class="remote-caret-label">{cursor.name}</span>
+				</div>
+			{/each}
+		</div>
+	{/if}
 </div>
 
 <style>
@@ -336,6 +398,72 @@
 		white-space: pre-wrap;
 		word-break: break-word;
 		caret-color: var(--editor-caret-color);
+	}
+
+	.remote-cursors {
+		position: absolute;
+		inset: 0;
+		pointer-events: none;
+	}
+
+	.remote-selection {
+		position: absolute;
+		background: var(--remote-color);
+		opacity: 0.18;
+	}
+
+	.remote-caret {
+		position: absolute;
+		width: 2px;
+		margin-left: -1px;
+		background: var(--remote-color);
+		/* Only the caret takes the pointer, so its name shows on hover. */
+		pointer-events: auto;
+	}
+
+	/* A wider hover target than the 2px line, plus a small flag on top. */
+	.remote-caret::before {
+		content: '';
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		left: -4px;
+		right: -4px;
+	}
+
+	.remote-caret::after {
+		content: '';
+		position: absolute;
+		top: -3px;
+		left: -2px;
+		width: 6px;
+		height: 6px;
+		border-radius: 1px;
+		background: var(--remote-color);
+	}
+
+	.remote-caret-label {
+		position: absolute;
+		bottom: 100%;
+		left: -1px;
+		margin-bottom: 3px;
+		padding: 1px 6px;
+		border-radius: var(--radius-1);
+		background: var(--remote-color);
+		color: #fff;
+		font-size: 12px;
+		line-height: 1.5;
+		white-space: nowrap;
+		opacity: 0;
+		visibility: hidden;
+		transition:
+			opacity 120ms ease,
+			visibility 120ms;
+	}
+
+	.remote-caret:hover .remote-caret-label {
+		opacity: 1;
+		visibility: visible;
 	}
 
 	.editable::selection {

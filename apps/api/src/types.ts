@@ -9,6 +9,8 @@ export interface Env {
 	COOKIE_DOMAIN?: string;
 	CRDT_TOPIC_SECRET?: string;
 	CRDT_WORKER_KEY?: string;
+	/** Per-page live editing rooms. Without it, pages sync on the usual triggers only. */
+	PAGE_LIVE?: DurableObjectNamespace;
 }
 
 export interface StoredSession {

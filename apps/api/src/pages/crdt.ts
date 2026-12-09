@@ -6,6 +6,7 @@ import { requireActiveSession } from '../auth/session-store.ts';
 import { supabaseRest } from '../supabase/client.ts';
 import { assertLinkJsonRequest, getLinkVisitorSession, isPublicSlug, linkRest } from './links.ts';
 import type { Env, RequestContext, StoredSession } from '../types.ts';
+import { notifyLiveRoom } from './live.ts';
 
 // A page document holds two Y.Text values. `content` is the page text. `title` is a
 // custom title, or empty while the title follows the first line of the text.
@@ -169,6 +170,11 @@ export async function handlePageLinkDocs(
 			}
 		}
 	);
+	await notifyLiveRoom(env, link.pageId, {
+		type: 'update',
+		seq: appended.seq,
+		update: encodeBase64(update)
+	});
 	let revision = appended.revision;
 	try {
 		revision = (await projectPageLinkDoc(env, active, link, appended.seq, doc, current, workerKey))
@@ -346,6 +352,14 @@ async function appendPageUpdate(
 			}
 		}
 	);
+
+	// Collaborators on the page get the validated update right away. It is already
+	// durable; a client that misses this notice pulls it on its next sync.
+	await notifyLiveRoom(env, pageId, {
+		type: 'update',
+		seq: appended.seq,
+		update: encodeBase64(update)
+	});
 
 	// The projection is best effort: the update is already durable, and the next
 	// append or projection repairs the plain-text copy.

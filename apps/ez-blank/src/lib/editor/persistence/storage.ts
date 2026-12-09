@@ -1,3 +1,4 @@
+import * as Y from 'yjs';
 import { defineLocalSchema } from '@ez/sync';
 import type { CountVisibility, EditorPreferences, ThemeMode } from '../core/preferences';
 import { DEFAULT_PREFERENCES, normalizePreferences } from '../core/preferences';
@@ -22,25 +23,33 @@ import {
 	USER_ID_INDEX,
 	UPDATED_AT_INDEX,
 	isPageCrdtState,
+	type PageCrdtState,
 	type PageRecord,
 	type SettingRecord
 } from './records';
+import {
+	createPageDoc,
+	hasPendingChanges,
+	readPageText,
+	snapshotPageDoc,
+	type PageText
+} from '../collab/page-doc';
 
 export class EditorStorage {
 	private static backendPromise: Promise<StorageBackend> | null = null;
 	private static memoryBackend = createMemoryBackend();
 
-	static async saveAnonymousState(session: EditorSession) {
-		await this.saveUserState(ANONYMOUS_USERID, session);
+	static async saveAnonymousState(session: EditorSession, options?: SaveSessionOptions) {
+		await this.saveUserState(ANONYMOUS_USERID, session, options);
 	}
 
 	static async loadAnonymousState(): Promise<EditorSession> {
 		return (await this.loadUserState(ANONYMOUS_USERID)) ?? createSession(ANONYMOUS_USERID);
 	}
 
-	static async saveUserState(userId: string, session: EditorSession) {
+	static async saveUserState(userId: string, session: EditorSession, options?: SaveSessionOptions) {
 		const backend = await this.getBackend();
-		await backend.saveSession(userId, session);
+		await backend.saveSession(userId, session, options);
 	}
 
 	static async loadUserState(userId: string): Promise<EditorSession | null> {
@@ -145,8 +154,15 @@ export class EditorStorage {
 
 const SETTING_SYNC_CURSOR = 'syncCursor';
 
+export interface SaveSessionOptions {
+	/** Page removals are explicit so a stale tab cannot prune another tab's new pages. */
+	removedPageIds?: string[];
+	/** Random per-tab identity; it never participates in the server document identity. */
+	writerId?: string;
+}
+
 interface StorageBackend {
-	saveSession(userId: string, session: EditorSession): Promise<void>;
+	saveSession(userId: string, session: EditorSession, options?: SaveSessionOptions): Promise<void>;
 	loadSession(userId: string): Promise<EditorSession | null>;
 	loadPage(userId: string, pageId: string): Promise<EditorPage | null>;
 	getSetting<T>(userId: string, key: string): Promise<T | undefined>;
@@ -159,16 +175,23 @@ function createMemoryBackend(): StorageBackend {
 	const settings = new Map<string, SettingRecord>();
 
 	return {
-		async saveSession(userId: string, session: EditorSession) {
+		async saveSession(userId: string, session: EditorSession, options?: SaveSessionOptions) {
 			const nextKeys = new Set(session.pages.map((page) => buildCompositeKey(userId, page.id)));
-			for (const key of [...pages.keys()]) {
-				if (key.startsWith(`${userId}::`) && !nextKeys.has(key)) {
+			const explicitRemovals = options?.removedPageIds && new Set(options.removedPageIds);
+			for (const [key, page] of pages) {
+				if (
+					key.startsWith(`${userId}::`) &&
+					!nextKeys.has(key) &&
+					(explicitRemovals ? explicitRemovals.has(page.id) : true)
+				) {
 					pages.delete(key);
 				}
 			}
 
 			for (const page of session.pages) {
-				pages.set(buildCompositeKey(userId, page.id), toPageRecord(page, userId));
+				const key = buildCompositeKey(userId, page.id);
+				const record = toPageRecord(page, userId, options?.writerId);
+				pages.set(key, mergeConcurrentPageRecord(pages.get(key), record));
 			}
 
 			settings.set(
@@ -230,7 +253,7 @@ async function createIndexedDbBackend(): Promise<StorageBackend> {
 	const db = await openDatabase();
 
 	return {
-		async saveSession(userId: string, session: EditorSession) {
+		async saveSession(userId: string, session: EditorSession, options?: SaveSessionOptions) {
 			const tx = db.transaction([PAGES_STORE_NAME, SETTINGS_STORE_NAME], 'readwrite');
 			const pagesStore = tx.objectStore(PAGES_STORE_NAME);
 			const settingsStore = tx.objectStore(SETTINGS_STORE_NAME);
@@ -238,16 +261,19 @@ async function createIndexedDbBackend(): Promise<StorageBackend> {
 			const existing = await requestToPromise<PageRecord[]>(
 				userIndex.getAll(IDBKeyRange.only(userId))
 			);
+			const existingById = new Map(existing.map((page) => [page.id, page]));
 			const nextIds = new Set(session.pages.map((page) => page.id));
+			const explicitRemovals = options?.removedPageIds && new Set(options.removedPageIds);
 
 			for (const page of existing) {
-				if (!nextIds.has(page.id)) {
+				if (!nextIds.has(page.id) && (explicitRemovals ? explicitRemovals.has(page.id) : true)) {
 					pagesStore.delete([userId, page.id]);
 				}
 			}
 
 			for (const page of session.pages) {
-				pagesStore.put(toPageRecord(page, userId));
+				const record = toPageRecord(page, userId, options?.writerId);
+				pagesStore.put(mergeConcurrentPageRecord(existingById.get(page.id), record));
 			}
 
 			settingsStore.put(createSettingRecord(userId, SETTING_ACTIVE_PAGE_ID, session.activePageId));
@@ -374,10 +400,11 @@ function buildCompositeKey(left: string, right: string) {
 	return `${left}::${right}`;
 }
 
-function toPageRecord(page: EditorPage, userId: string): PageRecord {
+function toPageRecord(page: EditorPage, userId: string, writerId?: string): PageRecord {
 	return {
 		id: page.id,
 		userId,
+		...(writerId && { writerId }),
 		...(page.sharedRole && { sharedRole: page.sharedRole }),
 		...(page.link && { link: page.link }),
 		serverRevision: page.serverRevision ?? null,
@@ -396,6 +423,132 @@ function toPageRecord(page: EditorPage, userId: string): PageRecord {
 		syncStatus: page.syncStatus,
 		isEphemeral: page.isEphemeral
 	};
+}
+
+function mergeConcurrentPageRecord(
+	existing: PageRecord | undefined,
+	incoming: PageRecord
+): PageRecord {
+	if (!existing || existing.userId !== incoming.userId) return incoming;
+
+	if (existing.crdt && incoming.crdt) {
+		const merged = sameCrdtState(existing.crdt, incoming.crdt)
+			? { text: incoming, crdt: incoming.crdt, syncStatus: incoming.syncStatus }
+			: mergeCrdtStates(existing, existing.crdt, incoming, incoming.crdt);
+		const syncStatus =
+			existing.deletedAt && !incoming.deletedAt
+				? mergePageSyncStatus(existing.syncStatus, merged.syncStatus)
+				: merged.syncStatus;
+
+		return {
+			...incoming,
+			title: merged.text.title,
+			content: merged.text.content,
+			selectionStart: clampOffset(incoming.selectionStart, merged.text.content.length),
+			selectionEnd: clampOffset(incoming.selectionEnd, merged.text.content.length),
+			createdAt: earliestTimestamp(existing.createdAt, incoming.createdAt),
+			updatedAt: latestTimestamp(existing.updatedAt, incoming.updatedAt),
+			deletedAt: existing.deletedAt ?? incoming.deletedAt,
+			lastSyncedAt: latestNullableTimestamp(existing.lastSyncedAt, incoming.lastSyncedAt),
+			serverRevision: latestRevision(existing.serverRevision, incoming.serverRevision),
+			editGeneration: Math.max(existing.editGeneration ?? 0, incoming.editGeneration ?? 0),
+			lastKnownRemoteUpdatedAt: latestNullableTimestamp(
+				existing.lastKnownRemoteUpdatedAt,
+				incoming.lastKnownRemoteUpdatedAt
+			),
+			lastKnownRemoteDeletedAt: latestNullableTimestamp(
+				existing.lastKnownRemoteDeletedAt,
+				incoming.lastKnownRemoteDeletedAt
+			),
+			syncStatus,
+			crdt: merged.crdt
+		};
+	}
+
+	return incoming;
+}
+
+// Same-profile tabs may save from the same IndexedDB snapshot. Merge their captured Yjs
+// states in the readwrite transaction instead of letting the last stale snapshot replace
+// its sibling's local edits.
+function mergeCrdtStates(
+	existing: PageRecord,
+	existingCrdt: PageCrdtState,
+	incoming: PageRecord,
+	incomingCrdt: PageCrdtState
+): { text: PageText; crdt: PageCrdtState; syncStatus: PageRecord['syncStatus'] } {
+	const doc = createPageDoc(existingCrdt);
+	try {
+		const keepsSiblingEdits =
+			(!existing.writerId || existing.writerId !== incoming.writerId) &&
+			hasPendingChanges(doc, incomingCrdt);
+		Y.applyUpdate(doc, incomingCrdt.state);
+		const server =
+			keepsSiblingEdits && BigInt(existingCrdt.serverSeq) < BigInt(incomingCrdt.serverSeq)
+				? existingCrdt
+				: incomingCrdt;
+		const syncStatus = keepsSiblingEdits
+			? mergePageSyncStatus(existing.syncStatus, incoming.syncStatus)
+			: incoming.syncStatus;
+		return {
+			text: readPageText(doc),
+			crdt: snapshotPageDoc(doc, server, server.serverSeq),
+			syncStatus: hasPendingChanges(doc, server) && syncStatus !== 'conflict' ? 'dirty' : syncStatus
+		};
+	} finally {
+		doc.destroy();
+	}
+}
+
+function sameCrdtState(left: PageCrdtState, right: PageCrdtState) {
+	return (
+		left.serverSeq === right.serverSeq &&
+		sameBytes(left.state, right.state) &&
+		sameBytes(left.serverVector, right.serverVector) &&
+		sameBytes(left.serverDeletes, right.serverDeletes)
+	);
+}
+
+function sameBytes(left: Uint8Array | undefined, right: Uint8Array | undefined) {
+	if (!left || !right) return left === right;
+	return left.length === right.length && left.every((byte, index) => byte === right[index]);
+}
+
+function mergePageSyncStatus(
+	left: PageRecord['syncStatus'],
+	right: PageRecord['syncStatus']
+): PageRecord['syncStatus'] {
+	const priority: Record<PageRecord['syncStatus'], number> = {
+		synced: 0,
+		pending_push: 1,
+		dirty: 2,
+		conflict: 3
+	};
+	return priority[left] >= priority[right] ? left : right;
+}
+
+function latestRevision(left: number | null | undefined, right: number | null | undefined) {
+	if (left == null) return right ?? null;
+	if (right == null) return left;
+	return Math.max(left, right);
+}
+
+function earliestTimestamp(left: string, right: string) {
+	return Date.parse(left) <= Date.parse(right) ? left : right;
+}
+
+function latestTimestamp(left: string, right: string) {
+	return Date.parse(left) >= Date.parse(right) ? left : right;
+}
+
+function latestNullableTimestamp(left: string | null, right: string | null) {
+	if (left === null) return right;
+	if (right === null) return left;
+	return latestTimestamp(left, right);
+}
+
+function clampOffset(offset: number, length: number) {
+	return Math.max(0, Math.min(offset, length));
 }
 
 function toEditorPage(page: PageRecord): EditorPage {
