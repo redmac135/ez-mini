@@ -492,8 +492,7 @@ function mergeCrdtStates(
 		return {
 			text: readPageText(doc),
 			crdt: snapshotPageDoc(doc, server, server.serverSeq),
-			syncStatus:
-				hasPendingChanges(doc, server) && syncStatus !== 'conflict' ? 'dirty' : syncStatus
+			syncStatus: hasPendingChanges(doc, server) && syncStatus !== 'conflict' ? 'dirty' : syncStatus
 		};
 	} finally {
 		doc.destroy();
