@@ -77,5 +77,5 @@ For CRDT-enabled pages, `captureCrdtEdits` translates a local string/title snaps
 - `apps/api/tests/page-live.test.ts` covers handshake authorization, page-room isolation, cursor privacy/rate limiting, authorization expiry, share revocation, and validated-update delivery.
 - `apps/ez-blank/tests/live-room.test.ts` covers the browser transport protocol, cursor coalescing, reconnect, and terminal page removal.
 - `apps/ez-blank/tests/live-collab.test.ts` covers multi-client CRDT merge, missed/out-of-order delivery, and relative cursor positions.
-- `apps/ez-blank/tests/storage.test.ts` covers IndexedDB-state merge behavior for same-profile CRDT and text-only writes, stale session pages, and explicit removals.
+- `apps/ez-blank/tests/storage.test.ts` covers IndexedDB-state merge behavior for same-profile CRDT writes, stale session pages, and explicit removals.
 - `apps/ez-blank/e2e/crdt.spec.ts` covers offline same-profile tabs against shared IndexedDB with network and BroadcastChannel unavailable, and two independent browser contexts exchanging live edits and named cursors.

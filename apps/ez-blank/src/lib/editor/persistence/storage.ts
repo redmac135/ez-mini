@@ -23,6 +23,7 @@ import {
 	USER_ID_INDEX,
 	UPDATED_AT_INDEX,
 	isPageCrdtState,
+	type PageCrdtState,
 	type PageRecord,
 	type SettingRecord
 } from './records';
@@ -428,7 +429,7 @@ function mergeConcurrentPageRecord(
 ): PageRecord {
 	if (!existing || existing.userId !== incoming.userId) return incoming;
 
-	if (existing.crdt && incoming.crdt) {
+	if (existing.crdt && incoming.crdt && !sameCrdtState(existing.crdt, incoming.crdt)) {
 		// Same-profile tabs may save from the same IndexedDB snapshot. Merge their captured
 		// Yjs states in the readwrite transaction instead of letting the last stale snapshot
 		// replace its sibling's local edits.
@@ -478,6 +479,20 @@ function mergeConcurrentPageRecord(
 	}
 
 	return incoming;
+}
+
+function sameCrdtState(left: PageCrdtState, right: PageCrdtState) {
+	return (
+		left.serverSeq === right.serverSeq &&
+		sameBytes(left.state, right.state) &&
+		sameBytes(left.serverVector, right.serverVector) &&
+		sameBytes(left.serverDeletes, right.serverDeletes)
+	);
+}
+
+function sameBytes(left: Uint8Array | undefined, right: Uint8Array | undefined) {
+	if (!left || !right) return left === right;
+	return left.length === right.length && left.every((byte, index) => byte === right[index]);
 }
 
 function mergePageSyncStatus(

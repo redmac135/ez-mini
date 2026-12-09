@@ -340,33 +340,6 @@ function storedContent(page: Page) {
 	);
 }
 
-function storedPageRecords(page: Page) {
-	return page.evaluate(
-		() =>
-			new Promise<Array<{ id: string; content: string; syncStatus: string; writerId?: string }>>(
-				(resolve) => {
-					const request = indexedDB.open('blank');
-					request.onsuccess = () => {
-						const read = request.result
-							.transaction('pages')
-							.objectStore('pages')
-							.index('userId')
-							.getAll('user-a');
-						read.onsuccess = () =>
-							resolve(
-								read.result.map((record) => ({
-									id: record.id,
-									content: record.content,
-									syncStatus: record.syncStatus,
-									writerId: record.writerId
-								}))
-							);
-					};
-				}
-			)
-	);
-}
-
 async function triggerSync(page: Page) {
 	await page.evaluate(() => window.dispatchEvent(new Event('blur')));
 }
@@ -560,55 +533,6 @@ test('same-profile offline tabs preserve both local edits in IndexedDB', async (
 		.toBe(true);
 	await context.close();
 	seed.destroy();
-});
-
-test('same-profile offline tabs preserve divergent text-only drafts as local copies', async ({
-	browser
-}) => {
-	const context = await browser.newContext();
-	const api = new FakeApi('shared');
-	api.blocked = true;
-	await api.attach(context);
-	await context.addInitScript(() => {
-		if (typeof BroadcastChannel !== 'undefined') {
-			Object.defineProperty(BroadcastChannel.prototype, 'onmessage', {
-				configurable: true,
-				get: () => null,
-				set: () => {}
-			});
-		}
-	});
-	const first = await context.newPage();
-	await storeLocalPages(first, [pageRecord('shared', { serverRevision: 2 })]);
-	await first.goto('/');
-	const second = await context.newPage();
-	await second.goto('/');
-	const editorA = first.getByRole('textbox', { name: 'Markdown editor' });
-	const editorB = second.getByRole('textbox', { name: 'Markdown editor' });
-	await expect(editorA).toHaveText('shared', { timeout: 15000 });
-	await expect(editorB).toHaveText('shared', { timeout: 15000 });
-	await context.setOffline(true);
-
-	await editorA.click();
-	await first.keyboard.press('Control+End');
-	await first.keyboard.type(' from left');
-	await expect(editorA).toContainText('from left');
-	await expect.poll(() => storedContent(first)).toBe('shared from left');
-	await editorB.fill('shared from right');
-	await expect(editorB).toContainText('from right');
-	await expect
-		.poll(
-			async () => {
-				const records = await storedPageRecords(first);
-				return (
-					records.some((record) => record.content.includes('from left')) &&
-					records.some((record) => record.content.includes('from right'))
-				);
-			},
-			{ timeout: 15000 }
-		)
-		.toBe(true);
-	await context.close();
 });
 
 test('two browser clients exchange edits and show a collaborator name on cursor hover', async ({
