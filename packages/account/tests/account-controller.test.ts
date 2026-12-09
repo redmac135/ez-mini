@@ -484,6 +484,69 @@ test('public username claims remain separate from display names and surface glob
 	account.destroy();
 });
 
+test('a failed username read keeps the claimed username and blocks new claims until retried', async () => {
+	const auth = createAuthClient({ activeSession: userA, sessions: [userA] });
+	auth.getIdentities = async () => ({ identities: [] });
+	let failRead = false;
+	auth.getUsername = async () => {
+		if (failRead) throw new Error('Service unavailable');
+		return { username: 'Bob Marley', usernameSlug: 'bob-marley' };
+	};
+	let claims = 0;
+	auth.updateUsername = async (username) => {
+		claims += 1;
+		return { username, usernameSlug: 'other' };
+	};
+	const account = createAccountDataController({ authClient: auth, adapter: createDataAdapter() });
+	try {
+		await account.initialize();
+		await account.openConnectedAccounts();
+		assert.equal(account.getState().usernameSlug, 'bob-marley');
+
+		failRead = true;
+		await account.openConnectedAccounts();
+		assert.equal(account.getState().username, 'Bob Marley');
+		assert.equal(account.getState().usernameSlug, 'bob-marley');
+		assert.equal(account.getState().usernameLoadFailed, true);
+		assert.notEqual(account.getState().usernameError, '');
+		account.setUsernameDraft('Someone Else');
+		await account.saveUsername();
+		assert.equal(claims, 0);
+		assert.equal(account.getState().usernameDraft, 'Bob Marley');
+
+		failRead = false;
+		await account.openConnectedAccounts();
+		assert.equal(account.getState().usernameLoadFailed, false);
+		assert.equal(account.getState().usernameError, '');
+	} finally {
+		account.destroy();
+	}
+});
+
+test('a username read that fails on first open does not invite a claim', async () => {
+	const auth = createAuthClient({ activeSession: userA, sessions: [userA] });
+	auth.getIdentities = async () => ({ identities: [] });
+	auth.getUsername = async () => {
+		throw new Error('Service unavailable');
+	};
+	let claims = 0;
+	auth.updateUsername = async (username) => {
+		claims += 1;
+		return { username, usernameSlug: 'claimed' };
+	};
+	const account = createAccountDataController({ authClient: auth, adapter: createDataAdapter() });
+	try {
+		await account.initialize();
+		await account.openConnectedAccounts();
+		assert.equal(account.getState().usernameLoadFailed, true);
+		account.setUsernameDraft('New Name');
+		await account.saveUsername();
+		assert.equal(claims, 0);
+	} finally {
+		account.destroy();
+	}
+});
+
 test('switching accounts clears the cached public username until the new profile is loaded', async () => {
 	const inactiveB = { ...userB, active: false };
 	const activeB = { ...userB, active: true };

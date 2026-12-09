@@ -27,6 +27,7 @@
 	export let usernameDraft = '';
 	export let usernameSaving = false;
 	export let usernameError = '';
+	export let usernameLoadFailed = false;
 	export let onExportData: (() => void) | undefined = undefined;
 	export let exportDataDisabled = false;
 	export let onClose: () => void = () => {};
@@ -114,15 +115,18 @@
 				value={usernameDraft}
 				maxlength="64"
 				autocomplete="nickname"
-				disabled={loading || usernameSaving}
+				disabled={loading || usernameSaving || usernameLoadFailed}
 				oninput={(event) => onUsernameInput(event.currentTarget.value)}
 			/>
 			{#if usernameSlug}<p class="status">Your public URL prefix is /{usernameSlug}/</p>{/if}
 			{#if usernameError}<p class="error" role="alert">{usernameError}</p>{/if}
+			{#if usernameLoadFailed}<Button size="sm" disabled={loading} onclick={onRetry}>Retry</Button
+				>{/if}
 			<Button
 				size="sm"
 				disabled={loading ||
 					usernameSaving ||
+					usernameLoadFailed ||
 					!usernameDraft.trim() ||
 					usernameDraft.trim() === username}
 				onclick={onSaveUsername}
@@ -196,8 +200,13 @@
 		>
 		{#if showUsername}<Button
 				variant="primary"
-				disabled={usernameSaving || busyIdentityId !== null || busyProvider !== null}
-				onclick={onClose}>Done</Button
+				disabled={usernameSaving ||
+					displayNameSaving ||
+					busyIdentityId !== null ||
+					busyProvider !== null ||
+					(!displayNameDraft.trim() && displayName !== '')}
+				onclick={displayNameDraft.trim() === displayName ? onClose : onSaveDisplayName}
+				>{displayNameSaving ? 'Saving…' : 'Done'}</Button
 			>{:else}<Button
 				variant="primary"
 				disabled={loading ||

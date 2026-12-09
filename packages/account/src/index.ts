@@ -68,6 +68,7 @@ export interface AccountControllerState<TData> {
 	usernameDraft: string;
 	usernameSaving: boolean;
 	usernameError: string;
+	usernameLoadFailed: boolean;
 }
 
 export interface AccountControllerOptions<TData> {
@@ -185,7 +186,8 @@ export function createAccountDataController<TData>(
 		usernameSlug: null,
 		usernameDraft: '',
 		usernameSaving: false,
-		usernameError: ''
+		usernameError: '',
+		usernameLoadFailed: false
 	};
 	const subscribers = new Set<(state: AccountControllerState<TData>) => void>();
 	let requestId = 0;
@@ -547,7 +549,12 @@ export function createAccountDataController<TData>(
 				options.authClient.getIdentities(),
 				options.authClient.getProfile?.(),
 				options.authClient.getAccounts().catch(() => null),
-				options.authClient.getUsername?.().catch(() => null)
+				options.authClient.getUsername
+					? options.authClient.getUsername().then(
+							(value) => ({ value }),
+							() => null
+						)
+					: { value: null }
 			]);
 			if (state.user?.sessionId !== requestedSessionId) return;
 			const updated =
@@ -561,10 +568,18 @@ export function createAccountDataController<TData>(
 				sessions: updated && accounts ? accounts.sessions : state.sessions,
 				displayName,
 				displayNameDraft: displayName,
-				username: usernameResult?.username ?? null,
-				usernameSlug: usernameResult?.usernameSlug ?? null,
-				usernameDraft: usernameResult?.username ?? '',
-				usernameError: ''
+				...(usernameResult
+					? {
+							username: usernameResult.value?.username ?? null,
+							usernameSlug: usernameResult.value?.usernameSlug ?? null,
+							usernameDraft: usernameResult.value?.username ?? '',
+							usernameError: '',
+							usernameLoadFailed: false
+						}
+					: {
+							usernameError: 'Could not load your public username. Retry before changing it.',
+							usernameLoadFailed: true
+						})
 			});
 			if (updated) options.onAuthChanged?.(updated);
 		} catch (error) {
@@ -618,7 +633,8 @@ export function createAccountDataController<TData>(
 	}
 
 	async function saveUsername() {
-		if (!options.authClient?.updateUsername || state.usernameSaving) return;
+		if (!options.authClient?.updateUsername || state.usernameSaving || state.usernameLoadFailed)
+			return;
 		if (!isOnline()) {
 			setState({ usernameError: OFFLINE_AUTH_MESSAGE });
 			return;
@@ -647,6 +663,7 @@ export function createAccountDataController<TData>(
 	}
 
 	function setUsernameDraft(value: string) {
+		if (state.usernameLoadFailed) return;
 		setState({ usernameDraft: value, usernameError: '' });
 	}
 
@@ -987,7 +1004,8 @@ export function createAccountDataController<TData>(
 				username: null,
 				usernameSlug: null,
 				usernameDraft: '',
-				usernameError: ''
+				usernameError: '',
+				usernameLoadFailed: false
 			}),
 			authMessage: ''
 		});
@@ -1065,6 +1083,7 @@ export function createAccountDataController<TData>(
 				usernameSlug: null,
 				usernameDraft: '',
 				usernameError: '',
+				usernameLoadFailed: false,
 				data,
 				phase: 'ready',
 				authBusy: false,

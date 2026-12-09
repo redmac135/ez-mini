@@ -51,6 +51,7 @@
 		usernameDraft: string;
 		usernameSaving: boolean;
 		usernameError: string;
+		usernameLoadFailed: boolean;
 	}
 
 	interface AccountDialogController {
@@ -193,6 +194,7 @@
 		usernameDraft={state.usernameDraft}
 		usernameSaving={state.usernameSaving}
 		usernameError={state.usernameError}
+		usernameLoadFailed={state.usernameLoadFailed}
 		onClose={controller.closeConnectedAccounts}
 		onRetry={() => void controller.openConnectedAccounts()}
 		onConnect={controller.connectOAuthProvider}

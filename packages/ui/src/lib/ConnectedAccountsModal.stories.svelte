@@ -28,6 +28,8 @@
 
 <script lang="ts">
 	let actionMessage = $state('');
+	let blankMessage = $state('');
+	let blankDraft = $state('Taylor Zhao');
 	let profileDraft = $state('Taylor Zhao');
 </script>
 
@@ -83,6 +85,58 @@
 		<p aria-live="polite">{actionMessage}</p>
 	{/snippet}
 </Story>
+
+<Story
+	name="Blank Done saves a changed display name"
+	args={{
+		identities,
+		showUsername: true,
+		displayName: 'Taylor Zhao',
+		displayNameDraft: 'Taylor Zhao',
+		username: 'taylor-dev',
+		usernameSlug: 'taylor-dev',
+		usernameDraft: 'taylor-dev'
+	}}
+	play={async ({ canvas, userEvent }) => {
+		const input = canvas.getByRole('textbox', { name: 'Display name' });
+		await userEvent.clear(input);
+		await expect(canvas.getByRole('button', { name: 'Done' })).toBeDisabled();
+		await userEvent.type(input, 'Taylor Chen');
+		await userEvent.click(canvas.getByRole('button', { name: 'Done' }));
+		await expect(canvas.getByText('Saved Taylor Chen')).toBeVisible();
+		await expect(canvas.queryByText('Closed')).not.toBeInTheDocument();
+	}}
+>
+	{#snippet template(args)}
+		<ConnectedAccountsModal
+			{...args}
+			displayNameDraft={blankDraft}
+			onClose={() => (blankMessage = 'Closed')}
+			onDisplayNameInput={(value) => (blankDraft = value)}
+			onSaveDisplayName={() => (blankMessage = `Saved ${blankDraft}`)}
+		/>
+		<p aria-live="polite">{blankMessage}</p>
+	{/snippet}
+</Story>
+
+<Story
+	name="Blank username load failure"
+	args={{
+		identities,
+		showUsername: true,
+		displayName: 'Taylor Zhao',
+		displayNameDraft: 'Taylor Zhao',
+		usernameLoadFailed: true,
+		usernameError: 'Could not load your public username. Retry before changing it.'
+	}}
+	play={async ({ canvas }) => {
+		await expect(canvas.getByRole('alert')).toHaveTextContent(
+			'Could not load your public username'
+		);
+		await expect(canvas.getByRole('button', { name: 'Claim username' })).toBeDisabled();
+		await expect(canvas.getByRole('button', { name: 'Retry' })).toBeEnabled();
+	}}
+/>
 
 <Story
 	name="Add Microsoft login method"
