@@ -21,6 +21,7 @@
 	export let displayName = '';
 	export let displayNameDraft = '';
 	export let displayNameSaving = false;
+	export let showUsername = false;
 	export let username: string | null = null;
 	export let usernameSlug: string | null = null;
 	export let usernameDraft = '';
@@ -84,48 +85,50 @@
 		<input
 			id="account-display-name"
 			aria-labelledby="display-name-heading"
+			aria-invalid={!displayNameDraft.trim()}
+			class:invalid={!displayNameDraft.trim()}
 			value={displayNameDraft}
 			maxlength="80"
 			autocomplete="nickname"
 			disabled={loading || displayNameSaving}
 			oninput={(event) => onDisplayNameInput(event.currentTarget.value)}
 		/>
-		<Button
-			size="sm"
-			disabled={loading ||
-				displayNameSaving ||
-				!displayNameDraft.trim() ||
-				displayNameDraft.trim() === displayName}
-			onclick={onSaveDisplayName}>{displayNameSaving ? 'Saving…' : 'Save display name'}</Button
-		>
+		{#if showUsername}<Button
+				size="sm"
+				disabled={loading ||
+					displayNameSaving ||
+					!displayNameDraft.trim() ||
+					displayNameDraft.trim() === displayName}
+				onclick={onSaveDisplayName}>{displayNameSaving ? 'Saving…' : 'Save display name'}</Button
+			>{/if}
 	</section>
-	<section class="profile-section" aria-labelledby="username-heading">
-		<h3 id="username-heading">Public username</h3>
-		<p class="status">
-			Used in public page URLs. Usernames are globally unique; changing yours changes your public
-			page URLs.
-		</p>
-		<input
-			id="account-username"
-			aria-labelledby="username-heading"
-			value={usernameDraft}
-			maxlength="64"
-			autocomplete="nickname"
-			disabled={loading || usernameSaving}
-			oninput={(event) => onUsernameInput(event.currentTarget.value)}
-		/>
-		{#if usernameSlug}<p class="status">Your public URL prefix is /{usernameSlug}/</p>{/if}
-		{#if usernameError}<p class="error" role="alert">{usernameError}</p>{/if}
-		<Button
-			size="sm"
-			disabled={loading ||
-				usernameSaving ||
-				!usernameDraft.trim() ||
-				usernameDraft.trim() === username}
-			onclick={onSaveUsername}
-			>{usernameSaving ? 'Saving…' : username ? 'Change username' : 'Claim username'}</Button
-		>
-	</section>
+	{#if showUsername}<section class="profile-section" aria-labelledby="username-heading">
+			<h3 id="username-heading">Public username</h3>
+			<p class="status">
+				Used in public page URLs. Usernames are globally unique; changing yours changes your public
+				page URLs.
+			</p>
+			<input
+				id="account-username"
+				aria-labelledby="username-heading"
+				value={usernameDraft}
+				maxlength="64"
+				autocomplete="nickname"
+				disabled={loading || usernameSaving}
+				oninput={(event) => onUsernameInput(event.currentTarget.value)}
+			/>
+			{#if usernameSlug}<p class="status">Your public URL prefix is /{usernameSlug}/</p>{/if}
+			{#if usernameError}<p class="error" role="alert">{usernameError}</p>{/if}
+			<Button
+				size="sm"
+				disabled={loading ||
+					usernameSaving ||
+					!usernameDraft.trim() ||
+					usernameDraft.trim() === username}
+				onclick={onSaveUsername}
+				>{usernameSaving ? 'Saving…' : username ? 'Change username' : 'Claim username'}</Button
+			>
+		</section>{/if}
 	<section class="methods-section" aria-labelledby="login-methods-heading">
 		<h3 id="login-methods-heading">Auth methods</h3>
 		{#if loading}
@@ -191,11 +194,20 @@
 				onClose();
 			}}>Cancel</Button
 		>
-		<Button
-			variant="primary"
-			disabled={usernameSaving || busyIdentityId !== null || busyProvider !== null}
-			onclick={onClose}>Done</Button
-		>
+		{#if showUsername}<Button
+				variant="primary"
+				disabled={usernameSaving || busyIdentityId !== null || busyProvider !== null}
+				onclick={onClose}>Done</Button
+			>{:else}<Button
+				variant="primary"
+				disabled={loading ||
+					displayNameSaving ||
+					busyIdentityId !== null ||
+					busyProvider !== null ||
+					!displayNameDraft.trim() ||
+					displayNameDraft.trim() === displayName}
+				onclick={onSaveDisplayName}>{displayNameSaving ? 'Saving…' : 'Save'}</Button
+			>{/if}
 	</svelte:fragment>
 </Modal>
 
@@ -279,6 +291,9 @@
 		margin: 0;
 		font-size: var(--font-size-xs);
 		color: var(--color-danger);
+	}
+	.profile-section input.invalid {
+		border-color: var(--color-danger);
 	}
 	.load-error {
 		display: flex;

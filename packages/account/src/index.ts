@@ -62,6 +62,7 @@ export interface AccountControllerState<TData> {
 	displayName: string;
 	displayNameDraft: string;
 	displayNameSaving: boolean;
+	usernameEnabled: boolean;
 	username: string | null;
 	usernameSlug: string | null;
 	usernameDraft: string;
@@ -179,6 +180,7 @@ export function createAccountDataController<TData>(
 		displayName: '',
 		displayNameDraft: '',
 		displayNameSaving: false,
+		usernameEnabled: Boolean(options.authClient?.getUsername && options.authClient.updateUsername),
 		username: null,
 		usernameSlug: null,
 		usernameDraft: '',

@@ -39,6 +39,8 @@ export interface AuthClientOptions {
 	fetch?: typeof fetch;
 	/** Headers sent with every API request, such as the app's version headers. */
 	headers?: Record<string, string>;
+	/** Enables the Blank-only public username endpoints. */
+	publicUsername?: boolean;
 }
 
 export class AuthApiError extends Error {
@@ -198,15 +200,17 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
 				body: JSON.stringify({ displayName })
 			});
 		},
-		getUsername() {
-			return request('/auth/username');
-		},
-		updateUsername(username: string) {
-			return request('/auth/username', {
-				method: 'PUT',
-				body: JSON.stringify({ username })
-			});
-		},
+		...(options.publicUsername && {
+			getUsername() {
+				return request('/auth/username');
+			},
+			updateUsername(username: string) {
+				return request('/auth/username', {
+					method: 'PUT',
+					body: JSON.stringify({ username })
+				});
+			}
+		}),
 		unlinkIdentity(identityId) {
 			return request(`/auth/identities/${encodeURIComponent(identityId)}`, { method: 'DELETE' });
 		},

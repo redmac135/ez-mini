@@ -434,6 +434,24 @@ test('display name loads from cached session and saves without changing auth use
 	account.destroy();
 });
 
+test('profiles without the public username opt-in never show or load a username', async () => {
+	const auth = createAuthClient({ activeSession: userA, sessions: [userA] });
+	auth.getIdentities = async () => ({ identities: [] });
+	delete auth.getUsername;
+	delete auth.updateUsername;
+	const account = createAccountDataController({ authClient: auth, adapter: createDataAdapter() });
+	try {
+		await account.initialize();
+		await account.openConnectedAccounts();
+		assert.equal(account.getState().usernameEnabled, false);
+		assert.equal(account.getState().username, null);
+		await account.saveUsername();
+		assert.equal(account.getState().usernameSaving, false);
+	} finally {
+		account.destroy();
+	}
+});
+
 test('public username claims remain separate from display names and surface global conflicts', async () => {
 	const auth = createAuthClient({ activeSession: userA, sessions: [userA] });
 	auth.getIdentities = async () => ({ identities: [] });
@@ -444,6 +462,7 @@ test('public username claims remain separate from display names and surface glob
 		return { username, usernameSlug: 'bob-marley' };
 	};
 	const account = createAccountDataController({ authClient: auth, adapter: createDataAdapter() });
+	assert.equal(account.getState().usernameEnabled, true);
 	await account.initialize();
 	await account.openConnectedAccounts();
 	assert.equal(account.getState().username, null);

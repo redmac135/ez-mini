@@ -39,6 +39,7 @@
 		onChangeEmail: async () => {},
 		displayName: 'Taylor Zhao',
 		displayNameDraft: 'Taylor Zhao',
+		showUsername: true,
 		username: 'taylor-dev',
 		usernameSlug: 'taylor-dev',
 		usernameDraft: 'taylor-dev'
@@ -63,9 +64,11 @@
 	play={async ({ canvas, userEvent }) => {
 		const input = canvas.getByRole('textbox', { name: 'Display name' });
 		await userEvent.clear(input);
-		await expect(canvas.getByRole('button', { name: 'Save display name' })).toBeDisabled();
+		await expect(input).toHaveAttribute('aria-invalid', 'true');
+		await expect(canvas.getByRole('button', { name: 'Save' })).toBeDisabled();
+		await expect(canvas.queryByText('Public username')).not.toBeInTheDocument();
 		await userEvent.type(input, 'Taylor Chen');
-		await expect(canvas.getByRole('button', { name: 'Save display name' })).toBeEnabled();
+		await expect(canvas.getByRole('button', { name: 'Save' })).toBeEnabled();
 	}}
 >
 	{#snippet template(args)}

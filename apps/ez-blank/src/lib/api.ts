@@ -16,7 +16,8 @@ if (!apiUrl) {
 export const auth = configureAuth({
 	apiUrl,
 	fetch: fetchWithTimeout,
-	headers: clientVersionHeaders('blank')
+	headers: clientVersionHeaders('blank'),
+	publicUsername: true
 });
 
 const sharesPath = (pageId: string) => `/pages/${encodeURIComponent(pageId)}/shares`;

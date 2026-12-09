@@ -45,6 +45,7 @@
 		displayName: string;
 		displayNameDraft: string;
 		displayNameSaving: boolean;
+		usernameEnabled: boolean;
 		username: string | null;
 		usernameSlug: string | null;
 		usernameDraft: string;
@@ -186,6 +187,7 @@
 		displayName={state.displayName}
 		displayNameDraft={state.displayNameDraft}
 		displayNameSaving={state.displayNameSaving}
+		showUsername={state.usernameEnabled}
 		username={state.username}
 		usernameSlug={state.usernameSlug}
 		usernameDraft={state.usernameDraft}
