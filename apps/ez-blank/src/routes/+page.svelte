@@ -968,7 +968,7 @@
 		}
 		let page = currentPage();
 		const { title, content } = page;
-		if (page.serverRevision != null && page.syncStatus === 'synced') return;
+		if (page.serverRevision != null && page.syncStatus === 'synced' && page.crdt) return;
 		if (page.isEphemeral) {
 			const saved = materializePage(page);
 			persistSession({
@@ -978,7 +978,7 @@
 		}
 		if (activeSync) await activeSync;
 		page = currentPage();
-		if (page.serverRevision == null || page.syncStatus !== 'synced') {
+		if (page.serverRevision == null || page.syncStatus !== 'synced' || !page.crdt) {
 			await executeSync({ showSuccessNotice: false });
 			page = currentPage();
 		}

@@ -84,7 +84,8 @@ async function mockOwner(
 			return route.fulfill({ json: { conflict: false, page: remote } });
 		}
 		if (path === '/v1/pages/shared') return route.fulfill({ json: { pages: [] } });
-		if (path === `/v1/pages/${note.id}/links`) {
+		const linkPageId = /^\/v1\/pages\/([^/]+)\/(?:links|slug)/.exec(path)?.[1] ?? note.id;
+		if (path === `/v1/pages/${linkPageId}/links`) {
 			if (method === 'GET') return route.fulfill({ json: { links: pageLinks } });
 			const { role } = request.postDataJSON();
 			pageLinks = [
@@ -95,12 +96,15 @@ async function mockOwner(
 				json: { role, username_slug: usernameSlug, page_slug: pageSlug }
 			});
 		}
-		if (path === `/v1/pages/${note.id}/links/view` || path === `/v1/pages/${note.id}/links/edit`) {
+		if (
+			path === `/v1/pages/${linkPageId}/links/view` ||
+			path === `/v1/pages/${linkPageId}/links/edit`
+		) {
 			const role = path.endsWith('/view') ? 'view' : 'edit';
 			if (method === 'DELETE') pageLinks = pageLinks.filter((link) => link.role !== role);
 			return route.fulfill({ json: { removed: true } });
 		}
-		if (path === `/v1/pages/${note.id}/slug`) {
+		if (path === `/v1/pages/${linkPageId}/slug`) {
 			if (method === 'GET') {
 				const requestedSlug = new URL(request.url()).searchParams.get('slug');
 				if (requestedSlug !== null) {
@@ -366,6 +370,52 @@ test('sharing an unpublished page saves it before granting access', async ({ pag
 	expect(write).toBeGreaterThanOrEqual(0);
 	expect(grant).toBeGreaterThan(write);
 	expect(grants).toEqual([{ email: 'friend@example.com', role: 'view' }]);
+});
+
+test('opening sharing on an unpublished page saves it and loads its public URL settings', async ({
+	page
+}) => {
+	await seedAccount(page, false);
+	const { requests } = await mockOwner(page, { published: false });
+	await page.goto('/');
+	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
+	await expect(editor).toBeVisible();
+	await editor.click();
+	await page.keyboard.type('Trip plans');
+	const dialog = await openShare(page);
+	const pageUrl = dialog.getByRole('textbox', { name: 'Page URL' });
+	await expect(pageUrl).toBeEnabled();
+	await expect(pageUrl).toHaveValue('trip-plans');
+	await expect(dialog.getByText('Set a username in Profile', { exact: false })).toHaveCount(0);
+	const write = requests.findIndex((request) => request === 'POST /v1/pages/sync');
+	const slug = requests.findIndex((request) => /^GET \/v1\/pages\/[^/]+\/slug$/.test(request));
+	expect(write).toBeGreaterThanOrEqual(0);
+	expect(slug).toBeGreaterThan(write);
+});
+
+test('enabling a public URL seeds a synced page that has no shared document yet', async ({
+	page
+}) => {
+	await seedAccount(page, true);
+	const { requests } = await mockOwner(page);
+	await page.goto('/');
+	await expect(page.getByRole('textbox', { name: 'Markdown editor' })).toHaveText(note.content, {
+		timeout: 20000
+	});
+	const dialog = await openShare(page);
+	const pageUrl = dialog.getByRole('textbox', { name: 'Page URL' });
+	await expect(pageUrl).toHaveValue('trip-plans');
+	await dialog.getByRole('button', { name: 'Save URL' }).click();
+	await expect(dialog.getByRole('status').filter({ hasText: 'Public URL saved' })).toBeVisible();
+	const seed = `POST /v1/pages/${note.id}/doc/seed`;
+	const seedsBefore = requests.filter((request) => request === seed).length;
+	const viewRow = dialog.locator('.link-row').filter({ hasText: 'View link' });
+	await viewRow.getByRole('button', { name: 'Enable & copy' }).click();
+	await expect(dialog.getByRole('textbox', { name: 'view link' })).toBeVisible();
+	const created = requests.lastIndexOf(`POST /v1/pages/${note.id}/links`);
+	const seeded = requests.lastIndexOf(seed);
+	expect(requests.filter((request) => request === seed).length).toBeGreaterThan(seedsBefore);
+	expect(seeded).toBeLessThan(created);
 });
 
 test('cached owner can open sharing offline, edit chips, and retry on reconnect', async ({

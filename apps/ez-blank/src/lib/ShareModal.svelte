@@ -155,11 +155,15 @@
 	}
 
 	async function loadLinkSettings() {
-		if (!canRequest() || !isPublished()) return;
+		if (!canRequest()) return;
 		const { signal } = network;
 		linksLoading = true;
 		linkError = '';
 		try {
+			if (!isPublished()) {
+				await publish(signal);
+				if (!stillCurrent(signal)) return;
+			}
 			const [linkResult, slugResult] = await Promise.all([
 				linkApi.listLinks(pageId, signal),
 				linkApi.getPageSlug(pageId, signal)
