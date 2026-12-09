@@ -150,6 +150,29 @@ test('link-shared drafts stay local and do not enter account-based page sharing 
 	assert.equal(preserved?.syncStatus, 'dirty');
 });
 
+test('a link page removed while account sync is in flight stays removed', async () => {
+	const linked = createPage('cached shared text', {
+		id: 'removed-link-page',
+		userId: recipient,
+		isEphemeral: false
+	});
+	linked.sharedRole = 'edit';
+	linked.link = { path: '/bob-marley/trip-plans?access=edit', role: 'edit' };
+	const source: EditorSession = { pages: [blank, linked], activePageId: linked.id };
+	const result = await syncUserPages(
+		createApi({ listSharedPages: async () => ({ pages: [] }) }),
+		recipient,
+		source
+	);
+	assert.ok(result.session.pages.some((page) => page.id === linked.id));
+	const current: EditorSession = { pages: [blank], activePageId: blank.id };
+	const reconciled = reconcileSyncResult(current, source, result.session);
+	assert.equal(
+		reconciled.pages.some((page) => page.id === linked.id),
+		false
+	);
+});
+
 test('account sync never uploads or carries public-link pages owned by another local account', async () => {
 	const foreignLink = createPage('account A local draft', {
 		id: 'account-a-link',

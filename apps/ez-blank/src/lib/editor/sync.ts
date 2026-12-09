@@ -144,7 +144,7 @@ export function reconcileSyncResult(
 	}
 
 	for (const syncedPage of syncedSession.pages) {
-		if (seenPageIds.has(syncedPage.id)) {
+		if (seenPageIds.has(syncedPage.id) || syncedPage.link) {
 			continue;
 		}
 
