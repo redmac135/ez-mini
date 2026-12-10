@@ -128,7 +128,7 @@ test('text typed before hydration is kept as its own page beside stored pages', 
 	const stored = createLoadedSession('stored content');
 	const early = createLoadedSession('typed early');
 
-	const merged = keepPreHydrationDrafts(stored, early);
+	const merged = keepPreHydrationDrafts(stored, early, 'anonymous');
 
 	assert.deepEqual(
 		merged.pages.map((page) => page.content),
@@ -140,14 +140,28 @@ test('text typed before hydration is kept as its own page beside stored pages', 
 test('an untouched pre-hydration page leaves the stored session as it was', () => {
 	const stored = createLoadedSession('stored content');
 
-	assert.equal(keepPreHydrationDrafts(stored, createSession()), stored);
+	assert.equal(keepPreHydrationDrafts(stored, createSession(), 'anonymous'), stored);
 });
 
 test('on a first visit text typed before hydration replaces the stored blank page', () => {
 	const early = createLoadedSession('typed early');
 
-	const merged = keepPreHydrationDrafts(createSession(), early);
+	const merged = keepPreHydrationDrafts(createSession(), early, 'anonymous');
 
 	assert.deepEqual(merged.pages, early.pages);
 	assert.equal(merged.activePageId, early.activePageId);
+});
+
+test('pre-hydration drafts join the hydrated account under its user id', () => {
+	const stored = createSession('user-a');
+	stored.pages[0]!.content = 'stored content';
+	stored.pages[0]!.isEphemeral = false;
+	const early = createLoadedSession('typed early');
+
+	const merged = keepPreHydrationDrafts(stored, early, 'user-a');
+
+	assert.deepEqual(
+		merged.pages.map((page) => page.userId),
+		['user-a', 'user-a']
+	);
 });

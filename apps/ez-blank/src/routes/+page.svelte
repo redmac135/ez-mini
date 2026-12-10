@@ -122,10 +122,7 @@
 	let searchQuery = '';
 	let searchInput: HTMLInputElement | null = null;
 	let loaded = false;
-	let hydratedUserId: string | null = null;
 	let localReadFailed = false;
-	let localReadSlow = false;
-	let localReadSlowTimer: ReturnType<typeof setTimeout> | null = null;
 	let menuPageId: string | null = null;
 	let editingPageId: string | null = null;
 	let deletePageId: string | null = null;
@@ -257,7 +254,6 @@
 
 	const TOP_REVEAL_HEIGHT = 112;
 	const CHROME_HIDE_DELAY = 1400;
-	const LOCAL_READ_SLOW_MS = 600;
 	const MOBILE_VIEWPORT_QUERY = '(max-width: 720px)';
 	const SIDEBAR_SWIPE_EDGE_PX = 28;
 	const SIDEBAR_SWIPE_MIN_X = 72;
@@ -1368,7 +1364,6 @@
 		// An editor to type in while local storage is read. Nothing here is saved until
 		// hydration, which keeps any text typed into it.
 		session = createSession();
-		localReadSlowTimer = setTimeout(() => (localReadSlow = true), LOCAL_READ_SLOW_MS);
 
 		const mobileViewportMedia = window.matchMedia(MOBILE_VIEWPORT_QUERY);
 		const syncMobileViewport = () => {
@@ -1417,7 +1412,6 @@
 	});
 
 	onDestroy(() => {
-		if (localReadSlowTimer) clearTimeout(localReadSlowTimer);
 		clearHideChromeTimeout();
 		clearEditorIdleFlush();
 		for (const timer of linkSyncTimers.values()) clearTimeout(timer);
@@ -1458,15 +1452,11 @@
 
 		const targetUserId = user?.userId ?? ANONYMOUS_USERID;
 		let preHydrationSession: EditorSession | null = null;
-		let newerSession: EditorSession | null = null;
 		const loadedState = loadEditorAuthState({
 			user,
 			loader: {
-				// Reads follow saves already queued, so they cannot return older text.
-				loadUserState: (userId) =>
-					workspacePersistQueue.then(() => EditorStorage.loadUserState(userId)),
-				loadAnonymousState: () =>
-					workspacePersistQueue.then(() => EditorStorage.loadAnonymousState()),
+				loadUserState: (userId) => EditorStorage.loadUserState(userId),
+				loadAnonymousState: () => EditorStorage.loadAnonymousState(),
 				hasPromptedForAnonymousImport: (userId) =>
 					EditorStorage.hasPromptedForAnonymousImport(userId),
 				loadPreferences
@@ -1486,16 +1476,12 @@
 					...hydrated.session,
 					pages: [...hydrated.session.pages, ...carried]
 				};
-				// Re-reading the account on screen must not undo edits made during the read.
-				newerSession =
-					hydratedUserId === targetUserId && session !== sourceSession ? session : null;
-				const stored = newerSession ?? mergeEditorSelections(withCarriedLinks, sourceSession);
+				const stored = mergeEditorSelections(withCarriedLinks, sourceSession);
 				preHydrationSession = loaded ? null : session;
 				session = preHydrationSession
-					? keepPreHydrationDrafts(stored, preHydrationSession)
+					? keepPreHydrationDrafts(stored, preHydrationSession, targetUserId)
 					: stored;
 				loaded = hydrated.loaded;
-				hydratedUserId = targetUserId;
 				localReadFailed = false;
 				if (session !== stored) void persistWorkspaceState(stored, session, targetUserId);
 				if (loaded && pendingPublicLink && linkState === 'idle')
@@ -1507,10 +1493,12 @@
 		});
 		try {
 			const data = await loadedState;
-			if (newerSession) return { ...data, session: newerSession };
 			// The stored snapshot predates the drafts, so applying it must not drop them.
 			return preHydrationSession
-				? { ...data, session: keepPreHydrationDrafts(data.session, preHydrationSession) }
+				? {
+						...data,
+						session: keepPreHydrationDrafts(data.session, preHydrationSession, targetUserId)
+					}
 				: data;
 		} catch (error) {
 			if (!loaded) localReadFailed = true;
@@ -2237,14 +2225,15 @@
 				</button>
 				{#if settingsMenuOpen}
 					<FloatingMenu label="Editor settings" verticalOffset="var(--space-2)">
-						<button type="button" on:click={toggleThemeMode}>
+						<button type="button" disabled={!loaded} on:click={toggleThemeMode}>
 							{preferences.themeMode === 'dark' ? 'Light mode' : 'Dark mode'}
 						</button>
-						<button type="button" on:click={toggleSpellcheck}>
+						<button type="button" disabled={!loaded} on:click={toggleSpellcheck}>
 							{preferences.spellcheckEnabled ? 'Spellcheck on' : 'Spellcheck off'}
 						</button>
 						<button
 							type="button"
+							disabled={!loaded}
 							aria-label={`Cycle word count visibility, currently ${getCountVisibilityLabel(preferences.countVisibility).toLowerCase()}`}
 							on:click={cycleWordCountVisibility}
 						>
@@ -2515,10 +2504,6 @@
 				<p class="local-read-status" role="alert">
 					Couldn't read your saved pages. They haven't been changed, and text typed here won't be
 					saved. Reload to try again.
-				</p>
-			{:else if !loaded && localReadSlow}
-				<p class="local-read-status" role="status">
-					Still loading your saved pages. New text isn't saved yet.
 				</p>
 			{/if}
 			{#if session.pages.length > 0}

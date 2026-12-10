@@ -14,36 +14,6 @@ test.beforeEach(async ({ page }) => {
 		const target = window as unknown as {
 			openStoredDatabase: () => IDBOpenDBRequest;
 			releaseIndexedDb: () => void;
-			holdReads: () => void;
-			releaseReads: () => void;
-			heldReads: number;
-		};
-		let reads: Promise<void> | null = null;
-		let releaseReads = () => {};
-		target.heldReads = 0;
-		target.holdReads = () => {
-			reads = new Promise<void>((resolve) => (releaseReads = resolve));
-		};
-		target.releaseReads = () => {
-			reads = null;
-			releaseReads();
-		};
-		const transaction = IDBDatabase.prototype.transaction;
-		IDBDatabase.prototype.transaction = function (...args) {
-			const result = transaction.apply(this, args);
-			const held = reads;
-			if (held && result.mode === 'readonly') {
-				// The values are already read; only handing them to the app is delayed.
-				Object.defineProperty(result, 'oncomplete', {
-					set(handler: (event: Event) => void) {
-						target.heldReads += 1;
-						result.addEventListener('complete', (event) => {
-							void held.then(() => handler.call(result, event));
-						});
-					}
-				});
-			}
-			return result;
 		};
 		const open = IDBFactory.prototype.open;
 		const released = new Promise<void>((resolve) => (target.releaseIndexedDb = resolve));
@@ -76,16 +46,16 @@ test('the editor is usable while IndexedDB loads and early text cannot replace s
 	await reloadWithIndexedDb(page, 'delay');
 
 	await expect(editor).toBeVisible({ timeout: 5000 });
-	await expect(page.getByText('Still loading your saved pages')).toBeVisible();
 	await editor.pressSequentially('Typed while loading');
 	await page.getByRole('button', { name: 'Open editor settings' }).click();
-	await page.getByRole('button', { name: 'Dark mode' }).click();
+	const darkMode = page.getByRole('button', { name: 'Dark mode' });
+	await expect(darkMode).toBeDisabled();
 	await page.evaluate(() => window.dispatchEvent(new Event('beforeunload')));
 	expect(await readStored(page)).toEqual(stored);
 
 	await releaseIndexedDb(page);
 
-	await expect(page.getByText('Still loading your saved pages')).toHaveCount(0);
+	await expect(darkMode).toBeEnabled();
 	// The early text stays on screen, in its own page beside the saved one.
 	await expect(editor).toHaveText('Typed while loading');
 	await expect
@@ -117,34 +87,48 @@ test('a delayed load without early edits shows the saved page', async ({ page })
 	await expect.poll(() => readStored(page)).toEqual(stored);
 });
 
-test('text typed while startup re-reads storage is not replaced by the older copy', async ({
+test('text a signed-in user types while IndexedDB loads stays on screen and syncs to the account', async ({
 	page
 }) => {
-	const editor = await savePage(page, 'Saved before reload');
-	let answerSession = () => {};
-	const sessionAnswered = new Promise<void>((resolve) => (answerSession = resolve));
-	await page.route('http://localhost:1350/v1/auth/session', async (route) => {
-		await sessionAnswered;
-		await route.fulfill({ json: { activeSession: null, sessions: [] } });
+	const account = {
+		sessionId: 'session-a',
+		userId: 'user-a',
+		email: 'a@example.test',
+		username: 'A',
+		createdAt: 1,
+		lastUsedAt: 2,
+		active: true
+	};
+	const pushed: { user_id: string; content: string }[] = [];
+	await page.route('http://localhost:1350/v1/**', async (route) => {
+		const url = new URL(route.request().url());
+		if (url.pathname.endsWith('/auth/session') || url.pathname.endsWith('/auth/accounts')) {
+			await route.fulfill({ json: { activeSession: account, sessions: [account] } });
+		} else if (url.pathname.endsWith('/pages/sync') && route.request().method() === 'GET') {
+			await route.fulfill({ json: { pages: [], cursor: '0' } });
+		} else if (url.pathname.endsWith('/pages/sync') && route.request().method() === 'POST') {
+			const payload = route.request().postDataJSON();
+			pushed.push(payload);
+			await route.fulfill({ json: { conflict: false, page: { ...payload, revision: 1 } } });
+		} else if (url.pathname.endsWith('/pages/shared')) {
+			await route.fulfill({ json: { pages: [] } });
+		} else {
+			await route.fulfill({ json: null });
+		}
 	});
 	await page.reload();
-	await expect(editor).toHaveText('Saved before reload');
+	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
+	await expect(page.getByRole('button', { name: 'Open editor settings' })).toBeVisible();
+	await reloadWithIndexedDb(page, 'delay');
 
-	// The session check answers, and storage is read again while the user types.
-	await page.evaluate(() => (window as unknown as { holdReads: () => void }).holdReads());
-	answerSession();
-	await expect
-		.poll(() => page.evaluate(() => (window as unknown as { heldReads: number }).heldReads))
-		.toBeGreaterThan(0);
-	await editor.press('Control+End');
-	await editor.pressSequentially(' and after');
-	await page.evaluate(() => (window as unknown as { releaseReads: () => void }).releaseReads());
+	await expect(editor).toBeVisible({ timeout: 5000 });
+	await editor.pressSequentially('Typed while loading');
+	await releaseIndexedDb(page);
 
 	await expect
-		.poll(async () => (await readStored(page)).contents)
-		.toEqual(['Saved before reload and after']);
-	await editor.pressSequentially('!');
-	await expect(editor).toHaveText('Saved before reload and after!');
+		.poll(() => pushed.map((entry) => [entry.user_id, entry.content]), { timeout: 10000 })
+		.toContainEqual(['user-a', 'Typed while loading']);
+	await expect(editor).toHaveText('Typed while loading');
 });
 
 test('a failed read is not presented as a new page and leaves saved content alone', async ({
