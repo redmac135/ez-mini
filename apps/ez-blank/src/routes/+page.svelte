@@ -46,6 +46,7 @@
 		applyEditorStateUpdate,
 		applyHydratedSession,
 		applySessionUpdate,
+		keepPreHydrationDrafts,
 		type PageEditorUpdate
 	} from '$lib/editor/core/app-state';
 	import { createSyncController, getFailedSyncStatus, getSyncStatusLabel } from '@ez/sync';
@@ -104,6 +105,7 @@
 	import {
 		clonePageForUser,
 		createPage,
+		createSession,
 		markPageDeleted,
 		ensureValidActivePage,
 		getRemoteActivePageUpdateTarget,
@@ -120,6 +122,10 @@
 	let searchQuery = '';
 	let searchInput: HTMLInputElement | null = null;
 	let loaded = false;
+	let hydratedUserId: string | null = null;
+	let localReadFailed = false;
+	let localReadSlow = false;
+	let localReadSlowTimer: ReturnType<typeof setTimeout> | null = null;
 	let menuPageId: string | null = null;
 	let editingPageId: string | null = null;
 	let deletePageId: string | null = null;
@@ -251,6 +257,7 @@
 
 	const TOP_REVEAL_HEIGHT = 112;
 	const CHROME_HIDE_DELAY = 1400;
+	const LOCAL_READ_SLOW_MS = 600;
 	const MOBILE_VIEWPORT_QUERY = '(max-width: 720px)';
 	const SIDEBAR_SWIPE_EDGE_PX = 28;
 	const SIDEBAR_SWIPE_MIN_X = 72;
@@ -1128,7 +1135,7 @@
 	function updatePreferences(nextPreferences: EditorPreferences) {
 		preferences = nextPreferences;
 		applyTheme(nextPreferences.themeMode);
-		void savePreferences(nextPreferences);
+		if (loaded) void savePreferences(nextPreferences);
 	}
 
 	function toggleThemeMode() {
@@ -1358,6 +1365,11 @@
 	}
 
 	onMount(() => {
+		// An editor to type in while local storage is read. Nothing here is saved until
+		// hydration, which keeps any text typed into it.
+		session = createSession();
+		localReadSlowTimer = setTimeout(() => (localReadSlow = true), LOCAL_READ_SLOW_MS);
+
 		const mobileViewportMedia = window.matchMedia(MOBILE_VIEWPORT_QUERY);
 		const syncMobileViewport = () => {
 			isMobileViewport = mobileViewportMedia.matches;
@@ -1405,6 +1417,7 @@
 	});
 
 	onDestroy(() => {
+		if (localReadSlowTimer) clearTimeout(localReadSlowTimer);
 		clearHideChromeTimeout();
 		clearEditorIdleFlush();
 		for (const timer of linkSyncTimers.values()) clearTimeout(timer);
@@ -1443,11 +1456,17 @@
 			appSyncStatus = isBrowserOnline() ? 'syncing' : 'offline';
 		}
 
-		return loadEditorAuthState({
+		const targetUserId = user?.userId ?? ANONYMOUS_USERID;
+		let preHydrationSession: EditorSession | null = null;
+		let newerSession: EditorSession | null = null;
+		const loadedState = loadEditorAuthState({
 			user,
 			loader: {
-				loadUserState: (userId) => EditorStorage.loadUserState(userId),
-				loadAnonymousState: () => EditorStorage.loadAnonymousState(),
+				// Reads follow saves already queued, so they cannot return older text.
+				loadUserState: (userId) =>
+					workspacePersistQueue.then(() => EditorStorage.loadUserState(userId)),
+				loadAnonymousState: () =>
+					workspacePersistQueue.then(() => EditorStorage.loadAnonymousState()),
 				hasPromptedForAnonymousImport: (userId) =>
 					EditorStorage.hasPromptedForAnonymousImport(userId),
 				loadPreferences
@@ -1467,8 +1486,18 @@
 					...hydrated.session,
 					pages: [...hydrated.session.pages, ...carried]
 				};
-				session = mergeEditorSelections(withCarriedLinks, sourceSession);
+				// Re-reading the account on screen must not undo edits made during the read.
+				newerSession =
+					hydratedUserId === targetUserId && session !== sourceSession ? session : null;
+				const stored = newerSession ?? mergeEditorSelections(withCarriedLinks, sourceSession);
+				preHydrationSession = loaded ? null : session;
+				session = preHydrationSession
+					? keepPreHydrationDrafts(stored, preHydrationSession)
+					: stored;
 				loaded = hydrated.loaded;
+				hydratedUserId = targetUserId;
+				localReadFailed = false;
+				if (session !== stored) void persistWorkspaceState(stored, session, targetUserId);
 				if (loaded && pendingPublicLink && linkState === 'idle')
 					void openPageLink(pendingPublicLink);
 				preferences = localPreferences;
@@ -1476,6 +1505,17 @@
 				applyTheme(localPreferences.themeMode);
 			}
 		});
+		try {
+			const data = await loadedState;
+			if (newerSession) return { ...data, session: newerSession };
+			// The stored snapshot predates the drafts, so applying it must not drop them.
+			return preHydrationSession
+				? { ...data, session: keepPreHydrationDrafts(data.session, preHydrationSession) }
+				: data;
+		} catch (error) {
+			if (!loaded) localReadFailed = true;
+			throw error;
+		}
 	}
 
 	function applyLoadedBlankAccountData(loadedAuthState: LoadedEditorAuthState) {
@@ -2090,7 +2130,7 @@
 	}
 
 	function handleWindowBeforeUnload() {
-		void persistWorkspaceState(session, session);
+		if (loaded) void persistWorkspaceState(session, session);
 		requestImmediateSync();
 	}
 </script>
@@ -2471,7 +2511,17 @@
 
 	<section class="workspace" bind:this={workspaceSection} tabindex="-1">
 		<Workspace maxWidth="calc(680px + var(--space-5) + var(--space-5))" topPadding="none">
-			{#if loaded}
+			{#if !loaded && localReadFailed}
+				<p class="local-read-status" role="alert">
+					Couldn't read your saved pages. They haven't been changed, and text typed here won't be
+					saved. Reload to try again.
+				</p>
+			{:else if !loaded && localReadSlow}
+				<p class="local-read-status" role="status">
+					Still loading your saved pages. New text isn't saved yet.
+				</p>
+			{/if}
+			{#if session.pages.length > 0}
 				<!-- Keep a departing editor's blur/selection events tied to its own page ID. -->
 				{#each [activePage] as page (page.id)}
 					{#if page.sharedRole === 'view'}
@@ -2944,6 +2994,7 @@
 	}
 
 	.shared-label,
+	.local-read-status,
 	.view-only {
 		color: var(--color-muted);
 		font-size: var(--font-size-xs);
