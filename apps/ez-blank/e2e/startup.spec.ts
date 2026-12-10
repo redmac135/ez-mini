@@ -120,6 +120,10 @@ test('text a signed-in user types while IndexedDB loads stays on screen and sync
 	await page.reload();
 	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
 	await expect(page.getByRole('button', { name: 'Open editor settings' })).toBeVisible();
+	// The next startup reads this cache to know the user before the session check answers.
+	await expect
+		.poll(() => page.evaluate(() => localStorage.getItem('blank-last-auth-session')))
+		.toContain('user-a');
 	await reloadWithIndexedDb(page, 'delay');
 
 	await expect(editor).toBeVisible({ timeout: 5000 });
