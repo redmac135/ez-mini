@@ -49,6 +49,9 @@ test('rebaseText keeps both sides when they changed the same place', () => {
 	// Their text inside the words we replaced survives.
 	assert.equal(rebaseText('one two three', 'one 2', 'one two new three').text, 'one 2new ');
 	assert.equal(rebaseText('word', 'ward', 'word').text, 'ward');
+	// Their rewrite starting exactly where ours starts survives too.
+	assert.equal(rebaseText('hello th', 'hello there', 'hello Xh', 'hello ').text, 'hello thereX');
+	assert.equal(rebaseText('one two', 'one 2', 'one Two').text, 'one 2T');
 	assert.equal(rebaseText('word', 'word', 'sword').text, 'sword');
 });
 

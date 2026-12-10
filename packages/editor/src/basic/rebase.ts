@@ -30,7 +30,11 @@ export function rebaseText(base: string, local: string, remote: string, original
 	const end = Math.max(start, mapPosition(theirs, ours.end, 'before'));
 	// Their text from inside the range we replaced.
 	const kept = theirs
-		.filter((change) => change.start > ours.start && change.start < ours.end)
+		.filter(
+			(change) =>
+				(change.start > ours.start || (change.start === ours.start && change.end > change.start)) &&
+				change.start < ours.end
+		)
 		.map((change) => change.insert)
 		.join('');
 	const text = remote.slice(0, start) + ours.insert + kept + remote.slice(end);
