@@ -123,6 +123,8 @@
 	let searchInput: HTMLInputElement | null = null;
 	let loaded = false;
 	let localReadFailed = false;
+	// A later read in this tab can still succeed and would save whatever was entered here.
+	$: editingBlocked = localReadFailed && !loaded;
 	let menuPageId: string | null = null;
 	let editingPageId: string | null = null;
 	let deletePageId: string | null = null;
@@ -548,6 +550,7 @@
 	}
 
 	function addPage() {
+		if (editingBlocked) return;
 		const currentActivePageId = session.activePageId;
 		const page = createPage('', { userId: getScopedUserId(), isEphemeral: true });
 		persistSession({
@@ -2430,7 +2433,13 @@
 						aria-label="Search pages"
 						on:click={() => void openSearch()}><Icon name="magnifying-glass" /></button
 					>
-					<button type="button" class="add-page" aria-label="New page" on:click={addPage}>+</button>
+					<button
+						type="button"
+						class="add-page"
+						aria-label="New page"
+						disabled={editingBlocked}
+						on:click={addPage}>+</button
+					>
 				</div>
 			</div>
 
@@ -2475,7 +2484,7 @@
 									>{/if}
 							</button>
 						{/if}
-						{#if page.sharedRole !== 'view' || page.link}
+						{#if !editingBlocked && (page.sharedRole !== 'view' || page.link)}
 							<div class="page-actions">
 								<button
 									type="button"
@@ -2509,10 +2518,10 @@
 
 	<section class="workspace" bind:this={workspaceSection} tabindex="-1">
 		<Workspace maxWidth="calc(680px + var(--space-5) + var(--space-5))" topPadding="none">
-			{#if !loaded && localReadFailed}
+			{#if editingBlocked}
 				<p class="local-read-status" role="alert">
-					Couldn't read your saved pages. They haven't been changed, and text typed here won't be
-					saved. Reload to try again.
+					Couldn't read your saved pages. They haven't been changed, and editing is off. Reload to
+					try again.
 				</p>
 			{/if}
 			{#if session.pages.length > 0}
@@ -2522,7 +2531,7 @@
 						<p class="view-only" role="status">View only</p>
 					{/if}
 					<Editor
-						readOnly={page.sharedRole === 'view'}
+						readOnly={editingBlocked || page.sharedRole === 'view'}
 						resetHistoryOnExternalText
 						remoteCursors={page.id === activePage.id ? remoteCursors : []}
 						initialState={{

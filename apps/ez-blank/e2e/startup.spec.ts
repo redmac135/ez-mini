@@ -20,6 +20,17 @@ test.beforeEach(async ({ page }) => {
 		const released = new Promise<void>((resolve) => (target.releaseIndexedDb = resolve));
 		target.openStoredDatabase = () => open.call(indexedDB, 'blank');
 
+		// One failed page read on an open database, so that a later read succeeds.
+		const transaction = IDBDatabase.prototype.transaction;
+		let failedOnce = false;
+		IDBDatabase.prototype.transaction = function (stores, mode, options) {
+			if (!failedOnce && sessionStorage.getItem(modeKey) === 'fail-once' && Array.isArray(stores)) {
+				failedOnce = true;
+				throw new DOMException('Test read failure', 'UnknownError');
+			}
+			return transaction.call(this, stores, mode, options);
+		};
+
 		IDBFactory.prototype.open = function (name, version) {
 			const mode = sessionStorage.getItem(modeKey);
 			if (mode === 'fail') throw new DOMException('Test read failure', 'UnknownError');
@@ -144,13 +155,44 @@ test('a failed read is not presented as a new page and leaves saved content alon
 	await reloadWithIndexedDb(page, 'fail');
 
 	await expect(page.getByRole('alert')).toContainText("Couldn't read your saved pages");
-	await editor.pressSequentially('Typed after the failure');
+	await expect(editor).toHaveAttribute('aria-readonly', 'true');
 	await page.evaluate(() => window.dispatchEvent(new Event('beforeunload')));
 	expect(await readStored(page)).toEqual(stored);
 
 	await reloadWithIndexedDb(page, null);
 	await expect(editor).toHaveText('Saved before reload');
 	await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('editing stays off after a failed read, so a later successful read saves nothing new', async ({
+	page
+}) => {
+	const editor = await savePage(page, 'Saved before reload');
+	const stored = await readStored(page);
+	let answerSession = () => {};
+	const sessionAnswered = new Promise<void>((resolve) => (answerSession = resolve));
+	await page.route('http://localhost:1350/v1/auth/session', async (route) => {
+		await sessionAnswered;
+		await route.fulfill({ json: { activeSession: null, sessions: [] } });
+	});
+	await reloadWithIndexedDb(page, 'fail-once');
+
+	await expect(page.getByRole('alert')).toContainText("Couldn't read your saved pages");
+	await editor.click();
+	await page.keyboard.type('Typed after the failure');
+	await page.keyboard.press('Control+Shift+N');
+	await openPages(page);
+	await expect(page.getByRole('button', { name: 'New page' })).toBeDisabled();
+	await expect(page.getByRole('button', { name: /^Page menu for/ })).toHaveCount(0);
+	await page.keyboard.press('Escape');
+
+	// The session check answers, and this time storage can be read.
+	answerSession();
+
+	await expect(page.getByRole('alert')).toHaveCount(0);
+	await expect(editor).toHaveText('Saved before reload');
+	await expect(editor).toHaveAttribute('aria-readonly', 'false');
+	expect(await readStored(page)).toEqual(stored);
 });
 
 test('after a failed read a shared link still opens read-only and nothing is written', async ({
@@ -221,7 +263,7 @@ async function savePage(page: Page, content: string) {
 	return editor;
 }
 
-async function reloadWithIndexedDb(page: Page, mode: 'delay' | 'fail' | null) {
+async function reloadWithIndexedDb(page: Page, mode: 'delay' | 'fail' | 'fail-once' | null) {
 	await page.evaluate(
 		([key, value]) => {
 			if (value) sessionStorage.setItem(key!, value);
