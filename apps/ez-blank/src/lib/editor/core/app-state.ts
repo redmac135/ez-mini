@@ -37,7 +37,10 @@ export function keepPreHydrationDrafts(
 	const drafts = preHydration.pages
 		.filter(
 			(page) =>
-				!storedIds.has(page.id) && page.deletedAt === null && page.content.trim().length > 0
+				!storedIds.has(page.id) &&
+				!page.link &&
+				page.deletedAt === null &&
+				page.content.trim().length > 0
 		)
 		.map((page) => ({ ...page, userId }));
 	if (drafts.length === 0) return stored;

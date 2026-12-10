@@ -161,6 +161,7 @@
 	};
 	type PublicLinkRoute = { usernameSlug: string; pageSlug: string; role: 'view' | 'edit' };
 	let pendingPublicLink: PublicLinkRoute | null = null;
+	let linkOpenedReadOnly = false;
 	let linkState: 'idle' | 'loading' | 'offline' | 'error' | 'ready' = 'idle';
 	let linkLoadError = '';
 	let linkAuthorName = '';
@@ -809,11 +810,12 @@
 		}
 		linkState = 'loading';
 		linkLoadError = '';
+		const readOnlyFallback = !loaded;
 		try {
 			const resolved = await pageLinkApi.resolve(route.usernameSlug, route.pageSlug, route.role);
 			if (resolved.role !== route.role)
 				throw new Error('This page link no longer has that access level.');
-			const remote = loaded ? resolved : { ...resolved, role: 'view' as const };
+			const remote = readOnlyFallback ? { ...resolved, role: 'view' as const } : resolved;
 			if (!remote.crdt_enabled)
 				throw new Error(
 					'This page is not ready to open with a link. Ask the owner to retry sharing.'
@@ -875,9 +877,11 @@
 				? session.pages.map((entry) => (entry.id === page.id ? page : entry))
 				: [...session.pages, page];
 			replaceLocalSession(ensureValidActivePage({ ...session, pages, activePageId: page.id }), {
-				persist: true
+				persist: !readOnlyFallback
 			});
 			linkState = 'ready';
+			linkOpenedReadOnly = readOnlyFallback;
+			if (linkOpenedReadOnly && loaded) retryPageLink();
 		} catch (error) {
 			linkState = isBrowserOnline() ? 'error' : 'offline';
 			linkLoadError = getErrorMessage(error, 'Could not open this page link. Retry when online.');
@@ -1485,7 +1489,8 @@
 				loaded = hydrated.loaded;
 				localReadFailed = false;
 				if (session !== stored) void persistWorkspaceState(stored, session, targetUserId);
-				if (loaded && pendingPublicLink && linkState === 'idle')
+				if (loaded && linkOpenedReadOnly) retryPageLink();
+				else if (loaded && pendingPublicLink && linkState === 'idle')
 					void openPageLink(pendingPublicLink);
 				preferences = localPreferences;
 				appSyncStatus = localSyncStatus;

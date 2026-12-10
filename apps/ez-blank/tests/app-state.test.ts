@@ -165,3 +165,12 @@ test('pre-hydration drafts join the hydrated account under its user id', () => {
 		['user-a', 'user-a']
 	);
 });
+
+test('a shared-link page opened before hydration is not kept as a draft', () => {
+	const stored = createLoadedSession('stored content');
+	const early = createLoadedSession('shared page text');
+	early.pages[0]!.link = { path: '/bob/trip?access=edit', role: 'view' };
+	early.pages[0]!.sharedRole = 'view';
+
+	assert.equal(keepPreHydrationDrafts(stored, early, 'user-a'), stored);
+});
