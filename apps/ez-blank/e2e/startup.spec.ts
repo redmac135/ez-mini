@@ -1,4 +1,5 @@
 import { expect, test, type Page } from 'playwright/test';
+import * as Y from 'yjs';
 
 const IDB_MODE_KEY = 'test-indexeddb-mode';
 
@@ -146,6 +147,66 @@ test('a failed read is not presented as a new page and leaves saved content alon
 	await reloadWithIndexedDb(page, null);
 	await expect(editor).toHaveText('Saved before reload');
 	await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('after a failed read a shared link still opens read-only and nothing is written', async ({
+	page
+}) => {
+	const sharedContent = 'A train and a ferry';
+	const sharedPageId = '57b177d2-4a84-42df-873d-dbb8e45def49';
+	const doc = new Y.Doc();
+	doc.getText('content').insert(0, sharedContent);
+	const snapshot = Buffer.from(Y.encodeStateAsUpdate(doc)).toString('base64');
+	const docWrites: string[] = [];
+	await page.route('http://localhost:1350/v1/links/**', async (route) => {
+		const request = route.request();
+		const { pathname } = new URL(request.url());
+		if (pathname === '/v1/links/resolve') {
+			return route.fulfill({
+				json: {
+					page_id: sharedPageId,
+					role: 'edit',
+					title: 'Trip plans',
+					content: sharedContent,
+					revision: 1,
+					updated_at: '2026-06-01T00:00:00.000Z',
+					crdt_enabled: true,
+					username_slug: 'bob-marley',
+					page_slug: 'trip-plans'
+				}
+			});
+		}
+		if (request.method() !== 'GET') {
+			docWrites.push(pathname);
+			return route.fulfill({ json: { seq: '1', revision: 2 } });
+		}
+		return route.fulfill({
+			json: {
+				page_id: sharedPageId,
+				role: 'edit',
+				enabled: true,
+				revision: 1,
+				head_seq: '0',
+				compacted_seq: '0',
+				snapshot,
+				updates: []
+			}
+		});
+	});
+	const editor = await savePage(page, 'Saved before reload');
+	const stored = await readStored(page);
+	await page.evaluate((key) => sessionStorage.setItem(key, 'fail'), IDB_MODE_KEY);
+	await page.goto('/bob-marley/trip-plans?access=edit');
+
+	await expect(page.getByText("Couldn't read your saved pages")).toBeVisible();
+	await expect(editor).toHaveText(sharedContent, { timeout: 20000 });
+	await expect(editor).toHaveAttribute('aria-readonly', 'true');
+	await openPages(page);
+	await expect(page.getByRole('button', { name: 'Close pages' }).first()).toBeVisible();
+	await page.evaluate(() => window.dispatchEvent(new Event('beforeunload')));
+
+	expect(docWrites).toEqual([]);
+	expect(await readStored(page)).toEqual(stored);
 });
 
 async function savePage(page: Page, content: string) {

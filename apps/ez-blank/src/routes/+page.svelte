@@ -801,7 +801,7 @@
 	}
 
 	async function openPageLink(route: PublicLinkRoute) {
-		if (!browser || !loaded || !route || linkState === 'loading') return;
+		if (!browser || !(loaded || localReadFailed) || !route || linkState === 'loading') return;
 		if (!isBrowserOnline()) {
 			linkState = 'offline';
 			linkLoadError = 'You are offline. Reconnect and retry to open this shared page.';
@@ -810,9 +810,10 @@
 		linkState = 'loading';
 		linkLoadError = '';
 		try {
-			const remote = await pageLinkApi.resolve(route.usernameSlug, route.pageSlug, route.role);
-			if (remote.role !== route.role)
+			const resolved = await pageLinkApi.resolve(route.usernameSlug, route.pageSlug, route.role);
+			if (resolved.role !== route.role)
 				throw new Error('This page link no longer has that access level.');
+			const remote = loaded ? resolved : { ...resolved, role: 'view' as const };
 			if (!remote.crdt_enabled)
 				throw new Error(
 					'This page is not ready to open with a link. Ask the owner to retry sharing.'
@@ -1501,7 +1502,10 @@
 					}
 				: data;
 		} catch (error) {
-			if (!loaded) localReadFailed = true;
+			if (!loaded) {
+				localReadFailed = true;
+				if (pendingPublicLink && linkState === 'idle') void openPageLink(pendingPublicLink);
+			}
 			throw error;
 		}
 	}
@@ -2140,7 +2144,7 @@
 
 <AppShell>
 	<div class="top-chrome">
-		{#if loaded && (chromeVisible || drawerOpen)}
+		{#if (loaded || localReadFailed) && (chromeVisible || drawerOpen)}
 			<button
 				bind:this={drawerToggleButton}
 				class="drawer-toggle"
