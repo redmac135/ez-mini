@@ -67,7 +67,7 @@ function renderDocument(editor: HTMLDivElement, nextDocument: EditorDocument) {
 	editor.append(fragment);
 }
 
-function reindexLineElements(editor: HTMLDivElement) {
+export function reindexLineElements(editor: HTMLDivElement) {
 	const lines = Array.from(editor.querySelectorAll<HTMLElement>('.line'));
 	lines.forEach((line, index) => {
 		line.dataset.lineIndex = String(index);

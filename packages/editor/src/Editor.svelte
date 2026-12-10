@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
 	import { buildDocument, type EditorDocument } from './basic/parser';
-	import { syncEditorDom } from './basic/dom';
+	import { reindexLineElements, syncEditorDom } from './basic/dom';
 	import { extractText, getTextOffset, restoreTextOffset } from './basic/selection';
 	import { cutSelection, pasteText, writeSelectionToClipboard } from './basic/clipboard';
 	import {
@@ -13,6 +13,7 @@
 	import { EditorHistory, type EditorState } from './basic/history';
 	import { replaceRange } from './basic/text';
 	import { shouldApplyExternalState } from './basic/state-sync';
+	import { rebaseText } from './basic/rebase';
 	import {
 		measureRemoteCursors,
 		type MeasuredRemoteCursor,
@@ -64,6 +65,22 @@
 	let lastEditTime = 0;
 	const TYPING_WINDOW = 750;
 	let isApplyingControlledEdit = false;
+	/**
+	 * Speech-to-text, IMEs and autocorrect compose text in place until `compositionend`.
+	 * Rebuilding that text or moving the selection meanwhile makes them lose track of the
+	 * phrase and insert all of it again.
+	 */
+	let composition: {
+		before: EditorState;
+		/** Text from elsewhere that arrived meanwhile, and the text it was made on. */
+		external: { base: string; state: EditorState } | null;
+	} | null = null;
+	// Safari reports some of these with `isComposing` unset.
+	const COMPOSITION_INPUT_TYPES = [
+		'insertCompositionText',
+		'insertFromComposition',
+		'deleteCompositionText'
+	];
 
 	function commitText(
 		nextText: string,
@@ -86,14 +103,16 @@
 		if (restoreSelection) restoreTextOffset(editor, documentModel, start, end);
 	}
 
-	function applyState(state: EditorState, forceRerender = false) {
+	function applyState(state: EditorState, forceRerender = false, restoreSelection = true) {
 		if (forceRerender) {
 			const nextDocument = buildDocument(state.text);
 			text = nextDocument.text;
 			documentModel = nextDocument;
 			onDocumentChange(nextDocument);
 			syncEditorDom(editor, null, nextDocument);
-			restoreTextOffset(editor, documentModel, state.selectionStart, state.selectionEnd);
+			if (restoreSelection) {
+				restoreTextOffset(editor, documentModel, state.selectionStart, state.selectionEnd);
+			}
 			return;
 		}
 
@@ -103,6 +122,8 @@
 	function emitState(nextSelectionStart: number, nextSelectionEnd: number) {
 		selectionStart = Math.max(0, Math.min(nextSelectionStart, text.length));
 		selectionEnd = Math.max(0, Math.min(nextSelectionEnd, text.length));
+		// The host holds newer text than the editor; reporting ours would erase it.
+		if (composition?.external) return;
 		const state = { text, selectionStart, selectionEnd };
 		onChange(state);
 	}
@@ -114,6 +135,12 @@
 	}
 
 	function applyExternalState(state: EditorState) {
+		if (composition) {
+			if (composition.external || state.text !== text) {
+				composition.external = { base: composition.external?.base ?? text, state };
+			}
+			return;
+		}
 		if (resetHistoryOnExternalText && state.text !== text) editorHistory.clear();
 		// Text merged from elsewhere must not move the browser's selection into this editor
 		// while someone is typing in another field, such as the page title.
@@ -136,8 +163,56 @@
 		writeSelectionToClipboard(event.clipboardData, text, documentModel, { start, end });
 	}
 
+	/** Updates the model after the browser edited the text itself, leaving that text alone. */
+	function readNativeEdit(): EditorState {
+		reindexLineElements(editor);
+		documentModel = buildDocument(extractText(editor));
+		text = documentModel.text;
+		const { start, end } = getTextOffset(editor, documentModel);
+		return { text, selectionStart: start, selectionEnd: end };
+	}
+
+	/**
+	 * Redraws the whole document. A native edit can leave the DOM unlike the previous model
+	 * (merged or cloned lines), so it cannot be patched line by line.
+	 */
+	function renderNativeEdit(state: EditorState) {
+		applyState(state, true, editor.contains(document.activeElement));
+		emitState(state.selectionStart, state.selectionEnd);
+	}
+
+	function beginComposition() {
+		if (readOnly || composition) return;
+		const { start, end } = getTextOffset(editor, documentModel);
+		composition = { before: { text, selectionStart: start, selectionEnd: end }, external: null };
+		lastEditType = null;
+	}
+
+	function finishComposition() {
+		if (!composition) return;
+		const { before, external } = composition;
+		composition = null;
+		let state = readNativeEdit();
+
+		if (external) {
+			const merged = rebaseText(external.base, state.text, external.state.text, before.text);
+			if (resetHistoryOnExternalText) editorHistory.clear();
+			state = {
+				text: merged.text,
+				selectionStart: merged.mapOffset(state.selectionStart),
+				selectionEnd: merged.mapOffset(state.selectionEnd)
+			};
+		} else if (state.text !== before.text) {
+			// One undo step for the whole composition, not one per revision.
+			editorHistory.push(before);
+		}
+
+		renderNativeEdit(state);
+	}
+
 	function onCut(event: ClipboardEvent) {
 		event.preventDefault();
+		finishComposition();
 		const { start, end } = getTextOffset(editor, documentModel);
 		writeSelectionToClipboard(event.clipboardData, text, documentModel, { start, end });
 		if (readOnly) return;
@@ -149,6 +224,7 @@
 
 	function onPaste(event: ClipboardEvent) {
 		event.preventDefault();
+		finishComposition();
 		if (readOnly) return;
 		const pasted = event.clipboardData?.getData('text/plain') ?? '';
 		if (!pasted) return;
@@ -176,6 +252,11 @@
 			event.preventDefault();
 			return;
 		}
+		if (event.isComposing || COMPOSITION_INPUT_TYPES.includes(event.inputType)) {
+			beginComposition();
+			return;
+		}
+		finishComposition();
 		const now = Date.now();
 		const isTyping = event.inputType === 'insertText' && !event.data?.includes('\n');
 		const isDeleting =
@@ -196,8 +277,6 @@
 
 		lastEditType = currentEditType;
 		lastEditTime = now;
-
-		if (event.isComposing) return;
 
 		if (event.inputType === 'insertText' && event.data) {
 			event.preventDefault();
@@ -220,26 +299,41 @@
 			return;
 		}
 
-		if (event.inputType === 'insertParagraph') {
+		// Virtual keyboards and dictation can break a line without pressing Enter.
+		if (event.inputType === 'insertParagraph' || event.inputType === 'insertLineBreak') {
 			event.preventDefault();
-			const change = replaceRange(text, { start, end }, '\n');
+			const change = applyEnterKey(text, { start, end });
 			applyControlledEdit(change.text, change.selectionStart, change.selectionEnd);
 		}
 	}
 
-	function onInput() {
+	// Reconciles at once: a later keystroke or revision must see this edit in the model.
+	function onInput(event: Event) {
 		if (readOnly || isApplyingControlledEdit) return;
 
-		requestAnimationFrame(() => {
-			if (readOnly || !editor?.isConnected) return;
-			const { start, end } = getTextOffset(editor, documentModel);
-			commitText(extractText(editor), start, end);
-			emitState(start, end);
-		});
+		const { inputType, isComposing } = event as InputEvent;
+		const state = readNativeEdit();
+		// A drag move deletes, then inserts at a drop point held in the current DOM.
+		const dragging = inputType === 'deleteByDrag';
+		if (composition || isComposing || dragging) {
+			onDocumentChange(documentModel);
+			emitState(state.selectionStart, state.selectionEnd);
+			// The text may have been dragged out of the editor, with no insert to follow.
+			if (dragging) {
+				setTimeout(() => {
+					if (!composition && editor.isConnected) renderNativeEdit(readNativeEdit());
+				});
+			}
+			return;
+		}
+		renderNativeEdit(state);
 	}
 
 	function onKeydown(event: KeyboardEvent) {
 		if (readOnly) return;
+		// Keys such as Enter to accept a candidate belong to the input method (229).
+		if (event.isComposing || event.keyCode === 229) return;
+		finishComposition();
 		const { start, end } = getTextOffset(editor, documentModel);
 
 		if (event.key === 'Tab' && !(event.ctrlKey || event.metaKey)) {
@@ -330,6 +424,8 @@
 		bind:this={editor}
 		onbeforeinput={onBeforeInput}
 		oninput={onInput}
+		oncompositionstart={beginComposition}
+		oncompositionend={finishComposition}
 		onkeydown={onKeydown}
 		oncopy={onCopy}
 		oncut={onCut}
