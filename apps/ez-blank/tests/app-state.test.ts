@@ -4,6 +4,7 @@ import {
 	applyEditorStateUpdate,
 	applyHydratedSession,
 	applySessionUpdate,
+	keepPreHydrationDrafts,
 	type PageAppState
 } from '../src/lib/editor/core/app-state.ts';
 import { createPage, createSession } from '../src/lib/editor/core/session.ts';
@@ -121,4 +122,55 @@ test('applyEditorStateUpdate ignores updates for missing page ids', () => {
 
 	assert.equal(transition.state, initialState);
 	assert.equal(transition.persistedSession, null);
+});
+
+test('text typed before hydration is kept as its own page beside stored pages', () => {
+	const stored = createLoadedSession('stored content');
+	const early = createLoadedSession('typed early');
+
+	const merged = keepPreHydrationDrafts(stored, early, 'anonymous');
+
+	assert.deepEqual(
+		merged.pages.map((page) => page.content),
+		['stored content', 'typed early']
+	);
+	assert.equal(merged.activePageId, early.activePageId);
+});
+
+test('an untouched pre-hydration page leaves the stored session as it was', () => {
+	const stored = createLoadedSession('stored content');
+
+	assert.equal(keepPreHydrationDrafts(stored, createSession(), 'anonymous'), stored);
+});
+
+test('on a first visit text typed before hydration replaces the stored blank page', () => {
+	const early = createLoadedSession('typed early');
+
+	const merged = keepPreHydrationDrafts(createSession(), early, 'anonymous');
+
+	assert.deepEqual(merged.pages, early.pages);
+	assert.equal(merged.activePageId, early.activePageId);
+});
+
+test('pre-hydration drafts join the hydrated account under its user id', () => {
+	const stored = createSession('user-a');
+	stored.pages[0]!.content = 'stored content';
+	stored.pages[0]!.isEphemeral = false;
+	const early = createLoadedSession('typed early');
+
+	const merged = keepPreHydrationDrafts(stored, early, 'user-a');
+
+	assert.deepEqual(
+		merged.pages.map((page) => page.userId),
+		['user-a', 'user-a']
+	);
+});
+
+test('a shared-link page opened before hydration is not kept as a draft', () => {
+	const stored = createLoadedSession('stored content');
+	const early = createLoadedSession('shared page text');
+	early.pages[0]!.link = { path: '/bob/trip?access=edit', role: 'view' };
+	early.pages[0]!.sharedRole = 'view';
+
+	assert.equal(keepPreHydrationDrafts(stored, early, 'user-a'), stored);
 });

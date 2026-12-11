@@ -46,6 +46,7 @@
 		applyEditorStateUpdate,
 		applyHydratedSession,
 		applySessionUpdate,
+		keepPreHydrationDrafts,
 		type PageEditorUpdate
 	} from '$lib/editor/core/app-state';
 	import { createSyncController, getFailedSyncStatus, getSyncStatusLabel } from '@ez/sync';
@@ -104,6 +105,7 @@
 	import {
 		clonePageForUser,
 		createPage,
+		createSession,
 		markPageDeleted,
 		ensureValidActivePage,
 		getRemoteActivePageUpdateTarget,
@@ -120,6 +122,9 @@
 	let searchQuery = '';
 	let searchInput: HTMLInputElement | null = null;
 	let loaded = false;
+	let localReadFailed = false;
+	// A later read in this tab can still succeed and would save whatever was entered here.
+	$: editingBlocked = localReadFailed && !loaded;
 	let menuPageId: string | null = null;
 	let editingPageId: string | null = null;
 	let deletePageId: string | null = null;
@@ -158,6 +163,7 @@
 	};
 	type PublicLinkRoute = { usernameSlug: string; pageSlug: string; role: 'view' | 'edit' };
 	let pendingPublicLink: PublicLinkRoute | null = null;
+	let linkOpenedReadOnly = false;
 	let linkState: 'idle' | 'loading' | 'offline' | 'error' | 'ready' = 'idle';
 	let linkLoadError = '';
 	let linkAuthorName = '';
@@ -544,6 +550,7 @@
 	}
 
 	function addPage() {
+		if (editingBlocked) return;
 		const currentActivePageId = session.activePageId;
 		const page = createPage('', { userId: getScopedUserId(), isEphemeral: true });
 		persistSession({
@@ -798,7 +805,7 @@
 	}
 
 	async function openPageLink(route: PublicLinkRoute) {
-		if (!browser || !loaded || !route || linkState === 'loading') return;
+		if (!browser || !(loaded || localReadFailed) || !route || linkState === 'loading') return;
 		if (!isBrowserOnline()) {
 			linkState = 'offline';
 			linkLoadError = 'You are offline. Reconnect and retry to open this shared page.';
@@ -806,10 +813,12 @@
 		}
 		linkState = 'loading';
 		linkLoadError = '';
+		const readOnlyFallback = !loaded;
 		try {
-			const remote = await pageLinkApi.resolve(route.usernameSlug, route.pageSlug, route.role);
-			if (remote.role !== route.role)
+			const resolved = await pageLinkApi.resolve(route.usernameSlug, route.pageSlug, route.role);
+			if (resolved.role !== route.role)
 				throw new Error('This page link no longer has that access level.');
+			const remote = readOnlyFallback ? { ...resolved, role: 'view' as const } : resolved;
 			if (!remote.crdt_enabled)
 				throw new Error(
 					'This page is not ready to open with a link. Ask the owner to retry sharing.'
@@ -871,9 +880,11 @@
 				? session.pages.map((entry) => (entry.id === page.id ? page : entry))
 				: [...session.pages, page];
 			replaceLocalSession(ensureValidActivePage({ ...session, pages, activePageId: page.id }), {
-				persist: true
+				persist: !readOnlyFallback
 			});
 			linkState = 'ready';
+			linkOpenedReadOnly = readOnlyFallback;
+			if (linkOpenedReadOnly && loaded) retryPageLink();
 		} catch (error) {
 			linkState = isBrowserOnline() ? 'error' : 'offline';
 			linkLoadError = getErrorMessage(error, 'Could not open this page link. Retry when online.');
@@ -1128,7 +1139,7 @@
 	function updatePreferences(nextPreferences: EditorPreferences) {
 		preferences = nextPreferences;
 		applyTheme(nextPreferences.themeMode);
-		void savePreferences(nextPreferences);
+		if (loaded) void savePreferences(nextPreferences);
 	}
 
 	function toggleThemeMode() {
@@ -1358,6 +1369,10 @@
 	}
 
 	onMount(() => {
+		// An editor to type in while local storage is read. Nothing here is saved until
+		// hydration, which keeps any text typed into it.
+		session = createSession();
+
 		const mobileViewportMedia = window.matchMedia(MOBILE_VIEWPORT_QUERY);
 		const syncMobileViewport = () => {
 			isMobileViewport = mobileViewportMedia.matches;
@@ -1443,7 +1458,9 @@
 			appSyncStatus = isBrowserOnline() ? 'syncing' : 'offline';
 		}
 
-		return loadEditorAuthState({
+		const targetUserId = user?.userId ?? ANONYMOUS_USERID;
+		let preHydrationSession: EditorSession | null = null;
+		const loadedState = loadEditorAuthState({
 			user,
 			loader: {
 				loadUserState: (userId) => EditorStorage.loadUserState(userId),
@@ -1467,15 +1484,38 @@
 					...hydrated.session,
 					pages: [...hydrated.session.pages, ...carried]
 				};
-				session = mergeEditorSelections(withCarriedLinks, sourceSession);
+				const stored = mergeEditorSelections(withCarriedLinks, sourceSession);
+				preHydrationSession = loaded ? null : session;
+				session = preHydrationSession
+					? keepPreHydrationDrafts(stored, preHydrationSession, targetUserId)
+					: stored;
 				loaded = hydrated.loaded;
-				if (loaded && pendingPublicLink && linkState === 'idle')
+				localReadFailed = false;
+				if (session !== stored) void persistWorkspaceState(stored, session, targetUserId);
+				if (loaded && linkOpenedReadOnly) retryPageLink();
+				else if (loaded && pendingPublicLink && linkState === 'idle')
 					void openPageLink(pendingPublicLink);
 				preferences = localPreferences;
 				appSyncStatus = localSyncStatus;
 				applyTheme(localPreferences.themeMode);
 			}
 		});
+		try {
+			const data = await loadedState;
+			// The stored snapshot predates the drafts, so applying it must not drop them.
+			return preHydrationSession
+				? {
+						...data,
+						session: keepPreHydrationDrafts(data.session, preHydrationSession, targetUserId)
+					}
+				: data;
+		} catch (error) {
+			if (!loaded) {
+				localReadFailed = true;
+				if (pendingPublicLink && linkState === 'idle') void openPageLink(pendingPublicLink);
+			}
+			throw error;
+		}
 	}
 
 	function applyLoadedBlankAccountData(loadedAuthState: LoadedEditorAuthState) {
@@ -2090,7 +2130,7 @@
 	}
 
 	function handleWindowBeforeUnload() {
-		void persistWorkspaceState(session, session);
+		if (loaded) void persistWorkspaceState(session, session);
 		requestImmediateSync();
 	}
 </script>
@@ -2112,7 +2152,7 @@
 
 <AppShell>
 	<div class="top-chrome">
-		{#if loaded && (chromeVisible || drawerOpen)}
+		{#if (loaded || localReadFailed) && (chromeVisible || drawerOpen)}
 			<button
 				bind:this={drawerToggleButton}
 				class="drawer-toggle"
@@ -2197,14 +2237,15 @@
 				</button>
 				{#if settingsMenuOpen}
 					<FloatingMenu label="Editor settings" verticalOffset="var(--space-2)">
-						<button type="button" on:click={toggleThemeMode}>
+						<button type="button" disabled={!loaded} on:click={toggleThemeMode}>
 							{preferences.themeMode === 'dark' ? 'Light mode' : 'Dark mode'}
 						</button>
-						<button type="button" on:click={toggleSpellcheck}>
+						<button type="button" disabled={!loaded} on:click={toggleSpellcheck}>
 							{preferences.spellcheckEnabled ? 'Spellcheck on' : 'Spellcheck off'}
 						</button>
 						<button
 							type="button"
+							disabled={!loaded}
 							aria-label={`Cycle word count visibility, currently ${getCountVisibilityLabel(preferences.countVisibility).toLowerCase()}`}
 							on:click={cycleWordCountVisibility}
 						>
@@ -2392,7 +2433,13 @@
 						aria-label="Search pages"
 						on:click={() => void openSearch()}><Icon name="magnifying-glass" /></button
 					>
-					<button type="button" class="add-page" aria-label="New page" on:click={addPage}>+</button>
+					<button
+						type="button"
+						class="add-page"
+						aria-label="New page"
+						disabled={editingBlocked}
+						on:click={addPage}>+</button
+					>
 				</div>
 			</div>
 
@@ -2437,7 +2484,7 @@
 									>{/if}
 							</button>
 						{/if}
-						{#if page.sharedRole !== 'view' || page.link}
+						{#if !editingBlocked && (page.sharedRole !== 'view' || page.link)}
 							<div class="page-actions">
 								<button
 									type="button"
@@ -2471,14 +2518,20 @@
 
 	<section class="workspace" bind:this={workspaceSection} tabindex="-1">
 		<Workspace maxWidth="calc(680px + var(--space-5) + var(--space-5))" topPadding="none">
-			{#if loaded}
+			{#if editingBlocked}
+				<p class="local-read-status" role="alert">
+					Couldn't read your saved pages. They haven't been changed, and editing is off. Reload to
+					try again.
+				</p>
+			{/if}
+			{#if session.pages.length > 0}
 				<!-- Keep a departing editor's blur/selection events tied to its own page ID. -->
 				{#each [activePage] as page (page.id)}
 					{#if page.sharedRole === 'view'}
 						<p class="view-only" role="status">View only</p>
 					{/if}
 					<Editor
-						readOnly={page.sharedRole === 'view'}
+						readOnly={editingBlocked || page.sharedRole === 'view'}
 						resetHistoryOnExternalText
 						remoteCursors={page.id === activePage.id ? remoteCursors : []}
 						initialState={{
@@ -2944,6 +2997,7 @@
 	}
 
 	.shared-label,
+	.local-read-status,
 	.view-only {
 		color: var(--color-muted);
 		font-size: var(--font-size-xs);

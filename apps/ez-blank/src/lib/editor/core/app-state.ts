@@ -24,6 +24,39 @@ export function applyHydratedSession(session: EditorSession): PageAppState {
 	};
 }
 
+/**
+ * Text typed before hydration becomes its own page beside the stored ones, so it
+ * never replaces stored content.
+ */
+export function keepPreHydrationDrafts(
+	stored: EditorSession,
+	preHydration: EditorSession,
+	userId: string
+): EditorSession {
+	const storedIds = new Set(stored.pages.map((page) => page.id));
+	const drafts = preHydration.pages
+		.filter(
+			(page) =>
+				!storedIds.has(page.id) &&
+				!page.link &&
+				page.deletedAt === null &&
+				page.content.trim().length > 0
+		)
+		.map((page) => ({ ...page, userId }));
+	if (drafts.length === 0) return stored;
+
+	// A first visit stores only an untouched blank page; the draft takes its place.
+	const onlyBlankPage =
+		stored.pages.length === 1 && stored.pages[0]!.isEphemeral && stored.pages[0]!.content === '';
+	const activeDraft = drafts.find((page) => page.id === preHydration.activePageId) ?? drafts[0]!;
+
+	return {
+		...stored,
+		pages: [...(onlyBlankPage ? [] : stored.pages), ...drafts],
+		activePageId: activeDraft.id
+	};
+}
+
 export function applySessionUpdate(
 	state: PageAppState,
 	nextSession: EditorSession

@@ -53,13 +53,9 @@ export class EditorStorage {
 	}
 
 	static async loadUserState(userId: string): Promise<EditorSession | null> {
-		try {
-			const backend = await this.getBackend();
-			return await backend.loadSession(userId);
-		} catch (error) {
-			console.error('Failed to load user editor session:', error);
-			return null;
-		}
+		// A failed read must reject: null means nothing is stored, and shows a new page.
+		const backend = await this.getBackend();
+		return backend.loadSession(userId);
 	}
 
 	static async loadAnonymousPage(pageId: string): Promise<EditorPage | null> {
