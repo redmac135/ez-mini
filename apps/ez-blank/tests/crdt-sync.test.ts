@@ -805,3 +805,51 @@ test('session, client version and cancellation failures still stop the whole pas
 		{ name: 'AbortError' }
 	);
 });
+
+/** Three pages this device made and never sent. */
+function unsentPages(device: Device) {
+	device.session = {
+		...device.session,
+		pages: [PAGE, SECOND, THIRD].map((id) =>
+			createPage(`draft ${id}`, { userId: OWNER, id, isEphemeral: false })
+		)
+	};
+}
+
+test('a pass stops at the first page another account answers for', async () => {
+	const server = new FakeServer();
+	const a = new Device(server, OWNER);
+	unsentPages(a);
+	// The session switched to another account after this pass listed the owner's pages.
+	const api = { ...server.api(EDITOR), listPages: server.api(OWNER).listPages };
+
+	await assert.rejects(a.sync(undefined, api), { name: 'AccountChangedError' });
+
+	const written = server.requests.filter((request) => request.startsWith(`${EDITOR} write`));
+	assert.equal(written.length, 1, 'no page after the first reaches the other account');
+	assert.deepEqual(
+		a.session.pages.map((page) => [page.content, page.syncStatus]),
+		[PAGE, SECOND, THIRD].map((id) => [`draft ${id}`, 'dirty'])
+	);
+});
+
+test('a pass stops at the first page that gets no response', async () => {
+	for (const failure of [
+		new TypeError('Failed to fetch'),
+		new DOMException('The operation timed out.', 'TimeoutError')
+	]) {
+		const server = new FakeServer();
+		const a = new Device(server, OWNER);
+		unsentPages(a);
+		const api = server.api(OWNER);
+		let attempts = 0;
+		api.upsertPage = async () => {
+			attempts += 1;
+			throw failure;
+		};
+
+		await assert.rejects(a.sync(undefined, api), { name: failure.name });
+		assert.equal(attempts, 1);
+		assert.equal(server.rows.size, 0);
+	}
+});

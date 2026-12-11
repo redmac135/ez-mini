@@ -14,6 +14,14 @@ import {
 	type ServerMark
 } from './page-doc';
 
+/** The server answered for another account than the one this pass syncs. */
+export class AccountChangedError extends Error {
+	constructor() {
+		super('The signed-in account changed. Your local drafts were preserved.');
+		this.name = 'AccountChangedError';
+	}
+}
+
 export interface RemotePageDoc {
 	page_id: string;
 	owner_id?: string;
@@ -271,6 +279,8 @@ async function fetchDoc(
 	signal?: AbortSignal
 ) {
 	const doc = await api.getPageDoc(pageId, sinceSeq, signal);
+	if (doc && ownerId !== null && typeof doc.owner_id === 'string' && doc.owner_id !== ownerId)
+		throw new AccountChangedError();
 	if (
 		!doc ||
 		doc.page_id !== pageId ||

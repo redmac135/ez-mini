@@ -1,6 +1,8 @@
 export interface Env {
 	SESSIONS: KVNamespace;
 	IDENTITY_UNLINKER: DurableObjectNamespace;
+	/** The device's sessions, read back consistently. Without it, sessions are read from KV. */
+	DEVICE_SESSIONS?: DurableObjectNamespace;
 	SUPABASE_URL: string;
 	SUPABASE_PUBLISHABLE_KEY: string;
 	RESEND_API_KEY?: string;

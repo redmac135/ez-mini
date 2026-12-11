@@ -107,12 +107,9 @@ export async function getSessionResponse(env: Env, context: RequestContext) {
 }
 
 export async function getAccountSessionsResponse(env: Env, context: RequestContext) {
-	let storedSessions = await listDeviceSessions(env, context.deviceId);
-	const activeId = context.activeSessionId;
-	if (activeId && !storedSessions.some((session) => session.sessionId === activeId)) {
-		const active = await findOwnedSession(env, context.deviceId, activeId);
-		storedSessions = includeSession(storedSessions, active);
-	}
+	const storedSessions = await listDeviceSessionsIncluding(env, context.deviceId, [
+		context.activeSessionId
+	]);
 	const sessions = moveActiveSessionFirst(
 		await Promise.all(
 			storedSessions.map(async (storedSession) => {
@@ -162,13 +159,46 @@ async function refreshDisplayName(env: Env, session: StoredSession) {
 }
 
 export async function listDeviceSessions(env: Env, deviceId: string) {
-	const list = await env.SESSIONS.list<StoredSession>({ prefix: sessionKeyPrefix(deviceId) });
-	const sessions = await Promise.all(
-		list.keys.map((entry) => env.SESSIONS.get(entry.name, 'json'))
-	);
+	const sessions = env.DEVICE_SESSIONS
+		? await callDeviceSessions<unknown[]>(env.DEVICE_SESSIONS, { op: 'list', deviceId })
+		: await listKvSessions(env, deviceId);
 	return sessions
 		.filter((session): session is StoredSession => isStoredSession(session))
 		.sort((left, right) => right.lastUsedAt - left.lastUsedAt);
+}
+
+/** Also reads the given sessions by key, which can find a session list() does not show yet. */
+export async function listDeviceSessionsIncluding(
+	env: Env,
+	deviceId: string,
+	sessionIds: (string | null)[]
+) {
+	let sessions = await listDeviceSessions(env, deviceId);
+	for (const sessionId of new Set(sessionIds)) {
+		if (!sessionId || sessions.some((session) => session.sessionId === sessionId)) continue;
+		sessions = includeSession(sessions, await findOwnedSession(env, deviceId, sessionId));
+	}
+	return sessions;
+}
+
+async function listKvSessions(env: Env, deviceId: string) {
+	const list = await env.SESSIONS.list<StoredSession>({ prefix: sessionKeyPrefix(deviceId) });
+	return Promise.all(list.keys.map((entry) => env.SESSIONS.get(entry.name, 'json')));
+}
+
+async function callDeviceSessions<T>(
+	namespace: DurableObjectNamespace,
+	body: { op: string; deviceId: string; [field: string]: unknown }
+) {
+	const response = await namespace.get(namespace.idFromName(body.deviceId)).fetch(
+		new Request('https://device-sessions/', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify(body)
+		})
+	);
+	if (!response.ok) throw new ApiError(503, 'Session storage is unavailable.');
+	return (await response.json()) as T;
 }
 
 export async function getOwnedSession(env: Env, deviceId: string, sessionId: string) {
@@ -185,7 +215,9 @@ export async function getOwnedSession(env: Env, deviceId: string, sessionId: str
 }
 
 async function findOwnedSession(env: Env, deviceId: string, sessionId: string) {
-	const session = await env.SESSIONS.get(sessionKey(deviceId, sessionId), 'json');
+	const session = env.DEVICE_SESSIONS
+		? await callDeviceSessions<unknown>(env.DEVICE_SESSIONS, { op: 'get', deviceId, sessionId })
+		: await env.SESSIONS.get(sessionKey(deviceId, sessionId), 'json');
 	return isStoredSession(session) ? session : null;
 }
 
@@ -197,6 +229,15 @@ function includeSession(sessions: StoredSession[], session: StoredSession | null
 }
 
 export async function putSession(env: Env, session: StoredSession) {
+	if (env.DEVICE_SESSIONS) {
+		await callDeviceSessions(env.DEVICE_SESSIONS, {
+			op: 'put',
+			deviceId: session.deviceId,
+			sessionId: session.sessionId,
+			value: session,
+			ttlSeconds: SESSION_TTL_SECONDS
+		});
+	}
 	await env.SESSIONS.put(sessionKey(session.deviceId, session.sessionId), JSON.stringify(session), {
 		expirationTtl: SESSION_TTL_SECONDS
 	});
@@ -214,6 +255,13 @@ export async function getDeviceUserSessionId(deviceId: string, userId: string) {
 }
 
 export async function deleteSession(env: Env, session: StoredSession) {
+	if (env.DEVICE_SESSIONS) {
+		await callDeviceSessions(env.DEVICE_SESSIONS, {
+			op: 'delete',
+			deviceId: session.deviceId,
+			sessionId: session.sessionId
+		});
+	}
 	await env.SESSIONS.delete(sessionKey(session.deviceId, session.sessionId));
 }
 

@@ -7,6 +7,7 @@ import {
 } from './core/session';
 import type { PageShareRole } from './persistence/records';
 import {
+	AccountChangedError,
 	captureCrdtEdits,
 	rebaseCrdtPage,
 	syncCrdtPage,
@@ -731,10 +732,21 @@ function httpStatus(error: unknown) {
 	return error && typeof error === 'object' && 'status' in error ? error.status : null;
 }
 
-/** Failures no other page could get past: cancellation, sign-in, or an unsupported client. */
+/**
+ * Failures no other page could get past: cancellation, sign-in, an unsupported client,
+ * another account answering, or no response at all.
+ */
 function stopsSyncPass(error: unknown, signal?: AbortSignal) {
 	const status = httpStatus(error);
-	return signal?.aborted || status === 401 || status === 426;
+	return (
+		signal?.aborted ||
+		status === 401 ||
+		status === 426 ||
+		error instanceof AccountChangedError ||
+		error instanceof TypeError ||
+		(error instanceof DOMException &&
+			(error.name === 'TimeoutError' || error.name === 'AbortError'))
+	);
 }
 
 export async function fetchRemoteActivePageId(
@@ -854,6 +866,8 @@ function pageStatesMatch(localPage: EditorPage, remote: Omit<RemotePageRow, 'rev
 }
 
 function validateRemotePage(page: RemotePageRow, userId: string) {
+	if (page && typeof page.user_id === 'string' && page.user_id !== userId)
+		throw new AccountChangedError();
 	if (
 		!page ||
 		page.user_id !== userId ||

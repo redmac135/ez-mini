@@ -1,8 +1,9 @@
 // Cloudflare KV is eventually consistent: a new session key can be missing from list(), or
 // from get(), for a while after put(). Signing in must not look signed out because of it.
+// With the DEVICE_SESSIONS Durable Object, sessions are read from it and KV's lag does not show.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { handleRequest, type Env } from '../src/index.ts';
+import { DeviceSessions, handleRequest, type Env } from '../src/index.ts';
 
 type Lag = 'none' | 'list' | 'get';
 
@@ -50,18 +51,48 @@ class LaggingKv {
 	}
 }
 
+/** Durable Object storage kept in memory, one object per name, as the runtime does. */
+function deviceSessionsNamespace(env: Env) {
+	const objects = new Map<string, DeviceSessions>();
+	return {
+		idFromName: (name: string) => name,
+		get(id: string) {
+			let object = objects.get(id);
+			if (!object) {
+				const values = new Map<string, unknown>();
+				const storage = {
+					get: async (key: string) => structuredClone(values.get(key)),
+					put: async (key: string, value: unknown) => void values.set(key, structuredClone(value)),
+					delete: async (key: string) => values.delete(key),
+					list: async ({ prefix }: { prefix: string }) =>
+						new Map(
+							[...values]
+								.filter(([key]) => key.startsWith(prefix))
+								.map(([key, value]) => [key, structuredClone(value)])
+						)
+				};
+				const state = { storage, blockConcurrencyWhile: (run: () => Promise<void>) => run() };
+				object = new DeviceSessions(state as unknown as DurableObjectState, env);
+				objects.set(id, object);
+			}
+			return { fetch: (request: Request) => object!.fetch(request) };
+		}
+	} as unknown as DurableObjectNamespace;
+}
+
 const API = 'https://mini.api.ethanzhao.ca/v1';
 const APP = 'https://blank.ethanzhao.ca';
 const user = { id: 'user-1', email: 'person@example.test', user_metadata: {} };
-const supabaseSession = () => ({
-	access_token: 'access',
+const otherUser = { id: 'user-2', email: 'other@example.test', user_metadata: {} };
+const supabaseSession = (signedIn: typeof user) => ({
+	access_token: `access-${signedIn.id}`,
 	refresh_token: 'refresh',
 	expires_at: Math.floor(Date.now() / 1000) + 3600,
-	user
+	user: signedIn
 });
 
 /** One browser talking to the API: it keeps the cookies the API sets and clears. */
-function browser(lag: Lag) {
+function browser(lag: Lag, { durable = false } = {}) {
 	const kv = new LaggingKv(lag);
 	const env = {
 		SESSIONS: kv,
@@ -70,7 +101,9 @@ function browser(lag: Lag) {
 		CORS_ORIGINS: APP,
 		COOKIE_DOMAIN: '.ethanzhao.ca'
 	} as unknown as Env;
-	globalThis.fetch = (async (input: RequestInfo | URL) => {
+	if (durable) env.DEVICE_SESSIONS = deviceSessionsNamespace(env);
+	const signedOut: string[] = [];
+	globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 		const url = new URL(String(input));
 		if (url.pathname === '/auth/v1/authorize') {
 			return new Response(null, {
@@ -78,8 +111,18 @@ function browser(lag: Lag) {
 				headers: { location: 'https://provider.example.test/' }
 			});
 		}
-		if (url.pathname === '/auth/v1/user') return Response.json(user);
-		return Response.json(supabaseSession());
+		const token = new Headers(init?.headers).get('authorization')?.replace('Bearer ', '');
+		if (url.pathname === '/auth/v1/user')
+			return Response.json(token === `access-${otherUser.id}` ? otherUser : user);
+		if (url.pathname === '/auth/v1/logout') {
+			signedOut.push(token ?? '');
+			return new Response(null, { status: 204 });
+		}
+		if (url.pathname === '/auth/v1/verify') {
+			const { email } = JSON.parse(String(init?.body)) as { email: string };
+			return Response.json(supabaseSession(email === otherUser.email ? otherUser : user));
+		}
+		return Response.json(supabaseSession(user));
 	}) as typeof fetch;
 
 	const cookies = new Map<string, string>();
@@ -107,12 +150,17 @@ function browser(lag: Lag) {
 	return {
 		kv,
 		call,
+		signedOut,
+		/** A Worker version with device session storage takes over this KV and cookie jar. */
+		deploySessionStorage: () => {
+			env.DEVICE_SESSIONS = deviceSessionsNamespace(env);
+		},
 		signedInCookie: () => cookies.has('ez_mini_active_session_id'),
 		async session(path = '/auth/session') {
 			return (await (await call(path)).json()) as SessionBody;
 		},
-		async signInWithCode() {
-			const response = await call('/auth/verify', { email: user.email, token: '12345678' });
+		async signInWithCode(email = user.email) {
+			const response = await call('/auth/verify', { email, token: '12345678' });
 			return (await response.json()) as SessionBody;
 		},
 		async signInWithProvider() {
@@ -126,8 +174,8 @@ function browser(lag: Lag) {
 }
 
 type SessionBody = {
-	activeSession: { userId: string } | null;
-	sessions: { userId: string; active: boolean }[];
+	activeSession: { userId: string; sessionId: string } | null;
+	sessions: { userId: string; sessionId: string; active: boolean }[];
 };
 
 function assertSignedIn(body: SessionBody) {
@@ -166,4 +214,78 @@ test('a session KV cannot read yet keeps its cookie and appears once KV catches 
 
 	client.kv.settle();
 	assertSignedIn(await client.session());
+});
+
+for (const lag of ['list', 'get'] as const) {
+	const label = `KV ${lag}() lagging`;
+
+	test(`with device session storage, email-code sign-in is visible at once with ${label}`, async () => {
+		const client = browser(lag, { durable: true });
+		assertSignedIn(await client.signInWithCode());
+		assertSignedIn(await client.session());
+		assertSignedIn(await client.session('/auth/accounts'));
+	});
+
+	test(`with device session storage, provider sign-in is visible at once with ${label}`, async () => {
+		const client = browser(lag, { durable: true });
+		await client.signInWithProvider();
+		assertSignedIn(await client.session());
+		assertSignedIn(await client.session('/auth/accounts'));
+	});
+
+	test(`with device session storage, switching accounts works at once with ${label}`, async () => {
+		const client = browser(lag, { durable: true });
+		const first = (await client.signInWithCode()).activeSession!;
+		const second = await client.signInWithCode(otherUser.email);
+		assert.equal(second.activeSession?.userId, otherUser.id);
+		assert.deepEqual(second.sessions.map((session) => session.userId).sort(), [
+			user.id,
+			otherUser.id
+		]);
+
+		const switched = (await (
+			await client.call('/auth/switch', { sessionId: first.sessionId })
+		).json()) as SessionBody;
+		assert.equal(switched.activeSession?.userId, user.id);
+		assert.equal((await client.session()).activeSession?.userId, user.id);
+	});
+
+	test(`with device session storage, signing out ends the session at once with ${label}`, async () => {
+		const client = browser(lag, { durable: true });
+		await client.signInWithCode();
+		const body = (await (await client.call('/auth/logout', {})).json()) as SessionBody;
+		assert.equal(body.activeSession, null);
+		assert.deepEqual(body.sessions, []);
+		assert.equal(client.signedInCookie(), false);
+		assert.deepEqual(client.signedOut, [`access-${user.id}`]);
+		client.kv.settle();
+		assert.deepEqual((await client.session()).sessions, []);
+	});
+}
+
+test('signing out while KV list() lags ends the session that list() does not show yet', async () => {
+	const client = browser('list');
+	await client.signInWithCode();
+	const body = (await (await client.call('/auth/logout', {})).json()) as SessionBody;
+	assert.equal(body.activeSession, null);
+	assert.equal(client.signedInCookie(), false);
+	assert.deepEqual(client.signedOut, [`access-${user.id}`]);
+	client.kv.settle();
+	assert.deepEqual((await client.session()).sessions, []);
+});
+
+test('sessions saved to KV before device session storage existed stay signed in', async () => {
+	const client = browser('none');
+	await client.signInWithCode();
+	await client.signInWithCode(otherUser.email);
+	client.deploySessionStorage();
+
+	const body = await client.session();
+	assert.equal(body.activeSession?.userId, otherUser.id);
+	assert.deepEqual(body.sessions.map((session) => session.userId).sort(), [user.id, otherUser.id]);
+	await client.call('/auth/logout', {});
+	assert.deepEqual(
+		(await client.session()).sessions.map((session) => session.userId),
+		[user.id]
+	);
 });

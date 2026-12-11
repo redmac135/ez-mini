@@ -18,9 +18,11 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 - Blank: share a page by link from the Share modal with view or edit access, through public `/username/page` URLs. Owners can revoke a link or change its URL, which stops the old path from granting access. Signed-out visitors get an anonymous fruit name.
 - Blank: claim a globally unique public username in Profile, separate from the display name. Each username has its own page slugs.
-- Fixes: invitations to people without an account are sent again; a new sign-in no longer looks signed out while session storage catches up; share recipients and link visitors no longer receive text deleted from a page's history; one page that cannot sync no longer blocks the others.
+- Fixes: invitations to people without an account are sent again; a new or switched sign-in no longer looks signed out while session storage catches up, and signing out ends it; share recipients and link visitors no longer receive text deleted from a page's history; one page that cannot sync no longer blocks the others, while an account switch or a lost connection still stops the pass.
 
 Deploy notes: apply database migrations `20261210000000_blank_page_links` and `20261211000000_blank_page_doc_read_guard` before deploying the Worker. Until the Worker is deployed, the previous one cannot read documents of pages shared with the signed-in account; that sync fails, keeps local drafts and retries.
+
+The Worker adds the `DeviceSessions` Durable Object (wrangler migration `v3`) and reads sign-in sessions from it, so a new or switched sign-in is visible to the next request. Sessions are still written to KV too: each device's existing KV sessions are copied in on its first request, and rolling back to a Worker without it keeps everyone signed in.
 
 ## v0.1.0
 
