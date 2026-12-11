@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { handleRequest, type Env } from '../src/index.ts';
-import { legacySessionKey } from '../src/auth/device-sessions.ts';
 import { putSession } from '../src/auth/session-store.ts';
 import { deviceSessionsNamespace, sessionWrites, storedSession } from './device-sessions-fake.ts';
 
