@@ -2075,9 +2075,12 @@
 			});
 
 			openInvitedPage(result.session, !!result.sharedSyncFailed);
-			if (result.sharedSyncFailed) {
+			if (result.pageSyncError !== undefined || result.sharedSyncFailed) {
 				appSyncStatus = isBrowserOnline() ? 'error' : 'offline';
-				authMessage = 'Could not sync shared pages. Try syncing again.';
+				authMessage =
+					result.pageSyncError !== undefined
+						? getErrorMessage(result.pageSyncError, 'Unable to sync pages.')
+						: 'Could not sync shared pages. Try syncing again.';
 				return;
 			}
 			if (options.showSuccessNotice) {

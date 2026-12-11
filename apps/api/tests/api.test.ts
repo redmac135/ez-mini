@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { handleRequest, type Env } from '../src/index.ts';
-import { sessionKey } from '../src/auth/session-store.ts';
+import { putSession } from '../src/auth/session-store.ts';
+import { deviceSessionsNamespace, sessionWrites, storedSession } from './device-sessions-fake.ts';
 
 class MemoryKv {
 	private values = new Map<string, string>();
@@ -28,28 +29,6 @@ class MemoryKv {
 	}
 }
 
-class SameKeyRateLimitedKv extends MemoryKv {
-	private readonly writes = new Map<string, number>();
-	private enforceRateLimit = false;
-
-	enableRateLimit() {
-		this.enforceRateLimit = true;
-	}
-
-	writesFor(key: string) {
-		return this.writes.get(key) ?? 0;
-	}
-
-	async put(key: string, value: string) {
-		const writes = this.writesFor(key);
-		if (this.enforceRateLimit && writes > 0) {
-			throw new Error('KV put failed: 429 Too Many Requests');
-		}
-		this.writes.set(key, writes + 1);
-		await super.put(key, value);
-	}
-}
-
 const env = {
 	SESSIONS: new MemoryKv(),
 	SUPABASE_URL: 'https://supabase.example.test',
@@ -60,6 +39,7 @@ const env = {
 
 test.beforeEach(() => {
 	env.SESSIONS = new MemoryKv() as unknown as KVNamespace;
+	env.DEVICE_SESSIONS = deviceSessionsNamespace(env);
 });
 
 test('OPTIONS returns CORS preflight headers without creating cookies', async () => {
@@ -117,10 +97,7 @@ test('auth broadcast frame is served without creating cookies', async () => {
 	assert.equal(response.headers.get('set-cookie'), null);
 });
 
-test('OTP verification does not double-write a session under a same-key KV rate limit', async () => {
-	const kv = new SameKeyRateLimitedKv();
-	env.SESSIONS = kv as unknown as KVNamespace;
-	kv.enableRateLimit();
+test('OTP verification writes the new session once', async () => {
 	mockFetch(async (request) => {
 		assert.equal(request.url, 'https://supabase.example.test/auth/v1/verify');
 		return Response.json({
@@ -152,13 +129,13 @@ test('OTP verification does not double-write a session under a same-key KV rate 
 	const sessionId = /ez_mini_active_session_id=([^;]+)/.exec(setCookie)?.[1];
 	assert.ok(deviceId);
 	assert.ok(sessionId);
-	assert.equal(kv.writesFor(sessionKey(deviceId, sessionId)), 1);
+	assert.equal(sessionWrites(env, deviceId, sessionId), 1);
 });
 
 test('account switching updates last-used recency with one session write', async () => {
 	const deviceId = 'switch-recency-device';
 	await putStoredSession({ deviceId, sessionId: 'session-a' });
-	const before = (await env.SESSIONS.get(sessionKey(deviceId, 'session-a'), 'json')) as {
+	const before = (await storedSession(env, deviceId, 'session-a')) as {
 		lastUsedAt: number;
 	};
 
@@ -174,7 +151,7 @@ test('account switching updates last-used recency with one session write', async
 		env
 	);
 	const body = (await response.json()) as { activeSession: { sessionId: string } };
-	const after = (await env.SESSIONS.get(sessionKey(deviceId, 'session-a'), 'json')) as {
+	const after = (await storedSession(env, deviceId, 'session-a')) as {
 		lastUsedAt: number;
 	};
 
@@ -183,12 +160,9 @@ test('account switching updates last-used recency with one session write', async
 	assert.ok(after.lastUsedAt > before.lastUsedAt);
 });
 
-test('repeated active session reads are read-only under a same-key KV rate limit', async () => {
-	const kv = new SameKeyRateLimitedKv();
-	env.SESSIONS = kv as unknown as KVNamespace;
+test('repeated active session reads do not write the session', async () => {
 	const deviceId = 'rate-limited-read-device';
 	await putStoredSession({ deviceId, sessionId: 'session-a' });
-	kv.enableRateLimit();
 	const request = () =>
 		handleRequest(
 			new Request('https://mini.api.ethanzhao.ca/v1/auth/session', {
@@ -205,7 +179,7 @@ test('repeated active session reads are read-only under a same-key KV rate limit
 	assert.equal(second.status, 200);
 	assert.equal(((await first.json()) as { activeSession: unknown }).activeSession !== null, true);
 	assert.equal(((await second.json()) as { activeSession: unknown }).activeSession !== null, true);
-	assert.equal(kv.writesFor(sessionKey(deviceId, 'session-a')), 1);
+	assert.equal(sessionWrites(env, deviceId, 'session-a'), 1);
 });
 
 test('session reads clear the active cookie only after a confirmed invalid refresh token', async () => {
@@ -511,7 +485,7 @@ test('session startup uses cached inactive accounts while account listing refres
 	const startupBody = (await startup.json()) as {
 		sessions: Array<{ sessionId: string; username: string; displayName: string }>;
 	};
-	const cachedInactive = (await env.SESSIONS.get(sessionKey(deviceId, 'inactive'), 'json')) as {
+	const cachedInactive = (await storedSession(env, deviceId, 'inactive')) as {
 		supabaseRefreshToken: string;
 	};
 	assert.equal(startup.status, 200);
@@ -545,7 +519,7 @@ test('session startup uses cached inactive accounts while account listing refres
 			{ sessionId: 'inactive', username: 'a@example.com', displayName: 'Shared inactive-user' }
 		]
 	);
-	const refreshedInactive = (await env.SESSIONS.get(sessionKey(deviceId, 'inactive'), 'json')) as {
+	const refreshedInactive = (await storedSession(env, deviceId, 'inactive')) as {
 		supabaseRefreshToken: string;
 		displayName: string;
 	};
@@ -733,7 +707,7 @@ test('switch validates ownership, refreshes session, and updates active-session 
 	assert.equal(response.status, 200);
 	assert.equal(body.activeSession.sessionId, 'session-a');
 	assert.match(response.headers.get('set-cookie') ?? '', /ez_mini_active_session_id=session-a/);
-	const stored = (await env.SESSIONS.get(`device:${deviceId}:session:session-a`, 'json')) as {
+	const stored = (await storedSession(env, deviceId, 'session-a')) as {
 		supabaseRefreshToken: string;
 	};
 	assert.equal(stored.supabaseRefreshToken, 'new-refresh');
@@ -763,7 +737,7 @@ test('anonymous mode clears only the active session and preserves saved accounts
 		[{ sessionId: 'session-a', active: false }]
 	);
 	assert.match(response.headers.get('set-cookie') ?? '', /ez_mini_active_session_id=;/);
-	assert.notEqual(await env.SESSIONS.get(sessionKey(deviceId, 'session-a')), null);
+	assert.notEqual(await storedSession(env, deviceId, 'session-a'), null);
 });
 
 test('logout all deletes every device session and clears the active cookie', async () => {
@@ -789,8 +763,8 @@ test('logout all deletes every device session and clears the active cookie', asy
 	assert.deepEqual(body.sessions, []);
 	assert.equal(body.activeSession, null);
 	assert.match(response.headers.get('set-cookie') ?? '', /ez_mini_active_session_id=;/);
-	assert.equal(await env.SESSIONS.get(sessionKey(deviceId, 'session-a')), null);
-	assert.equal(await env.SESSIONS.get(sessionKey(deviceId, 'session-b')), null);
+	assert.equal(await storedSession(env, deviceId, 'session-a'), null);
+	assert.equal(await storedSession(env, deviceId, 'session-b'), null);
 	assert.deepEqual(logoutTokens.sort(), ['Bearer access-session-a', 'Bearer access-session-b']);
 });
 
@@ -822,8 +796,8 @@ test('logout can delete an inactive session without clearing the active cookie',
 		body.sessions.map((session) => session.sessionId),
 		['session-a']
 	);
-	assert.notEqual(await env.SESSIONS.get(sessionKey(deviceId, 'session-a')), null);
-	assert.equal(await env.SESSIONS.get(sessionKey(deviceId, 'session-b')), null);
+	assert.notEqual(await storedSession(env, deviceId, 'session-a'), null);
+	assert.equal(await storedSession(env, deviceId, 'session-b'), null);
 });
 
 test('legacy page pulls fail closed before contacting Supabase', async () => {
@@ -1260,22 +1234,19 @@ async function putStoredSession(
 	} = { deviceId: 'device-a', sessionId: 'session-a' }
 ) {
 	const sessionId = options.sessionId;
-	await env.SESSIONS.put(
-		sessionKey(options.deviceId, sessionId),
-		JSON.stringify({
-			sessionId,
-			deviceId: options.deviceId,
-			userId: options.userId ?? 'user-a',
-			email: options.email ?? 'a@example.com',
-			...(options.username ? { username: options.username } : {}),
-			...(options.displayName ? { displayName: options.displayName } : {}),
-			supabaseAccessToken: `access-${sessionId}`,
-			supabaseRefreshToken: `refresh-${sessionId}`,
-			expiresAt: options.expiresAt ?? Math.floor(Date.now() / 1000) + 3600,
-			createdAt: 1,
-			lastUsedAt: options.lastUsedAt ?? 1
-		})
-	);
+	await putSession(env, {
+		sessionId,
+		deviceId: options.deviceId,
+		userId: options.userId ?? 'user-a',
+		email: options.email ?? 'a@example.com',
+		...(options.username ? { username: options.username } : {}),
+		...(options.displayName ? { displayName: options.displayName } : {}),
+		supabaseAccessToken: `access-${sessionId}`,
+		supabaseRefreshToken: `refresh-${sessionId}`,
+		expiresAt: options.expiresAt ?? Math.floor(Date.now() / 1000) + 3600,
+		createdAt: 1,
+		lastUsedAt: options.lastUsedAt ?? 1
+	});
 }
 
 function mockFetch(handler: (request: Request) => Promise<Response> | Response) {

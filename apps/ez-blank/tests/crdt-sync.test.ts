@@ -168,6 +168,8 @@ class FakeServer {
 					const row = this.rows.get(pageId)!;
 					const snapshot = this.snapshots.get(pageId);
 					const since = Number(sinceSeq);
+					// Like the Worker, anyone but the owner gets the current state and no log.
+					const current = role !== 'owner' && row.crdt_enabled;
 					return json({
 						page_id: pageId,
 						owner_id: row.user_id,
@@ -176,11 +178,16 @@ class FakeServer {
 						revision: row.revision,
 						head_seq: String(row.crdt_seq),
 						compacted_seq: String(snapshot?.compacted ?? 0),
-						snapshot:
-							snapshot && (since === 0 || since < snapshot.compacted) ? b64(snapshot.state) : null,
-						updates: (this.log.get(pageId) ?? [])
-							.filter((entry) => entry.seq > Math.max(since, snapshot?.compacted ?? 0))
-							.map((entry) => ({ seq: String(entry.seq), update: b64(entry.update) }))
+						snapshot: current
+							? b64(Y.encodeStateAsUpdate(this.doc(pageId)))
+							: snapshot && (since === 0 || since < snapshot.compacted)
+								? b64(snapshot.state)
+								: null,
+						updates: current
+							? []
+							: (this.log.get(pageId) ?? [])
+									.filter((entry) => entry.seq > Math.max(since, snapshot?.compacted ?? 0))
+									.map((entry) => ({ seq: String(entry.seq), update: b64(entry.update) }))
 					});
 				},
 				seedPageDoc: async (pageId, expectedRevision) => {
@@ -248,10 +255,10 @@ class Device {
 		public session: EditorSession = { pages: [], activePageId: PAGE }
 	) {}
 
-	async sync(duringPass?: (device: Device) => void) {
+	async sync(duringPass?: (device: Device) => void, api = this.server.api(this.userId)) {
 		this.session = captureSessionCrdtEdits(this.session);
 		const source = this.session;
-		const pending = syncUserPages(this.server.api(this.userId), this.userId, source);
+		const pending = syncUserPages(api, this.userId, source);
 		duringPass?.(this);
 		const result = await pending;
 		const reconciled =
@@ -676,4 +683,173 @@ test("a receiving device's edit time advances with a remote merged edit", async 
 	await b.sync();
 	assert.equal(b.page().content, 'before after');
 	assert.equal(b.page().updatedAt, editedAt);
+});
+
+const SECOND = '8d0c3f4a-3a35-4f53-9a6b-2f5f0a2b1c11';
+const THIRD = 'c2b7f0de-6f0e-4c1f-8f0a-0b9d5a7e2d33';
+const failure = (status: number, message: string) => Object.assign(new Error(message), { status });
+
+/** A server whose document pushes for PAGE fail. */
+function rejectingPush(server: FakeServer, error: Error) {
+	const api = server.api(OWNER);
+	const push = api.docs!.pushPageDocUpdate;
+	api.docs!.pushPageDocUpdate = (pageId, body, signal) =>
+		pageId === PAGE ? Promise.reject(error) : push(pageId, body, signal);
+	return api;
+}
+
+test('one rejected page stays unsent while the pages after it still sync', async () => {
+	const server = new FakeServer();
+	server.addPage('big page');
+	server.addPage('second page', OWNER, SECOND);
+	const a = new Device(server, OWNER);
+	await a.sync();
+	a.session = { ...a.session, activePageId: SECOND };
+	await a.sync();
+	assert.ok(a.page().crdt && a.page(SECOND).crdt, 'both pages have documents');
+	a.edit((text) => `${text} oversized`);
+	a.edit((text) => `${text} edited`, undefined, SECOND);
+	const added = createPage('brand new', { userId: OWNER, id: THIRD, isEphemeral: false });
+	// The failing page comes first.
+	a.session = { ...a.session, pages: [a.page(), a.page(SECOND), added] };
+	const cursor = a.session.syncCursor;
+
+	const api = rejectingPush(server, failure(413, 'Page update is too large.'));
+	const result = await a.sync(undefined, api);
+
+	assert.equal((result.pageSyncError as Error).message, 'Page update is too large.');
+	assert.equal(server.text(SECOND), 'second page edited');
+	assert.equal(server.rows.get(THIRD)!.content, 'brand new');
+	assert.equal(server.text(), 'big page');
+	assert.equal(a.page().content, 'big page oversized');
+	assert.equal(a.page().syncStatus, 'dirty');
+	assert.equal(a.page(SECOND).syncStatus, 'synced');
+	assert.equal(result.session.syncCursor, cursor, 'the pass is listed again');
+	assert.deepEqual(forks(a), []);
+
+	const retry = await a.sync();
+	assert.equal(retry.pageSyncError, undefined);
+	assert.equal(server.text(), 'big page oversized');
+	assert.equal(a.page().syncStatus, 'synced');
+	assert.equal(a.session.pages.length, 3);
+});
+
+test('a page whose pull failed still receives the change on the next pass', async () => {
+	const { server, a, b } = await seededPair('base');
+	b.edit((text) => `${text} from b`);
+	await b.sync();
+	const api = server.api(OWNER);
+	api.docs!.getPageDoc = async () => {
+		throw failure(502, 'Upstream error.');
+	};
+	const failed = await a.sync(undefined, api);
+	assert.ok(failed.pageSyncError);
+	assert.equal(a.page().content, 'base');
+
+	await a.sync();
+	assert.equal(a.page().content, 'base from b');
+});
+
+test('a conflict copy that cannot be saved leaves the local draft in place', async () => {
+	const server = new FakeServer();
+	server.addPage('base');
+	const wholeText = () => {
+		const api = server.api(OWNER);
+		delete api.docs;
+		return api;
+	};
+	const a = new Device(server, OWNER);
+	await a.sync(undefined, wholeText());
+	a.edit(() => 'local draft');
+	const row = server.rows.get(PAGE)!;
+	row.content = 'remote change';
+	server.bump(row);
+
+	const api = wholeText();
+	const write = api.upsertPage;
+	api.upsertPage = (page, options) =>
+		page.id === PAGE ? write(page, options) : Promise.reject(failure(502, 'Upstream error.'));
+	const failed = await a.sync(undefined, api);
+
+	assert.ok(failed.pageSyncError);
+	assert.equal(failed.conflictCount, 0);
+	assert.equal(a.page().content, 'local draft');
+	assert.equal(a.page().syncStatus, 'dirty');
+	assert.equal(a.session.pages.length, 1);
+
+	await a.sync(undefined, wholeText());
+	assert.equal(forks(a).length, 1);
+	assert.equal(forks(a)[0]!.content, 'local draft');
+	assert.equal(a.page().content, 'remote change');
+});
+
+test('session, client version and cancellation failures still stop the whole pass', async () => {
+	for (const status of [401, 426]) {
+		const { server, a } = await seededPair('base');
+		a.edit((text) => `${text} more`);
+		const api = rejectingPush(server, failure(status, `HTTP ${status}`));
+		await assert.rejects(a.sync(undefined, api), new RegExp(`HTTP ${status}`));
+		assert.equal(a.page().content, 'base more');
+	}
+
+	const { server, a } = await seededPair('base');
+	a.edit((text) => `${text} more`);
+	const controller = new AbortController();
+	const api = server.api(OWNER);
+	api.docs!.pushPageDocUpdate = async () => {
+		controller.abort();
+		throw new DOMException('Aborted', 'AbortError');
+	};
+	await assert.rejects(
+		syncUserPages(api, OWNER, captureSessionCrdtEdits(a.session), new Date(), controller.signal),
+		{ name: 'AbortError' }
+	);
+});
+
+/** Three pages this device made and never sent. */
+function unsentPages(device: Device) {
+	device.session = {
+		...device.session,
+		pages: [PAGE, SECOND, THIRD].map((id) =>
+			createPage(`draft ${id}`, { userId: OWNER, id, isEphemeral: false })
+		)
+	};
+}
+
+test('a pass stops at the first page another account answers for', async () => {
+	const server = new FakeServer();
+	const a = new Device(server, OWNER);
+	unsentPages(a);
+	// The session switched to another account after this pass listed the owner's pages.
+	const api = { ...server.api(EDITOR), listPages: server.api(OWNER).listPages };
+
+	await assert.rejects(a.sync(undefined, api), { name: 'AccountChangedError' });
+
+	const written = server.requests.filter((request) => request.startsWith(`${EDITOR} write`));
+	assert.equal(written.length, 1, 'no page after the first reaches the other account');
+	assert.deepEqual(
+		a.session.pages.map((page) => [page.content, page.syncStatus]),
+		[PAGE, SECOND, THIRD].map((id) => [`draft ${id}`, 'dirty'])
+	);
+});
+
+test('a pass stops at the first page that gets no response', async () => {
+	for (const failure of [
+		new TypeError('Failed to fetch'),
+		new DOMException('The operation timed out.', 'TimeoutError')
+	]) {
+		const server = new FakeServer();
+		const a = new Device(server, OWNER);
+		unsentPages(a);
+		const api = server.api(OWNER);
+		let attempts = 0;
+		api.upsertPage = async () => {
+			attempts += 1;
+			throw failure;
+		};
+
+		await assert.rejects(a.sync(undefined, api), { name: failure.name });
+		assert.equal(attempts, 1);
+		assert.equal(server.rows.size, 0);
+	}
 });

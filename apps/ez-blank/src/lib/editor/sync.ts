@@ -7,6 +7,7 @@ import {
 } from './core/session';
 import type { PageShareRole } from './persistence/records';
 import {
+	AccountChangedError,
 	captureCrdtEdits,
 	rebaseCrdtPage,
 	syncCrdtPage,
@@ -82,6 +83,8 @@ export interface SyncRunResult {
 	pulledIds: string[];
 	conflictIds: string[];
 	sharedSyncFailed?: boolean;
+	/** The first failure among the account's own pages. Each failed page stays unsent. */
+	pageSyncError?: unknown;
 	/** Pages merged as CRDT documents, for rebasing edits made during the pass. */
 	crdtMerges?: CrdtMerge[];
 }
@@ -339,22 +342,14 @@ export async function syncUserPages(
 			pages.push(local);
 		}
 
-		for (const local of localSession.pages.filter(
-			(page) => page.userId === userId && !page.sharedRole
-		)) {
-			if (local.isEphemeral) {
-				pages.push(local);
-				continue;
-			}
-			const remote = remoteById.get(local.id);
-			remoteById.delete(local.id);
+		async function syncOwned(local: EditorPage, remote: RemotePageRow | undefined) {
 			if (docs && (local.crdt || remote?.crdt_enabled)) {
 				await syncCrdt(local, remote);
-				continue;
+				return;
 			}
 			if (remote && pageStatesMatch(local, remote)) {
 				if (remote.deleted_at === null) pages.push(toSyncedLocalPage(remote, local));
-				continue;
+				return;
 			}
 			const dirty = local.syncStatus !== 'synced';
 			if (remote && (local.serverRevision == null || remote.revision !== local.serverRevision)) {
@@ -363,11 +358,11 @@ export async function syncUserPages(
 					if (remote.deleted_at === null) pages.push(toSyncedLocalPage(remote, local));
 					pulledIds.push(local.id);
 				}
-				continue;
+				return;
 			}
 			if (!dirty && local.serverRevision != null) {
 				pages.push(local);
-				continue;
+				return;
 			}
 			const written = await write(local);
 			if (written.conflict) {
@@ -380,6 +375,29 @@ export async function syncUserPages(
 				} else await conflict(local, written.page);
 			} else if (written.page!.deleted_at === null)
 				pages.push(toSyncedLocalPage(written.page!, local));
+		}
+
+		let pageSyncError: unknown;
+		for (const local of localSession.pages.filter(
+			(page) => page.userId === userId && !page.sharedRole
+		)) {
+			if (local.isEphemeral) {
+				pages.push(local);
+				continue;
+			}
+			const remote = remoteById.get(local.id);
+			remoteById.delete(local.id);
+			const settled = { pages: pages.length, conflicts: conflictIds.length };
+			try {
+				await syncOwned(local, remote);
+			} catch (error) {
+				if (stopsSyncPass(error, signal)) throw error;
+				// Keep this page as it is for the next pass, and go on to the others.
+				pages.length = settled.pages;
+				conflictIds.length = settled.conflicts;
+				pages.push(local);
+				pageSyncError ??= error;
+			}
 		}
 		for (const remote of remoteById.values()) {
 			if (remote.deleted_at === null) {
@@ -449,7 +467,8 @@ export async function syncUserPages(
 			session: ensureValidActivePage({
 				pages: sortPagesByRecency(pages),
 				activePageId: nextActivePageId,
-				syncCursor: snapshot.cursor
+				// A failed page's remote changes must be listed again by the next pass.
+				syncCursor: pageSyncError === undefined ? snapshot.cursor : localSession.syncCursor
 			}),
 			pushedCount: pushedIds.length,
 			pulledCount: pulledIds.length,
@@ -458,6 +477,7 @@ export async function syncUserPages(
 			pulledIds,
 			conflictIds,
 			...(sharedSyncFailed && { sharedSyncFailed }),
+			...(pageSyncError !== undefined && { pageSyncError }),
 			...(crdtMerges.length > 0 && { crdtMerges })
 		};
 	} finally {
@@ -712,6 +732,23 @@ function httpStatus(error: unknown) {
 	return error && typeof error === 'object' && 'status' in error ? error.status : null;
 }
 
+/**
+ * Failures no other page could get past: cancellation, sign-in, an unsupported client,
+ * another account answering, or no response at all.
+ */
+function stopsSyncPass(error: unknown, signal?: AbortSignal) {
+	const status = httpStatus(error);
+	return (
+		signal?.aborted ||
+		status === 401 ||
+		status === 426 ||
+		error instanceof AccountChangedError ||
+		error instanceof TypeError ||
+		(error instanceof DOMException &&
+			(error.name === 'TimeoutError' || error.name === 'AbortError'))
+	);
+}
+
 export async function fetchRemoteActivePageId(
 	api: PagesApi,
 	signal?: AbortSignal
@@ -829,6 +866,8 @@ function pageStatesMatch(localPage: EditorPage, remote: Omit<RemotePageRow, 'rev
 }
 
 function validateRemotePage(page: RemotePageRow, userId: string) {
+	if (page && typeof page.user_id === 'string' && page.user_id !== userId)
+		throw new AccountChangedError();
 	if (
 		!page ||
 		page.user_id !== userId ||

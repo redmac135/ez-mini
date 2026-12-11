@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { handleRequest, type Env } from '../src/index.ts';
-import { sessionKey } from '../src/auth/session-store.ts';
+import { legacySessionKey } from '../src/auth/device-sessions.ts';
+import { deviceSessionsNamespace } from './device-sessions-fake.ts';
 
 class MemoryKv {
 	private values = new Map<string, string>();
@@ -41,6 +42,7 @@ const PAGE_ID = '57b177d2-4a84-42df-873d-dbb8e45def49';
 
 test.beforeEach(async () => {
 	env.SESSIONS = new MemoryKv() as unknown as KVNamespace;
+	env.DEVICE_SESSIONS = deviceSessionsNamespace(env);
 	for (const [sessionId, userId] of [
 		['owner-session', 'owner'],
 		['viewer-session', 'viewer'],
@@ -48,7 +50,7 @@ test.beforeEach(async () => {
 		['outsider-session', 'outsider']
 	]) {
 		await env.SESSIONS.put(
-			sessionKey('device-a', sessionId),
+			legacySessionKey('device-a', sessionId),
 			JSON.stringify({
 				sessionId,
 				deviceId: 'device-a',
@@ -409,7 +411,7 @@ function mockInviteFetch(mailResponse: () => Response) {
 			assert.equal(url.pathname, '/emails');
 			assert.equal(request.headers.get('authorization'), 'Bearer fake-send-only-key');
 			assert.equal(request.headers.get('idempotency-key'), `blank-invite/${delivery.delivery_id}`);
-			assert.equal(request.redirect, 'error');
+			assert.equal(request.redirect, 'manual');
 			const body = (await request.json()) as {
 				to: string[];
 				from: string;

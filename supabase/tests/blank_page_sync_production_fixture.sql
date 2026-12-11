@@ -158,3 +158,10 @@ begin;
 \ir ../migrations/20261210000000_blank_page_links.sql
 commit;
 \ir blank_page_links.sql
+
+-- Document reads by anyone but the owner now need the Worker key. The earlier suites
+-- describe the functions before this guard, so they are not run again after it.
+begin;
+\ir ../migrations/20261211000000_blank_page_doc_read_guard.sql
+commit;
+\ir blank_page_doc_read_guard.sql

@@ -44,5 +44,8 @@ sharing suites against the new functions. The CRDT concurrency check has an owne
 append from separate sessions and requires gap-free sequences, while a concurrent append without
 the Worker key is refused.
 The link-sharing migration and `blank_page_links.sql` then verify that usernames use canonical collision-resistant slugs (`Bob Marley` and `BOB-MARLEY` cannot both be claimed), page slugs conflict only within one username, only explicitly shared vanity URLs resolve, view URLs cannot append, anonymous edit URLs retain fruit labels, slug changes and revocation stop old URLs from resolving, and link-control tables are not directly readable. `blank_username_concurrent.sh` races two normalized claims and requires exactly one winner.
+Last, the fixture applies the document read guard and runs `blank_page_doc_read_guard.sql`: direct reads by
+anyone but the owner are refused without the Worker key, for share recipients and link visitors alike, while
+owner reads and pages without a document are unaffected.
 
 For production rollout requirements and the sync contract, see the [API README](../../apps/api/README.md#api-shape).

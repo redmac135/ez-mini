@@ -18,6 +18,10 @@ class_name = "IdentityUnlinkCoordinator"
 name = "PAGE_LIVE"
 class_name = "PageLiveRoom"
 
+[[durable_objects.bindings]]
+name = "DEVICE_SESSIONS"
+class_name = "DeviceSessions"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["IdentityUnlinkCoordinator"]
@@ -25,6 +29,10 @@ new_sqlite_classes = ["IdentityUnlinkCoordinator"]
 [[migrations]]
 tag = "v2"
 new_sqlite_classes = ["PageLiveRoom"]
+
+[[migrations]]
+tag = "v3"
+new_sqlite_classes = ["DeviceSessions"]
 
 [env.development.vars]
 SUPABASE_URL = "https://nvotqrfyxscapwbqbblv.supabase.co"
@@ -44,6 +52,10 @@ class_name = "IdentityUnlinkCoordinator"
 [[env.development.durable_objects.bindings]]
 name = "PAGE_LIVE"
 class_name = "PageLiveRoom"
+
+[[env.development.durable_objects.bindings]]
+name = "DEVICE_SESSIONS"
+class_name = "DeviceSessions"
 
 [[routes]]
 pattern = "mini.api.ethanzhao.ca"

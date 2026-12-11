@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as Y from 'yjs';
 import { handleRequest, type Env } from '../src/index.ts';
-import { sessionKey } from '../src/auth/session-store.ts';
+import { legacySessionKey } from '../src/auth/device-sessions.ts';
 import { customTitleFor, derivePageTitle, pageTopic, projectedTitle } from '../src/pages/crdt.ts';
+import { deviceSessionsNamespace } from './device-sessions-fake.ts';
 
 class MemoryKv {
 	private values = new Map<string, string>();
@@ -19,6 +20,14 @@ class MemoryKv {
 
 	async delete(key: string) {
 		this.values.delete(key);
+	}
+
+	async list({ prefix }: { prefix: string }) {
+		return {
+			keys: [...this.values.keys()]
+				.filter((key) => key.startsWith(prefix))
+				.map((name) => ({ name }))
+		};
 	}
 }
 
@@ -37,10 +46,11 @@ const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64');
 
 test.beforeEach(async () => {
 	env.SESSIONS = new MemoryKv() as unknown as KVNamespace;
+	env.DEVICE_SESSIONS = deviceSessionsNamespace(env);
 	delete env.CRDT_TOPIC_SECRET;
 	env.CRDT_WORKER_KEY = WORKER_KEY;
 	await env.SESSIONS.put(
-		sessionKey('device-a', 'owner-session'),
+		legacySessionKey('device-a', 'owner-session'),
 		JSON.stringify({
 			sessionId: 'owner-session',
 			deviceId: 'device-a',
@@ -135,7 +145,7 @@ test('reading a document returns its bytes as the session account, never the pro
 		{
 			rpc: 'get_page_doc',
 			token: 'Bearer access-owner',
-			body: { p_page_id: PAGE_ID, p_since_seq: '2' }
+			body: { p_page_id: PAGE_ID, p_since_seq: '2', p_worker_key: WORKER_KEY }
 		}
 	]);
 });
@@ -210,7 +220,7 @@ test('seeding builds the deterministic base from server text at the expected rev
 	assert.equal(calls[1]!.body.p_expected_revision, 3);
 	assert.equal(calls[1]!.body.p_state_base64, b64(seedState('body', 'Pinned')));
 	assert.equal(calls[1]!.body.p_worker_key, WORKER_KEY);
-	assert.equal(calls[0]!.body.p_worker_key, undefined, 'reads never carry the key');
+	assert.equal(calls[0]!.body.p_worker_key, WORKER_KEY);
 
 	// Automatic titles stay empty in the document so they follow the merged text.
 	const seeded = mockSupabase(({ rpc }) =>
@@ -273,7 +283,7 @@ test('an update is validated, appended with the doorbell topic, and projected', 
 		p_title: 'hello world',
 		p_worker_key: WORKER_KEY
 	});
-	assert.ok(!JSON.stringify(calls[0]!.body).includes(WORKER_KEY));
+	assert.equal(calls[0]!.body.p_worker_key, WORKER_KEY);
 });
 
 test('a projection that raced another append reloads and compacts a long log', async () => {
@@ -319,8 +329,7 @@ test('a projection that raced another append reloads and compacts a long log', a
 	);
 	assert.equal(calls[4]!.body.p_content, '>hello!');
 	assert.equal(calls[5]!.body.p_expected_head, '300');
-	for (const index of [1, 2, 4, 5]) assert.equal(calls[index]!.body.p_worker_key, WORKER_KEY);
-	for (const index of [0, 3]) assert.equal(calls[index]!.body.p_worker_key, undefined);
+	for (const entry of calls) assert.equal(entry.body.p_worker_key, WORKER_KEY);
 	const compacted = new Y.Doc();
 	Y.applyUpdate(compacted, Buffer.from(String(calls[5]!.body.p_state_base64), 'base64'));
 	assert.equal(compacted.getText('content').toString(), '>hello!');

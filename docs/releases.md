@@ -8,18 +8,21 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 ## v0.2.0
 
-| Component          | Version                           |
-| ------------------ | --------------------------------- |
-| Apps               | 0.2.0                             |
-| API Worker         | 0.2.0                             |
-| Sync protocol      | 2 (oldest supported: 1)           |
-| Database migration | `20261210000000_blank_page_links` |
-| Local data         | Blank 1, Repeat 3, Journey 3      |
+| Component          | Version                                    |
+| ------------------ | ------------------------------------------ |
+| Apps               | 0.2.0                                      |
+| API Worker         | 0.2.0                                      |
+| Sync protocol      | 2 (oldest supported: 1)                    |
+| Database migration | `20261211000000_blank_page_doc_read_guard` |
+| Local data         | Blank 1, Repeat 3, Journey 3               |
 
 - Blank: share a page by link from the Share modal with view or edit access, through public `/username/page` URLs. Owners can revoke a link or change its URL, which stops the old path from granting access. Signed-out visitors get an anonymous fruit name.
 - Blank: claim a globally unique public username in Profile, separate from the display name. Each username has its own page slugs.
+- Fixes: invitations to people without an account are sent again; a new or switched sign-in no longer looks signed out while session storage catches up, and signing out ends it; share recipients and link visitors no longer receive text deleted from a page's history; one page that cannot sync no longer blocks the others, while an account switch or a lost connection still stops the pass.
 
-Deploy notes: apply database migration `20261210000000_blank_page_links` before deploying the Worker.
+Deploy notes: apply database migrations `20261210000000_blank_page_links` and `20261211000000_blank_page_doc_read_guard` before deploying the Worker. Until the Worker is deployed, the previous one cannot read documents of pages shared with the signed-in account; that sync fails, keeps local drafts and retries.
+
+The Worker adds the `DeviceSessions` Durable Object (wrangler migration `v3`) and keeps sign-in sessions only there, so a new or switched sign-in is visible to the next request. Sessions expire 90 days after their last use. On its first request after the deploy, each device copies in the sessions KV lists for it. KV `list()` can lag, so a sign-in made just before the deploy may be missed; that person is signed out and signs in again. Sessions created after the deploy are not written to KV: rolling back to the previous Worker signs out everyone who signed in since, and rolling forward again signs out anyone who signed in during the rollback.
 
 ## v0.1.0
 

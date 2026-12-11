@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as Y from 'yjs';
 import { handleRequest, type Env } from '../src/index.ts';
-import { sessionKey } from '../src/auth/session-store.ts';
+import { legacySessionKey } from '../src/auth/device-sessions.ts';
+import { deviceSessionsNamespace } from './device-sessions-fake.ts';
 
 class MemoryKv {
 	private values = new Map<string, string>();
@@ -16,6 +17,13 @@ class MemoryKv {
 	async delete(key: string) {
 		this.values.delete(key);
 	}
+	async list({ prefix }: { prefix: string }) {
+		return {
+			keys: [...this.values.keys()]
+				.filter((key) => key.startsWith(prefix))
+				.map((name) => ({ name }))
+		};
+	}
 }
 
 const env = {
@@ -25,6 +33,7 @@ const env = {
 	CRDT_WORKER_KEY: 'worker-secret',
 	CORS_ORIGINS: 'https://blank.ethanzhao.ca'
 } as unknown as Env;
+env.DEVICE_SESSIONS = deviceSessionsNamespace(env);
 const API = 'https://mini.api.ethanzhao.ca/v1';
 const PAGE_ID = '57b177d2-4a84-42df-873d-dbb8e45def49';
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64');
@@ -106,7 +115,7 @@ test('owner link management requires an active session and uses the caller accou
 	assert.equal(anonymous.status, 401);
 
 	await env.SESSIONS.put(
-		sessionKey('link-device', 'link-session'),
+		legacySessionKey('link-device', 'link-session'),
 		JSON.stringify({
 			sessionId: 'link-session',
 			deviceId: 'link-device',

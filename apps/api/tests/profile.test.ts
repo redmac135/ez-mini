@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { handleRequest, type Env } from '../src/index.ts';
-import { sessionKey } from '../src/auth/session-store.ts';
+import { legacySessionKey } from '../src/auth/device-sessions.ts';
+import { deviceSessionsNamespace, storedSession } from './device-sessions-fake.ts';
 
 class MemoryKv {
 	private values = new Map<string, string>();
@@ -38,8 +39,9 @@ const env = {
 
 test.beforeEach(async () => {
 	env.SESSIONS = new MemoryKv() as unknown as KVNamespace;
+	env.DEVICE_SESSIONS = deviceSessionsNamespace(env);
 	await env.SESSIONS.put(
-		sessionKey(deviceId, sessionId),
+		legacySessionKey(deviceId, sessionId),
 		JSON.stringify({
 			sessionId,
 			deviceId,
@@ -124,7 +126,7 @@ test('profile updates Supabase user metadata and limits display name length', as
 	assert.equal(profileReads, 0);
 	const otherDeviceId = 'profile-other-device';
 	await env.SESSIONS.put(
-		sessionKey(otherDeviceId, 'other-session'),
+		legacySessionKey(otherDeviceId, 'other-session'),
 		JSON.stringify({
 			sessionId: 'other-session',
 			deviceId: otherDeviceId,
@@ -151,10 +153,9 @@ test('profile updates Supabase user metadata and limits display name length', as
 	assert.equal(otherDeviceBody.sessions[0]?.username, 'person-dev');
 	assert.equal(otherDeviceBody.sessions[0]?.displayName, 'Taylor Zhao');
 	assert.equal(profileReads, 1);
-	const updatedOtherDeviceSession = (await env.SESSIONS.get(
-		sessionKey(otherDeviceId, 'other-session'),
-		'json'
-	)) as { displayName: string };
+	const updatedOtherDeviceSession = (await storedSession(env, otherDeviceId, 'other-session')) as {
+		displayName: string;
+	};
 	assert.equal(updatedOtherDeviceSession.displayName, 'Taylor Zhao');
 
 	const tooLong = await requestProfile('PUT', { displayName: 'x'.repeat(81) });
