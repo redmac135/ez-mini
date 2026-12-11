@@ -89,7 +89,8 @@ export async function handlePageDocs(
 		if (BigInt(since) > BigInt(record.head_seq)) {
 			throw new ApiError(409, 'Document cursor is ahead of the server.');
 		}
-		return toClientDoc(record);
+		if (record.role === 'owner') return toClientDoc(record);
+		return toRecipientDoc(since === '0' ? record : await loadPageDoc(env, active, pageId, '0'));
 	}
 
 	if (request.method === 'POST') {
@@ -134,7 +135,7 @@ export async function handlePageLinkDocs(
 		const record = await loadLinkPageDoc(env, active, link, since);
 		if (BigInt(since) > BigInt(record.head_seq))
 			throw new ApiError(409, 'Document cursor is ahead of the server.');
-		return toClientDoc(record);
+		return toRecipientDoc(since === '0' ? record : await loadLinkPageDoc(env, active, link, '0'));
 	}
 	if (request.method !== 'POST') throw new ApiError(405, 'Method not allowed.');
 	if (role !== 'edit') throw new ApiError(403, 'This page link is view only.');
@@ -277,7 +278,11 @@ function loadLinkPageDoc(
 	return linkRest<PageDocRecord>(env, active, '/rpc/get_page_link_doc', {
 		method: 'POST',
 		schema: 'blank',
-		body: { ...linkTargetParams(link), p_since_seq: sinceSeq }
+		body: {
+			...linkTargetParams(link),
+			p_since_seq: sinceSeq,
+			p_worker_key: env.CRDT_WORKER_KEY
+		}
 	});
 }
 
@@ -472,8 +477,20 @@ function loadPageDoc(env: Env, active: StoredSession, pageId: string, sinceSeq: 
 	return supabaseRest<PageDocRecord>(env, active, '/rpc/get_page_doc', {
 		method: 'POST',
 		schema: 'blank',
-		body: { p_page_id: pageId, p_since_seq: sinceSeq }
+		// The database gives anyone but the owner a stored document only with the Worker key.
+		body: { p_page_id: pageId, p_since_seq: sinceSeq, p_worker_key: env.CRDT_WORKER_KEY }
 	});
+}
+
+/**
+ * Share recipients and link visitors get the page's current state only. The stored update
+ * log still holds text that was typed and then deleted; re-encoding the decoded document
+ * leaves it out. `record` must be read from the start of the log.
+ */
+function toRecipientDoc(record: PageDocRecord) {
+	if (!record.enabled) return toClientDoc(record);
+	const state = encodeBase64(Y.encodeStateAsUpdate(decodePageDoc(record)));
+	return toClientDoc({ ...record, snapshot: state, updates: [] });
 }
 
 /** The browser gets document bytes, never the projection it could derive itself. */

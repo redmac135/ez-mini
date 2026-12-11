@@ -181,7 +181,7 @@ test('an authorized connection reaches only its page room with a server-made ide
 		{
 			rpc: 'get_page_doc',
 			token: 'Bearer access-editor',
-			body: { p_page_id: PAGE_ID, p_since_seq: '9007199254740991' }
+			body: { p_page_id: PAGE_ID, p_since_seq: '9007199254740991', p_worker_key: WORKER_KEY }
 		}
 	]);
 	const [forwarded] = rooms.requests;

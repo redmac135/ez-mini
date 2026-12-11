@@ -123,7 +123,11 @@ export async function handlePageLive(
 	}>(env, active, '/rpc/get_page_doc', {
 		method: 'POST',
 		schema: 'blank',
-		body: { p_page_id: pageId, p_since_seq: ACCESS_ONLY_SINCE }
+		body: {
+			p_page_id: pageId,
+			p_since_seq: ACCESS_ONLY_SINCE,
+			p_worker_key: env.CRDT_WORKER_KEY
+		}
 	});
 	if (
 		!access ||
