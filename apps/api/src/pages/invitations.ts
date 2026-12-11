@@ -42,7 +42,8 @@ export async function inviteToPage(
 	try {
 		const response = await fetch('https://api.resend.com/emails', {
 			method: 'POST',
-			redirect: 'error',
+			// Workers support only 'follow' and 'manual'; a redirect then fails the `ok` check.
+			redirect: 'manual',
 			signal: AbortSignal.timeout(4000),
 			headers: {
 				authorization: `Bearer ${apiKey}`,

@@ -409,7 +409,7 @@ function mockInviteFetch(mailResponse: () => Response) {
 			assert.equal(url.pathname, '/emails');
 			assert.equal(request.headers.get('authorization'), 'Bearer fake-send-only-key');
 			assert.equal(request.headers.get('idempotency-key'), `blank-invite/${delivery.delivery_id}`);
-			assert.equal(request.redirect, 'error');
+			assert.equal(request.redirect, 'manual');
 			const body = (await request.json()) as {
 				to: string[];
 				from: string;
