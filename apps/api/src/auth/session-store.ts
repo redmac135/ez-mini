@@ -77,22 +77,22 @@ export async function refreshStoredSession(
 
 export async function getSessionResponse(env: Env, context: RequestContext) {
 	let activeSession: StoredSession | null = null;
-	if (context.activeSessionId) {
+	// A session KV cannot return may just not have reached this location yet, so its
+	// cookie stays. Only a refresh the auth server rejects clears it.
+	const stored = context.activeSessionId
+		? await findOwnedSession(env, context.deviceId, context.activeSessionId)
+		: null;
+	if (stored) {
 		try {
-			activeSession = await refreshStoredSession(
-				env,
-				await getOwnedSession(env, context.deviceId, context.activeSessionId),
-				false
-			);
+			activeSession = await refreshStoredSession(env, stored, false);
 		} catch (error) {
 			if (!handleConfirmedInvalidActiveSession(context, error, env)) throw error;
-			activeSession = null;
 		}
 	}
 
 	const storedSessions = await listDeviceSessions(env, context.deviceId);
 	const sessions = moveActiveSessionFirst(
-		storedSessions.map((session) =>
+		includeSession(storedSessions, activeSession).map((session) =>
 			activeSession?.sessionId === session.sessionId ? activeSession : session
 		),
 		context.activeSessionId
@@ -107,7 +107,12 @@ export async function getSessionResponse(env: Env, context: RequestContext) {
 }
 
 export async function getAccountSessionsResponse(env: Env, context: RequestContext) {
-	const storedSessions = await listDeviceSessions(env, context.deviceId);
+	let storedSessions = await listDeviceSessions(env, context.deviceId);
+	const activeId = context.activeSessionId;
+	if (activeId && !storedSessions.some((session) => session.sessionId === activeId)) {
+		const active = await findOwnedSession(env, context.deviceId, activeId);
+		storedSessions = includeSession(storedSessions, active);
+	}
 	const sessions = moveActiveSessionFirst(
 		await Promise.all(
 			storedSessions.map(async (storedSession) => {
@@ -171,12 +176,24 @@ export async function getOwnedSession(env: Env, deviceId: string, sessionId: str
 		throw new ApiError(401, 'No active session.');
 	}
 
-	const session = await env.SESSIONS.get(sessionKey(deviceId, sessionId), 'json');
-	if (!isStoredSession(session)) {
+	const session = await findOwnedSession(env, deviceId, sessionId);
+	if (!session) {
 		throw new ApiError(401, 'Session not found.');
 	}
 
 	return session;
+}
+
+async function findOwnedSession(env: Env, deviceId: string, sessionId: string) {
+	const session = await env.SESSIONS.get(sessionKey(deviceId, sessionId), 'json');
+	return isStoredSession(session) ? session : null;
+}
+
+/** KV list() can lag a put(), so a session read by its key is kept even when not listed yet. */
+function includeSession(sessions: StoredSession[], session: StoredSession | null) {
+	return session && !sessions.some((entry) => entry.sessionId === session.sessionId)
+		? [session, ...sessions]
+		: sessions;
 }
 
 export async function putSession(env: Env, session: StoredSession) {
