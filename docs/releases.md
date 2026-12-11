@@ -22,7 +22,7 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 Deploy notes: apply database migrations `20261210000000_blank_page_links` and `20261211000000_blank_page_doc_read_guard` before deploying the Worker. Until the Worker is deployed, the previous one cannot read documents of pages shared with the signed-in account; that sync fails, keeps local drafts and retries.
 
-The Worker adds the `DeviceSessions` Durable Object (wrangler migration `v3`) and reads sign-in sessions from it, so a new or switched sign-in is visible to the next request. Sessions are still written to KV too: each device's existing KV sessions are copied in on its first request, and rolling back to a Worker without it keeps everyone signed in.
+The Worker adds the `DeviceSessions` Durable Object (wrangler migration `v3`) and keeps sign-in sessions only there, so a new or switched sign-in is visible to the next request. Sessions expire 90 days after their last use. On its first request after the deploy, each device copies in the sessions KV lists for it. KV `list()` can lag, so a sign-in made just before the deploy may be missed; that person is signed out and signs in again. Sessions created after the deploy are not written to KV: rolling back to the previous Worker signs out everyone who signed in since, and rolling forward again signs out anyone who signed in during the rollback.
 
 ## v0.1.0
 

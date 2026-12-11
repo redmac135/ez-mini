@@ -16,6 +16,7 @@ import {
 import { handleRequest, type Env } from '../src/index.ts';
 import { ApiError } from '../src/http/errors.ts';
 import { assertCompatibleClient } from '../src/http/versioning.ts';
+import { deviceSessionsNamespace } from './device-sessions-fake.ts';
 
 class MemoryKv {
 	private values = new Map<string, string>();
@@ -35,12 +36,14 @@ class MemoryKv {
 }
 
 function createEnv() {
-	return {
+	const env = {
 		SESSIONS: new MemoryKv(),
 		SUPABASE_URL: 'https://supabase.example.test',
 		SUPABASE_PUBLISHABLE_KEY: 'publishable',
 		CORS_ORIGINS: 'https://blank.ethanzhao.ca'
 	} as unknown as Env;
+	env.DEVICE_SESSIONS = deviceSessionsNamespace(env);
+	return env;
 }
 
 function failOnNetwork(t: { after(fn: () => void): void }) {

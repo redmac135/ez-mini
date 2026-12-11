@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as Y from 'yjs';
 import { handleRequest, type Env } from '../src/index.ts';
-import { sessionKey } from '../src/auth/session-store.ts';
+import { putSession } from '../src/auth/session-store.ts';
+import { deviceSessionsNamespace } from './device-sessions-fake.ts';
 
 const API = 'https://mini.api.ethanzhao.ca/v1';
 const PAGE_ID = '57b177d2-4a84-42df-873d-dbb8e45def49';
@@ -72,20 +73,18 @@ async function environment(workerKey: string | undefined = WORKER_KEY) {
 		CORS_ORIGINS: 'https://blank.ethanzhao.ca',
 		CRDT_WORKER_KEY: workerKey
 	} as unknown as Env;
-	await env.SESSIONS.put(
-		sessionKey('device', 'session'),
-		JSON.stringify({
-			sessionId: 'session',
-			deviceId: 'device',
-			userId: 'reader',
-			email: 'reader@example.test',
-			supabaseAccessToken: 'access',
-			supabaseRefreshToken: 'refresh',
-			expiresAt: Math.floor(Date.now() / 1000) + 3600,
-			createdAt: 1,
-			lastUsedAt: 1
-		})
-	);
+	env.DEVICE_SESSIONS = deviceSessionsNamespace(env);
+	await putSession(env, {
+		sessionId: 'session',
+		deviceId: 'device',
+		userId: 'reader',
+		email: 'reader@example.test',
+		supabaseAccessToken: 'access',
+		supabaseRefreshToken: 'refresh',
+		expiresAt: Math.floor(Date.now() / 1000) + 3600,
+		createdAt: 1,
+		lastUsedAt: 1
+	});
 	return env;
 }
 

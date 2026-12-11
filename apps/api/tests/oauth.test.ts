@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { handleRequest, type Env } from '../src/index.ts';
 import { IdentityUnlinkCoordinator } from '../src/auth/identity-unlink-coordinator.ts';
-import { sessionKey } from '../src/auth/session-store.ts';
+import { legacySessionKey } from '../src/auth/device-sessions.ts';
+import { listDeviceSessions } from '../src/auth/session-store.ts';
+import { deviceSessionsNamespace, storedSession } from './device-sessions-fake.ts';
 
 class MemoryKv {
 	private values = new Map<string, string>();
@@ -52,6 +54,7 @@ class SerialCoordinatorState {
 
 test.beforeEach(() => {
 	env.SESSIONS = new MemoryKv() as unknown as KVNamespace;
+	env.DEVICE_SESSIONS = deviceSessionsNamespace(env);
 	env.IDENTITY_UNLINKER = createUnlinkNamespace(env);
 });
 
@@ -71,7 +74,7 @@ test('email change uses dual-confirmation callback and keeps the original accoun
 		createdAt: 1,
 		lastUsedAt: 2
 	};
-	await env.SESSIONS.put(sessionKey(deviceId, sessionId), JSON.stringify(original));
+	await env.SESSIONS.put(legacySessionKey(deviceId, sessionId), JSON.stringify(original));
 	let callback = '';
 	let exchangedUser = 'user-b';
 	mockFetch(async (request) => {
@@ -122,17 +125,14 @@ test('email change uses dual-confirmation callback and keeps the original accoun
 		new URL(mismatch.headers.get('location')!).searchParams.get('email_change'),
 		'error'
 	);
-	assert.deepEqual(await env.SESSIONS.get(sessionKey(deviceId, sessionId), 'json'), original);
+	assert.deepEqual(await storedSession(env, deviceId, sessionId), original);
 	exchangedUser = 'user-a';
 	const success = await handleRequest(new Request(final), env);
 	assert.equal(
 		new URL(success.headers.get('location')!).searchParams.get('email_change'),
 		'success'
 	);
-	const saved = (await env.SESSIONS.get(
-		sessionKey(deviceId, sessionId),
-		'json'
-	)) as typeof original;
+	const saved = (await storedSession(env, deviceId, sessionId)) as typeof original;
 	assert.equal(saved.userId, 'user-a');
 	assert.equal(saved.email, 'new@example.com');
 	assert.equal(saved.supabaseRefreshToken, 'new-refresh');
@@ -173,7 +173,7 @@ test('email change propagates Supabase collision without changing the active ses
 		createdAt: 1,
 		lastUsedAt: 2
 	};
-	await env.SESSIONS.put(sessionKey(deviceId, sessionId), JSON.stringify(original));
+	await env.SESSIONS.put(legacySessionKey(deviceId, sessionId), JSON.stringify(original));
 	mockFetch(async (request) =>
 		request.method === 'GET'
 			? Response.json({ id: 'user-a', email: 'old@example.com' })
@@ -192,7 +192,7 @@ test('email change propagates Supabase collision without changing the active ses
 	);
 	assert.equal(response.status, 422);
 	assert.deepEqual(await response.json(), { error: 'Email address already in use' });
-	assert.deepEqual(await env.SESSIONS.get(sessionKey(deviceId, sessionId), 'json'), original);
+	assert.deepEqual(await storedSession(env, deviceId, sessionId), original);
 	assert.equal((await env.SESSIONS.list({ prefix: 'email-change:' })).keys.length, 0);
 });
 
@@ -328,9 +328,10 @@ test('OAuth sign-in uses a PKCE callback on the shared API and creates the share
 	assert.match(callback.headers.get('set-cookie') ?? '', /ez_mini_active_session_id=/);
 	assert.ok(verifier.length >= 43);
 
-	const stored = (await env.SESSIONS.get(
-		`device:${deviceCookie}:session:${callback.headers.get('set-cookie')?.match(/ez_mini_active_session_id=([^;,]+)/)?.[1]}`,
-		'json'
+	const stored = (await storedSession(
+		env,
+		deviceCookie,
+		callback.headers.get('set-cookie')?.match(/ez_mini_active_session_id=([^;,]+)/)?.[1] ?? ''
 	)) as {
 		userId: string;
 		supabaseAccessToken: string;
@@ -400,15 +401,12 @@ test('OAuth sign-in persists the provider default and concurrent callbacks share
 			)
 		)
 	);
-	const sessions = await env.SESSIONS.list({ prefix: `device:${deviceId}:session:` });
-	const stored = (await env.SESSIONS.get(sessions.keys[0]?.name ?? '', 'json')) as {
-		username: string;
-		displayName: string;
-	};
+	const sessions = await listDeviceSessions(env, deviceId);
+	const stored = sessions[0]!;
 
 	assert.ok(callbacks.every((response) => response.status === 302));
 	assert.ok(displayNameWrites.includes('shared-handle'));
-	assert.equal(sessions.keys.length, 1);
+	assert.equal(sessions.length, 1);
 	assert.equal(stored.username, 'shared-handle');
 	assert.equal(stored.displayName, 'shared-handle');
 });
@@ -452,7 +450,7 @@ test('OAuth sign-in with the current user returns an already-signed-in result wi
 	const deviceId = 'device-a';
 	const sessionId = 'session-a';
 	await env.SESSIONS.put(
-		sessionKey(deviceId, sessionId),
+		legacySessionKey(deviceId, sessionId),
 		JSON.stringify({
 			sessionId,
 			deviceId,
@@ -505,18 +503,18 @@ test('OAuth sign-in with the current user returns an already-signed-in result wi
 		env
 	);
 	const redirect = new URL(callback.headers.get('location') ?? '');
-	const sessions = await env.SESSIONS.list({ prefix: `device:${deviceId}:session:` });
+	const sessions = await listDeviceSessions(env, deviceId);
 
 	assert.equal(redirect.searchParams.get('oauth'), 'success');
 	assert.equal(redirect.searchParams.get('oauth_reason'), 'already_signed_in');
-	assert.equal(sessions.keys.length, 1);
+	assert.equal(sessions.length, 1);
 });
 
 test('OAuth sign-in confirms when switching to an existing inactive device session', async () => {
 	const deviceId = 'device-a';
 	const existingSessionId = 'session-a';
 	await env.SESSIONS.put(
-		sessionKey(deviceId, existingSessionId),
+		legacySessionKey(deviceId, existingSessionId),
 		JSON.stringify({
 			sessionId: existingSessionId,
 			deviceId,
@@ -530,7 +528,7 @@ test('OAuth sign-in confirms when switching to an existing inactive device sessi
 		})
 	);
 	await env.SESSIONS.put(
-		sessionKey(deviceId, 'session-b'),
+		legacySessionKey(deviceId, 'session-b'),
 		JSON.stringify({
 			sessionId: 'session-b',
 			deviceId,
@@ -583,11 +581,11 @@ test('OAuth sign-in confirms when switching to an existing inactive device sessi
 		env
 	);
 	const redirect = new URL(callback.headers.get('location') ?? '');
-	const sessions = await env.SESSIONS.list({ prefix: `device:${deviceId}:session:` });
+	const sessions = await listDeviceSessions(env, deviceId);
 
 	assert.equal(redirect.searchParams.get('oauth'), 'success');
 	assert.equal(redirect.searchParams.get('oauth_reason'), 'already_signed_in');
-	assert.equal(sessions.keys.length, 2);
+	assert.equal(sessions.length, 2);
 	assert.match(callback.headers.get('set-cookie') ?? '', new RegExp(existingSessionId));
 });
 
@@ -595,7 +593,7 @@ test('email verification confirms when reusing an inactive device session', asyn
 	const deviceId = 'device-a';
 	const sessionId = 'session-a';
 	await env.SESSIONS.put(
-		sessionKey(deviceId, sessionId),
+		legacySessionKey(deviceId, sessionId),
 		JSON.stringify({
 			sessionId,
 			deviceId,
@@ -609,7 +607,7 @@ test('email verification confirms when reusing an inactive device session', asyn
 		})
 	);
 	await env.SESSIONS.put(
-		sessionKey(deviceId, 'session-b'),
+		legacySessionKey(deviceId, 'session-b'),
 		JSON.stringify({
 			sessionId: 'session-b',
 			deviceId,
@@ -652,7 +650,7 @@ test('email verification confirms when reusing an inactive device session', asyn
 		sessions: Array<{ sessionId: string }>;
 		alreadySignedIn: boolean;
 	};
-	const stored = (await env.SESSIONS.get(sessionKey(deviceId, sessionId), 'json')) as {
+	const stored = (await storedSession(env, deviceId, sessionId)) as {
 		supabaseAccessToken: string;
 		createdAt: number;
 	};
@@ -673,7 +671,7 @@ test('adding a different email account preserves the current device session', as
 	const deviceId = 'device-a';
 	const currentSessionId = 'session-a';
 	await env.SESSIONS.put(
-		sessionKey(deviceId, currentSessionId),
+		legacySessionKey(deviceId, currentSessionId),
 		JSON.stringify({
 			sessionId: currentSessionId,
 			deviceId,
@@ -725,7 +723,7 @@ test('cancelled and replayed OAuth linking returns retain link intent', async ()
 	const deviceId = 'link-cancel-device';
 	const sessionId = 'link-cancel-session';
 	await env.SESSIONS.put(
-		sessionKey(deviceId, sessionId),
+		legacySessionKey(deviceId, sessionId),
 		JSON.stringify({
 			sessionId,
 			deviceId,
@@ -819,7 +817,7 @@ test('linked identities require an active session and unlink through the authent
 	const deviceId = 'device-linked';
 	const activeSessionId = 'session-linked';
 	await env.SESSIONS.put(
-		sessionKey(deviceId, activeSessionId),
+		legacySessionKey(deviceId, activeSessionId),
 		JSON.stringify({
 			sessionId: activeSessionId,
 			deviceId,
@@ -910,7 +908,7 @@ test('simultaneous unlinks serialize identity checks and preserve one sign-in me
 	const deviceId = 'concurrent-unlink-device';
 	const sessionId = 'concurrent-unlink-session';
 	await env.SESSIONS.put(
-		sessionKey(deviceId, sessionId),
+		legacySessionKey(deviceId, sessionId),
 		JSON.stringify({
 			sessionId,
 			deviceId,

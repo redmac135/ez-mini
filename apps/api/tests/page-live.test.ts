@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as Y from 'yjs';
 import { handleRequest, type Env } from '../src/index.ts';
-import { sessionKey } from '../src/auth/session-store.ts';
+import { legacySessionKey } from '../src/auth/device-sessions.ts';
 import {
 	LIVE_AUTH_TTL_MS,
 	LIVE_CLOSE,
@@ -13,6 +13,7 @@ import {
 	type LiveIdentity,
 	type LiveSocket
 } from '../src/pages/live.ts';
+import { deviceSessionsNamespace } from './device-sessions-fake.ts';
 
 class MemoryKv {
 	private values = new Map<string, string>();
@@ -28,6 +29,14 @@ class MemoryKv {
 
 	async delete(key: string) {
 		this.values.delete(key);
+	}
+
+	async list({ prefix }: { prefix: string }) {
+		return {
+			keys: [...this.values.keys()]
+				.filter((key) => key.startsWith(prefix))
+				.map((name) => ({ name }))
+		};
 	}
 }
 
@@ -83,6 +92,7 @@ const env = {
 test.beforeEach(async () => {
 	rooms = new FakeRooms();
 	env.SESSIONS = new MemoryKv() as unknown as KVNamespace;
+	env.DEVICE_SESSIONS = deviceSessionsNamespace(env);
 	env.PAGE_LIVE = rooms as unknown as DurableObjectNamespace;
 	env.CRDT_WORKER_KEY = WORKER_KEY;
 	delete env.CRDT_TOPIC_SECRET;
@@ -91,7 +101,7 @@ test.beforeEach(async () => {
 		['editor-session', 'editor', 'editor@example.com', 'editor@example.com']
 	] as const) {
 		await env.SESSIONS.put(
-			sessionKey('device-a', sessionId),
+			legacySessionKey('device-a', sessionId),
 			JSON.stringify({
 				sessionId,
 				deviceId: 'device-a',

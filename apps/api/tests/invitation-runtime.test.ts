@@ -46,6 +46,7 @@ async function invite(provider: () => Response) {
 		kvNamespaces: ['SESSIONS'],
 		durableObjects: {
 			PAGE_LIVE: { className: 'PageLiveRoom', useSQLite: true },
+			DEVICE_SESSIONS: { className: 'DeviceSessions', useSQLite: true },
 			IDENTITY_UNLINKER: { className: 'IdentityUnlinkCoordinator', useSQLite: true }
 		},
 		bindings: {

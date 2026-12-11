@@ -11,7 +11,6 @@ import {
 	getOwnedSession,
 	getSessionResponse,
 	listDeviceSessions,
-	listDeviceSessionsIncluding,
 	putSession,
 	refreshStoredSession
 } from './session-store.ts';
@@ -121,10 +120,7 @@ export async function logout(
 		: {};
 	const targetSessionId =
 		typeof body.sessionId === 'string' ? body.sessionId : context.activeSessionId;
-	const sessions = await listDeviceSessionsIncluding(env, context.deviceId, [
-		targetSessionId,
-		context.activeSessionId
-	]);
+	const sessions = await listDeviceSessions(env, context.deviceId);
 	const targets = logoutAll
 		? sessions
 		: sessions.filter((session) => session.sessionId === targetSessionId);

@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as Y from 'yjs';
 import { handleRequest, type Env } from '../src/index.ts';
-import { sessionKey } from '../src/auth/session-store.ts';
+import { legacySessionKey } from '../src/auth/device-sessions.ts';
 import { customTitleFor, derivePageTitle, pageTopic, projectedTitle } from '../src/pages/crdt.ts';
+import { deviceSessionsNamespace } from './device-sessions-fake.ts';
 
 class MemoryKv {
 	private values = new Map<string, string>();
@@ -19,6 +20,14 @@ class MemoryKv {
 
 	async delete(key: string) {
 		this.values.delete(key);
+	}
+
+	async list({ prefix }: { prefix: string }) {
+		return {
+			keys: [...this.values.keys()]
+				.filter((key) => key.startsWith(prefix))
+				.map((name) => ({ name }))
+		};
 	}
 }
 
@@ -37,10 +46,11 @@ const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64');
 
 test.beforeEach(async () => {
 	env.SESSIONS = new MemoryKv() as unknown as KVNamespace;
+	env.DEVICE_SESSIONS = deviceSessionsNamespace(env);
 	delete env.CRDT_TOPIC_SECRET;
 	env.CRDT_WORKER_KEY = WORKER_KEY;
 	await env.SESSIONS.put(
-		sessionKey('device-a', 'owner-session'),
+		legacySessionKey('device-a', 'owner-session'),
 		JSON.stringify({
 			sessionId: 'owner-session',
 			deviceId: 'device-a',

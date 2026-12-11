@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { handleRequest, type Env } from '../src/index.ts';
-import { sessionKey } from '../src/auth/session-store.ts';
+import { legacySessionKey } from '../src/auth/device-sessions.ts';
+import { deviceSessionsNamespace } from './device-sessions-fake.ts';
 
 class MemoryKv {
 	private values = new Map<string, string>();
@@ -38,8 +39,9 @@ const env = {
 
 test.beforeEach(async () => {
 	env.SESSIONS = new MemoryKv() as unknown as KVNamespace;
+	env.DEVICE_SESSIONS = deviceSessionsNamespace(env);
 	await env.SESSIONS.put(
-		sessionKey(deviceId, sessionId),
+		legacySessionKey(deviceId, sessionId),
 		JSON.stringify({
 			sessionId,
 			deviceId,
