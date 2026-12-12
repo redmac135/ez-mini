@@ -210,12 +210,12 @@
 	let olderTabSeen = false;
 	// What each page has said in this tab, by hash. A stored text that is one of these is an old
 	// copy written back by a stale tab; any other text holds something this tab never had.
-	const heldTexts = new Map<string, Set<string>>();
+	const heldTexts = new SvelteMap<string, SvelteSet<string>>();
 	const HELD_TEXT_LIMIT = 4000;
 
 	function rememberText(page: EditorPage) {
 		let held = heldTexts.get(page.id);
-		if (!held) heldTexts.set(page.id, (held = new Set()));
+		if (!held) heldTexts.set(page.id, (held = new SvelteSet()));
 		held.add(textHash(page.content));
 		if (held.size > HELD_TEXT_LIMIT) held.delete(held.values().next().value!);
 	}
