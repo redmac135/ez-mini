@@ -30,7 +30,7 @@ flowchart LR
 Each tab keeps one document per page it has opened, and writes it under its own client ID for as long as the tab lives. Two tabs of one browser therefore merge the way two people do: neither can take back the other's text, and a late or stale read cannot undo what was typed (`apps/ez-blank/src/lib/editor/collab/tab-docs.ts`).
 
 - A client ID is never used for two different changes. The tab's document is only ever merged into, never replaced by a stored copy.
-- Other tabs show each tab's caret with a name of its own (`Tab Maple`, `Tab Otter`, …) through `BroadcastChannel`. Carets carry positions in the document, never text. When the page's live room is joined, the room's carets are shown instead, because the room already lists every connected tab.
+- Other tabs show each tab's caret with a name of its own (`Tab Maple`, `Tab Otter`, …) through `BroadcastChannel`, on every page of the same account, with or without a connection. Carets carry positions in the document, never text. When the page's live room is joined its peers are shown too; the room lists a tab of this browser as the account, so a tab announces which room entry is itself and the room's duplicate of it is dropped.
 - A page becomes a document **before** its first change, from the text it has then. Every tab that starts editing the same text builds byte-identical bytes, so they share one base and the text is not added twice. The base's name is the document's `lineage`.
 
 ## Writes merge, never replace
@@ -76,18 +76,36 @@ A single document update may not exceed 256 KiB. Edits since the last sync are s
 
 The app warns only when it is true:
 
+- **Signed out** (a status, shown once pages have text): the pages reach no account and are kept only in this browser; clearing site data or closing a private window deletes them. It can be dismissed for the tab and offers sign-in.
 - This device could not write to its own storage (the last save failed): the latest changes exist only in the tab. A retry button saves again.
+- The browser offers no IndexedDB at all: what is written is lost when the tab closes.
 - Saved pages are still being read, and text has been typed: it is in memory only until that finishes.
 - A signed-in account that is not shown has unsynced changes and cannot reach the server.
 - Signing out would lose changes that could not be saved first.
+- An older version of the app overwrote this tab's pages (below).
+
+## Older versions of the app
+
+A deploy does not reload open tabs: the service worker takes over at once, but a tab keeps running the version it loaded, and shows only an "App updated" notice. An older tab can therefore write to the same IndexedDB as a newer one. The older code is a fixed fact; what it does to the newer data was checked by running both versions against one browser profile (written by old, edited by new, edited by old, edited by new, opened by old) and by running the deployed sync code against a new-format page.
+
+What is safe, and is tested:
+
+- **Existing data is read as it is.** Nothing is migrated at start-up. A page stored as plain text becomes a document at its first edit; every edit made along that sequence, in either version, was still there, once, in order, in one page.
+- **An older tab reads and edits new records without error**, and its saves keep the document's changes.
+- **An older tab's merge erases the base's name and the format stamp.** Documents are still recognised as one base (the base's changes sit under client IDs reserved for it, which no other document writes under), so they merge and are still synced as text, not added to the server's document a second time.
+- **An older tab that replaces a document with plain text, or removes a page's record, is undone** by any newer tab that holds the page: every record this version writes carries a format stamp, a tab that finds its own record without it, or a page it wrote gone, writes its copy back, and says so.
+
+What cannot be closed from the newer code:
+
+- The older code can still run after every newer tab holding a page has closed. If it then saves a stale copy of that page, or its sync replaces a page this version created and has not uploaded with a conflict copy (checked: it does, and removes the original record), the newer edits exist only if some newer tab still holds them. Reloading the older tab ends this; until then it is a window, not a defect of a single version.
+- An older tab's sync can leave a "(Local conflict …)" copy of such a page in the account.
 
 ## Limits and design choices
 
 - **Anonymous and private data is local to its browser context.** Another browser, a private window and a second profile never see it, it never reaches the server, and closing a private window ends it. Signing in offers to copy anonymous pages into the account as new pages.
-- **Tabs running an older version of the app** during an update still replace records the old way. Reload them; a storage upgrade by a newer tab also makes the older tab let go of the database and say so.
+- **Tabs running an older version of the app** are covered above. A storage upgrade by a newer tab makes a tab let go of the database and say so.
 - **Pages the server knows only as text** become documents on first edit; if two tabs of different ages start from different text, the later one is saved as a conflict copy rather than merged.
 - **Shared and public-link pages** get their document from the server, never from a tab's text, until the server has seeded them.
-- **Carets of other tabs** are shown only while the page's live room is not joined.
 - **A failed `indexedDB.open` is retried** by the next read or write, and no write is acknowledged that did not happen.
 - **The editor itself is still a whole-text editor.** Making the document the editor's own mutation model, with per-keystroke operations and undo, is a separate redesign (`docs/live-collaboration.md`).
 
@@ -96,4 +114,4 @@ The app warns only when it is true:
 - `apps/ez-blank/tests/storage.test.ts`, `tab-docs.test.ts`, `save-queue.test.ts`, `tab-cursors.test.ts`, `crdt-sync.test.ts`, `offline-auth-store.test.ts`
 - `packages/account/tests/account-controller.test.ts` (sign-out hook, offline switch and sign-out, queue on reconnect)
 - `apps/api/tests/session-header.test.ts`
-- `apps/ez-blank/e2e/multi-tab.spec.ts`: overlapping typing, a stale tab, a deleted page, a stale tab against an unsent offline edit, signing out online and offline, switching accounts offline, an account that is not shown
+- `apps/ez-blank/e2e/multi-tab.spec.ts`: overlapping typing, a stale tab, a deleted page, a stale tab against an unsent offline edit, signing out online and offline, switching accounts offline, an account that is not shown, the signed-out warning, other tabs' carets beside the live room, and repair after an older tab overwrote or removed a page
