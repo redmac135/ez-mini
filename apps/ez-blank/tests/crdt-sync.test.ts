@@ -884,9 +884,13 @@ test('a page created in a tab is made on the server empty, seeded, and then gets
 	const server = new FakeServer();
 	const tab = createTabDocs({ writerId: 'tab' });
 	let page = createPage('', { id: PAGE, userId: OWNER, isEphemeral: false });
-	for (const ch of 'first note') page = await typeInTab(tab, page, OWNER, (text) => text + ch, 'tab');
+	for (const ch of 'first note')
+		page = await typeInTab(tab, page, OWNER, (text) => text + ch, 'tab');
 
-	const result = await syncUserPages(server.api(OWNER), OWNER, { pages: [page], activePageId: PAGE });
+	const result = await syncUserPages(server.api(OWNER), OWNER, {
+		pages: [page],
+		activePageId: PAGE
+	});
 
 	assert.equal(server.text(), 'first note', 'the typed text is on the server exactly once');
 	assert.equal(server.rows.get(PAGE)!.content, 'first note');
@@ -909,8 +913,10 @@ test('two tabs typing into a page that was never synced reach the server as one 
 	const page = createPage('', { id: PAGE, userId: OWNER, isEphemeral: false });
 	let leftPage = page;
 	let rightPage = page;
-	for (const ch of 'aaa') leftPage = await typeInTab(left, leftPage, OWNER, (text) => text + ch, 'left');
-	for (const ch of 'bbb') rightPage = await typeInTab(right, rightPage, OWNER, (text) => text + ch, 'right');
+	for (const ch of 'aaa')
+		leftPage = await typeInTab(left, leftPage, OWNER, (text) => text + ch, 'left');
+	for (const ch of 'bbb')
+		rightPage = await typeInTab(right, rightPage, OWNER, (text) => text + ch, 'right');
 
 	const stored = (await EditorStorage.loadUserState(OWNER))!;
 	await syncUserPages(server.api(OWNER), OWNER, stored);

@@ -155,12 +155,7 @@ export function bootstrapPageCrdt(page: { id: string; content: string; title: st
 	if (doc.clientID === 0) doc.clientID = 1;
 	applyLocalPageText(doc, page);
 	const empty = new Y.Doc({ gc: true });
-	const crdt = snapshotPageDoc(
-		doc,
-		{ serverVector: Y.encodeStateVector(empty) },
-		'0',
-		lineage
-	);
+	const crdt = snapshotPageDoc(doc, { serverVector: Y.encodeStateVector(empty) }, '0', lineage);
 	doc.destroy();
 	empty.destroy();
 	return crdt;

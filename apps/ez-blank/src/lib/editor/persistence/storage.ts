@@ -651,7 +651,12 @@ function mergeCrdtStates(
 			: incoming.syncStatus;
 		return {
 			text: readPageText(doc),
-			crdt: snapshotPageDoc(doc, server, server.serverSeq, incomingCrdt.lineage ?? existingCrdt.lineage),
+			crdt: snapshotPageDoc(
+				doc,
+				server,
+				server.serverSeq,
+				incomingCrdt.lineage ?? existingCrdt.lineage
+			),
 			syncStatus: hasPendingChanges(doc, server) && syncStatus !== 'conflict' ? 'dirty' : syncStatus
 		};
 	} finally {

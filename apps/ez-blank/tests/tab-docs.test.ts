@@ -4,7 +4,11 @@ import * as Y from 'yjs';
 import { createPage, updatePageState, type EditorPage } from '../src/lib/editor/core/session.ts';
 import { EditorStorage } from '../src/lib/editor/persistence/storage.ts';
 import { createTabDocs } from '../src/lib/editor/collab/tab-docs.ts';
-import { bootstrapPageCrdt, createPageDoc, readPageText } from '../src/lib/editor/collab/page-doc.ts';
+import {
+	bootstrapPageCrdt,
+	createPageDoc,
+	readPageText
+} from '../src/lib/editor/collab/page-doc.ts';
 
 const USER = 'user-a';
 const PAGE = 'page-a';
@@ -20,7 +24,11 @@ function newPage(content = '') {
 /** What the editor reports for one keystroke at the end of the text. */
 function type(page: EditorPage, text: string): EditorPage {
 	const next = page.content + text;
-	return updatePageState(page, { text: next, selectionStart: next.length, selectionEnd: next.length });
+	return updatePageState(page, {
+		text: next,
+		selectionStart: next.length,
+		selectionEnd: next.length
+	});
 }
 
 /** A tab's save path: record the edit in the tab's document, then store it. */
@@ -39,7 +47,11 @@ test('a page without a document gets one built from its text, the same in every 
 	const right = createTabDocs({ writerId: 'right' });
 	const page = newPage('alpha');
 	assert.deepEqual(left.ensure(page).crdt!.state, right.ensure(page).crdt!.state);
-	assert.equal(left.ensure(newPage('')).crdt!.lineage, undefined, 'an empty page uses the empty base');
+	assert.equal(
+		left.ensure(newPage('')).crdt!.lineage,
+		undefined,
+		'an empty page uses the empty base'
+	);
 });
 
 test('two tabs typing into one page both keep every character, and the base text appears once', async () => {
@@ -122,7 +134,10 @@ test('capturing an unchanged page hands back the same page', () => {
 test('a document on another base is left for the next save to reconcile', () => {
 	const tab = createTabDocs({ writerId: 'tab' });
 	const mine = tab.capture(type(tab.ensure(newPage('base one')), '!'));
-	const stored = { ...newPage('base two'), crdt: bootstrapPageCrdt({ id: PAGE, content: 'base two', title: 'base two' }) };
+	const stored = {
+		...newPage('base two'),
+		crdt: bootstrapPageCrdt({ id: PAGE, content: 'base two', title: 'base two' })
+	};
 	assert.equal(tab.absorb(stored, mine), mine);
 });
 

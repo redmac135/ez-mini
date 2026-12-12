@@ -368,15 +368,24 @@ export async function syncUserPages(
 			if (!row.crdt_enabled) {
 				const seeded = await docs!.seedPageDoc(local.id, row.revision, signal);
 				if (!seeded || seeded.conflict || seeded.enabled !== true) {
-					throw new Error('The page could not be prepared to sync. Your local draft was preserved.');
+					throw new Error(
+						'The page could not be prepared to sync. Your local draft was preserved.'
+					);
 				}
 				revision = seeded.revision;
 			}
-			await syncCrdt({ ...local, serverRevision: revision }, { ...row, revision, crdt_enabled: true });
+			await syncCrdt(
+				{ ...local, serverRevision: revision },
+				{ ...row, revision, crdt_enabled: true }
+			);
 		}
 
 		function adoptionOf(local: EditorPage): PageAdoption {
-			return { pageId: local.id, fromLineage: local.crdt?.lineage ?? '', fromContent: local.content };
+			return {
+				pageId: local.id,
+				fromLineage: local.crdt?.lineage ?? '',
+				fromContent: local.content
+			};
 		}
 
 		async function syncOwned(local: EditorPage, remote: RemotePageRow | undefined) {

@@ -7,7 +7,7 @@
 	import type { AuthSessionSummary } from '@ez/auth';
 	import { createAccountDataController } from '@ez/account';
 	import { onDestroy, onMount, tick } from 'svelte';
-	import { SvelteMap } from 'svelte/reactivity';
+	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import { fade } from 'svelte/transition';
 	import { Editor, type EditorDocument } from '@ez/editor';
 	import {
@@ -94,7 +94,11 @@
 	import { connectSupabaseRealtime, createDoorbell } from '$lib/editor/collab/doorbell';
 	import { syncCrdtPage } from '$lib/editor/collab/crdt-sync';
 	import { createTabDocs } from '$lib/editor/collab/tab-docs';
-	import { createTabCursors, type TabCursors } from '$lib/editor/collab/tab-cursors';
+	import {
+		createTabCursors,
+		type TabChannel,
+		type TabCursors
+	} from '$lib/editor/collab/tab-cursors';
 	import { createSaveQueue, type SaveJob } from '$lib/editor/persistence/save-queue';
 	import type { PageAdoption } from '$lib/editor/persistence/storage';
 	import type { RemoteCursorSource } from '$lib/editor/collab/live-page';
@@ -188,7 +192,7 @@
 	const tabId = browser ? crypto.randomUUID() : 'prerender';
 	const tabDocs = createTabDocs({ writerId: tabId });
 	// Pages whose text this tab changed since their edits were last recorded in their document.
-	const editedPageIds = new Set<string>();
+	const editedPageIds = new SvelteSet<string>();
 	const saveQueue = createSaveQueue(runSave);
 	let tabCursors: TabCursors | null = null;
 	let tabCursorChannel: BroadcastChannel | null = null;
@@ -408,8 +412,7 @@
 
 	$: liveOnActivePage = liveJoin !== null && liveJoin.pageId === activePage.id;
 	// Other collaborators' carets: the live room's when it is joined, otherwise the other tabs'.
-	$: tabPeers = (tabPeerVersion,
-		tabCursors && activePage ? tabCursors.peers(getScopedUserId(authUser?.userId ?? null), activePage.id) : []);
+	$: tabPeers = readTabPeers(tabPeerVersion, activePage, authUser);
 	$: cursorSources = (liveOnActivePage ? livePeers : tabPeers) as RemoteCursorSource[];
 	$: remoteCursors =
 		activePage?.crdt && cursorSources.some((peer) => peer.cursor)
@@ -460,7 +463,8 @@
 		let changed = false;
 		const pages = next.pages.map((page) => {
 			const earlier = before.get(page.id);
-			if (!page.crdt || !earlier || earlier.crdt === page.crdt || !tabDocs.has(page.id)) return page;
+			if (!page.crdt || !earlier || earlier.crdt === page.crdt || !tabDocs.has(page.id))
+				return page;
 			const merged = tabDocs.merge(page);
 			changed ||= merged !== page;
 			return merged;
@@ -535,7 +539,10 @@
 		if (!page || (nextText !== undefined && nextText === page.content)) return;
 		const ensured = tabDocs.ensure(page);
 		if (ensured !== page) {
-			session = { ...session, pages: session.pages.map((entry) => (entry.id === pageId ? ensured : entry)) };
+			session = {
+				...session,
+				pages: session.pages.map((entry) => (entry.id === pageId ? ensured : entry))
+			};
 		}
 		editedPageIds.add(pageId);
 	}
@@ -1748,13 +1755,34 @@
 		for (const id of result.forkedIds) void refreshPageFromIndexedDb('new-page', id);
 	}
 
+	function readTabPeers(
+		version: number,
+		page: EditorPage,
+		user: AuthSessionSummary | null
+	): RemoteCursorSource[] {
+		void version;
+		return tabCursors && page
+			? tabCursors.peers(getScopedUserId(user?.userId ?? null), page.id)
+			: [];
+	}
+
 	function setupTabCursors() {
 		if (!browser) return;
 		tabCursorChannel =
 			typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('ez-blank-tab-cursors');
+		const channel = tabCursorChannel;
+		const adapter: TabChannel | null = channel
+			? {
+					onmessage: null,
+					postMessage: (message) => channel.postMessage(message),
+					close: () => channel.close()
+				}
+			: null;
+		if (channel && adapter)
+			channel.onmessage = (event) => adapter.onmessage?.({ data: event.data });
 		tabCursors = createTabCursors({
 			tabId,
-			channel: tabCursorChannel,
+			channel: adapter,
 			onChange: () => {
 				tabPeerVersion += 1;
 			}
@@ -1859,6 +1887,13 @@
 	}
 
 	let recovering = false;
+
+	// Typing before the saved pages are read is kept in memory only, and says so.
+	$: savingBlocked = !loaded && !localReadFailed && editedPageIds.size > 0;
+
+	function retryLocalSave() {
+		void persistWorkspaceState(session, session);
+	}
 
 	/**
 	 * Reads every stored page back in and merges it. Notices from other tabs are only a hint;
@@ -2433,6 +2468,18 @@
 		</Navbar>
 	</div>
 
+	{#if localSaveFailed || savingBlocked}
+		<div class="save-warning" role="alert">
+			{#if localSaveFailed}
+				This device could not save your latest changes, so they exist only in this tab. Keep it open
+				and copy anything important.
+				<Button size="sm" onclick={retryLocalSave}>Retry saving</Button>
+			{:else}
+				Your saved pages are still loading. What you type now is not saved yet.
+			{/if}
+		</div>
+	{/if}
+
 	{#if pendingPublicLink && (linkState === 'loading' || linkState === 'offline' || linkState === 'error' || linkState === 'ready')}
 		<div
 			class="page-link-status"
@@ -2782,6 +2829,7 @@
 </AppShell>
 
 <style>
+	.save-warning,
 	.page-link-status {
 		position: fixed;
 		z-index: 28;
@@ -2796,6 +2844,7 @@
 		box-shadow: var(--shadow-2);
 		font-size: var(--font-size-sm);
 	}
+	.save-warning :global(button),
 	.page-link-status :global(button) {
 		margin-inline-start: var(--space-2);
 	}

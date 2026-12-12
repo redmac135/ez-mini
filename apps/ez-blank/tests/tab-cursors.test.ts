@@ -31,7 +31,12 @@ const quiet = { heartbeatMs: 0, onChange: () => {} };
 test('a tab sees the other tabs of its account on the same page, each as its own collaborator', () => {
 	const connect = network();
 	let changes = 0;
-	const a = createTabCursors({ tabId: 'tab-a', channel: connect(1), heartbeatMs: 0, onChange: () => changes++ });
+	const a = createTabCursors({
+		tabId: 'tab-a',
+		channel: connect(1),
+		heartbeatMs: 0,
+		onChange: () => changes++
+	});
 	const b = createTabCursors({ tabId: 'tab-b', channel: connect(2), ...quiet });
 	b.setCursor('user-a', 'page-1', CURSOR);
 	const peers = a.peers('user-a', 'page-1');
@@ -55,7 +60,13 @@ test('carets of another page or another account are not shown', () => {
 test('a tab that leaves, or goes quiet, disappears', () => {
 	const connect = network();
 	let clock = 0;
-	const a = createTabCursors({ tabId: 'tab-a', channel: connect(1), ...quiet, now: () => clock, ttlMs: 1000 });
+	const a = createTabCursors({
+		tabId: 'tab-a',
+		channel: connect(1),
+		...quiet,
+		now: () => clock,
+		ttlMs: 1000
+	});
 	const b = createTabCursors({ tabId: 'tab-b', channel: connect(2), ...quiet });
 	b.setCursor('user-a', 'page-1', CURSOR);
 	clock = 500;

@@ -40,13 +40,26 @@ test('removals and notices of folded saves are all kept', async () => {
 	});
 	const all = [
 		queue.enqueue(job('u', 'a')),
-		queue.enqueue(job('u', 'b', { removedPageIds: ['x'], events: [{ type: 'deleted-page', id: 'x' }] })),
-		queue.enqueue(job('u', 'c', { removedPageIds: ['y'], events: [{ type: 'deleted-page', id: 'x' }, { type: 'new-page', id: 'z' }] }))
+		queue.enqueue(
+			job('u', 'b', { removedPageIds: ['x'], events: [{ type: 'deleted-page', id: 'x' }] })
+		),
+		queue.enqueue(
+			job('u', 'c', {
+				removedPageIds: ['y'],
+				events: [
+					{ type: 'deleted-page', id: 'x' },
+					{ type: 'new-page', id: 'z' }
+				]
+			})
+		)
 	];
 	first.open();
 	await Promise.all(all);
 	assert.deepEqual(jobs[1]!.removedPageIds.sort(), ['x', 'y']);
-	assert.deepEqual(jobs[1]!.events.map((event) => `${event.type}:${event.id}`).sort(), ['deleted-page:x', 'new-page:z']);
+	assert.deepEqual(jobs[1]!.events.map((event) => `${event.type}:${event.id}`).sort(), [
+		'deleted-page:x',
+		'new-page:z'
+	]);
 });
 
 test('saves for different accounts never fold together', async () => {
@@ -56,7 +69,11 @@ test('saves for different accounts never fold together', async () => {
 		if (written.length === 0) await first.promise;
 		written.push(`${entry.userId}:${entry.snapshot.activePageId}`);
 	});
-	const all = [queue.enqueue(job('a', '1')), queue.enqueue(job('b', '2')), queue.enqueue(job('a', '3'))];
+	const all = [
+		queue.enqueue(job('a', '1')),
+		queue.enqueue(job('b', '2')),
+		queue.enqueue(job('a', '3'))
+	];
 	first.open();
 	await Promise.all(all);
 	assert.deepEqual(written.sort(), ['a:1', 'a:3', 'b:2']);
@@ -77,7 +94,11 @@ test('idle waits for every save, and a deleted account is not written back by wa
 	await waiting;
 	await queue.idle();
 	await queue.enqueue(job('u', 'late'));
-	assert.deepEqual(written, ['running'], 'the running save finished; nothing after the discard ran');
+	assert.deepEqual(
+		written,
+		['running'],
+		'the running save finished; nothing after the discard ran'
+	);
 	queue.allow('u');
 	await queue.enqueue(job('u', 'again'));
 	assert.deepEqual(written, ['running', 'again']);
