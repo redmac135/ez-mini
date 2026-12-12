@@ -7,6 +7,8 @@ import { createTabDocs } from '../src/lib/editor/collab/tab-docs.ts';
 import {
 	bootstrapPageCrdt,
 	createPageDoc,
+	hasBootstrapBase,
+	isBootstrapClient,
 	readPageText
 } from '../src/lib/editor/collab/page-doc.ts';
 
@@ -152,4 +154,38 @@ test('a tab never reuses a client ID for a different change after its page state
 	const doc = createPageDoc(page.crdt);
 	assert.equal(readPageText(doc).content, 'one two three');
 	doc.destroy();
+});
+
+test('documents a tab writes to never use the client IDs reserved for bases built from text', () => {
+	for (let index = 0; index < 3000; index += 1) {
+		const doc = createPageDoc();
+		assert.equal(isBootstrapClient(doc.clientID), false);
+		doc.destroy();
+	}
+	const based = bootstrapPageCrdt({ id: PAGE, content: 'base text', title: 'base text' });
+	const doc = createPageDoc(based);
+	const clients = [...Y.decodeStateVector(Y.encodeStateVector(doc)).keys()];
+	assert.equal(clients.length, 1);
+	assert.equal(isBootstrapClient(clients[0]!), true);
+	doc.destroy();
+});
+
+test('a document built from text is still recognised after an older version erased its base name', () => {
+	const based = bootstrapPageCrdt({ id: PAGE, content: 'base text', title: 'base text' });
+	assert.equal(hasBootstrapBase(based), true);
+	const unnamed = { ...based };
+	delete (unnamed as { lineage?: string }).lineage;
+	assert.equal(hasBootstrapBase(unnamed), true, 'recognised by its changes');
+
+	// A document that grew from the server's seed or from an empty page is not.
+	const seed = new Y.Doc({ gc: true });
+	seed.clientID = 0;
+	seed.getText('content').insert(0, 'from the server');
+	const fromServer = { ...based, state: Y.encodeStateAsUpdate(seed) };
+	delete (fromServer as { lineage?: string }).lineage;
+	assert.equal(hasBootstrapBase(fromServer), false);
+	const tab = createTabDocs({ writerId: 'tab' });
+	const typed = tab.capture(type(tab.ensure(newPage('')), 'typed on an empty page'));
+	assert.equal(hasBootstrapBase(typed.crdt!), false);
+	seed.destroy();
 });

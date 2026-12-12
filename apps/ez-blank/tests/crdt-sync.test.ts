@@ -979,3 +979,31 @@ test('a new page on a server that cannot keep documents still syncs its text', a
 	assert.equal(result.adoptions?.length, 1);
 	assert.equal(result.pageSyncError, undefined);
 });
+
+test('a text page an older tab renamed the base of still syncs as text, and is not added twice', async () => {
+	EditorStorage.resetForTests();
+	const server = new FakeServer();
+	server.addPage('shared base');
+	const first = await syncUserPages(server.api(OWNER), OWNER, { pages: [], activePageId: PAGE });
+	const known = { ...first.session.pages[0]!, crdt: undefined };
+
+	const tab = createTabDocs({ writerId: 'tab' });
+	let page = await typeInTab(tab, known, OWNER, (text) => text + ' +edit', 'tab');
+	// What an older version leaves behind after merging: the changes, without the base's name.
+	const unnamed = { ...page.crdt! };
+	delete (unnamed as { lineage?: string }).lineage;
+	page = { ...page, crdt: unnamed };
+
+	const result = await syncUserPages(server.api(OWNER), OWNER, {
+		pages: [page],
+		activePageId: PAGE
+	});
+
+	assert.equal(result.adoptions?.length, 1, 'taken through the text path');
+	assert.equal(
+		server.text().match(/shared base/g)?.length,
+		1,
+		'the base text is on the server once'
+	);
+	assert.ok(server.text().includes('+edit'));
+});

@@ -8,7 +8,7 @@ import {
 } from './core/session';
 import type { PageShareRole } from './persistence/records';
 import type { PageAdoption } from './persistence/storage';
-import { isBootstrapLineage } from './collab/page-doc';
+import { hasBootstrapBase } from './collab/page-doc';
 import {
 	AccountChangedError,
 	captureCrdtEdits,
@@ -403,7 +403,7 @@ export async function syncUserPages(
 					if (local.deletedAt === null) return createCrdtPage(local);
 					return syncOwnedWhole({ ...local, crdt: undefined }, remote);
 				}
-				if (isBootstrapLineage(local.crdt.lineage) && local.serverRevision != null) {
+				if (hasBootstrapBase(local.crdt) && local.serverRevision != null) {
 					// The server knows this page as text, and it was edited here before it was a
 					// document. Its text goes through the usual text sync, which seeds the server's
 					// document; that document then replaces this one.

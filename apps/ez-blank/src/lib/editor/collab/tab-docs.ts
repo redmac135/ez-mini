@@ -7,6 +7,7 @@ import {
 	applyLocalPageText,
 	bootstrapPageCrdt,
 	lineageCompatible,
+	newPageDoc,
 	readPageText,
 	snapshotPageDoc
 } from './page-doc';
@@ -84,7 +85,7 @@ export function createTabDocs(options: { writerId: string }): TabDocs {
 		if (entry) entry.lineage ??= crdt.lineage;
 		if (!entry) {
 			const created: Entry = {
-				doc: new Y.Doc({ gc: true }),
+				doc: newPageDoc(),
 				lineage: crdt.lineage,
 				produced: null,
 				changed: true

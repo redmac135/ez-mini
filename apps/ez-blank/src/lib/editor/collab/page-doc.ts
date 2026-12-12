@@ -19,8 +19,18 @@ export interface TextSelection {
 }
 
 export function createPageDoc(crdt?: PageCrdtState | null) {
-	const doc = new Y.Doc({ gc: true });
+	const doc = newPageDoc();
 	if (crdt) Y.applyUpdate(doc, crdt.state);
+	return doc;
+}
+
+/**
+ * A document that writes under a random client ID, never one in the range reserved for the
+ * documents built from a page's text (see `clientIdForLineage`).
+ */
+export function newPageDoc() {
+	const doc = new Y.Doc({ gc: true });
+	if (isBootstrapClient(doc.clientID)) doc.clientID = (doc.clientID ^ 0x00010000) >>> 0;
 	return doc;
 }
 
@@ -137,8 +147,28 @@ export function textHash(...parts: string[]) {
  * fixed ID derived from the base is fine, and every tab derives the same one.
  */
 export function clientIdForLineage(lineage: string) {
-	const id = Number.parseInt(lineage.slice(-8), 16) >>> 0;
-	return id === 0 ? 1 : id;
+	const low = Number.parseInt(lineage.slice(-4), 16) & 0xffff;
+	return ((BOOTSTRAP_CLIENT_PREFIX << 16) | low) >>> 0;
+}
+
+/** The top 16 bits of the client IDs a base built from a page's text writes under. */
+const BOOTSTRAP_CLIENT_PREFIX = 0xb07e;
+
+export function isBootstrapClient(clientId: number) {
+	return clientId >>> 16 === BOOTSTRAP_CLIENT_PREFIX;
+}
+
+/**
+ * Whether a document was built from a page's text in this app, not from the server's seed.
+ * Normally its base is named. An older version of the app can drop the name when it merges, but
+ * the base's changes stay, under client IDs only such a base uses.
+ */
+export function hasBootstrapBase(crdt: { lineage?: string; state: Uint8Array }) {
+	if (isBootstrapLineage(crdt.lineage)) return true;
+	for (const client of Y.decodeStateVector(Y.encodeStateVectorFromUpdate(crdt.state)).keys()) {
+		if (isBootstrapClient(client)) return true;
+	}
+	return false;
 }
 
 /** True when `state` holds changes that `base` does not. */
@@ -170,7 +200,7 @@ export function lineageCompatible(
 
 /** A document with no text, which is also what the server seeds for an empty page. */
 export function emptyPageCrdt(): PageCrdtState {
-	const doc = new Y.Doc({ gc: true });
+	const doc = newPageDoc();
 	const crdt = snapshotPageDoc(doc, markServerState(doc), '0');
 	doc.destroy();
 	return crdt;
