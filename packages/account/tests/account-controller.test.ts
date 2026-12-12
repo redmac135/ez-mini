@@ -1463,3 +1463,161 @@ test('offline with no known accounts, opening the list still shows the offline l
 	assert.match(account.getState().authMessage, /offline/i);
 	account.destroy();
 });
+
+/** A server that remembers which session is active and can fail the next call of a kind. */
+function statefulClient(initial: AuthSessionSummary[]) {
+	let sessions = initial.map((entry) => ({ ...entry }));
+	const calls: string[] = [];
+	const failNext = new Map<string, Error>();
+	const respond = (): AuthSessionResponse => ({
+		activeSession: sessions.find((entry) => entry.active) ?? null,
+		sessions: sessions.map((entry) => ({ ...entry }))
+	});
+	const activate = (sessionId: string | null) => {
+		sessions = sessions.map((entry) => ({ ...entry, active: entry.sessionId === sessionId }));
+	};
+	const fail = (kind: string) => {
+		const error = failNext.get(kind);
+		if (error) {
+			failNext.delete(kind);
+			throw error;
+		}
+	};
+	const base = createAuthClient({ activeSession: null, sessions: [] });
+	const client: AuthClient = {
+		...base,
+		async getSession() {
+			return respond();
+		},
+		async getAccounts() {
+			return respond();
+		},
+		async verify() {
+			calls.push('verify');
+			fail('verify');
+			const signedIn = initial.find((entry) => entry.userId === 'user-a')!;
+			if (!sessions.some((entry) => entry.sessionId === signedIn.sessionId))
+				sessions.push({ ...signedIn });
+			activate(signedIn.sessionId);
+			return respond();
+		},
+		async switchSession(sessionId) {
+			calls.push(`switch:${sessionId}`);
+			fail('switch');
+			activate(sessionId);
+			return respond();
+		},
+		async useAnonymous() {
+			calls.push('anonymous');
+			fail('anonymous');
+			activate(null);
+			return respond();
+		},
+		async logout(options) {
+			calls.push(`logout:${options?.sessionId}`);
+			fail('logout');
+			sessions = sessions.filter((entry) => entry.sessionId !== options?.sessionId);
+			return respond();
+		}
+	};
+	return { client, calls, failNext, sessions: () => sessions };
+}
+
+test('signing an account back in online cancels its sign-out queued offline', async () => {
+	const userC = createSession('session-c', 'user-c', false);
+	const server = statefulClient([{ ...userA, active: true }, userB, userC]);
+	let online = true;
+	const store = memoryOfflineStore();
+	const account = createAccountDataController({
+		authClient: server.client,
+		adapter: createDataAdapter(),
+		isOnline: () => online,
+		offlineStore: store
+	});
+	await account.initialize({ initialUser: { ...userA, active: true } });
+
+	online = false;
+	await account.logoutCurrentAccount();
+	assert.equal(account.getState().user?.userId, 'user-b');
+
+	online = true;
+	server.failNext.set('logout', new TypeError('Failed to fetch'));
+	await account.connectionReturned();
+	assert.deepEqual(store.pending.signOuts, [{ sessionId: userA.sessionId, userId: 'user-a' }]);
+
+	account.openLoginFlow();
+	await account.submitLogin('user-a@example.com');
+	await account.verifyOtpCode('12345678');
+	assert.equal(account.getState().user?.userId, 'user-a');
+	server.calls.length = 0;
+
+	await account.connectionReturned();
+	assert.deepEqual(server.calls, [], 'nothing queued earlier is replayed');
+	assert.ok(server.sessions().some((entry) => entry.sessionId === userA.sessionId && entry.active));
+	assert.equal(account.getState().user?.userId, 'user-a');
+	assert.deepEqual(store.pending, { switchTo: null, signOuts: [] });
+	account.destroy();
+});
+
+test('switching accounts online cancels a switch queued offline', async () => {
+	const userC = createSession('session-c', 'user-c', false);
+	const server = statefulClient([{ ...userA, active: true }, userB, userC]);
+	let online = true;
+	const store = memoryOfflineStore();
+	const account = createAccountDataController({
+		authClient: server.client,
+		adapter: createDataAdapter(),
+		isOnline: () => online,
+		offlineStore: store
+	});
+	await account.initialize({ initialUser: { ...userA, active: true } });
+
+	online = false;
+	await account.selectAccountSession('session-b');
+	online = true;
+	server.failNext.set('switch', new TypeError('Failed to fetch'));
+	await account.connectionReturned();
+	assert.equal(store.pending.switchTo, 'session-b');
+
+	await account.selectAccountSession('session-c');
+	assert.equal(account.getState().user?.userId, 'user-c');
+	server.calls.length = 0;
+
+	await account.connectionReturned();
+	assert.deepEqual(server.calls, []);
+	assert.equal(server.sessions().find((entry) => entry.active)?.sessionId, 'session-c');
+	assert.equal(account.getState().user?.userId, 'user-c');
+	account.destroy();
+});
+
+test('an online switch that fails keeps what was queued offline', async () => {
+	const userC = createSession('session-c', 'user-c', false);
+	const server = statefulClient([{ ...userA, active: true }, userB, userC]);
+	let online = true;
+	const store = memoryOfflineStore();
+	const account = createAccountDataController({
+		authClient: server.client,
+		adapter: createDataAdapter(),
+		isOnline: () => online,
+		offlineStore: store
+	});
+	await account.initialize({ initialUser: { ...userA, active: true } });
+
+	online = false;
+	await account.logoutCurrentAccount();
+	online = true;
+	server.failNext.set('logout', new TypeError('Failed to fetch'));
+	await account.connectionReturned();
+	const queued = structuredClone(store.pending);
+
+	server.failNext.set('switch', Object.assign(new Error('Server error'), { status: 500 }));
+	await account.selectAccountSession('session-c');
+	assert.deepEqual(store.pending, queued);
+
+	server.calls.length = 0;
+	await account.connectionReturned();
+	assert.ok(server.calls.includes(`logout:${userA.sessionId}`));
+	assert.ok(!server.sessions().some((entry) => entry.sessionId === userA.sessionId));
+	assert.deepEqual(store.pending, { switchTo: null, signOuts: [] });
+	account.destroy();
+});

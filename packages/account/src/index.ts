@@ -305,9 +305,17 @@ export function createAccountDataController<TData>(
 		}
 
 		try {
-			// Switches and sign-outs made offline reach the server before it is asked who is active.
-			await flushPendingAuthActions();
-			const response = await options.authClient.getSession();
+			// Switches and sign-outs made offline reach the server before it is asked who is active,
+			// unless a sign-in that just finished online is newer than them.
+			let response: AuthSessionResponse;
+			if (oauthResult?.successfulSignIn) {
+				response = await options.authClient.getSession();
+				supersedePending(response.activeSession?.sessionId ?? null, true);
+				if (await flushPendingAuthActions()) response = await options.authClient.getSession();
+			} else {
+				await flushPendingAuthActions();
+				response = await options.authClient.getSession();
+			}
 			if (!isLatest(nextRequestId)) return;
 			if (initialUser && response.activeSession?.userId === initialUser.userId) {
 				setState({
@@ -517,6 +525,7 @@ export function createAccountDataController<TData>(
 		setState({ otpVerifying: true, authMessage: '' });
 		try {
 			const response = await options.authClient.verify(state.emailDraft.trim(), code);
+			supersedePending(response.activeSession?.sessionId ?? null, true);
 			if (!isLatest(nextRequestId)) return;
 			stopResendCooldown();
 			setState({
@@ -880,6 +889,7 @@ export function createAccountDataController<TData>(
 		setState({ authBusy: true, accountBusySessionId: sessionId, authMessage: '' });
 		try {
 			const response = await options.authClient.switchSession(sessionId);
+			supersedePending(sessionId, true);
 			if (!isLatest(nextRequestId)) return;
 			await applyAuthResponse(response, { requestId: nextRequestId, transition: true });
 			if (isLatest(nextRequestId)) {
@@ -910,6 +920,7 @@ export function createAccountDataController<TData>(
 		setState({ authBusy: true, authMessage: '' });
 		try {
 			const response = await options.authClient.useAnonymous();
+			supersedePending(null, true);
 			if (!isLatest(nextRequestId)) return;
 			await applyAuthResponse(response, { requestId: nextRequestId, transition: true });
 			if (isLatest(nextRequestId)) {
@@ -1022,6 +1033,10 @@ export function createAccountDataController<TData>(
 		});
 		try {
 			const response = await options.authClient.logout({ sessionId });
+			supersedePending(
+				sessionId,
+				wasActiveAccount || response.activeSession?.userId !== previousActiveUserId
+			);
 			if (!isLatest(nextRequestId)) return;
 			await options.adapter.deleteAccountData?.(userId);
 			if (wasActiveAccount || response.activeSession?.userId !== previousActiveUserId) {
@@ -1546,6 +1561,20 @@ export function createAccountDataController<TData>(
 	}
 
 	let flushingPending = false;
+
+	/**
+	 * Drops what an online action that succeeded made out of date: a queued sign-out of the same
+	 * session and, when the server's active account changed, a queued switch.
+	 */
+	function supersedePending(sessionId: string | null, switched: boolean) {
+		const store = options.offlineStore;
+		if (!store) return;
+		const pending = store.readPending();
+		const signOuts = pending.signOuts.filter((entry) => entry.sessionId !== sessionId);
+		const switchTo = switched ? null : pending.switchTo;
+		if (signOuts.length === pending.signOuts.length && switchTo === pending.switchTo) return;
+		store.writePending({ switchTo, signOuts });
+	}
 
 	/** Sends the switches and sign-outs made offline. Returns whether there was anything to send. */
 	async function flushPendingAuthActions() {
