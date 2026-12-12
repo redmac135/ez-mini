@@ -338,6 +338,56 @@ test.describe('older versions of the app', () => {
 	});
 });
 
+test.describe('older versions of the app, removing pages', () => {
+	test('a page an older tab removed from storage is written back by the tab that holds it', async ({
+		context
+	}) => {
+		await mockAnonymous(context);
+		const page = await context.newPage();
+		await page.goto('/');
+		await editorOf(page).click();
+		await page.keyboard.type('a page made by this version');
+		await expect.poll(() => allText(page)).toContain('a page made by this version');
+		const stored = (await readStored(page))[0]!;
+
+		// The previous version's sync replaces a page it cannot upload with a copy and removes the
+		// original record. Here: the record is gone and the other tabs are told.
+		const older = await context.newPage();
+		await older.goto('/robots.txt');
+		await older.evaluate(
+			({ id }) =>
+				new Promise<void>((resolve, reject) => {
+					const open = indexedDB.open('blank');
+					open.onerror = () => reject(open.error);
+					open.onsuccess = () => {
+						const db = open.result;
+						const tx = db.transaction('pages', 'readwrite');
+						tx.objectStore('pages').delete(['anonymous', id]);
+						tx.oncomplete = () => {
+							db.close();
+							new BroadcastChannel('pages').postMessage({
+								type: 'deleted-page',
+								id,
+								userId: 'anonymous'
+							});
+							resolve();
+						};
+						tx.onerror = () => reject(tx.error);
+					};
+				}),
+			{ id: stored.id }
+		);
+
+		await expect
+			.poll(async () => (await readStored(page)).map((entry) => entry.content), { timeout: 20000 })
+			.toContain('a page made by this version');
+		await expect(editorOf(page)).toContainText('a page made by this version');
+		await expect(
+			page.getByRole('alert').filter({ hasText: 'older version of Blank' })
+		).toBeVisible();
+	});
+});
+
 test.describe('one account in several tabs', () => {
 	test('a stale tab cannot destroy another tab’s unsent offline edit', async ({ context }) => {
 		const server = new FakeServer();

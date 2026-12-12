@@ -2028,6 +2028,19 @@
 			if (eventType !== 'deleted-page') {
 				return;
 			}
+			// This version marks a page deleted and keeps its record; only a shared-page link is
+			// ever removed outright. A missing record of a page this tab wrote means an older tab
+			// removed it, so the tab that still holds it writes it back.
+			const removed = session.pages.find((entry) => entry.id === noteId);
+			if (removed && wasRemovedByOlderTab(removed)) {
+				olderTabSeen = true;
+				replaceLocalSession(session, {
+					persist: true,
+					source: 'refreshPageFromIndexedDb:restore',
+					details: { eventType, noteId }
+				});
+				return;
+			}
 
 			const nextSession = {
 				...session,
@@ -2067,6 +2080,10 @@
 			source: 'refreshPageFromIndexedDb:page-load',
 			details: { eventType, noteId }
 		});
+	}
+
+	function wasRemovedByOlderTab(page: EditorPage) {
+		return !page.link && !page.isEphemeral && savedByThisTab.has(page.id);
 	}
 
 	/**
@@ -2163,6 +2180,13 @@
 			});
 			for (const copy of stored.pages) {
 				if (!current.has(copy.id) && copy.userId === userId) pages.push({ ...copy });
+			}
+			const storedIds = new Set(stored.pages.map((entry) => entry.id));
+			for (const page of session.pages) {
+				if (!storedIds.has(page.id) && wasRemovedByOlderTab(page)) {
+					olderTabSeen = true;
+					repair = true;
+				}
 			}
 			const nextSession = { ...session, pages };
 			if (repair || !areEditorSessionsEquivalent(nextSession, session)) {
