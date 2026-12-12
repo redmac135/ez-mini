@@ -31,6 +31,8 @@ import {
  * keeps one client ID from ever writing two different changes at the same position.
  */
 export interface TabDocs {
+	/** This tab already holds a live document for the page. */
+	has(pageId: string): boolean;
 	/** The page with a document: one built from its text when it has none. */
 	ensure(page: EditorPage): EditorPage;
 	/**
@@ -103,8 +105,13 @@ export function createTabDocs(options: { writerId: string }): TabDocs {
 	}
 
 	return {
+		has(pageId) {
+			return entries.has(pageId);
+		},
+
 		ensure(page) {
-			if (page.crdt || page.deletedAt !== null) return page;
+			// Shared and link pages get their document from the server, never from this tab's text.
+			if (page.crdt || page.deletedAt !== null || page.sharedRole || page.link) return page;
 			return { ...page, crdt: bootstrapPageCrdt(page) };
 		},
 

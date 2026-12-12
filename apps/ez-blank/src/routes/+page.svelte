@@ -77,7 +77,6 @@
 	import { getAnonymousFruitName } from '$lib/editor/anonymous-name';
 	import {
 		applyCrdtMerges,
-		captureSessionCrdtEdits,
 		pushRemoteActivePageId,
 		reconcileSyncResult,
 		syncUserPages
@@ -93,13 +92,14 @@
 	} from '$lib/api';
 	import { PUBLIC_SUPABASE_PUBLISHABLE_KEY, PUBLIC_SUPABASE_URL } from '$env/static/public';
 	import { connectSupabaseRealtime, createDoorbell } from '$lib/editor/collab/doorbell';
-	import { captureCrdtEdits, syncCrdtPage } from '$lib/editor/collab/crdt-sync';
+	import { syncCrdtPage } from '$lib/editor/collab/crdt-sync';
+	import { createTabDocs } from '$lib/editor/collab/tab-docs';
+	import { createTabCursors, type TabCursors } from '$lib/editor/collab/tab-cursors';
+	import { createSaveQueue, type SaveJob } from '$lib/editor/persistence/save-queue';
+	import type { PageAdoption } from '$lib/editor/persistence/storage';
+	import type { RemoteCursorSource } from '$lib/editor/collab/live-page';
 	import { createLiveRoom, type LiveJoin, type LivePeer } from '$lib/editor/collab/live-room';
-	import {
-		applyLiveUpdates,
-		encodeLiveCursor,
-		resolveLiveCursors
-	} from '$lib/editor/collab/live-page';
+	import { applyLiveUpdates } from '$lib/editor/collab/live-page';
 	import ShareModal from '$lib/ShareModal.svelte';
 	import { mergeScopedLinkPages } from '$lib/editor/sharing';
 	import {
@@ -183,8 +183,18 @@
 
 	let toastNotices: Array<{ id: number; message: string }> = [];
 	const toastController = createToastController((notices) => (toastNotices = notices));
-	let workspacePersistQueue: Promise<void> = Promise.resolve();
-	let workspaceWriterId: string | null = null;
+	// This tab's identity. It names the tab as a writer of local data and as a collaborator,
+	// and it is never an account or a Yjs client ID.
+	const tabId = browser ? crypto.randomUUID() : 'prerender';
+	const tabDocs = createTabDocs({ writerId: tabId });
+	// Pages whose text this tab changed since their edits were last recorded in their document.
+	const editedPageIds = new Set<string>();
+	const saveQueue = createSaveQueue(runSave);
+	let tabCursors: TabCursors | null = null;
+	let tabCursorChannel: BroadcastChannel | null = null;
+	let tabPeerVersion = 0;
+	// The last write to this device's storage failed, so edits are only in memory.
+	let localSaveFailed = false;
 	let networkOnline = true;
 	// Live notices for the open CRDT page. Joined only after load, while online and signed
 	// in; a ring just starts a normal sync, so nothing ever waits on this socket.
@@ -397,8 +407,15 @@
 	);
 
 	$: liveOnActivePage = liveJoin !== null && liveJoin.pageId === activePage.id;
-	$: remoteCursors = liveOnActivePage ? resolveLiveCursors(activePage, livePeers) : [];
-	$: if (liveOnActivePage && activePage) queueLiveCursor();
+	// Other collaborators' carets: the live room's when it is joined, otherwise the other tabs'.
+	$: tabPeers = (tabPeerVersion,
+		tabCursors && activePage ? tabCursors.peers(getScopedUserId(authUser?.userId ?? null), activePage.id) : []);
+	$: cursorSources = (liveOnActivePage ? livePeers : tabPeers) as RemoteCursorSource[];
+	$: remoteCursors =
+		activePage?.crdt && cursorSources.some((peer) => peer.cursor)
+			? tabDocs.resolve(activePage, cursorSources)
+			: [];
+	$: if (loaded && activePage) queueLiveCursor();
 
 	function getActivePage(currentSession: EditorSession): EditorPage {
 		const visiblePage =
@@ -437,19 +454,37 @@
 		}
 	}
 
+	/** Brings document state a sync pass or another tab produced into the tab's live documents. */
+	function mergeIntoLiveDocs(next: EditorSession, previous: EditorSession): EditorSession {
+		const before = new Map(previous.pages.map((page) => [page.id, page]));
+		let changed = false;
+		const pages = next.pages.map((page) => {
+			const earlier = before.get(page.id);
+			if (!page.crdt || !earlier || earlier.crdt === page.crdt || !tabDocs.has(page.id)) return page;
+			const merged = tabDocs.merge(page);
+			changed ||= merged !== page;
+			return merged;
+		});
+		return changed ? { ...next, pages } : next;
+	}
+
 	function replaceLocalSession(
 		nextSession: EditorSession,
 		options: {
 			persist?: boolean;
 			source?: string;
 			details?: Record<string, unknown>;
+			/** Pages whose local document the server's replaced on purpose. */
+			adoptions?: PageAdoption[];
 		} = {}
 	) {
 		const previousSession = session;
-		session = ensureValidActivePage(nextSession);
+		for (const adoption of options.adoptions ?? []) tabDocs.reset(adoption.pageId);
+		session = ensureValidActivePage(mergeIntoLiveDocs(nextSession, previousSession));
+		tabDocs.retain(new Set(session.pages.map((page) => page.id)));
 		queueRemoteActivePageUpdate(previousSession, session);
 		if (loaded && options.persist) {
-			void persistWorkspaceState(previousSession, session);
+			void persistWorkspaceState(previousSession, session, getScopedUserId(), options.adoptions);
 		}
 	}
 
@@ -458,6 +493,7 @@
 			return;
 		}
 
+		prepareEdit(update.pageId, update.state.text);
 		const previousSession = session;
 		const transition = applyEditorStateUpdate({ session, loaded }, update);
 		session = {
@@ -487,6 +523,21 @@
 			}
 			void persistWorkspaceState(previousSession, transition.persistedSession);
 		}
+	}
+
+	/**
+	 * A page becomes a document before its first change, from the text it has now, so every
+	 * tab that starts editing it agrees on the same base. The change itself is recorded in the
+	 * document when the page is saved.
+	 */
+	function prepareEdit(pageId: string, nextText?: string) {
+		const page = session.pages.find((entry) => entry.id === pageId);
+		if (!page || (nextText !== undefined && nextText === page.content)) return;
+		const ensured = tabDocs.ensure(page);
+		if (ensured !== page) {
+			session = { ...session, pages: session.pages.map((entry) => (entry.id === pageId ? ensured : entry)) };
+		}
+		editedPageIds.add(pageId);
 	}
 
 	function handleEditorFocusChange(focused: boolean) {
@@ -631,6 +682,7 @@
 
 		const pageId = editingPageId;
 		editingPageId = null;
+		prepareEdit(pageId);
 		persistSession({
 			...session,
 			pages: session.pages.map((entry) =>
@@ -644,14 +696,6 @@
 	function cancelTitleEdit() {
 		editingPageId = null;
 		titleDraft = '';
-	}
-
-	function queueWorkspacePersist(task: () => Promise<void>) {
-		workspacePersistQueue = workspacePersistQueue.then(task).catch((error) => {
-			console.error('Failed to persist editor workspace:', error);
-		});
-
-		return workspacePersistQueue;
 	}
 
 	function openDeleteModal(pageId: string) {
@@ -936,15 +980,6 @@
 		if (!isBrowserOnline()) return false;
 		const original = session.pages.find((page) => page.id === pageId);
 		if (!original?.link || original.link.role !== 'edit') return false;
-		const captured = captureCrdtEdits(original);
-		if (captured !== original) {
-			const previous = session;
-			session = {
-				...session,
-				pages: session.pages.map((page) => (page.id === pageId ? captured : page))
-			};
-			await persistWorkspaceState(previous, session);
-		}
 		const sourceSession = session;
 		const local = sourceSession.pages.find((page) => page.id === pageId);
 		if (!local?.link) return false;
@@ -1358,9 +1393,9 @@
 	}
 
 	function handleDocumentVisibilityChange() {
-		if (browser && document.visibilityState === 'hidden') {
-			requestImmediateSync();
-		}
+		if (!browser) return;
+		if (document.visibilityState === 'hidden') requestImmediateSync();
+		else void recoverFromIndexedDb();
 	}
 
 	function handleWindowOffline() {
@@ -1410,6 +1445,7 @@
 		}
 		showQueuedAppUpdatedNotice();
 		setupNotesChannel();
+		setupTabCursors();
 		setTimeout(() => void account.initialize({ initialUser: cachedAuthSession }), 0);
 
 		window.addEventListener(APP_UPDATED_NOTICE_EVENT, handleAppUpdatedNotice);
@@ -1434,6 +1470,9 @@
 		}
 		pagesChannel?.close();
 		pagesChannel = null;
+		tabCursors?.close();
+		tabCursors = null;
+		tabDocs.destroy();
 		doorbell.close();
 		liveRoom.close();
 		liveAbort?.abort();
@@ -1459,6 +1498,7 @@
 		}
 
 		const targetUserId = user?.userId ?? ANONYMOUS_USERID;
+		saveQueue.allow(targetUserId);
 		let preHydrationSession: EditorSession | null = null;
 		const loadedState = loadEditorAuthState({
 			user,
@@ -1609,24 +1649,42 @@
 	}
 
 	async function deleteLocalUserData(userId: string) {
+		// A save that is already running finishes first and none is left waiting, so nothing
+		// writes the account's pages back after they are deleted.
+		saveQueue.discard(userId);
+		await saveQueue.idle();
 		await EditorStorage.deleteUserData(userId);
 		clearCachedAuthSessionForUser(userId);
+	}
+
+	/** Records the text this tab changed in each page's own document before it is stored. */
+	function captureEditedPages(snapshot: EditorSession): EditorSession {
+		if (editedPageIds.size === 0) return snapshot;
+		let changed = false;
+		const pages = snapshot.pages.map((page) => {
+			if (!editedPageIds.has(page.id)) return page;
+			const captured = tabDocs.capture(page);
+			changed ||= captured !== page;
+			return captured;
+		});
+		editedPageIds.clear();
+		return changed ? { ...snapshot, pages } : snapshot;
 	}
 
 	async function persistWorkspaceState(
 		previousSession: EditorSession,
 		nextSession: EditorSession,
-		targetUserId = getScopedUserId()
+		targetUserId = getScopedUserId(),
+		adoptions: PageAdoption[] = []
 	): Promise<ChangedPageEvent[]> {
 		const sessionSnapshot: EditorSession = {
 			activePageId: nextSession.activePageId,
 			syncCursor: nextSession.syncCursor,
 			pages: nextSession.pages.map((page) => ({ ...page, userId: targetUserId }))
 		};
-		// Capture CRDT-backed local edits before the IndexedDB write. The transaction can
-		// then merge this tab's update with a sibling tab's saved document instead of
-		// replacing it with a stale text-only snapshot.
-		const persistedSnapshot = captureSessionCrdtEdits(sessionSnapshot);
+		// Edits become document changes before the IndexedDB write. The write then merges this
+		// tab's document with a sibling tab's stored one instead of replacing it.
+		const persistedSnapshot = captureEditedPages(sessionSnapshot);
 		const changedEvents = getChangedPageEvents(previousSession, persistedSnapshot);
 		const nextPageIds = new Set(persistedSnapshot.pages.map((page) => page.id));
 		const removedPageIds =
@@ -1635,7 +1693,6 @@
 						.filter((page) => page.userId === targetUserId && !nextPageIds.has(page.id))
 						.map((page) => page.id)
 				: [];
-		workspaceWriterId ??= crypto.randomUUID();
 
 		if (targetUserId === getScopedUserId() && persistedSnapshot !== sessionSnapshot) {
 			const capturedPages = new Map(persistedSnapshot.pages.map((page) => [page.id, page]));
@@ -1655,21 +1712,53 @@
 			if (updated) session = { ...session, pages };
 		}
 
-		await queueWorkspacePersist(async () => {
-			const saveOptions = {
+		try {
+			await saveQueue.enqueue({
+				userId: targetUserId,
+				snapshot: persistedSnapshot,
 				removedPageIds,
-				writerId: workspaceWriterId!
-			};
-			if (targetUserId === ANONYMOUS_USERID) {
-				await EditorStorage.saveAnonymousState(persistedSnapshot, saveOptions);
-			} else {
-				await EditorStorage.saveUserState(targetUserId, persistedSnapshot, saveOptions);
-			}
-
-			broadcastPageUpdates(changedEvents, targetUserId);
-		});
+				adoptions,
+				events: changedEvents
+			});
+			localSaveFailed = false;
+		} catch (error) {
+			localSaveFailed = true;
+			console.error('Failed to persist editor workspace:', error);
+		}
 
 		return changedEvents;
+	}
+
+	/** Writes one saved snapshot, then tells the other tabs. Runs one at a time, in order. */
+	async function runSave(job: SaveJob) {
+		const options = {
+			removedPageIds: job.removedPageIds,
+			writerId: tabId,
+			adoptions: job.adoptions
+		};
+		const result =
+			job.userId === ANONYMOUS_USERID
+				? await EditorStorage.saveAnonymousState(job.snapshot, options)
+				: await EditorStorage.saveUserState(job.userId, job.snapshot, options);
+		broadcastPageUpdates(
+			[...job.events, ...result.forkedIds.map((id) => ({ type: 'new-page' as const, id }))],
+			job.userId
+		);
+		// A save that met a document on another base kept both texts; show the copy here too.
+		for (const id of result.forkedIds) void refreshPageFromIndexedDb('new-page', id);
+	}
+
+	function setupTabCursors() {
+		if (!browser) return;
+		tabCursorChannel =
+			typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('ez-blank-tab-cursors');
+		tabCursors = createTabCursors({
+			tabId,
+			channel: tabCursorChannel,
+			onChange: () => {
+				tabPeerVersion += 1;
+			}
+		});
 	}
 
 	function setupNotesChannel() {
@@ -1734,7 +1823,9 @@
 		const nextSession: EditorSession = existingPage
 			? {
 					...session,
-					pages: session.pages.map((entry) => (entry.id === noteId ? { ...page } : entry))
+					pages: session.pages.map((entry) =>
+						entry.id === noteId ? absorbStoredPage(page, existingPage) : entry
+					)
 				}
 			: {
 					...session,
@@ -1745,11 +1836,63 @@
 			return;
 		}
 
-		replaceLocalSession(mergeEditorSelections(nextSession, session), {
+		replaceLocalSession(nextSession, {
 			persist: false,
 			source: 'refreshPageFromIndexedDb:page-load',
 			details: { eventType, noteId }
 		});
+	}
+
+	/**
+	 * A stored copy of a page this tab shows. Documents merge, so text typed here after the copy
+	 * was read is kept, and the caret stays on its text. A page held as plain text takes the copy.
+	 */
+	function absorbStoredPage(stored: EditorPage, current: EditorPage): EditorPage {
+		if (!stored.crdt && !current.crdt) {
+			return {
+				...stored,
+				selectionStart: Math.min(current.selectionStart, stored.content.length),
+				selectionEnd: Math.min(current.selectionEnd, stored.content.length)
+			};
+		}
+		return tabDocs.absorb(stored, current);
+	}
+
+	let recovering = false;
+
+	/**
+	 * Reads every stored page back in and merges it. Notices from other tabs are only a hint;
+	 * a tab that was asleep, frozen or offline missed them, so it catches up here when it is
+	 * shown again. Nothing it typed is replaced.
+	 */
+	async function recoverFromIndexedDb() {
+		if (!loaded || recovering || account.getState().contextTransition) return;
+		recovering = true;
+		try {
+			const user = account.getState().user;
+			const key = sharingAccountKey(user);
+			const userId = getScopedUserId(user?.userId ?? null);
+			await saveQueue.idle();
+			const stored = await EditorStorage.loadUserState(userId);
+			if (!stored || key !== sharingAccountKey(account.getState().user)) return;
+			if (account.getState().contextTransition) return;
+			const current = new Map(session.pages.map((page) => [page.id, page]));
+			const pages = session.pages.map((page) => {
+				const copy = stored.pages.find((entry) => entry.id === page.id);
+				return copy ? absorbStoredPage(copy, page) : page;
+			});
+			for (const copy of stored.pages) {
+				if (!current.has(copy.id) && copy.userId === userId) pages.push({ ...copy });
+			}
+			const nextSession = { ...session, pages };
+			if (!areEditorSessionsEquivalent(nextSession, session)) {
+				replaceLocalSession(nextSession, { persist: false, source: 'recoverFromIndexedDb' });
+			}
+		} catch (error) {
+			console.error('Failed to catch up with stored pages:', error);
+		} finally {
+			recovering = false;
+		}
 	}
 
 	function showStatusNotice(message: string) {
@@ -1884,16 +2027,7 @@
 		if (!isBrowserOnline()) return;
 		const page = session.pages.find((entry) => entry.id === pageId);
 		if (!page?.crdt || page.deletedAt !== null) return;
-		// Record edits in the document and save that before pushing, as a full sync does.
-		const captured = captureCrdtEdits(page);
-		if (captured !== page) {
-			const previousSession = session;
-			session = {
-				...session,
-				pages: session.pages.map((entry) => (entry.id === pageId ? captured : entry))
-			};
-			await persistWorkspaceState(previousSession, session);
-		}
+		// Edits are recorded in the page's document as they are typed, and saved with it.
 		const sourceSession = session;
 		const local = sourceSession.pages.find((entry) => entry.id === pageId);
 		if (!local?.crdt || local.deletedAt !== null) return;
@@ -1972,9 +2106,11 @@
 		if (liveCursorTimer) return;
 		liveCursorTimer = setTimeout(() => {
 			liveCursorTimer = null;
+			// Null while edits are not yet in the document; the next one sends it.
+			const cursor = activePage.deletedAt === null ? tabDocs.cursor(activePage) : null;
+			// Other tabs of this account show where this one is, with or without a connection.
+			tabCursors?.setCursor(getScopedUserId(), activePage.id, cursor);
 			if (!liveJoin || liveJoin.role === 'view' || liveJoin.pageId !== activePage.id) return;
-			// Null while edits are not yet in the document; the push after them sends it.
-			const cursor = encodeLiveCursor(activePage);
 			if (cursor) liveRoom.sendCursor(cursor);
 		}, LIVE_CURSOR_DELAY_MS);
 	}
@@ -2020,16 +2156,10 @@
 			return;
 		}
 
-		// Record local edits in their CRDT documents and save that before any push, so a
+		// Edits are recorded in their documents as they are typed and saved with them, so a
 		// retry re-sends the same document changes rather than duplicating text.
-		for (let attempt = 0; attempt < 3; attempt += 1) {
-			const captured = captureSessionCrdtEdits(session);
-			if (captured === session) break;
-			const previousSession = session;
-			session = captured;
-			await persistWorkspaceState(previousSession, captured);
-			if (!authUser || !loaded || authBusy) return;
-		}
+		await saveQueue.idle();
+		if (!authUser || !loaded || authBusy) return;
 		const syncSourceSession = session;
 		const user = authUser;
 		const accountKey = sharingAccountKey(user);
@@ -2060,6 +2190,7 @@
 				);
 				replaceLocalSession(mergeEditorSelections(merged.session, session, merged.mappedIds), {
 					persist: true,
+					adoptions: result.adoptions,
 					source: 'executeSync:reconciled-result'
 				});
 				openInvitedPage(result.session, !!result.sharedSyncFailed);
@@ -2071,6 +2202,7 @@
 			const merged = applyCrdtMerges(result.session, session, syncSourceSession, result.crdtMerges);
 			replaceLocalSession(mergeEditorSelections(merged.session, session, merged.mappedIds), {
 				persist: true,
+				adoptions: result.adoptions,
 				source: 'executeSync:result'
 			});
 
@@ -2116,13 +2248,19 @@
 		requestImmediateSync();
 	}
 
+	function handleWindowPageShow() {
+		void recoverFromIndexedDb();
+	}
+
 	function handleWindowFocus() {
+		void recoverFromIndexedDb();
 		// Grants can change while this account is away; refresh in the background.
 		if (session.pages.some((page) => page.sharedRole)) requestImmediateSync();
 	}
 
 	function handleWindowOnline() {
 		networkOnline = true;
+		void recoverFromIndexedDb();
 		appSyncStatus = getSettledAppSyncStatus(session);
 		requestImmediateSync();
 		liveRoom.retry();
@@ -2140,6 +2278,7 @@
 
 <svelte:window
 	on:beforeunload={handleWindowBeforeUnload}
+	on:pageshow={handleWindowPageShow}
 	on:blur={handleWindowBlur}
 	on:focus={handleWindowFocus}
 	on:online={handleWindowOnline}

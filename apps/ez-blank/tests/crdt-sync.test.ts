@@ -19,6 +19,7 @@ import {
 } from '../src/lib/editor/sync.ts';
 import { EditorStorage } from '../src/lib/editor/persistence/storage.ts';
 import { applyTextDiff } from '../src/lib/editor/collab/page-doc.ts';
+import { createTabDocs, type TabDocs } from '../src/lib/editor/collab/tab-docs.ts';
 
 const OWNER = 'owner-account';
 const EDITOR = 'editor-account';
@@ -852,4 +853,101 @@ test('a pass stops at the first page that gets no response', async () => {
 		assert.equal(attempts, 1);
 		assert.equal(server.rows.size, 0);
 	}
+});
+
+/** What one tab does for a keystroke: record the change in the page's document, then store it. */
+async function typeInTab(
+	tab: TabDocs,
+	page: EditorPage,
+	userId: string,
+	transform: (text: string) => string,
+	writerId: string
+) {
+	const current = tab.ensure(page);
+	const text = transform(current.content);
+	const edited = updatePageState(current, {
+		text,
+		selectionStart: text.length,
+		selectionEnd: text.length
+	});
+	const captured = tab.capture(edited);
+	await EditorStorage.saveUserState(
+		userId,
+		{ pages: [captured], activePageId: captured.id },
+		{ removedPageIds: [], writerId }
+	);
+	return captured;
+}
+
+test('a page created in a tab is made on the server empty, seeded, and then gets its changes', async () => {
+	EditorStorage.resetForTests();
+	const server = new FakeServer();
+	const tab = createTabDocs({ writerId: 'tab' });
+	let page = createPage('', { id: PAGE, userId: OWNER, isEphemeral: false });
+	for (const ch of 'first note') page = await typeInTab(tab, page, OWNER, (text) => text + ch, 'tab');
+
+	const result = await syncUserPages(server.api(OWNER), OWNER, { pages: [page], activePageId: PAGE });
+
+	assert.equal(server.text(), 'first note', 'the typed text is on the server exactly once');
+	assert.equal(server.rows.get(PAGE)!.content, 'first note');
+	assert.deepEqual(
+		server.requests.filter((entry) => /write|seed/.test(entry)),
+		[`${OWNER} write ${PAGE}`, `${OWNER} seed`].map((entry) => entry.replace('seed', `seed`)),
+		'created empty, then seeded, never uploaded as text first'
+	);
+	const synced = result.session.pages.find((entry) => entry.id === PAGE)!;
+	assert.equal(synced.syncStatus, 'synced');
+	assert.equal(synced.content, 'first note');
+	assert.ok(synced.crdt);
+});
+
+test('two tabs typing into a page that was never synced reach the server as one document', async () => {
+	EditorStorage.resetForTests();
+	const server = new FakeServer();
+	const left = createTabDocs({ writerId: 'left' });
+	const right = createTabDocs({ writerId: 'right' });
+	const page = createPage('', { id: PAGE, userId: OWNER, isEphemeral: false });
+	let leftPage = page;
+	let rightPage = page;
+	for (const ch of 'aaa') leftPage = await typeInTab(left, leftPage, OWNER, (text) => text + ch, 'left');
+	for (const ch of 'bbb') rightPage = await typeInTab(right, rightPage, OWNER, (text) => text + ch, 'right');
+
+	const stored = (await EditorStorage.loadUserState(OWNER))!;
+	await syncUserPages(server.api(OWNER), OWNER, stored);
+
+	assert.equal(server.text().replace(/[^a]/g, '').length, 3);
+	assert.equal(server.text().replace(/[^b]/g, '').length, 3);
+});
+
+test('a page the server holds as text, edited in two tabs, syncs once and the server document replaces theirs', async () => {
+	EditorStorage.resetForTests();
+	const server = new FakeServer();
+	server.addPage('shared base');
+	const first = await syncUserPages(server.api(OWNER), OWNER, { pages: [], activePageId: PAGE });
+	// The device knows the page as text only.
+	const known = { ...first.session.pages[0]!, crdt: undefined };
+	await EditorStorage.saveUserState(OWNER, { pages: [known], activePageId: PAGE });
+
+	const left = createTabDocs({ writerId: 'left' });
+	const right = createTabDocs({ writerId: 'right' });
+	await typeInTab(left, known, OWNER, (text) => text + ' L', 'left');
+	await typeInTab(right, known, OWNER, (text) => text + ' R', 'right');
+	const stored = (await EditorStorage.loadUserState(OWNER))!;
+	const edited = stored.pages.find((entry) => entry.id === PAGE)!;
+	assert.equal(edited.content.match(/shared base/g)?.length, 1, 'tabs agree on one base');
+	assert.ok(edited.content.includes(' L') && edited.content.includes(' R'));
+
+	const result = await syncUserPages(server.api(OWNER), OWNER, stored);
+	assert.equal(result.adoptions?.length, 1);
+	assert.equal(server.text().match(/shared base/g)?.length, 1);
+	assert.ok(server.text().includes(' L') && server.text().includes(' R'));
+
+	await EditorStorage.saveUserState(OWNER, result.session, {
+		removedPageIds: [],
+		adoptions: result.adoptions
+	});
+	const saved = (await EditorStorage.loadUserPage(OWNER, PAGE))!;
+	assert.equal(saved.crdt?.lineage, undefined, 'the server document replaced the local one');
+	assert.equal(saved.syncStatus, 'synced');
+	assert.equal(saved.content, server.text());
 });

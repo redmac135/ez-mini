@@ -79,6 +79,9 @@ export function getChangedPageEvents(
 		if (
 			contentChanged ||
 			deleteChanged ||
+			// Seeding, adopting the server's document or a pass that moved its marks changes
+			// nothing in the text, yet other tabs must learn of it.
+			previousPage.crdt !== nextPage.crdt ||
 			previousPage.sharedRole !== nextPage.sharedRole ||
 			JSON.stringify(previousPage.link ?? null) !== JSON.stringify(nextPage.link ?? null)
 		) {

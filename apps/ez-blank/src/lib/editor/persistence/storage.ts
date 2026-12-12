@@ -525,7 +525,7 @@ function mergeConcurrentPageRecord(
 function isAdoptionOf(existing: PageRecord, adoption: PageAdoption | undefined) {
 	return (
 		!!adoption &&
-		existing.crdt?.lineage === adoption.fromLineage &&
+		(existing.crdt?.lineage ?? '') === adoption.fromLineage &&
 		existing.content === adoption.fromContent
 	);
 }
@@ -535,7 +535,7 @@ function mergeAcrossBases(
 	incoming: PageRecord,
 	adoption: PageAdoption | undefined
 ): MergedPageRecord {
-	if (adoption && existing.crdt?.lineage === adoption.fromLineage) {
+	if (adoption && (existing.crdt?.lineage ?? '') === adoption.fromLineage) {
 		// The server's document replaces the local one. Text another tab added to the old
 		// document since the pass began is kept as a copy.
 		return {
