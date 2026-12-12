@@ -5,7 +5,8 @@
 	import { resolve } from '$app/paths';
 	import { page as appPage } from '$app/state';
 	import type { AuthSessionSummary } from '@ez/auth';
-	import { createAccountDataController } from '@ez/account';
+	import { createAccountDataController, type SignOutRequest } from '@ez/account';
+	import { createOfflineAuthStore } from '$lib/auth/offline-auth-store';
 	import { onDestroy, onMount, tick } from 'svelte';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import { fade } from 'svelte/transition';
@@ -84,6 +85,8 @@
 	import {
 		auth,
 		getPageDocTopic,
+		pagesApiForSession,
+		setActiveSession,
 		pageLinkApi,
 		pageLinkSharingApi,
 		pageLiveUrl,
@@ -298,7 +301,9 @@
 	});
 	const account = createAccountDataController<LoadedEditorAuthState>({
 		authClient: auth,
+		offlineStore: browser ? createOfflineAuthStore(window.localStorage) : undefined,
 		adapter: {
+			beforeSignOut: confirmSignOut,
 			loadAnonymous: () => loadBlankAccountData(null),
 			loadAccount: (user, options) => loadBlankAccountData(user, options),
 			async restoreLocalContext(user) {
@@ -324,6 +329,7 @@
 		},
 		onAuthChanged(nextUser) {
 			writeCachedAuthSession(nextUser);
+			setActiveSession(nextUser?.sessionId ?? null);
 		}
 	});
 	let accountState = account.getState();
@@ -750,6 +756,134 @@
 		clearAllToasts();
 		await account.logoutAccountSession(sessionId, userId);
 	}
+
+	// Signing out removes the account's pages from this device, so the pages that never reached
+	// the account are saved first. Only when that cannot be done is the person asked.
+	let signOutPrompt: {
+		offline: boolean;
+		pages: number;
+		resolve: (proceed: boolean) => void;
+	} | null = null;
+
+	/** Pages with changes the account does not have, and that are worth keeping. */
+	function unsyncedPages(pages: EditorPage[], userId: string) {
+		return pages.filter(
+			(page) =>
+				page.userId === userId &&
+				!page.isEphemeral &&
+				page.syncStatus !== 'synced' &&
+				// A page deleted or emptied before it ever reached the account holds nothing.
+				!(page.serverRevision == null && (page.deletedAt !== null || page.content.trim() === ''))
+		);
+	}
+
+	async function countUnsynced(userId: string, active: boolean): Promise<number> {
+		if (active) return unsyncedPages(session.pages, userId).length;
+		const stored = await EditorStorage.loadUserState(userId).catch(() => null);
+		return stored ? unsyncedPages(stored.pages, userId).length : 0;
+	}
+
+	async function confirmSignOut(request: SignOutRequest): Promise<boolean> {
+		await saveQueue.idle();
+		let unsynced = await countUnsynced(request.userId, request.active);
+		if (unsynced === 0) return true;
+		if (request.online) {
+			// Always try to save first.
+			if (request.active) await executeSync({ showSuccessNotice: false });
+			else {
+				const target = accountState.sessions.find((entry) => entry.userId === request.userId);
+				if (target) await syncInactiveAccount(target);
+			}
+			unsynced = await countUnsynced(request.userId, request.active);
+			if (unsynced === 0) return true;
+		}
+		return new Promise<boolean>((resolve) => {
+			signOutPrompt = { offline: !request.online, pages: unsynced, resolve };
+		});
+	}
+
+	function answerSignOutPrompt(proceed: boolean) {
+		const prompt = signOutPrompt;
+		signOutPrompt = null;
+		prompt?.resolve(proceed);
+	}
+
+	function describeUnsynced(pages: number) {
+		return `${pages} ${pages === 1 ? 'page' : 'pages'}`;
+	}
+
+	/** Syncs a signed-in account that is not the one on screen, from what this device stored. */
+	async function syncInactiveAccount(target: AuthSessionSummary): Promise<boolean> {
+		if (!isBrowserOnline()) return false;
+		if (activeSync) await activeSync.catch(() => {});
+		try {
+			const stored = await EditorStorage.loadUserState(target.userId);
+			if (!stored || unsyncedPages(stored.pages, target.userId).length === 0) return true;
+			const result = await syncUserPages(
+				pagesApiForSession(target.sessionId),
+				target.userId,
+				stored,
+				new Date(),
+				undefined,
+				{ includeShared: false }
+			);
+			await EditorStorage.saveUserState(target.userId, result.session, {
+				removedPageIds: [],
+				writerId: tabId,
+				adoptions: result.adoptions
+			});
+			return result.pageSyncError === undefined;
+		} catch (error) {
+			console.error('Could not sync an account that is not active:', error);
+			return false;
+		}
+	}
+
+	// Accounts that are signed in but not shown keep syncing in the background, and say so when
+	// they cannot.
+	let inactiveUnsynced: Array<{ userId: string; label: string; pages: number }> = [];
+	let inactiveSyncing = false;
+	let inactiveSyncTimer: ReturnType<typeof setTimeout> | null = null;
+
+	function scheduleInactiveSync(delayMs = 800) {
+		if (!browser) return;
+		if (inactiveSyncTimer) clearTimeout(inactiveSyncTimer);
+		inactiveSyncTimer = setTimeout(() => {
+			inactiveSyncTimer = null;
+			void syncInactiveAccounts();
+		}, delayMs);
+	}
+
+	async function syncInactiveAccounts() {
+		if (!loaded || inactiveSyncing || accountState.contextTransition) return;
+		inactiveSyncing = true;
+		try {
+			const remaining: typeof inactiveUnsynced = [];
+			for (const other of accountState.sessions.filter(
+				(entry) => entry.userId !== authUser?.userId
+			)) {
+				let pages = await countUnsynced(other.userId, false);
+				if (pages > 0 && isBrowserOnline()) {
+					await syncInactiveAccount(other);
+					pages = await countUnsynced(other.userId, false);
+				}
+				if (pages > 0) {
+					remaining.push({
+						userId: other.userId,
+						label: other.displayName || other.email || 'Another account',
+						pages
+					});
+				}
+			}
+			inactiveUnsynced = remaining;
+		} finally {
+			inactiveSyncing = false;
+		}
+	}
+
+	// Re-checked when the set of signed-in accounts, or the one on screen, changes.
+	$: inactiveSyncKey = `${accountState.sessions.map((entry) => entry.sessionId).join(',')}|${authUser?.sessionId ?? ''}`;
+	$: if (loaded && inactiveSyncKey) scheduleInactiveSync();
 
 	async function resolveAnonymousImport(addAnonymousToAccount: boolean) {
 		if (authUser && pendingAnonymousImportSession) {
@@ -1475,8 +1609,12 @@
 		setTimeout(() => void account.initialize({ initialUser: cachedAuthSession }), 0);
 
 		window.addEventListener(APP_UPDATED_NOTICE_EVENT, handleAppUpdatedNotice);
+		const inactiveRetry = setInterval(() => {
+			if (inactiveUnsynced.length > 0 && isBrowserOnline()) void syncInactiveAccounts();
+		}, 45_000);
 
 		return () => {
+			clearInterval(inactiveRetry);
 			mobileViewportMedia.removeEventListener('change', syncMobileViewport);
 		};
 	});
@@ -1498,6 +1636,7 @@
 		pagesChannel = null;
 		tabCursors?.close();
 		tabCursors = null;
+		if (inactiveSyncTimer) clearTimeout(inactiveSyncTimer);
 		tabDocs.destroy();
 		doorbell.close();
 		liveRoom.close();
@@ -2314,6 +2453,8 @@
 
 	function handleWindowOnline() {
 		networkOnline = true;
+		void account.connectionReturned();
+		scheduleInactiveSync(0);
 		void recoverFromIndexedDb();
 		appSyncStatus = getSettledAppSyncStatus(session);
 		requestImmediateSync();
@@ -2487,16 +2628,48 @@
 		</Navbar>
 	</div>
 
-	{#if localSaveFailed || savingBlocked}
-		<div class="save-warning" role="alert">
+	{#if localSaveFailed || savingBlocked || inactiveUnsynced.length > 0}
+		<div class="save-warnings">
 			{#if localSaveFailed}
-				This device could not save your latest changes, so they exist only in this tab. Keep it open
-				and copy anything important.
-				<Button size="sm" onclick={retryLocalSave}>Retry saving</Button>
-			{:else}
-				Your saved pages are still loading. What you type now is not saved yet.
+				<div class="save-warning" role="alert">
+					This device could not save your latest changes, so they exist only in this tab. Keep it
+					open and copy anything important.
+					<Button size="sm" onclick={retryLocalSave}>Retry saving</Button>
+				</div>
+			{:else if savingBlocked}
+				<div class="save-warning" role="alert">
+					Your saved pages are still loading. What you type now is not saved yet.
+				</div>
+			{/if}
+			{#if inactiveUnsynced.length > 0}
+				<div class="save-warning" role="alert">
+					{inactiveUnsynced
+						.map((entry) => `${entry.label} (${describeUnsynced(entry.pages)})`)
+						.join(', ')}
+					{inactiveUnsynced.length === 1 ? 'has' : 'have'} changes that are not saved to
+					{inactiveUnsynced.length === 1 ? 'that account' : 'those accounts'} yet. They are kept on this
+					device and nothing is being sent while
+					{networkOnline ? 'the server cannot be reached' : "you're offline"}; they sync as soon as
+					that changes.
+					{#if networkOnline}
+						<Button size="sm" onclick={() => scheduleInactiveSync(0)}>Try now</Button>
+					{/if}
+				</div>
 			{/if}
 		</div>
+	{/if}
+
+	{#if signOutPrompt}
+		<ConfirmModal
+			title="Sign out without saving?"
+			message={signOutPrompt.offline
+				? `You're offline, so changes to ${describeUnsynced(signOutPrompt.pages)} in this account cannot be saved to it first. Signing out now removes the account from this device, and those changes will be lost.`
+				: `Changes to ${describeUnsynced(signOutPrompt.pages)} in this account could not be saved to it just now. Signing out now removes the account from this device, and those changes will be lost.`}
+			actionLabel="Sign out anyway"
+			danger
+			onCancel={() => answerSignOutPrompt(false)}
+			onConfirm={() => answerSignOutPrompt(true)}
+		/>
 	{/if}
 
 	{#if pendingPublicLink && (linkState === 'loading' || linkState === 'offline' || linkState === 'error' || linkState === 'ready')}
@@ -2849,7 +3022,26 @@
 </AppShell>
 
 <style>
-	.save-warning,
+	.save-warnings {
+		position: fixed;
+		z-index: 29;
+		inset-inline: var(--space-3);
+		bottom: var(--space-3);
+		max-width: 36rem;
+		margin-inline: auto;
+		display: grid;
+		gap: var(--space-2);
+	}
+
+	.save-warning {
+		padding: var(--space-2) var(--space-3);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-2);
+		background: var(--color-bg);
+		box-shadow: var(--shadow-2);
+		font-size: var(--font-size-sm);
+	}
+
 	.page-link-status {
 		position: fixed;
 		z-index: 28;
