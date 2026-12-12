@@ -6,8 +6,8 @@ import {
 	anchorSelection,
 	applyLocalPageText,
 	bootstrapPageCrdt,
+	lineageCompatible,
 	readPageText,
-	sameLineage,
 	snapshotPageDoc
 } from './page-doc';
 import {
@@ -72,11 +72,16 @@ export function createTabDocs(options: { writerId: string }): TabDocs {
 
 	function open(pageId: string, crdt: PageCrdtState): Entry {
 		let entry = entries.get(pageId);
-		if (entry && !sameLineage(entry.lineage, crdt.lineage)) {
+		if (
+			entry &&
+			!lineageCompatible({ lineage: entry.lineage, state: Y.encodeStateAsUpdate(entry.doc) }, crdt)
+		) {
 			entry.doc.destroy();
 			entries.delete(pageId);
 			entry = undefined;
 		}
+		// An older version of the app drops a base's name but keeps its changes; keep the name.
+		if (entry) entry.lineage ??= crdt.lineage;
 		if (!entry) {
 			const created: Entry = {
 				doc: new Y.Doc({ gc: true }),
@@ -129,7 +134,7 @@ export function createTabDocs(options: { writerId: string }): TabDocs {
 		absorb(stored, current) {
 			if (!current.crdt || !stored.crdt) return mergeStoredPage(stored, current, options.writerId);
 			// Documents on different bases cannot merge here; the next save reconciles them.
-			if (!sameLineage(current.crdt.lineage, stored.crdt.lineage)) return current;
+			if (!lineageCompatible(current.crdt, stored.crdt)) return current;
 			const entry = open(current.id, current.crdt);
 			const selection = anchorSelection(entry.doc, current);
 			const merged = mergeStoredPage(stored, current, options.writerId);

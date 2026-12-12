@@ -89,3 +89,13 @@ test('tabs get distinct identities and malformed messages are ignored', () => {
 	channel.onmessage?.({ data: { type: 'cursor', tabId: 'x' } });
 	assert.deepEqual(a.peers('user-a', 'p'), []);
 });
+
+test('a tab tells the others who the live room knows it as, so the room entry can be dropped', () => {
+	const connect = network();
+	const a = createTabCursors({ tabId: 'tab-a', channel: connect(1), ...quiet });
+	const b = createTabCursors({ tabId: 'tab-b', channel: connect(2), ...quiet });
+	b.setCursor('user-a', 'page-1', CURSOR, 'peer-7');
+	assert.equal(a.peers('user-a', 'page-1')[0]!.roomPeerId, 'peer-7');
+	b.setCursor('user-a', 'page-1', CURSOR);
+	assert.equal(a.peers('user-a', 'page-1')[0]!.roomPeerId, null, 'not in a room any more');
+});

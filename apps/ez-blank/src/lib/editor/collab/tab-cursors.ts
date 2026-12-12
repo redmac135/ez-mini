@@ -11,6 +11,8 @@ type CursorMessage = {
 	name: string;
 	color: string;
 	cursor: LiveCursor | null;
+	/** Who the live room knows this tab as, so the room's entry for it is not shown twice. */
+	roomPeerId: string | null;
 };
 type TabMessage = CursorMessage | { type: 'leave'; tabId: string };
 
@@ -32,12 +34,21 @@ export interface TabCursorsOptions {
 	clearInterval?: (handle: unknown) => void;
 }
 
+export interface TabCursorSource extends RemoteCursorSource {
+	roomPeerId: string | null;
+}
+
 export interface TabCursors {
 	identity: { name: string; color: string };
 	/** Shares this tab's caret on a page, or clears it. */
-	setCursor(scope: string, pageId: string, cursor: LiveCursor | null): void;
+	setCursor(
+		scope: string,
+		pageId: string,
+		cursor: LiveCursor | null,
+		roomPeerId?: string | null
+	): void;
 	/** Other tabs' carets on a page of this account. */
-	peers(scope: string, pageId: string): RemoteCursorSource[];
+	peers(scope: string, pageId: string): TabCursorSource[];
 	close(): void;
 }
 
@@ -80,7 +91,12 @@ export function createTabCursors(options: TabCursorsOptions): TabCursors {
 	const ttlMs = options.ttlMs ?? 12_000;
 	const identity = tabIdentity(options.tabId);
 	const known = new Map<string, { message: CursorMessage; seenAt: number }>();
-	let own: { scope: string; pageId: string; cursor: LiveCursor | null } | null = null;
+	let own: {
+		scope: string;
+		pageId: string;
+		cursor: LiveCursor | null;
+		roomPeerId: string | null;
+	} | null = null;
 
 	function send() {
 		if (!own || !options.channel) return;
@@ -91,7 +107,8 @@ export function createTabCursors(options: TabCursorsOptions): TabCursors {
 			pageId: own.pageId,
 			name: identity.name,
 			color: identity.color,
-			cursor: own.cursor
+			cursor: own.cursor,
+			roomPeerId: own.roomPeerId
 		};
 		options.channel.postMessage(message);
 	}
@@ -139,12 +156,12 @@ export function createTabCursors(options: TabCursorsOptions): TabCursors {
 
 	return {
 		identity,
-		setCursor(scope, pageId, cursor) {
-			own = { scope, pageId, cursor };
+		setCursor(scope, pageId, cursor, roomPeerId = null) {
+			own = { scope, pageId, cursor, roomPeerId };
 			send();
 		},
 		peers(scope, pageId) {
-			const peers: RemoteCursorSource[] = [];
+			const peers: TabCursorSource[] = [];
 			for (const { message, seenAt } of known.values()) {
 				if (message.scope !== scope || message.pageId !== pageId) continue;
 				if (now() - seenAt > ttlMs) continue;
@@ -152,7 +169,8 @@ export function createTabCursors(options: TabCursorsOptions): TabCursors {
 					id: `tab:${message.tabId}`,
 					name: message.name,
 					color: message.color,
-					cursor: message.cursor
+					cursor: message.cursor,
+					roomPeerId: typeof message.roomPeerId === 'string' ? message.roomPeerId : null
 				});
 			}
 			return peers;

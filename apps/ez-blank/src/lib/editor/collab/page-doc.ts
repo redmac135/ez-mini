@@ -132,6 +132,42 @@ export function textHash(...parts: string[]) {
 	return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16).padStart(14, '0');
 }
 
+/**
+ * The client ID a base's changes are written under. Reserved 0 is the server's seed; any other
+ * fixed ID derived from the base is fine, and every tab derives the same one.
+ */
+export function clientIdForLineage(lineage: string) {
+	const id = Number.parseInt(lineage.slice(-8), 16) >>> 0;
+	return id === 0 ? 1 : id;
+}
+
+/** True when `state` holds changes that `base` does not. */
+export function stateHasChangesBeyond(base: Uint8Array, state: Uint8Array) {
+	const known = Y.decodeStateVector(Y.encodeStateVectorFromUpdate(base));
+	for (const [client, clock] of Y.decodeStateVector(Y.encodeStateVectorFromUpdate(state))) {
+		if (clock > (known.get(client) ?? 0)) return true;
+	}
+	return false;
+}
+
+/**
+ * Whether two documents grew from one base. The same name is the usual case. An older version
+ * of the app rebuilds a merged document without the base's name but keeps its changes, so a
+ * document that holds the base's changes under its derived client ID counts too.
+ */
+export function lineageCompatible(
+	left: { lineage?: string; state: Uint8Array },
+	right: { lineage?: string; state: Uint8Array }
+) {
+	if (sameLineage(left.lineage, right.lineage)) return true;
+	const holdsBase = (side: { state: Uint8Array }, lineage: string | undefined) => {
+		if (!isBootstrapLineage(lineage)) return false;
+		const vector = Y.decodeStateVector(Y.encodeStateVectorFromUpdate(side.state));
+		return (vector.get(clientIdForLineage(lineage)) ?? 0) > 0;
+	};
+	return holdsBase(left, right.lineage) || holdsBase(right, left.lineage);
+}
+
 /** A document with no text, which is also what the server seeds for an empty page. */
 export function emptyPageCrdt(): PageCrdtState {
 	const doc = new Y.Doc({ gc: true });
@@ -150,9 +186,7 @@ export function bootstrapPageCrdt(page: { id: string; content: string; title: st
 	if (!page.content && !customTitle) return emptyPageCrdt();
 	const lineage = `${BOOTSTRAP_LINEAGE_PREFIX}${textHash(page.id, page.content, customTitle)}`;
 	const doc = new Y.Doc({ gc: true });
-	// Reserved 0 is the server's seed; any other fixed ID derived from the base is fine.
-	doc.clientID = (Number.parseInt(lineage.slice(-8), 16) >>> 0 || 1) >>> 0;
-	if (doc.clientID === 0) doc.clientID = 1;
+	doc.clientID = clientIdForLineage(lineage);
 	applyLocalPageText(doc, page);
 	const empty = new Y.Doc({ gc: true });
 	const crdt = snapshotPageDoc(doc, { serverVector: Y.encodeStateVector(empty) }, '0', lineage);

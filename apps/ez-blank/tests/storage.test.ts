@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import * as Y from 'yjs';
 import { DEFAULT_PREFERENCES } from '../src/lib/editor/core/preferences.ts';
 import { createPage, type EditorSession } from '../src/lib/editor/core/session.ts';
-import { EditorStorage } from '../src/lib/editor/persistence/storage.ts';
+import { EditorStorage, storedPageBehind } from '../src/lib/editor/persistence/storage.ts';
+import { LOCAL_RECORD_FORMAT } from '../src/lib/editor/persistence/records.ts';
 import { ANONYMOUS_USERID } from '../src/lib/editor/persistence/records.ts';
 import { captureSessionCrdtEdits } from '../src/lib/editor/sync.ts';
 import {
@@ -621,4 +622,83 @@ test('a failed indexedDB.open is tried again by the next read or write', async (
 		else target.indexedDB = original;
 		EditorStorage.resetForTests();
 	}
+});
+
+// An older version of the app merges documents without keeping the name of their base, and
+// writes records without the format stamp. These cover what a newer tab must then do.
+
+test('a document whose base lost its name by an older version still merges with its own base', async () => {
+	const stored = createSession('user-a');
+	const based = bootstrapPageCrdt({ id: 'page-a', content: 'alpha', title: 'A' });
+	stored.pages[0]!.crdt = based;
+	stored.pages[0]!.content = stored.pages[0]!.text = 'alpha';
+	await EditorStorage.saveUserState('user-a', stored);
+
+	// What an older tab writes back after merging: the same changes, the base unnamed.
+	const rewritten = createSession('user-a');
+	const unnamed = { ...based, lineage: undefined };
+	delete (unnamed as { lineage?: string }).lineage;
+	rewritten.pages[0]!.crdt = unnamed;
+	rewritten.pages[0]!.content = rewritten.pages[0]!.text = 'alpha';
+	const result = await EditorStorage.saveUserState('user-a', rewritten, {
+		removedPageIds: [],
+		writerId: 'older'
+	});
+
+	assert.deepEqual(result.forkedIds, [], 'no conflict copy for the same base');
+	const saved = (await EditorStorage.loadUserPage('user-a', 'page-a'))!;
+	assert.equal(saved.content, 'alpha');
+	assert.equal(saved.crdt?.lineage, based.lineage, 'the base keeps its name');
+});
+
+test('a stored page that lost the document, its changes, or its stamp is behind the tab that has them', () => {
+	const doc = new Y.Doc({ gc: true });
+	doc.getText('content').insert(0, 'kept');
+	const full = {
+		state: Y.encodeStateAsUpdate(doc),
+		serverVector: Y.encodeStateVector(new Y.Doc()),
+		serverSeq: '0'
+	};
+	const older = new Y.Doc({ gc: true });
+	older.clientID = doc.clientID;
+	older.getText('content').insert(0, 'ke');
+	const fewer = { ...full, state: Y.encodeStateAsUpdate(older) };
+	const page = (crdt: typeof full | undefined, format: number | undefined) => ({
+		...createPage('kept', { id: 'p', userId: 'u', isEphemeral: false }),
+		...(crdt && { crdt }),
+		...(format !== undefined && { format })
+	});
+
+	assert.equal(
+		storedPageBehind(page(full, LOCAL_RECORD_FORMAT), page(full, LOCAL_RECORD_FORMAT)),
+		false
+	);
+	assert.equal(
+		storedPageBehind(page(undefined, LOCAL_RECORD_FORMAT), page(full, LOCAL_RECORD_FORMAT)),
+		true,
+		'document replaced by text'
+	);
+	assert.equal(
+		storedPageBehind(page(fewer, LOCAL_RECORD_FORMAT), page(full, LOCAL_RECORD_FORMAT)),
+		true,
+		'changes missing'
+	);
+	assert.equal(
+		storedPageBehind(page(full, undefined), page(full, LOCAL_RECORD_FORMAT)),
+		true,
+		'stamp lost'
+	);
+	assert.equal(
+		storedPageBehind(page(full, LOCAL_RECORD_FORMAT), page(undefined, undefined)),
+		false,
+		'nothing to restore'
+	);
+	doc.destroy();
+	older.destroy();
+});
+
+test('every record this version writes carries the format stamp', async () => {
+	await EditorStorage.saveUserState('user-a', createSession('user-a'));
+	const page = (await EditorStorage.loadUserPage('user-a', 'page-a'))!;
+	assert.equal(page.format, LOCAL_RECORD_FORMAT);
 });

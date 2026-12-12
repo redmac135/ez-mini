@@ -6,6 +6,13 @@ export const UPDATED_AT_INDEX = 'updatedAt';
 
 export const ANONYMOUS_USERID = 'anonymous';
 
+/**
+ * Stamped on every page record this version of the app writes. An older version rebuilds
+ * records without it, so a tab that finds its own record without the stamp knows an older tab
+ * wrote over it.
+ */
+export const LOCAL_RECORD_FORMAT = 2;
+
 export type PageShareRole = 'view' | 'edit';
 
 export interface PageLinkAccess {
@@ -21,6 +28,8 @@ export interface PageRecord {
 	userId: string;
 	/** Random per-tab id used only to distinguish a continuing draft from a sibling-tab edit. */
 	writerId?: string;
+	/** The record format of the version of the app that wrote this record; see LOCAL_RECORD_FORMAT. */
+	format?: number;
 	sharedRole?: PageShareRole;
 	link?: PageLinkAccess;
 	title: string;

@@ -13,6 +13,7 @@ import {
 import {
 	ANONYMOUS_USERID,
 	BLANK_DB_NAME,
+	LOCAL_RECORD_FORMAT,
 	PAGES_STORE_NAME,
 	SETTINGS_STORE_NAME,
 	SETTING_ACTIVE_PAGE_ID,
@@ -30,9 +31,10 @@ import {
 import {
 	createPageDoc,
 	hasPendingChanges,
+	lineageCompatible,
 	readPageText,
-	sameLineage,
 	snapshotPageDoc,
+	stateHasChangesBeyond,
 	type PageText
 } from '../collab/page-doc';
 
@@ -182,6 +184,21 @@ export function mergeStoredPage(
 		toPageRecord(current, stored.userId, writerId)
 	);
 	return { ...toEditorPage(merged.record), isEphemeral: merged.record.isEphemeral };
+}
+
+/**
+ * Whether the stored copy of a page lost something the tab still has: the document, the
+ * changes in it, or its base. Another tab's save never does this; an older version of the app
+ * can. The tab then saves its copy back.
+ */
+export function storedPageBehind(stored: EditorPage, merged: EditorPage): boolean {
+	if (!merged.crdt) return false;
+	if (!stored.crdt) return true;
+	if (stored.format !== LOCAL_RECORD_FORMAT) return true;
+	return (
+		(merged.crdt.lineage !== undefined && stored.crdt.lineage !== merged.crdt.lineage) ||
+		stateHasChangesBeyond(stored.crdt.state, merged.crdt.state)
+	);
 }
 
 export interface PageAdoption {
@@ -486,6 +503,7 @@ function toPageRecord(page: EditorPage, userId: string, writerId?: string): Page
 		id: page.id,
 		userId,
 		...(writerId && { writerId }),
+		format: LOCAL_RECORD_FORMAT,
 		...(page.sharedRole && { sharedRole: page.sharedRole }),
 		...(page.link && { link: page.link }),
 		serverRevision: page.serverRevision ?? null,
@@ -525,7 +543,7 @@ function mergeConcurrentPageRecord(
 	if (!existing || existing.userId !== incoming.userId) return { record: incoming };
 
 	if (existing.crdt && incoming.crdt) {
-		if (sameLineage(existing.crdt.lineage, incoming.crdt.lineage)) {
+		if (lineageCompatible(existing.crdt, incoming.crdt)) {
 			return { record: mergeSameBaseRecords(existing, incoming) };
 		}
 		return mergeAcrossBases(existing, incoming, adoption);
@@ -619,7 +637,11 @@ function mergeSameBaseRecords(existing: PageRecord, incoming: PageRecord): PageR
 		existing.deletedAt && !incoming.deletedAt
 			? mergePageSyncStatus(existing.syncStatus, merged.syncStatus)
 			: merged.syncStatus;
-	return mergeRecordFields(existing, incoming, { ...merged, syncStatus });
+	// Whichever side still names the base keeps it named.
+	const lineage = incoming.crdt!.lineage ?? existing.crdt!.lineage;
+	const crdt =
+		lineage && merged.crdt.lineage !== lineage ? { ...merged.crdt, lineage } : merged.crdt;
+	return mergeRecordFields(existing, incoming, { ...merged, crdt, syncStatus });
 }
 
 function mergeRecordFields(
@@ -754,6 +776,7 @@ function toEditorPage(page: PageRecord): EditorPage {
 		...(page.link && { link: page.link }),
 		serverRevision: page.serverRevision ?? null,
 		...(isPageCrdtState(page.crdt) && { crdt: page.crdt }),
+		...(page.format && { format: page.format }),
 		editGeneration: page.editGeneration ?? 0,
 		title: page.title,
 		content: page.content,

@@ -74,7 +74,7 @@
 		type ThemeMode
 	} from '$lib/editor/core/preferences';
 	import { EditorStorage } from '$lib/editor/persistence/storage';
-	import { ANONYMOUS_USERID } from '$lib/editor/persistence/records';
+	import { ANONYMOUS_USERID, LOCAL_RECORD_FORMAT } from '$lib/editor/persistence/records';
 	import { getAnonymousFruitName } from '$lib/editor/anonymous-name';
 	import {
 		applyCrdtMerges,
@@ -100,10 +100,11 @@
 	import {
 		createTabCursors,
 		type TabChannel,
-		type TabCursors
+		type TabCursors,
+		type TabCursorSource
 	} from '$lib/editor/collab/tab-cursors';
 	import { createSaveQueue, type SaveJob } from '$lib/editor/persistence/save-queue';
-	import type { PageAdoption } from '$lib/editor/persistence/storage';
+	import { storedPageBehind, type PageAdoption } from '$lib/editor/persistence/storage';
 	import type { RemoteCursorSource } from '$lib/editor/collab/live-page';
 	import { createLiveRoom, type LiveJoin, type LivePeer } from '$lib/editor/collab/live-room';
 	import { applyLiveUpdates } from '$lib/editor/collab/live-page';
@@ -201,6 +202,10 @@
 	let tabCursorChannel: BroadcastChannel | null = null;
 	let tabPeerVersion = 0;
 	let suppressEditorFocus = false;
+	// Pages this tab has written with the current record format. A stored copy of one that no
+	// longer carries the stamp was rewritten by an older version of the app.
+	const savedByThisTab = new SvelteSet<string>();
+	let olderTabSeen = false;
 	let shownUserId: string | null = null;
 	// The last write to this device's storage failed, so edits are only in memory.
 	let localSaveFailed = false;
@@ -253,7 +258,10 @@
 			requestImmediateSync();
 		},
 		onLeft(pageId) {
-			if (liveJoin?.pageId === pageId) liveJoin = null;
+			if (liveJoin?.pageId === pageId) {
+				liveJoin = null;
+				queueLiveCursor();
+			}
 			livePeers = [];
 			liveUpdates.delete(pageId);
 		}
@@ -432,7 +440,7 @@
 	$: liveOnActivePage = liveJoin !== null && liveJoin.pageId === activePage.id;
 	// Other collaborators' carets: the live room's when it is joined, otherwise the other tabs'.
 	$: tabPeers = readTabPeers(tabPeerVersion, activePage, authUser);
-	$: cursorSources = (liveOnActivePage ? livePeers : tabPeers) as RemoteCursorSource[];
+	$: cursorSources = mergeCursorSources(tabPeers, liveOnActivePage ? livePeers : []);
 	$: remoteCursors =
 		activePage?.crdt && cursorSources.some((peer) => peer.cursor)
 			? tabDocs.resolve(activePage, cursorSources)
@@ -1921,6 +1929,9 @@
 			job.userId === ANONYMOUS_USERID
 				? await EditorStorage.saveAnonymousState(job.snapshot, options)
 				: await EditorStorage.saveUserState(job.userId, job.snapshot, options);
+		for (const page of job.snapshot.pages) {
+			if (page.crdt) savedByThisTab.add(page.id);
+		}
 		broadcastPageUpdates(
 			[...job.events, ...result.forkedIds.map((id) => ({ type: 'new-page' as const, id }))],
 			job.userId
@@ -1929,11 +1940,24 @@
 		for (const id of result.forkedIds) void refreshPageFromIndexedDb('new-page', id);
 	}
 
+	/**
+	 * Every other collaborator's caret: the other tabs of this browser, and the live room's
+	 * peers. A tab also in the room is listed by both, so the room's entry for it is dropped and
+	 * it keeps the name of its own tab.
+	 */
+	function mergeCursorSources(
+		tabs: TabCursorSource[],
+		room: RemoteCursorSource[]
+	): RemoteCursorSource[] {
+		const inRoomAsTab = new Set(tabs.map((peer) => peer.roomPeerId).filter(Boolean));
+		return [...tabs, ...room.filter((peer) => !inRoomAsTab.has(peer.id))];
+	}
+
 	function readTabPeers(
 		version: number,
 		page: EditorPage,
 		user: AuthSessionSummary | null
-	): RemoteCursorSource[] {
+	): TabCursorSource[] {
 		void version;
 		return tabCursors && page
 			? tabCursors.peers(getScopedUserId(user?.userId ?? null), page.id)
@@ -2022,27 +2046,39 @@
 		}
 
 		const existingPage = session.pages.find((entry) => entry.id === noteId) ?? null;
+		const merged = existingPage ? absorbStoredPage(page, existingPage) : { ...page };
+		const repair = checkStoredCopy(page, merged);
 		const nextSession: EditorSession = existingPage
 			? {
 					...session,
-					pages: session.pages.map((entry) =>
-						entry.id === noteId ? absorbStoredPage(page, existingPage) : entry
-					)
+					pages: session.pages.map((entry) => (entry.id === noteId ? merged : entry))
 				}
 			: {
 					...session,
-					pages: [...session.pages, { ...page }]
+					pages: [...session.pages, merged]
 				};
 
-		if (areEditorSessionsEquivalent(nextSession, session)) {
+		if (!repair && areEditorSessionsEquivalent(nextSession, session)) {
 			return;
 		}
 
 		replaceLocalSession(nextSession, {
-			persist: false,
+			persist: repair,
 			source: 'refreshPageFromIndexedDb:page-load',
 			details: { eventType, noteId }
 		});
+	}
+
+	/**
+	 * Whether the stored copy of a page lost what this tab holds, which another tab never does.
+	 * An older version of the app can: it rebuilds records without the stamp and replaces a
+	 * document with plain text. The tab then writes its copy back, and says what happened.
+	 */
+	function checkStoredCopy(stored: EditorPage, merged: EditorPage) {
+		if (stored.format !== LOCAL_RECORD_FORMAT && savedByThisTab.has(stored.id)) {
+			olderTabSeen = true;
+		}
+		return storedPageBehind(stored, merged);
 	}
 
 	/**
@@ -2061,6 +2097,37 @@
 	}
 
 	let recovering = false;
+
+	// Signed out, nothing reaches an account: the pages live only in this browser context, and
+	// a private window or cleared site data takes them. Said while that is true.
+	let anonymousNoticeDismissed = false;
+	if (browser) {
+		try {
+			anonymousNoticeDismissed = sessionStorage.getItem('blank-anonymous-notice') === 'dismissed';
+		} catch {
+			anonymousNoticeDismissed = false;
+		}
+	}
+	$: anonymousUnsaved =
+		loaded &&
+		!authUser &&
+		!accountState.contextTransition &&
+		!anonymousNoticeDismissed &&
+		session.pages.some(
+			(page) =>
+				!page.isEphemeral && !page.link && page.deletedAt === null && page.content.trim() !== ''
+		);
+	// Without IndexedDB nothing is kept; the in-memory fallback lives only as long as the tab.
+	const storageDurable = !browser || typeof indexedDB !== 'undefined';
+
+	function dismissAnonymousNotice() {
+		anonymousNoticeDismissed = true;
+		try {
+			sessionStorage.setItem('blank-anonymous-notice', 'dismissed');
+		} catch {
+			// The notice stays dismissed for this page load.
+		}
+	}
 
 	// Typing before the saved pages are read is kept in memory only, and says so.
 	$: savingBlocked = !loaded && !localReadFailed && editedPageIds.size > 0;
@@ -2086,16 +2153,20 @@
 			if (!stored || key !== sharingAccountKey(account.getState().user)) return;
 			if (account.getState().contextTransition) return;
 			const current = new Map(session.pages.map((page) => [page.id, page]));
+			let repair = false;
 			const pages = session.pages.map((page) => {
 				const copy = stored.pages.find((entry) => entry.id === page.id);
-				return copy ? absorbStoredPage(copy, page) : page;
+				if (!copy) return page;
+				const merged = absorbStoredPage(copy, page);
+				repair = checkStoredCopy(copy, merged) || repair;
+				return merged;
 			});
 			for (const copy of stored.pages) {
 				if (!current.has(copy.id) && copy.userId === userId) pages.push({ ...copy });
 			}
 			const nextSession = { ...session, pages };
-			if (!areEditorSessionsEquivalent(nextSession, session)) {
-				replaceLocalSession(nextSession, { persist: false, source: 'recoverFromIndexedDb' });
+			if (repair || !areEditorSessionsEquivalent(nextSession, session)) {
+				replaceLocalSession(nextSession, { persist: repair, source: 'recoverFromIndexedDb' });
 			}
 		} catch (error) {
 			console.error('Failed to catch up with stored pages:', error);
@@ -2318,7 +2389,8 @@
 			// Null while edits are not yet in the document; the next one sends it.
 			const cursor = activePage.deletedAt === null ? tabDocs.cursor(activePage) : null;
 			// Other tabs of this account show where this one is, with or without a connection.
-			tabCursors?.setCursor(getScopedUserId(), activePage.id, cursor);
+			const roomPeerId = liveJoin && liveJoin.pageId === activePage.id ? liveJoin.self : null;
+			tabCursors?.setCursor(getScopedUserId(), activePage.id, cursor, roomPeerId);
 			if (!liveJoin || liveJoin.role === 'view' || liveJoin.pageId !== activePage.id) return;
 			if (cursor) liveRoom.sendCursor(cursor);
 		}, LIVE_CURSOR_DELAY_MS);
@@ -2644,7 +2716,7 @@
 		</Navbar>
 	</div>
 
-	{#if localSaveFailed || savingBlocked || inactiveUnsynced.length > 0}
+	{#if localSaveFailed || savingBlocked || inactiveUnsynced.length > 0 || olderTabSeen || anonymousUnsaved || !storageDurable}
 		<div class="save-warnings">
 			{#if localSaveFailed}
 				<div class="save-warning" role="alert">
@@ -2655,6 +2727,26 @@
 			{:else if savingBlocked}
 				<div class="save-warning" role="alert">
 					Your saved pages are still loading. What you type now is not saved yet.
+				</div>
+			{/if}
+			{#if !storageDurable}
+				<div class="save-warning" role="alert">
+					This browser is not letting Blank keep pages on this device, so what you write is lost
+					when this tab closes.
+				</div>
+			{/if}
+			{#if olderTabSeen}
+				<div class="save-warning" role="alert">
+					A tab running an older version of Blank changed your pages. This tab put back its latest
+					changes. Reload the older tab so it stops overwriting them.
+				</div>
+			{/if}
+			{#if anonymousUnsaved}
+				<div class="save-warning" role="alert">
+					Not saved to an account. You are signed out, so these pages are kept only in this browser;
+					clearing site data or closing a private window deletes them.
+					<Button size="sm" onclick={() => void openLoginOrAccountList()}>Sign in</Button>
+					<Button size="sm" onclick={dismissAnonymousNotice}>Dismiss</Button>
 				</div>
 			{/if}
 			{#if inactiveUnsynced.length > 0}
