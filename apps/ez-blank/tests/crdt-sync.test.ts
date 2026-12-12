@@ -214,6 +214,8 @@ class FakeServer {
 					if (!role) throw notFound();
 					if (role === 'view') throw Object.assign(new Error('View only.'), { status: 403 });
 					const row = this.rows.get(pageId)!;
+					if (!row.crdt_enabled)
+						throw Object.assign(new Error('Page document is not seeded yet.'), { status: 409 });
 					row.crdt_seq += 1;
 					const log = this.log.get(pageId) ?? [];
 					log.push({ seq: row.crdt_seq, update: unb64(body.update) });
@@ -1006,4 +1008,63 @@ test('a text page an older tab renamed the base of still syncs as text, and is n
 		'the base text is on the server once'
 	);
 	assert.ok(server.text().includes('+edit'));
+});
+
+test('an empty page the server holds as text, typed into here, reaches the server', async () => {
+	EditorStorage.resetForTests();
+	const server = new FakeServer();
+	server.addPage('');
+	const first = await syncUserPages(server.api(OWNER), OWNER, {
+		pages: [],
+		activePageId: 'other-page'
+	});
+	const known = first.session.pages.find((entry) => entry.id === PAGE)!;
+	assert.equal(server.rows.get(PAGE)!.crdt_enabled, false, 'still text on the server');
+
+	const tab = createTabDocs({ writerId: 'tab' });
+	let page = known;
+	for (const ch of 'typed') page = await typeInTab(tab, page, OWNER, (text) => text + ch, 'tab');
+
+	const result = await syncUserPages(server.api(OWNER), OWNER, {
+		pages: [page],
+		activePageId: PAGE
+	});
+
+	assert.equal(result.pageSyncError, undefined);
+	assert.equal(server.rows.get(PAGE)!.content, 'typed');
+	assert.equal(server.text(), 'typed');
+	const synced = result.session.pages.find((entry) => entry.id === PAGE)!;
+	assert.equal(synced.syncStatus, 'synced');
+	assert.equal(synced.content, 'typed');
+});
+
+test('a new page whose seed failed after its empty row was made reaches the server next pass', async () => {
+	EditorStorage.resetForTests();
+	const server = new FakeServer();
+	const tab = createTabDocs({ writerId: 'tab' });
+	let page = createPage('', { id: PAGE, userId: OWNER, isEphemeral: false });
+	for (const ch of 'offline') page = await typeInTab(tab, page, OWNER, (text) => text + ch, 'tab');
+	const failing = server.api(OWNER);
+	failing.docs!.seedPageDoc = async () => {
+		throw new TypeError('Failed to fetch');
+	};
+
+	await assert.rejects(
+		syncUserPages(failing, OWNER, { pages: [page], activePageId: PAGE }),
+		TypeError
+	);
+	assert.equal(server.rows.get(PAGE)!.content, '', 'the empty row was made');
+
+	const result = await syncUserPages(server.api(OWNER), OWNER, {
+		pages: [page],
+		activePageId: PAGE
+	});
+
+	assert.equal(result.pageSyncError, undefined);
+	assert.equal(server.rows.get(PAGE)!.content, 'offline');
+	assert.equal(server.text(), 'offline');
+	const synced = result.session.pages.find((entry) => entry.id === PAGE)!;
+	assert.equal(synced.syncStatus, 'synced');
+	assert.equal(synced.content, 'offline');
+	assert.deepEqual(forks({ session: result.session } as Device), []);
 });

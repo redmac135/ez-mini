@@ -358,6 +358,14 @@ export async function syncUserPages(
 			const created = await write({ ...local, title: UNTITLED_PAGE, content: '' });
 			const row = created.page;
 			if (!row) throw new Error('Missing page sync response.');
+			await syncCrdtFromRow(local, row);
+		}
+
+		/**
+		 * A page with a local document whose server row is still text. An empty row is seeded
+		 * from the same empty base as the local document; a row with text is not ours to seed.
+		 */
+		async function syncCrdtFromRow(local: EditorPage, row: RemotePageRow) {
 			if (row.content !== '' && !row.crdt_enabled) {
 				// Someone already uploaded text for this page, so its base is not ours to seed.
 				adoptions.push(adoptionOf(local));
@@ -410,6 +418,13 @@ export async function syncUserPages(
 					adoptions.push(adoptionOf(local));
 					return syncOwnedWhole({ ...local, crdt: undefined }, remote);
 				}
+				if (
+					remote &&
+					!remote.crdt_enabled &&
+					remote.deleted_at === null &&
+					local.deletedAt === null
+				)
+					return syncCrdtFromRow(local, remote);
 			}
 			return syncOwnedWhole(local, remote);
 		}

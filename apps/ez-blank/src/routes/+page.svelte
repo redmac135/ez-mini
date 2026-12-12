@@ -2084,12 +2084,26 @@
 		}
 	}
 
+	/**
+	 * Reads the stored pages once what this tab holds is stored, so a stored copy is never older
+	 * than the pages it is merged into. What the tab is still writing is read back with the copy,
+	 * not overtaken by it; a change made while the read was in flight means it is read again.
+	 */
+	async function readSettledStore<T>(read: () => Promise<T>): Promise<T> {
+		for (;;) {
+			await saveQueue.idle();
+			const held = session;
+			const value = await read();
+			if (session === held) return value;
+		}
+	}
+
 	async function refreshPageFromIndexedDb(eventType: LocalPageEventType, noteId: string) {
-		// What this tab is still writing is read back with the stored copy, not overtaken by it.
-		await saveQueue.idle();
 		const { user } = account.getState();
 		const key = sharingAccountKey(user);
-		const page = await EditorStorage.loadUserPage(getScopedUserId(user?.userId ?? null), noteId);
+		const page = await readSettledStore(() =>
+			EditorStorage.loadUserPage(getScopedUserId(user?.userId ?? null), noteId)
+		);
 		if (key !== sharingAccountKey(account.getState().user) || account.getState().contextTransition)
 			return;
 		if (!page) {
@@ -2309,8 +2323,7 @@
 			const user = account.getState().user;
 			const key = sharingAccountKey(user);
 			const userId = getScopedUserId(user?.userId ?? null);
-			await saveQueue.idle();
-			const stored = await EditorStorage.loadUserState(userId);
+			const stored = await readSettledStore(() => EditorStorage.loadUserState(userId));
 			if (!stored || key !== sharingAccountKey(account.getState().user)) return;
 			if (account.getState().contextTransition) return;
 			const current = new Map(session.pages.map((page) => [page.id, page]));

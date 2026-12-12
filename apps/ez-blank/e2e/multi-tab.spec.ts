@@ -895,6 +895,78 @@ test.describe('several accounts on one device', () => {
 		expect(pages.filter((entry) => entry.title.includes('Local conflict'))).toEqual([]);
 	});
 
+	test('a tab whose sync adopts the server document while it reads the stored pages stays on that document', async ({
+		context
+	}) => {
+		const server = new FakeServer();
+		const data = server.signIn(accountA);
+		data.addPage(PAGE, 'hello');
+		await server.attach(context);
+		const a = await context.newPage();
+		await storeLocalPages(a, accountA, [{ id: PAGE, content: 'hello', updatedAt: EARLY }]);
+		server.pagesBlocked = true;
+		await a.goto('/');
+		await expect(editorOf(a)).toContainText('hello', { timeout: 30000 });
+		await editorOf(a).click();
+		await a.keyboard.press('Control+End');
+		await a.keyboard.type('X');
+		await expect
+			.poll(async () => (await readStored(a)).find((entry) => entry.id === PAGE)?.content)
+			.toBe('helloX');
+		const bootstrap = (await readStored(a)).find((entry) => entry.id === PAGE)!.lineage;
+		expect(bootstrap).not.toBeNull();
+
+		// Another connection keeps a write open, so the tab's read of its stored pages waits.
+		await a.evaluate(
+			() =>
+				new Promise<void>((resolve, reject) => {
+					const flags = window as unknown as { releaseHold?: boolean };
+					flags.releaseHold = false;
+					const open = indexedDB.open('blank');
+					open.onerror = () => reject(open.error);
+					open.onsuccess = () => {
+						const db = open.result;
+						const tx = db.transaction(['pages', 'settings'], 'readwrite');
+						const store = tx.objectStore('pages');
+						const spin = () => {
+							if (!flags.releaseHold) store.count().onsuccess = spin;
+						};
+						tx.oncomplete = () => db.close();
+						spin();
+						resolve();
+					};
+				})
+		);
+		await a.evaluate(() => window.dispatchEvent(new Event('focus')));
+		await a.waitForTimeout(300);
+
+		// The sync finishes while that read is in flight and adopts the server's document.
+		server.pagesBlocked = false;
+		await triggerSync(a);
+		await expect.poll(() => data.rows.get(PAGE)!.crdt_enabled, { timeout: 30000 }).toBe(true);
+		await expect.poll(() => data.text(PAGE), { timeout: 30000 }).toBe('helloX');
+		await a.waitForTimeout(300);
+		await a.evaluate(() => {
+			(window as unknown as { releaseHold?: boolean }).releaseHold = true;
+		});
+		await expect
+			.poll(async () => (await readStored(a)).find((entry) => entry.id === PAGE)?.lineage, {
+				timeout: 15000
+			})
+			.not.toBe(bootstrap);
+
+		await editorOf(a).click();
+		await a.keyboard.press('Control+End');
+		await a.keyboard.type('YZ');
+		await expect
+			.poll(async () => (await readStored(a)).find((entry) => entry.id === PAGE)?.content)
+			.toBe('helloXYZ');
+		await a.waitForTimeout(1000);
+		const pages = (await readStored(a)).filter((entry) => entry.deletedAt === null);
+		expect(pages.filter((entry) => entry.title.includes('Local conflict'))).toEqual([]);
+		expect(pages.find((entry) => entry.id === PAGE)!.lineage).not.toBe(bootstrap);
+	});
+
 	test('a background sync of another account and a sync of the account on screen both run, one after the other', async ({
 		context
 	}) => {
