@@ -155,6 +155,22 @@ export class EditorStorage {
 
 const SETTING_SYNC_CURSOR = 'syncCursor';
 
+/**
+ * What a page becomes when a tab's copy meets the stored one: the same rules a save applies.
+ * Used to bring a stored page into a tab without replacing what the tab has typed.
+ */
+export function mergeStoredPage(
+	stored: EditorPage,
+	current: EditorPage,
+	writerId?: string
+): EditorPage {
+	const merged = mergeConcurrentPageRecord(
+		toPageRecord(stored, stored.userId),
+		toPageRecord(current, stored.userId, writerId)
+	);
+	return { ...toEditorPage(merged.record), isEphemeral: merged.record.isEphemeral };
+}
+
 export interface PageAdoption {
 	pageId: string;
 	/** The lineage of the document the sync pass replaced with the server's. */

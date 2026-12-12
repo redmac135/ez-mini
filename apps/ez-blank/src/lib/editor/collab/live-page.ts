@@ -132,18 +132,26 @@ export function encodeLiveCursor(page: EditorPage): LiveCursor | null {
 	if (!page.crdt || page.deletedAt !== null) return null;
 	const doc = createPageDoc(page.crdt);
 	try {
-		const text = doc.getText(DOC_CONTENT);
-		if (text.toString() !== page.content) return null;
-		const encode = (index: number) =>
-			toBase64(
-				Y.encodeRelativePosition(
-					Y.createRelativePositionFromTypeIndex(text, Math.max(0, Math.min(index, text.length)))
-				)
-			);
-		return { start: encode(page.selectionStart), end: encode(page.selectionEnd) };
+		return encodeLiveCursorFromDoc(doc, page);
 	} finally {
 		doc.destroy();
 	}
+}
+
+/** The same, for a document the caller already holds. */
+export function encodeLiveCursorFromDoc(
+	doc: Y.Doc,
+	page: Pick<EditorPage, 'content' | 'selectionStart' | 'selectionEnd'>
+): LiveCursor | null {
+	const text = doc.getText(DOC_CONTENT);
+	if (text.toString() !== page.content) return null;
+	const encode = (index: number) =>
+		toBase64(
+			Y.encodeRelativePosition(
+				Y.createRelativePositionFromTypeIndex(text, Math.max(0, Math.min(index, text.length)))
+			)
+		);
+	return { start: encode(page.selectionStart), end: encode(page.selectionEnd) };
 }
 
 /**
@@ -161,37 +169,46 @@ export function resolveLiveCursors(
 		if (doc.getText(DOC_CONTENT).toString() !== page.content) {
 			applyLocalPageText(doc, { content: page.content, title: page.title });
 		}
-		const length = doc.getText(DOC_CONTENT).length;
-		const resolve = (encoded: string) => {
-			try {
-				const position = Y.createAbsolutePositionFromRelativePosition(
-					Y.decodeRelativePosition(fromBase64(encoded)),
-					doc
-				);
-				return position && position.type === doc.getText(DOC_CONTENT)
-					? Math.max(0, Math.min(position.index, length))
-					: null;
-			} catch {
-				return null;
-			}
-		};
-		const cursors: ResolvedRemoteCursor[] = [];
-		for (const peer of placed) {
-			const start = resolve(peer.cursor!.start);
-			const end = resolve(peer.cursor!.end);
-			if (start === null || end === null) continue;
-			cursors.push({
-				id: peer.id,
-				name: peer.name,
-				color: peer.color,
-				start: Math.min(start, end),
-				end: Math.max(start, end)
-			});
-		}
-		return cursors;
+		return resolveLiveCursorsInDoc(doc, placed);
 	} finally {
 		doc.destroy();
 	}
+}
+
+/** The same, against a document the caller already holds, which must hold the page's text. */
+export function resolveLiveCursorsInDoc(
+	doc: Y.Doc,
+	peers: readonly RemoteCursorSource[]
+): ResolvedRemoteCursor[] {
+	const length = doc.getText(DOC_CONTENT).length;
+	const resolve = (encoded: string) => {
+		try {
+			const position = Y.createAbsolutePositionFromRelativePosition(
+				Y.decodeRelativePosition(fromBase64(encoded)),
+				doc
+			);
+			return position && position.type === doc.getText(DOC_CONTENT)
+				? Math.max(0, Math.min(position.index, length))
+				: null;
+		} catch {
+			return null;
+		}
+	};
+	const cursors: ResolvedRemoteCursor[] = [];
+	for (const peer of peers) {
+		if (!peer.cursor) continue;
+		const start = resolve(peer.cursor.start);
+		const end = resolve(peer.cursor.end);
+		if (start === null || end === null) continue;
+		cursors.push({
+			id: peer.id,
+			name: peer.name,
+			color: peer.color,
+			start: Math.min(start, end),
+			end: Math.max(start, end)
+		});
+	}
+	return cursors;
 }
 
 function toBase64(value: Uint8Array) {
