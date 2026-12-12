@@ -90,7 +90,7 @@ test.describe('a newer version of the app takes over', () => {
 		expect((await readStored(page)).map((entry) => entry.content)).toEqual(['saved and then more']);
 	});
 
-	test('a page whose device refused a save says it is not ready, and keeps its text on screen', async ({
+	test('a page whose device refused a save says it is not ready, and neither Reload nor hiding reloads it', async ({
 		context
 	}) => {
 		const page = await openWithText(context, 'on the device');
@@ -109,53 +109,45 @@ test.describe('a newer version of the app takes over', () => {
 		await updateNotice(page).getByRole('button', { name: 'Reload' }).click();
 		await page.waitForTimeout(1000);
 		expect(await isSamePage(page), 'the Reload button does not discard unsaved text').toBe(true);
+
+		await setVisibility(page, 'hidden');
+		await page.waitForTimeout(5000);
+		expect(await isSamePage(page), 'hiding does not discard unsaved text').toBe(true);
+		await setVisibility(page, 'visible');
 		await expect(editorOf(page)).toContainText('only in this tab');
 	});
 
-	test('a tab that was in use reloads itself once it has been out of sight for a while', async ({
+	test('a tab that was in use when told is never reloaded by being hidden, however long', async ({
 		context
 	}) => {
 		const page = await openWithText(context, 'left in the background');
 		await markPage(page);
 		await tellUpdateReady(page);
+		await expect(updateNotice(page)).toBeVisible();
 		await setVisibility(page, 'hidden');
+		await page.waitForTimeout(6000);
 
-		await expect.poll(() => isSamePage(page), { timeout: 15000 }).toBe(false);
+		expect(await isSamePage(page), 'a hidden tab does not reload itself').toBe(true);
+		await setVisibility(page, 'visible');
+		await expect(updateNotice(page)).toBeVisible();
 		await expect(editorOf(page)).toContainText('left in the background');
 	});
 
-	test('a tab that comes back before the quiet period ends is not reloaded', async ({
+	test('after being hidden, the Reload button still reloads the tab and keeps its text', async ({
 		context
 	}) => {
-		const page = await openWithText(context, 'looked away briefly');
+		const page = await openWithText(context, 'looked away');
 		await markPage(page);
 		await tellUpdateReady(page);
 		await setVisibility(page, 'hidden');
-		await page.waitForTimeout(600);
+		await page.waitForTimeout(3500);
 		await setVisibility(page, 'visible');
-		await page.waitForTimeout(4000);
-
 		expect(await isSamePage(page)).toBe(true);
-		await expect(updateNotice(page)).toBeVisible();
-	});
 
-	test('a hidden tab with text the device refused is not reloaded', async ({ context }) => {
-		const page = await openWithText(context, 'on the device');
-		await page.evaluate(() => {
-			IDBObjectStore.prototype.put = () => {
-				throw new DOMException('The device is full', 'QuotaExceededError');
-			};
-		});
-		await page.keyboard.type(' only in this tab');
-		await expect(page.getByRole('alert').filter({ hasText: 'could not save' })).toBeVisible();
-		await markPage(page);
-		await tellUpdateReady(page);
-		await setVisibility(page, 'hidden');
-		await page.waitForTimeout(5000);
-
-		expect(await isSamePage(page)).toBe(true);
-		await setVisibility(page, 'visible');
-		await expect(editorOf(page)).toContainText('only in this tab');
+		await updateNotice(page).getByRole('button', { name: 'Reload' }).click();
+		await expect.poll(() => isSamePage(page)).toBe(false);
+		await expect(editorOf(page)).toContainText('looked away');
+		expect((await readStored(page)).map((entry) => entry.content)).toEqual(['looked away']);
 	});
 
 	test('nothing is shown when no newer version has been announced', async ({ context }) => {

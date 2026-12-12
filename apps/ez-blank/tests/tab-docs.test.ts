@@ -133,14 +133,64 @@ test('capturing an unchanged page hands back the same page', () => {
 	assert.equal(tab.capture(captured), captured);
 });
 
-test('a document on another base is left for the next save to reconcile', () => {
+test('a stored document on another base replaces the one in the tab, which continues on it', () => {
 	const tab = createTabDocs({ writerId: 'tab' });
 	const mine = tab.capture(type(tab.ensure(newPage('base one')), '!'));
 	const stored = {
 		...newPage('base two'),
 		crdt: bootstrapPageCrdt({ id: PAGE, content: 'base two', title: 'base two' })
 	};
-	assert.equal(tab.absorb(stored, mine), mine);
+	const absorbed = tab.absorb(stored, mine);
+	assert.equal(absorbed.content, 'base two');
+	assert.equal(absorbed.crdt, stored.crdt);
+	const next = tab.capture(type(absorbed, '?'));
+	assert.equal(readPageText(createPageDoc(next.crdt)).content, 'base two?');
+});
+
+test('a tab still on the old base after a sibling adopted the server document makes no copy per save', async () => {
+	const tabA = createTabDocs({ writerId: 'a' });
+	const tabB = createTabDocs({ writerId: 'b' });
+	let a = tabA.ensure(newPage('seed'));
+	let b = tabB.ensure(newPage('seed'));
+	const fromLineage = a.crdt!.lineage!;
+	// Tab B types while tab A's sync pass, which started from 'seed', is on its way.
+	b = await save(tabB, type(b, ' b1'), 'b');
+
+	// Tab A's pass replaces the page's document with the server's, built from the text it sent.
+	const server = new Y.Doc({ gc: true });
+	server.clientID = 0;
+	server.getText('content').insert(0, 'seed');
+	a = {
+		...a,
+		crdt: {
+			state: Y.encodeStateAsUpdate(server),
+			serverVector: Y.encodeStateVector(server),
+			serverSeq: '1'
+		}
+	};
+	server.destroy();
+	tabA.reset(PAGE);
+	await EditorStorage.saveUserState(
+		USER,
+		{ pages: [a], activePageId: PAGE },
+		{
+			removedPageIds: [],
+			writerId: 'a',
+			adoptions: [{ pageId: PAGE, fromLineage, fromContent: 'seed' }]
+		}
+	);
+
+	// Tab B hears of it, takes the stored page in, and keeps typing.
+	b = tabB.absorb((await EditorStorage.loadUserPage(USER, PAGE))!, b);
+	for (const word of [' b2', ' b3', ' b4']) b = await save(tabB, type(b, word), 'b');
+
+	const state = (await EditorStorage.loadUserState(USER))!;
+	const pages = state.pages.filter((page) => page.deletedAt === null);
+	const copies = pages.filter((page) => /Local conflict/.test(page.title));
+	assert.ok(copies.length <= 1, `${copies.length} copies of the same tab's text`);
+	const all = pages.map((page) => page.content).join('\n');
+	for (const word of ['b1', 'b2', 'b3', 'b4']) assert.match(all, new RegExp(word));
+	assert.equal((await EditorStorage.loadUserPage(USER, PAGE))!.content, 'seed b2 b3 b4');
 });
 
 test('a tab never reuses a client ID for a different change after its page state is replaced', async () => {

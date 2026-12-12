@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { AuthClient, AuthSessionResponse, AuthSessionSummary } from '@ez/auth';
+import {
+	AuthApiError,
+	type AuthClient,
+	type AuthSessionResponse,
+	type AuthSessionSummary
+} from '@ez/auth';
 import {
 	createAccountDataController,
 	type AccountDataAdapter,
@@ -1462,4 +1467,40 @@ test('offline with no known accounts, opening the list still shows the offline l
 	assert.equal(account.getState().loginModalOpen, true);
 	assert.match(account.getState().authMessage, /offline/i);
 	account.destroy();
+});
+
+test('only another tab signing an account out reports its data as removed, not an expired session', async () => {
+	let sessionResponse: AuthSessionResponse = { activeSession: userA, sessions: [userA, userB] };
+	const channelName = `account-test-${Math.random()}`;
+	const auth = createAuthClient({ activeSession: userA, sessions: [userA, userB] });
+	auth.getSession = async () => sessionResponse;
+	const removed: string[] = [];
+	const account = createAccountDataController({
+		authClient: auth,
+		adapter: createDataAdapter(),
+		channelName,
+		onAccountRemovedElsewhere: (userId) => removed.push(userId)
+	});
+	const externalChannel = new BroadcastChannel(channelName);
+
+	try {
+		await account.initialize();
+		// The server says the session on screen is no longer valid: nothing was deleted.
+		sessionResponse = { activeSession: null, sessions: [userB] };
+		assert.equal(await account.handleAuthFailure(new AuthApiError(401, 'No active session.')), true);
+		await waitFor(() => account.getState().user === null);
+		assert.deepEqual(removed, []);
+
+		externalChannel.postMessage({
+			type: 'auth-session-removed',
+			sourceTabId: 'another-tab',
+			userId: userB.userId,
+			sessionId: userB.sessionId
+		});
+		await waitFor(() => removed.length > 0);
+		assert.deepEqual(removed, [userB.userId]);
+	} finally {
+		externalChannel.close();
+		account.destroy();
+	}
 });

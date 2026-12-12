@@ -43,7 +43,9 @@ export interface TabDocs {
 	capture(page: EditorPage): EditorPage;
 	/**
 	 * Brings the stored copy of a page into this tab by merging it with the tab's document, so
-	 * text typed here and not yet saved survives. The caret stays on the text it was in.
+	 * text typed here and not yet saved survives. The caret stays on the text it was in. A
+	 * stored copy on another base replaces the tab's document, as a save across bases keeps the
+	 * stored one; the caller keeps any of the tab's text that is not stored yet.
 	 */
 	absorb(stored: EditorPage, current: EditorPage): EditorPage;
 	/** Merges document state a sync pass produced into the tab's document. */
@@ -134,8 +136,15 @@ export function createTabDocs(options: { writerId: string }): TabDocs {
 
 		absorb(stored, current) {
 			if (!current.crdt || !stored.crdt) return mergeStoredPage(stored, current, options.writerId);
-			// Documents on different bases cannot merge here; the next save reconciles them.
-			if (!lineageCompatible(current.crdt, stored.crdt)) return current;
+			if (!lineageCompatible(current.crdt, stored.crdt)) {
+				entries.get(current.id)?.doc.destroy();
+				entries.delete(current.id);
+				return {
+					...stored,
+					selectionStart: Math.min(current.selectionStart, stored.content.length),
+					selectionEnd: Math.min(current.selectionEnd, stored.content.length)
+				};
+			}
 			const entry = open(current.id, current.crdt);
 			const selection = anchorSelection(entry.doc, current);
 			const merged = mergeStoredPage(stored, current, options.writerId);

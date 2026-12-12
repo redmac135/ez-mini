@@ -277,6 +277,8 @@ export class FakeServer {
 	activeSessionId: string | null = null;
 	/** Pages and documents cannot be reached; sign-in endpoints still answer. */
 	pagesBlocked = false;
+	/** How long each session's data requests take to answer, in milliseconds. */
+	slowSessions = new Map<string, number>();
 	logoutCalls: string[] = [];
 	switchCalls: string[] = [];
 	/** Which session each data request acted as. */
@@ -355,6 +357,8 @@ export class FakeServer {
 		const sessionId = request.headers()['x-ez-session'] ?? this.activeSessionId;
 		this.dataRequests.push({ sessionId, path, method });
 		if (this.pagesBlocked) return route.abort('internetdisconnected');
+		const delay = sessionId ? this.slowSessions.get(sessionId) : undefined;
+		if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
 		const account = sessionId ? this.accounts.get(sessionId) : undefined;
 		if (!account) return route.fulfill({ status: 401, json: { error: 'No active session.' } });
 		return account.handle(route, path);

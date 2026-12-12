@@ -115,6 +115,8 @@ export interface AccountControllerOptions<TData> {
 	getErrorMessage?: (error: unknown, fallback: string) => string;
 	replaceOAuthUrl?: (url: string) => void;
 	onAuthChanged?: (user: AuthSessionSummary | null) => void;
+	/** Another tab signed an account out and removed its data from this device. */
+	onAccountRemovedElsewhere?: (userId: string) => void;
 	onNotice?: (message: string) => void;
 }
 
@@ -1399,6 +1401,7 @@ export function createAccountDataController<TData>(
 			return;
 		}
 
+		options.onAccountRemovedElsewhere?.(message.userId);
 		if (message.userId === currentUserId || message.sessionId === currentSessionId) {
 			void refreshAuthFromBroadcast({ broadcast: false });
 			return;

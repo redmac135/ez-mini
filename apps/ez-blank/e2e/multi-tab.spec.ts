@@ -607,6 +607,81 @@ test.describe('one account in several tabs', () => {
 		await expect(page.getByRole('dialog')).toHaveCount(0);
 	});
 
+	test('typing that waits behind a slow device write is still stored after the server ends the session', async ({
+		context
+	}) => {
+		const server = new FakeServer();
+		const data = server.signIn(accountA);
+		data.addPage(PAGE, 'seed');
+		await server.attach(context);
+		const page = await context.newPage();
+		await storeLocalPages(page, accountA, [{ id: PAGE, content: 'seed', updatedAt: EARLY }]);
+		await page.goto('/');
+		await expect(editorOf(page)).toContainText('seed', { timeout: 30000 });
+		await expect.poll(() => data.rows.get(PAGE)!.crdt_enabled, { timeout: 30000 }).toBe(true);
+		await page.waitForTimeout(1500);
+
+		// Another connection keeps a write open on the pages store, so this tab's next write waits
+		// for it and the writes after that wait in the tab's queue.
+		await page.evaluate(
+			() =>
+				new Promise<void>((resolve, reject) => {
+					const flags = window as unknown as { releaseHold?: boolean };
+					flags.releaseHold = false;
+					const open = indexedDB.open('blank');
+					open.onerror = () => reject(open.error);
+					open.onsuccess = () => {
+						const db = open.result;
+						const tx = db.transaction(['pages', 'settings'], 'readwrite');
+						const store = tx.objectStore('pages');
+						const spin = () => {
+							if (!flags.releaseHold) store.count().onsuccess = spin;
+						};
+						tx.oncomplete = () => db.close();
+						spin();
+						resolve();
+					};
+				})
+		);
+		await editorOf(page).click();
+		await page.keyboard.press('Control+End');
+		await page.keyboard.type(' typed-while-writing');
+		await expect(editorOf(page)).toContainText('seed typed-while-writing');
+
+		// The server no longer knows the session. Another tab noticed, and this tab asks the server,
+		// which confirms it. Nothing deleted the account's pages from this device.
+		server.signedIn = [];
+		server.activeSessionId = null;
+		await page.evaluate(() => {
+			const channel = new BroadcastChannel('auth');
+			channel.postMessage({
+				type: 'auth-session-updated',
+				sourceTabId: 'another-tab',
+				userId: null,
+				sessionId: null
+			});
+			channel.close();
+		});
+		await expect
+			.poll(() => page.evaluate(() => localStorage.getItem('blank-last-auth-session')), {
+				timeout: 15000
+			})
+			.not.toContain(accountA.userId);
+		await page.evaluate(() => {
+			(window as unknown as { releaseHold?: boolean }).releaseHold = true;
+		});
+
+		await expect
+			.poll(
+				async () =>
+					(await readStored(page)).find(
+						(entry) => entry.userId === accountA.userId && entry.id === PAGE
+					)?.content,
+				{ timeout: 15000 }
+			)
+			.toBe('seed typed-while-writing');
+	});
+
 	test('signing out offline with unsynced work asks first, and Cancel keeps everything', async ({
 		context
 	}) => {
@@ -727,6 +802,76 @@ test.describe('several accounts on one device', () => {
 		expect(
 			afterSwitch.slice(switchedAt).every((entry) => entry.sessionId === accountB.sessionId)
 		).toBe(true);
+	});
+
+	test('a background sync of another account and a sync of the account on screen both run, one after the other', async ({
+		context
+	}) => {
+		const server = new FakeServer();
+		const dataA = server.signIn(accountA);
+		const dataB = server.signIn(accountB, { active: false });
+		dataA.addPage(PAGE, 'A page');
+		dataB.addPage(OTHER, 'B page');
+		await server.attach(context);
+		const page = await context.newPage();
+		const known = [accountA, accountB];
+		await storeLocalPages(
+			page,
+			accountB,
+			[{ id: OTHER, content: 'B page kept-offline', updatedAt: LATE, syncStatus: 'dirty' }],
+			{ active: false, knownAccounts: known }
+		);
+		await storeLocalPages(page, accountA, [{ id: PAGE, content: 'A page', updatedAt: EARLY }], {
+			knownAccounts: known
+		});
+		// Nothing reaches the server while the page loads, so account B is still unsaved after it.
+		server.pagesBlocked = true;
+		await page.goto('/');
+		await expect(editorOf(page)).toContainText('A page', { timeout: 30000 });
+		const warning = page.getByRole('alert').filter({ hasText: accountB.displayName });
+		await expect(warning).toContainText('the server cannot be reached', { timeout: 15000 });
+
+		// Account B's pass is still waiting for the server when the account on screen syncs.
+		server.pagesBlocked = false;
+		server.slowSessions.set(accountB.sessionId, 2500);
+		const before = server.dataRequests.length;
+		await warning.getByRole('button', { name: 'Try now' }).click();
+		await expect
+			.poll(() =>
+				server.dataRequests.slice(before).some((entry) => entry.sessionId === accountB.sessionId)
+			)
+			.toBe(true);
+		await openSettings(page);
+		await page.evaluate(() => {
+			const seen: string[] = [];
+			(window as unknown as { seen: string[] }).seen = seen;
+			const look = () => {
+				const text = 'Sync already in progress';
+				if (document.body.innerText.includes(text) && !seen.includes(text)) seen.push(text);
+			};
+			new MutationObserver(look).observe(document.body, {
+				subtree: true,
+				childList: true,
+				characterData: true
+			});
+		});
+		const triggeredAt = server.dataRequests.length;
+		await triggerSync(page);
+
+		await expect
+			.poll(() => dataB.text(OTHER) || dataB.rows.get(OTHER)!.content, { timeout: 15000 })
+			.toContain('kept-offline');
+		await expect
+			.poll(() =>
+				server.dataRequests
+					.slice(triggeredAt)
+					.some((entry) => entry.sessionId === accountA.sessionId && entry.path === '/pages/sync')
+			)
+			.toBe(true);
+		await page.waitForTimeout(1000);
+		expect(await page.evaluate(() => (window as unknown as { seen: string[] }).seen)).toEqual([]);
+		// Account B's pass ran rather than being reported as unable to reach the server.
+		await expect(warning).toHaveCount(0, { timeout: 10000 });
 	});
 
 	test('an account that is no longer on screen keeps syncing, and says so while it cannot', async ({

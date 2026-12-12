@@ -50,6 +50,7 @@ Around that:
 - **Saves are coalesced.** Each snapshot carries all earlier edits, so only the newest waiting one is written (`persistence/save-queue.ts`). A save that is running always finishes before anything after it, including deleting an account's data.
 - **Tabs catch up.** A notice after each save is a hint. A tab also reads every stored page back when it is shown again (focus, becoming visible, `pageshow`, coming online) and merges it, so a tab that was asleep or missed notices cannot later overwrite what it never saw.
 - **Seeding, adopting the server's document, or moving the server marks** posts a notice too, not only a change of text.
+- **A sibling tab takes up an adopted document.** A tab still on the old document that reads the stored page on a different base takes the stored document and keeps typing on it, so its later keystrokes merge. Text it had not written yet is kept once, as a conflict copy; text it had written was already kept by the save that met the new document.
 - When another tab deletes the page being typed in, the page shown instead does not take the caret, and a toast says why, so keystrokes never land in a page the person was not looking at.
 
 ## Syncing a page with the server
@@ -69,8 +70,8 @@ A single document update may not exceed 256 KiB. Edits since the last sync are s
 - **Signing out saves first.** The pages that never reached the account are synced. If that works there is no question. If it cannot (offline, or the server refused), the person is asked: signing out removes the account's pages from the device, so unsynced changes would be lost. Cancel keeps everything. Signing out is never delayed by this when nothing is unsynced.
 - **Signing out offline** removes the account from the device at once and ends its session on the server when the connection returns (a queue in this browser's storage). Until then the session cookie still exists on the device. It still asks first when work is unsynced.
 - **Switching accounts never asks and works offline** for accounts this device already knows (their summaries, never tokens, are kept in this browser's storage). The server is told when the connection returns, before it is asked who is active.
-- **Accounts that are signed in but not shown keep syncing** in the background from what the device stored, as themselves. While one cannot (offline, or the server cannot be reached) a warning says which account has changes that are not saved to it yet, that nothing is being sent, and that they sync automatically later.
-- Deleting an account's data waits for saves in flight and drops those waiting, so a signed-out account is not written back.
+- **Accounts that are signed in but not shown keep syncing** in the background from what the device stored, as themselves. A tab runs one sync pass at a time, whichever account it is for, so a background pass and the shown account's pass wait for each other instead of failing. While one cannot (offline, or the server cannot be reached) a warning says which account has changes that are not saved to it yet, that nothing is being sent, and that they sync automatically later.
+- Deleting an account's data waits for saves in flight and drops those waiting, so a signed-out account is not written back. A tab drops its waiting saves for an account only when that happens: in the tab that signs out, or when another tab says it signed the account out. A session the server no longer accepts deletes nothing, so the tab's waiting saves are still written.
 
 ## When it says nothing is being saved
 
@@ -115,7 +116,7 @@ When a new worker activates and finds an older version's cache, it looks at ever
 
 - **A visible tab is left alone.** A tab of this version shows "A new version of Blank is ready" with a Reload button, and Reload first saves what the tab holds and refuses if the device refused a save. A tab of the deployed version has only its toast.
 - **A hidden tab is reloaded** once it has stayed hidden for 2.5 seconds, its page has said nothing it holds is unsaved, and it is still hidden. A page of this version saves, then answers; an older page does not answer, which is taken to mean nothing is pending. A hidden tab receives no typing, and the page writes each change to IndexedDB as it is made, so there is no delayed save for a reload to cut off.
-- **A tab of this version that was visible when the update arrived reloads itself** after it has been hidden for the same time and is safe, so it does not depend on the worker being awake.
+- **A tab of this version that was visible when the update arrived keeps its notice until Reload is clicked.** It never reloads itself, however long it is later hidden.
 - **A first visit is not an update.** With no older cache, nothing is announced and nothing is reloaded.
 - **The pass never delays a page load.** It runs after activation, not inside it. If the worker is stopped first, no tab is reloaded.
 
@@ -133,7 +134,7 @@ Checked in Chromium with the real worker, real handshake and real navigation, on
 What this does not do, and what was not checked:
 
 - **A tab that cannot reach the new worker file stays old.** That includes an offline tab and a tab the browser has frozen or discarded. How soon a browser checks for a new worker file for a tab that is simply left open (the specification allows about a day) was not measured.
-- **A tab that is visible when the worker looks is not reloaded later by the worker.** A deployed older tab then stays on the old version until it is reloaded or closed.
+- **A tab that is visible when the worker looks is never reloaded later, by the worker or by itself.** A tab of this version stays on its version until Reload is clicked; a deployed older tab stays on the old version until it is reloaded or closed.
 - **A deployed older page whose last device write failed** holds text only in memory and cannot say so, so if it is hidden it would be reloaded and that text lost (read from the code, not run). The deployed page shows its own alert in that case.
 - **Real tab visibility was not exercised.** The machine had no display, and headless Chromium reports every tab as visible, so the harness made the worker see a window as hidden by a flag in its address. The worker's decision, the handshake, the navigation, offline behaviour and data preservation are real; whether a browser reports a background tab as `hidden` to the worker is the platform's documented behaviour and needs one check in a headed browser before release.
 - **The minimum is a separate decision.** Nothing here raises one.
@@ -152,5 +153,5 @@ What this does not do, and what was not checked:
 - `apps/ez-blank/tests/storage.test.ts`, `tab-docs.test.ts`, `save-queue.test.ts`, `tab-cursors.test.ts`, `crdt-sync.test.ts`, `offline-auth-store.test.ts`
 - `packages/account/tests/account-controller.test.ts` (sign-out hook, offline switch and sign-out, queue on reconnect)
 - `apps/api/tests/session-header.test.ts`, `apps/api/tests/versioning.test.ts`, `packages/version/tests/version.test.ts` (each app's own protocol row, a Blank-only minimum)
-- `apps/ez-blank/tests/update-windows.test.ts` and `apps/ez-blank/e2e/app-update.spec.ts` (only hidden tabs reload, a page that is unsaved is not reloaded, the notice for a visible tab)
+- `apps/ez-blank/tests/update-windows.test.ts` and `apps/ez-blank/e2e/app-update.spec.ts` (only hidden tabs reload, a page that is unsaved is not reloaded, the notice for a visible tab, which is reloaded only by its Reload button)
 - `apps/ez-blank/e2e/multi-tab.spec.ts`: overlapping typing, a stale tab, a deleted page, a stale tab against an unsent offline edit, signing out online and offline, switching accounts offline, an account that is not shown, the signed-out warning, other tabs' carets beside the live room, and repair after an older tab overwrote or removed a page

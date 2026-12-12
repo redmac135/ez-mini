@@ -99,8 +99,7 @@
 	import { syncCrdtPage } from '$lib/editor/collab/crdt-sync';
 	import { createTabDocs } from '$lib/editor/collab/tab-docs';
 	import { listenForUpdate, safeToReload } from '$lib/pwa/update-listener';
-	import { HIDDEN_QUIET_MS } from '$lib/pwa/update-windows';
-	import { textHash } from '$lib/editor/collab/page-doc';
+	import { lineageCompatible, textHash } from '$lib/editor/collab/page-doc';
 	import {
 		createTabCursors,
 		type TabChannel,
@@ -155,6 +154,8 @@
 	let inviteStatus: 'waiting' | 'unavailable' | 'error' = 'waiting';
 	let syncBusy = false;
 	let activeSync: Promise<void> | null = null;
+	// Every sync pass in this tab, for any account, runs after the one before it.
+	let syncSlot: Promise<unknown> = Promise.resolve();
 	let syncAbort: AbortController | null = null;
 	let appSyncStatus: AppSyncStatus = 'synced';
 
@@ -209,10 +210,11 @@
 	// Pages this tab has written with the current record format. A stored copy of one that no
 	// longer carries the stamp was rewritten by an older version of the app.
 	const savedByThisTab = new SvelteSet<string>();
+	// The text of each page as this tab last wrote it to the device.
+	const writtenTexts = new SvelteMap<string, string>();
 	let olderTabSeen = false;
 	// A newer version is installed; this tab keeps running the one it loaded.
 	let updateAvailable = false;
-	let hiddenReloadTimer: ReturnType<typeof setTimeout> | null = null;
 	// What each page has said in this tab, by hash. A stored text that is one of these is an old
 	// copy written back by a stale tab; any other text holds something this tab never had.
 	const heldTexts = new SvelteMap<string, SvelteSet<string>>();
@@ -231,7 +233,6 @@
 			if (before.get(page.id) !== page.content) rememberText(page);
 		}
 	}
-	let shownUserId: string | null = null;
 	// The last write to this device's storage failed, so edits are only in memory.
 	let localSaveFailed = false;
 	let networkOnline = true;
@@ -364,17 +365,11 @@
 		onAuthChanged(nextUser) {
 			writeCachedAuthSession(nextUser);
 			setActiveSession(nextUser?.sessionId ?? null);
-			const previousUserId = shownUserId;
-			shownUserId = nextUser?.userId ?? null;
-			// An account another tab signed out is gone from this device; this tab must not write
-			// its pages back from saves still on their way.
-			if (
-				previousUserId &&
-				previousUserId !== shownUserId &&
-				!(account.getState().sessions ?? []).some((entry) => entry.userId === previousUserId)
-			) {
-				saveQueue.discard(previousUserId);
-			}
+		},
+		// An account another tab signed out is gone from this device; this tab must not write
+		// its pages back from saves still on their way.
+		onAccountRemovedElsewhere(userId) {
+			saveQueue.discard(userId);
 		}
 	});
 	let accountState = account.getState();
@@ -861,31 +856,38 @@
 		return `${pages} ${pages === 1 ? 'page' : 'pages'}`;
 	}
 
+	function inSyncSlot<T>(pass: () => Promise<T>): Promise<T> {
+		const run = syncSlot.then(pass, pass);
+		syncSlot = run.catch(() => {});
+		return run;
+	}
+
 	/** Syncs a signed-in account that is not the one on screen, from what this device stored. */
-	async function syncInactiveAccount(target: AuthSessionSummary): Promise<boolean> {
-		if (!isBrowserOnline()) return false;
-		if (activeSync) await activeSync.catch(() => {});
-		try {
-			const stored = await EditorStorage.loadUserState(target.userId);
-			if (!stored || unsyncedPages(stored.pages, target.userId).length === 0) return true;
-			const result = await syncUserPages(
-				pagesApiForSession(target.sessionId),
-				target.userId,
-				stored,
-				new Date(),
-				undefined,
-				{ includeShared: false }
-			);
-			await EditorStorage.saveUserState(target.userId, result.session, {
-				removedPageIds: [],
-				writerId: tabId,
-				adoptions: result.adoptions
-			});
-			return result.pageSyncError === undefined;
-		} catch (error) {
-			console.error('Could not sync an account that is not active:', error);
-			return false;
-		}
+	function syncInactiveAccount(target: AuthSessionSummary): Promise<boolean> {
+		return inSyncSlot(async () => {
+			if (!isBrowserOnline()) return false;
+			try {
+				const stored = await EditorStorage.loadUserState(target.userId);
+				if (!stored || unsyncedPages(stored.pages, target.userId).length === 0) return true;
+				const result = await syncUserPages(
+					pagesApiForSession(target.sessionId),
+					target.userId,
+					stored,
+					new Date(),
+					undefined,
+					{ includeShared: false }
+				);
+				await EditorStorage.saveUserState(target.userId, result.session, {
+					removedPageIds: [],
+					writerId: tabId,
+					adoptions: result.adoptions
+				});
+				return result.pageSyncError === undefined;
+			} catch (error) {
+				console.error('Could not sync an account that is not active:', error);
+				return false;
+			}
+		});
 	}
 
 	// Accounts that are signed in but not shown keep syncing in the background, and say so when
@@ -1601,13 +1603,8 @@
 
 	function handleDocumentVisibilityChange() {
 		if (!browser) return;
-		if (document.visibilityState === 'hidden') {
-			requestImmediateSync();
-			scheduleHiddenReload();
-		} else {
-			cancelHiddenReload();
-			void recoverFromIndexedDb();
-		}
+		if (document.visibilityState === 'hidden') requestImmediateSync();
+		else void recoverFromIndexedDb();
 	}
 
 	/** Saves everything this tab holds, then says whether reloading now would lose any of it. */
@@ -1621,26 +1618,8 @@
 		});
 	}
 
-	function cancelHiddenReload() {
-		if (hiddenReloadTimer) clearTimeout(hiddenReloadTimer);
-		hiddenReloadTimer = null;
-	}
-
-	// A tab that was in use when a newer version arrived is reloaded once it has been out of
-	// sight for a while and has nothing unsaved, never while someone can see it.
-	function scheduleHiddenReload() {
-		cancelHiddenReload();
-		if (!updateAvailable) return;
-		hiddenReloadTimer = setTimeout(async () => {
-			hiddenReloadTimer = null;
-			if (document.visibilityState !== 'hidden') return;
-			if ((await readyToReload()) && document.visibilityState === 'hidden') location.reload();
-		}, HIDDEN_QUIET_MS);
-	}
-
 	function markUpdateAvailable() {
 		updateAvailable = true;
-		if (document.visibilityState === 'hidden') scheduleHiddenReload();
 	}
 
 	async function reloadToUpdate() {
@@ -1717,7 +1696,6 @@
 		return () => {
 			clearInterval(inactiveRetry);
 			stopListeningForUpdate();
-			cancelHiddenReload();
 			mobileViewportMedia.removeEventListener('change', syncMobileViewport);
 		};
 	});
@@ -1780,6 +1758,7 @@
 			// The account being loaded may not be the one the tab shows yet; its first sync acts as
 			// itself, not as the account that is still on screen.
 			pagesApi: user ? pagesApiForSession(user.sessionId) : pagesApi,
+			queueSync: inSyncSlot,
 			isOnline: isBrowserOnline(),
 			signal: options.signal,
 			onLocalStateLoaded({
@@ -2013,6 +1992,7 @@
 				: await EditorStorage.saveUserState(job.userId, job.snapshot, options);
 		for (const page of job.snapshot.pages) {
 			if (page.crdt) savedByThisTab.add(page.id);
+			writtenTexts.set(page.id, page.content);
 		}
 		broadcastPageUpdates(
 			[...job.events, ...result.forkedIds.map((id) => ({ type: 'new-page' as const, id }))],
@@ -2101,6 +2081,8 @@
 	}
 
 	async function refreshPageFromIndexedDb(eventType: LocalPageEventType, noteId: string) {
+		// What this tab is still writing is read back with the stored copy, not overtaken by it.
+		await saveQueue.idle();
 		const { user } = account.getState();
 		const key = sharingAccountKey(user);
 		const page = await EditorStorage.loadUserPage(getScopedUserId(user?.userId ?? null), noteId);
@@ -2145,12 +2127,16 @@
 			waitForOlderTab(noteId);
 			return;
 		}
-		const merged = existingPage ? absorbStoredPage(page, existingPage) : { ...page };
-		const repair = checkStoredCopy(page, merged);
+		const copies: EditorPage[] = [];
+		const merged = existingPage ? absorbStoredPage(page, existingPage, copies) : { ...page };
+		const repair = checkStoredCopy(page, merged) || copies.length > 0;
 		const nextSession: EditorSession = existingPage
 			? {
 					...session,
-					pages: session.pages.map((entry) => (entry.id === noteId ? merged : entry))
+					pages: [
+						...session.pages.map((entry) => (entry.id === noteId ? merged : entry)),
+						...copies
+					]
 				}
 			: {
 					...session,
@@ -2238,8 +2224,23 @@
 	/**
 	 * A stored copy of a page this tab shows. Documents merge, so text typed here after the copy
 	 * was read is kept, and the caret stays on its text. A page held as plain text takes the copy.
+	 * A stored document on another base, which another tab's sync adopted, replaces this tab's;
+	 * text this tab has not written yet is kept once, in `copies`.
 	 */
-	function absorbStoredPage(stored: EditorPage, current: EditorPage): EditorPage {
+	function absorbStoredPage(
+		stored: EditorPage,
+		current: EditorPage,
+		copies: EditorPage[]
+	): EditorPage {
+		if (
+			current.crdt &&
+			stored.crdt &&
+			!lineageCompatible(current.crdt, stored.crdt) &&
+			current.content !== stored.content &&
+			writtenTexts.get(current.id) !== current.content
+		) {
+			copies.push(forkConflictPage(current, new Date()));
+		}
 		if (!stored.crdt && !current.crdt) {
 			return {
 				...stored,
@@ -2308,6 +2309,7 @@
 			if (account.getState().contextTransition) return;
 			const current = new Map(session.pages.map((page) => [page.id, page]));
 			let repair = false;
+			const copies: EditorPage[] = [];
 			const pages = session.pages.map((page) => {
 				const copy = stored.pages.find((entry) => entry.id === page.id);
 				if (!copy) return page;
@@ -2315,10 +2317,12 @@
 					waitForOlderTab(page.id);
 					return page;
 				}
-				const merged = absorbStoredPage(copy, page);
+				const merged = absorbStoredPage(copy, page, copies);
 				repair = checkStoredCopy(copy, merged) || repair;
 				return merged;
 			});
+			pages.push(...copies);
+			repair ||= copies.length > 0;
 			for (const copy of stored.pages) {
 				if (!current.has(copy.id) && copy.userId === userId) pages.push({ ...copy });
 			}
@@ -2618,12 +2622,8 @@
 		authMessage = '';
 
 		try {
-			const result = await syncUserPages(
-				pagesApi,
-				user.userId,
-				syncSourceSession,
-				new Date(),
-				controller.signal
+			const result = await inSyncSlot(() =>
+				syncUserPages(pagesApi, user.userId, syncSourceSession, new Date(), controller.signal)
 			);
 			if (!current()) return;
 
