@@ -328,13 +328,77 @@ test.describe('older versions of the app', () => {
 			{ id: stored.id }
 		);
 
+		// The document comes back, and what the older tab wrote that this tab never had is kept as
+		// a copy, not dropped.
 		await expect
-			.poll(async () => (await readStored(page))[0], { timeout: 20000 })
-			.toMatchObject({ content: 'what this tab typed', crdt: true });
+			.poll(async () => (await readStored(page)).map((entry) => entry.content).sort(), {
+				timeout: 20000
+			})
+			.toEqual(['what an older tab last knew', 'what this tab typed']);
+		const restored = (await readStored(page)).find(
+			(entry) => entry.content === 'what this tab typed'
+		);
+		expect(restored?.crdt).toBe(true);
 		await expect(editorOf(page)).toContainText('what this tab typed');
 		await expect(
 			page.getByRole('alert').filter({ hasText: 'older version of Blank' })
 		).toBeVisible();
+	});
+
+	test('an older tab writing back text this tab already had adds nothing and loses nothing', async ({
+		context
+	}) => {
+		await mockAnonymous(context);
+		const page = await context.newPage();
+		await page.goto('/');
+		await editorOf(page).click();
+		await page.keyboard.type('first');
+		await expect.poll(() => allText(page)).toContain('first');
+		await page.keyboard.type(' second');
+		await expect.poll(() => allText(page)).toContain('first second');
+		const stored = (await readStored(page))[0]!;
+
+		// A stale older tab writes the page back as it last knew it: an earlier text of this page.
+		const older = await context.newPage();
+		await older.goto('/robots.txt');
+		await older.evaluate(
+			({ id }) =>
+				new Promise<void>((resolve, reject) => {
+					const open = indexedDB.open('blank');
+					open.onerror = () => reject(open.error);
+					open.onsuccess = () => {
+						const db = open.result;
+						const tx = db.transaction('pages', 'readwrite');
+						const store = tx.objectStore('pages');
+						const read = store.get(['anonymous', id]);
+						read.onsuccess = () => {
+							const record = read.result;
+							delete record.crdt;
+							delete record.format;
+							record.content = 'first';
+							record.title = 'first';
+							store.put(record);
+						};
+						tx.oncomplete = () => {
+							db.close();
+							new BroadcastChannel('pages').postMessage({
+								type: 'page-updated',
+								id,
+								userId: 'anonymous'
+							});
+							resolve();
+						};
+						tx.onerror = () => reject(tx.error);
+					};
+				}),
+			{ id: stored.id }
+		);
+
+		await expect
+			.poll(async () => (await readStored(page)).map((entry) => entry.content), { timeout: 20000 })
+			.toEqual(['first second']);
+		await page.waitForTimeout(1000);
+		expect((await readStored(page)).map((entry) => entry.content)).toEqual(['first second']);
 	});
 });
 

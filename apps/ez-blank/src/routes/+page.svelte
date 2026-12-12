@@ -78,6 +78,7 @@
 	import { getAnonymousFruitName } from '$lib/editor/anonymous-name';
 	import {
 		applyCrdtMerges,
+		forkConflictPage,
 		pushRemoteActivePageId,
 		reconcileSyncResult,
 		syncUserPages
@@ -97,6 +98,7 @@
 	import { connectSupabaseRealtime, createDoorbell } from '$lib/editor/collab/doorbell';
 	import { syncCrdtPage } from '$lib/editor/collab/crdt-sync';
 	import { createTabDocs } from '$lib/editor/collab/tab-docs';
+	import { textHash } from '$lib/editor/collab/page-doc';
 	import {
 		createTabCursors,
 		type TabChannel,
@@ -206,6 +208,24 @@
 	// longer carries the stamp was rewritten by an older version of the app.
 	const savedByThisTab = new SvelteSet<string>();
 	let olderTabSeen = false;
+	// What each page has said in this tab, by hash. A stored text that is one of these is an old
+	// copy written back by a stale tab; any other text holds something this tab never had.
+	const heldTexts = new Map<string, Set<string>>();
+	const HELD_TEXT_LIMIT = 4000;
+
+	function rememberText(page: EditorPage) {
+		let held = heldTexts.get(page.id);
+		if (!held) heldTexts.set(page.id, (held = new Set()));
+		held.add(textHash(page.content));
+		if (held.size > HELD_TEXT_LIMIT) held.delete(held.values().next().value!);
+	}
+
+	function rememberChangedTexts(previous: EditorSession, next: EditorSession) {
+		const before = new Map(previous.pages.map((page) => [page.id, page.content]));
+		for (const page of next.pages) {
+			if (before.get(page.id) !== page.content) rememberText(page);
+		}
+	}
 	let shownUserId: string | null = null;
 	// The last write to this device's storage failed, so edits are only in memory.
 	let localSaveFailed = false;
@@ -528,6 +548,7 @@
 			setTimeout(() => (suppressEditorFocus = false), 600);
 		}
 		session = nextWithDocs;
+		rememberChangedTexts(previousSession, session);
 		tabDocs.retain(new Set(session.pages.map((page) => page.id)));
 		queueRemoteActivePageUpdate(previousSession, session);
 		if (loaded && options.persist) {
@@ -547,6 +568,7 @@
 			...transition.state.session,
 			pages: sortPagesByRecency(transition.state.session.pages)
 		};
+		rememberChangedTexts(previousSession, session);
 		queueRemoteActivePageUpdate(previousSession, transition.state.session);
 		if (transition.persistedSession) {
 			const previousPage = previousSession.pages.find(
@@ -1718,6 +1740,7 @@
 				session = preHydrationSession
 					? keepPreHydrationDrafts(stored, preHydrationSession, targetUserId)
 					: stored;
+				rememberChangedTexts({ pages: [], activePageId: '' }, session);
 				loaded = hydrated.loaded;
 				localReadFailed = false;
 				if (session !== stored) void persistWorkspaceState(stored, session, targetUserId);
@@ -2060,11 +2083,15 @@
 
 		const existingPage = session.pages.find((entry) => entry.id === noteId) ?? null;
 		const merged = existingPage ? absorbStoredPage(page, existingPage) : { ...page };
-		const repair = checkStoredCopy(page, merged);
+		const keptText = olderTextToKeep(page, existingPage);
+		const repair = checkStoredCopy(page, merged) || !!keptText;
 		const nextSession: EditorSession = existingPage
 			? {
 					...session,
-					pages: session.pages.map((entry) => (entry.id === noteId ? merged : entry))
+					pages: [
+						...session.pages.map((entry) => (entry.id === noteId ? merged : entry)),
+						...(keptText ? [keptText] : [])
+					]
 				}
 			: {
 					...session,
@@ -2080,6 +2107,19 @@
 			source: 'refreshPageFromIndexedDb:page-load',
 			details: { eventType, noteId }
 		});
+	}
+
+	/**
+	 * Text an older tab saved in place of this tab's document that this tab never held. It is
+	 * kept as a copy of the page rather than dropped when the document is put back. An old copy
+	 * of the page, written back unchanged by a stale tab, holds nothing new and needs none.
+	 */
+	function olderTextToKeep(stored: EditorPage, current: EditorPage | null): EditorPage | null {
+		if (!current?.crdt || stored.crdt || stored.format === LOCAL_RECORD_FORMAT) return null;
+		if (!savedByThisTab.has(stored.id) || stored.deletedAt !== null) return null;
+		if (stored.content.trim() === '' || stored.content === current.content) return null;
+		if (heldTexts.get(stored.id)?.has(textHash(stored.content))) return null;
+		return forkConflictPage({ ...stored, title: current.title }, new Date());
 	}
 
 	function wasRemovedByOlderTab(page: EditorPage) {
@@ -2171,13 +2211,17 @@
 			if (account.getState().contextTransition) return;
 			const current = new Map(session.pages.map((page) => [page.id, page]));
 			let repair = false;
+			const keptCopies: EditorPage[] = [];
 			const pages = session.pages.map((page) => {
 				const copy = stored.pages.find((entry) => entry.id === page.id);
 				if (!copy) return page;
 				const merged = absorbStoredPage(copy, page);
-				repair = checkStoredCopy(copy, merged) || repair;
+				const keptText = olderTextToKeep(copy, page);
+				if (keptText) keptCopies.push(keptText);
+				repair = checkStoredCopy(copy, merged) || !!keptText || repair;
 				return merged;
 			});
+			pages.push(...keptCopies);
 			for (const copy of stored.pages) {
 				if (!current.has(copy.id) && copy.userId === userId) pages.push({ ...copy });
 			}
