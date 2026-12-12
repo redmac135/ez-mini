@@ -2766,7 +2766,8 @@
 				</div>
 			{/if}
 			{#if anonymousUnsaved}
-				<div class="save-warning" role="alert">
+				<!-- A standing notice, not an interruption: a status, where the rest are alerts. -->
+				<div class="save-warning" role="status">
 					Not saved to an account. You are signed out, so these pages are kept only in this browser;
 					clearing site data or closing a private window deletes them.
 					<Button size="sm" onclick={() => void openLoginOrAccountList()}>Sign in</Button>

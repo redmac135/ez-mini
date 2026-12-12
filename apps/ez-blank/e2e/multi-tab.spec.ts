@@ -198,7 +198,7 @@ test.describe('warnings that are true', () => {
 		await mockAnonymous(context);
 		const page = await context.newPage();
 		await page.goto('/');
-		const warning = page.getByRole('alert').filter({ hasText: 'Not saved to an account' });
+		const warning = page.getByRole('status').filter({ hasText: 'Not saved to an account' });
 		await expect(editorOf(page)).toBeVisible({ timeout: 20000 });
 		await page.waitForTimeout(1000);
 		await expect(warning, 'nothing written yet, nothing to warn about').toHaveCount(0);
@@ -216,7 +216,7 @@ test.describe('warnings that are true', () => {
 		await expect(warning).toHaveCount(0);
 		const another = await context.newPage();
 		await another.goto('/');
-		const again = another.getByRole('alert').filter({ hasText: 'Not saved to an account' });
+		const again = another.getByRole('status').filter({ hasText: 'Not saved to an account' });
 		await expect(again).toBeVisible({ timeout: 20000 });
 
 		// Its sign-in button goes to sign-in.
@@ -238,7 +238,7 @@ test.describe('warnings that are true', () => {
 		await expect(editorOf(page)).toContainText('in an account', { timeout: 30000 });
 		await page.waitForTimeout(1500);
 		await expect(
-			page.getByRole('alert').filter({ hasText: 'Not saved to an account' })
+			page.getByRole('status').filter({ hasText: 'Not saved to an account' })
 		).toHaveCount(0);
 	});
 });
