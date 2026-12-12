@@ -345,6 +345,69 @@ test.describe('older versions of the app', () => {
 		).toBeVisible();
 	});
 
+	test('an older tab typing one character at a time leaves one copy of what it wrote, not one per keystroke', async ({
+		context
+	}) => {
+		await mockAnonymous(context);
+		const page = await context.newPage();
+		await page.goto('/');
+		await editorOf(page).click();
+		await page.keyboard.type('the document');
+		await expect.poll(() => allText(page)).toContain('the document');
+		const stored = (await readStored(page))[0]!;
+
+		const older = await context.newPage();
+		await older.goto('/robots.txt');
+		// Each keystroke of the older tab saves the whole page as plain text and tells the others.
+		for (const text of ['older t', 'older ty', 'older typ', 'older typi', 'older typing']) {
+			await older.evaluate(
+				({ id, text }) =>
+					new Promise<void>((resolve, reject) => {
+						const open = indexedDB.open('blank');
+						open.onerror = () => reject(open.error);
+						open.onsuccess = () => {
+							const db = open.result;
+							const tx = db.transaction('pages', 'readwrite');
+							const store = tx.objectStore('pages');
+							const read = store.get(['anonymous', id]);
+							read.onsuccess = () => {
+								const record = read.result;
+								delete record.crdt;
+								delete record.format;
+								record.content = text;
+								record.title = text;
+								store.put(record);
+							};
+							tx.oncomplete = () => {
+								db.close();
+								new BroadcastChannel('pages').postMessage({
+									type: 'page-updated',
+									id,
+									userId: 'anonymous'
+								});
+								resolve();
+							};
+							tx.onerror = () => reject(tx.error);
+						};
+					}),
+				{ id: stored.id, text }
+			);
+			await older.waitForTimeout(150);
+		}
+
+		await expect
+			.poll(async () => (await readStored(page)).map((entry) => entry.content).sort(), {
+				timeout: 20000
+			})
+			.toEqual(['older typing', 'the document']);
+		await page.waitForTimeout(2500);
+		expect((await readStored(page)).map((entry) => entry.content).sort()).toEqual([
+			'older typing',
+			'the document'
+		]);
+		await expect(editorOf(page)).toContainText('the document');
+	});
+
 	test('an older tab writing back text this tab already had adds nothing and loses nothing', async ({
 		context
 	}) => {
