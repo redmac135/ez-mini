@@ -2,6 +2,7 @@
 /// <reference lib="webworker" />
 
 import { build, files, prerendered, version } from '$service-worker';
+import { updateOpenWindows, type UpdateWindow } from '$lib/pwa/update-windows';
 
 const worker = self as unknown as ServiceWorkerGlobalScope;
 const CACHE_NAME = `blank-${version}`;
@@ -19,17 +20,28 @@ worker.addEventListener('install', (event) => {
 });
 
 worker.addEventListener('activate', (event) => {
-	event.waitUntil(
-		caches
-			.keys()
-			.then((cacheNames) =>
-				Promise.all(
-					cacheNames.filter((name) => name !== CACHE_NAME).map((name) => caches.delete(name))
-				)
-			)
-	);
-	worker.clients.claim();
+	event.waitUntil(activate());
 });
+
+async function activate() {
+	const names = await caches.keys();
+	// An older cache means an older version was installed before: this is an update, not the
+	// first visit, so tabs may still be running the version it replaces.
+	const isUpdate = names.some((name) => name !== CACHE_NAME && name.startsWith('blank-'));
+	await Promise.all(names.filter((name) => name !== CACHE_NAME).map((name) => caches.delete(name)));
+	await worker.clients.claim();
+	// Not part of activation: it waits for tabs to be hidden, and a page load must not wait for it.
+	// If the worker is stopped first, no tab is reloaded, which leaves everything as it was.
+	if (isUpdate) {
+		void updateOpenWindows({
+			listWindows: async () =>
+				(await worker.clients.matchAll({
+					type: 'window',
+					includeUncontrolled: true
+				})) as unknown as UpdateWindow[]
+		}).catch(() => {});
+	}
+}
 
 worker.addEventListener('fetch', (event) => {
 	if (event.request.method !== 'GET') {

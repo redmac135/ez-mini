@@ -98,6 +98,8 @@
 	import { connectSupabaseRealtime, createDoorbell } from '$lib/editor/collab/doorbell';
 	import { syncCrdtPage } from '$lib/editor/collab/crdt-sync';
 	import { createTabDocs } from '$lib/editor/collab/tab-docs';
+	import { listenForUpdate, safeToReload } from '$lib/pwa/update-listener';
+	import { HIDDEN_QUIET_MS } from '$lib/pwa/update-windows';
 	import { textHash } from '$lib/editor/collab/page-doc';
 	import {
 		createTabCursors,
@@ -208,6 +210,9 @@
 	// longer carries the stamp was rewritten by an older version of the app.
 	const savedByThisTab = new SvelteSet<string>();
 	let olderTabSeen = false;
+	// A newer version is installed; this tab keeps running the one it loaded.
+	let updateAvailable = false;
+	let hiddenReloadTimer: ReturnType<typeof setTimeout> | null = null;
 	// What each page has said in this tab, by hash. A stored text that is one of these is an old
 	// copy written back by a stale tab; any other text holds something this tab never had.
 	const heldTexts = new SvelteMap<string, SvelteSet<string>>();
@@ -1596,8 +1601,54 @@
 
 	function handleDocumentVisibilityChange() {
 		if (!browser) return;
-		if (document.visibilityState === 'hidden') requestImmediateSync();
-		else void recoverFromIndexedDb();
+		if (document.visibilityState === 'hidden') {
+			requestImmediateSync();
+			scheduleHiddenReload();
+		} else {
+			cancelHiddenReload();
+			void recoverFromIndexedDb();
+		}
+	}
+
+	/** Saves everything this tab holds, then says whether reloading now would lose any of it. */
+	async function readyToReload() {
+		await saveQueue.idle();
+		return safeToReload({
+			loaded,
+			localSaveFailed,
+			savingBlocked,
+			promptOpen: signOutPrompt !== null
+		});
+	}
+
+	function cancelHiddenReload() {
+		if (hiddenReloadTimer) clearTimeout(hiddenReloadTimer);
+		hiddenReloadTimer = null;
+	}
+
+	// A tab that was in use when a newer version arrived is reloaded once it has been out of
+	// sight for a while and has nothing unsaved, never while someone can see it.
+	function scheduleHiddenReload() {
+		cancelHiddenReload();
+		if (!updateAvailable) return;
+		hiddenReloadTimer = setTimeout(async () => {
+			hiddenReloadTimer = null;
+			if (document.visibilityState !== 'hidden') return;
+			if ((await readyToReload()) && document.visibilityState === 'hidden') location.reload();
+		}, HIDDEN_QUIET_MS);
+	}
+
+	function markUpdateAvailable() {
+		updateAvailable = true;
+		if (document.visibilityState === 'hidden') scheduleHiddenReload();
+	}
+
+	async function reloadToUpdate() {
+		if (!(await readyToReload())) {
+			showStatusNotice('Blank has changes it could not save yet. Fix that before reloading.');
+			return;
+		}
+		location.reload();
 	}
 
 	function handleWindowOffline() {
@@ -1646,6 +1697,12 @@
 			if (!isBrowserOnline()) appSyncStatus = 'offline';
 		}
 		showQueuedAppUpdatedNotice();
+		const stopListeningForUpdate = navigator.serviceWorker
+			? listenForUpdate(navigator.serviceWorker, {
+					readyToReload,
+					updateReady: markUpdateAvailable
+				})
+			: () => {};
 		setupNotesChannel();
 		setupTabCursors();
 		EditorStorage.onSuperseded = () =>
@@ -1659,6 +1716,8 @@
 
 		return () => {
 			clearInterval(inactiveRetry);
+			stopListeningForUpdate();
+			cancelHiddenReload();
 			mobileViewportMedia.removeEventListener('change', syncMobileViewport);
 		};
 	});
@@ -2822,7 +2881,7 @@
 		</Navbar>
 	</div>
 
-	{#if localSaveFailed || savingBlocked || inactiveUnsynced.length > 0 || olderTabSeen || anonymousUnsaved || !storageDurable}
+	{#if localSaveFailed || savingBlocked || inactiveUnsynced.length > 0 || olderTabSeen || anonymousUnsaved || updateAvailable || !storageDurable}
 		<div class="save-warnings">
 			{#if localSaveFailed}
 				<div class="save-warning" role="alert">
@@ -2845,6 +2904,14 @@
 				<div class="save-warning" role="alert">
 					A tab running an older version of Blank changed your pages. This tab put back its latest
 					changes. Reload the older tab so it stops overwriting them.
+				</div>
+			{/if}
+			{#if updateAvailable}
+				<!-- A status, not an alert: nothing is wrong, and nothing is lost by waiting. -->
+				<div class="save-warning" role="status">
+					A new version of Blank is ready. This tab keeps running the version it loaded, and your
+					pages are saved on this device. Reload to update.
+					<Button size="sm" onclick={() => void reloadToUpdate()}>Reload</Button>
 				</div>
 			{/if}
 			{#if anonymousUnsaved}
