@@ -368,6 +368,43 @@ test.describe('several accounts on one device', () => {
 		expect(server.activeSessionId).toBe(accountB.sessionId);
 	});
 
+	test('the first sync of an account being switched to acts as that account', async ({
+		context
+	}) => {
+		const server = new FakeServer();
+		server.signIn(accountA);
+		const dataB = server.signIn(accountB, { active: false });
+		dataB.addPage(OTHER, 'B page from the server');
+		await server.attach(context);
+		const page = await context.newPage();
+		await storeLocalPages(page, accountA, [{ id: PAGE, content: 'A page', updatedAt: EARLY }], {
+			knownAccounts: [accountA, accountB]
+		});
+		await page.goto('/');
+		await expect(editorOf(page)).toContainText('A page', { timeout: 30000 });
+		await page.waitForTimeout(1500);
+		const before = server.dataRequests.length;
+
+		await openSettings(page);
+		await page.getByRole('button', { name: 'Switch Account' }).click();
+		await page
+			.getByRole('dialog', { name: 'Accounts' })
+			.getByRole('button', { name: new RegExp(`^${accountB.displayName}`) })
+			.click();
+
+		await expect(editorOf(page)).toContainText('B page from the server', { timeout: 30000 });
+		const afterSwitch = server.dataRequests
+			.slice(before)
+			.filter((entry) => entry.path === '/pages/sync');
+		expect(afterSwitch.length).toBeGreaterThan(0);
+		expect(afterSwitch.some((entry) => entry.sessionId === accountB.sessionId)).toBe(true);
+		// Nothing asked for account B's pages as account A, which the page on screen still was.
+		const switchedAt = afterSwitch.findIndex((entry) => entry.sessionId === accountB.sessionId);
+		expect(
+			afterSwitch.slice(switchedAt).every((entry) => entry.sessionId === accountB.sessionId)
+		).toBe(true);
+	});
+
 	test('an account that is no longer on screen keeps syncing, and says so while it cannot', async ({
 		context
 	}) => {

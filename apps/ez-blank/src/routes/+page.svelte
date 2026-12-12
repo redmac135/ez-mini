@@ -338,7 +338,7 @@
 			if (
 				previousUserId &&
 				previousUserId !== shownUserId &&
-				!account.getState().sessions.some((entry) => entry.userId === previousUserId)
+				!(account.getState().sessions ?? []).some((entry) => entry.userId === previousUserId)
 			) {
 				saveQueue.discard(previousUserId);
 			}
@@ -803,7 +803,9 @@
 			// Always try to save first.
 			if (request.active) await executeSync({ showSuccessNotice: false });
 			else {
-				const target = accountState.sessions.find((entry) => entry.userId === request.userId);
+				const target = (accountState.sessions ?? []).find(
+					(entry) => entry.userId === request.userId
+				);
 				if (target) await syncInactiveAccount(target);
 			}
 			unsynced = await countUnsynced(request.userId, request.active);
@@ -871,7 +873,7 @@
 		inactiveSyncing = true;
 		try {
 			const remaining: typeof inactiveUnsynced = [];
-			for (const other of accountState.sessions.filter(
+			for (const other of (accountState.sessions ?? []).filter(
 				(entry) => entry.userId !== authUser?.userId
 			)) {
 				let pages = await countUnsynced(other.userId, false);
@@ -894,7 +896,7 @@
 	}
 
 	// Re-checked when the set of signed-in accounts, or the one on screen, changes.
-	$: inactiveSyncKey = `${accountState.sessions.map((entry) => entry.sessionId).join(',')}|${authUser?.sessionId ?? ''}`;
+	$: inactiveSyncKey = `${(accountState.sessions ?? []).map((entry) => entry.sessionId).join(',')}|${authUser?.sessionId ?? ''}`;
 	$: if (loaded && inactiveSyncKey) scheduleInactiveSync();
 
 	async function resolveAnonymousImport(addAnonymousToAccount: boolean) {
@@ -1686,7 +1688,9 @@
 					EditorStorage.hasPromptedForAnonymousImport(userId),
 				loadPreferences
 			},
-			pagesApi,
+			// The account being loaded may not be the one the tab shows yet; its first sync acts as
+			// itself, not as the account that is still on screen.
+			pagesApi: user ? pagesApiForSession(user.sessionId) : pagesApi,
 			isOnline: isBrowserOnline(),
 			signal: options.signal,
 			onLocalStateLoaded({
