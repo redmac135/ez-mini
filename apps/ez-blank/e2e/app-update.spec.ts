@@ -13,14 +13,21 @@ async function tellUpdateReady(page: Page) {
 	}, UPDATE_READY);
 }
 
-/** Asks the page whether it can be reloaded, as the worker does for a hidden tab. */
+/**
+ * Asks the page whether it can be reloaded, as the worker does for a hidden tab, and returns
+ * everything the page said up to its final answer.
+ */
 function askToReload(page: Page) {
 	return page.evaluate(
 		(type) =>
-			new Promise<unknown>((resolve) => {
+			new Promise<unknown[]>((resolve) => {
 				const channel = new MessageChannel();
-				channel.port1.onmessage = (event) => resolve(event.data);
-				setTimeout(() => resolve('no answer'), 8000);
+				const said: unknown[] = [];
+				channel.port1.onmessage = (event) => {
+					said.push(event.data);
+					if (typeof (event.data as { ready?: unknown }).ready === 'boolean') resolve(said);
+				};
+				setTimeout(() => resolve([...said, 'no answer']), 8000);
 				navigator.serviceWorker.dispatchEvent(
 					new MessageEvent('message', { data: { type }, ports: [channel.port2] })
 				);
@@ -87,8 +94,89 @@ test.describe('a newer version of the app takes over', () => {
 		await page.keyboard.type(' and then more');
 		const answer = await askToReload(page);
 
-		expect(answer).toEqual({ ready: true });
+		expect(answer).toEqual([{ ack: true }, { ready: true }]);
 		expect((await readStored(page)).map((entry) => entry.content)).toEqual(['saved and then more']);
+	});
+
+	test('a page whose save is slow acknowledges at once and answers only once its text is stored', async ({
+		context
+	}) => {
+		const page = await openWithText(context, 'saved');
+		// Another connection keeps a write open on the pages store, so the page's next save waits.
+		await page.evaluate(
+			() =>
+				new Promise<void>((resolve, reject) => {
+					const flags = window as unknown as { releaseHold?: boolean };
+					flags.releaseHold = false;
+					const open = indexedDB.open('blank');
+					open.onerror = () => reject(open.error);
+					open.onsuccess = () => {
+						const db = open.result;
+						const tx = db.transaction(['pages', 'settings'], 'readwrite');
+						const store = tx.objectStore('pages');
+						const spin = () => {
+							if (!flags.releaseHold) store.count().onsuccess = spin;
+						};
+						tx.oncomplete = () => db.close();
+						spin();
+						resolve();
+					};
+				})
+		);
+		await page.keyboard.type(' while the device was slow');
+		await expect(editorOf(page)).toContainText('saved while the device was slow');
+
+		const HOLD_MS = 4000;
+		const result = await page.evaluate(
+			({ type, holdMs }) =>
+				new Promise<{
+					ackAfter: number | null;
+					answerAfter: number;
+					answer: unknown;
+					storedAtAnswer: string[];
+				}>((resolve) => {
+					const asked = performance.now();
+					let ackAfter: number | null = null;
+					const channel = new MessageChannel();
+					channel.port1.onmessage = (event) => {
+						const data = event.data as { ack?: boolean; ready?: boolean };
+						if (data.ack) {
+							ackAfter = performance.now() - asked;
+							return;
+						}
+						const answerAfter = performance.now() - asked;
+						const open = indexedDB.open('blank');
+						open.onsuccess = () => {
+							const read = open.result.transaction('pages').objectStore('pages').getAll();
+							read.onsuccess = () => {
+								open.result.close();
+								resolve({
+									ackAfter,
+									answerAfter,
+									answer: data,
+									storedAtAnswer: (read.result as Array<{ content: string }>).map(
+										(record) => record.content
+									)
+								});
+							};
+						};
+					};
+					navigator.serviceWorker.dispatchEvent(
+						new MessageEvent('message', { data: { type }, ports: [channel.port2] })
+					);
+					setTimeout(() => {
+						(window as unknown as { releaseHold?: boolean }).releaseHold = true;
+					}, holdMs);
+				}),
+			{ type: PREPARE_RELOAD, holdMs: HOLD_MS }
+		);
+
+		// The worker waits 1.5 s for an acknowledgement; this page's save took longer than that.
+		expect(result.ackAfter).not.toBeNull();
+		expect(result.ackAfter!).toBeLessThan(1500);
+		expect(result.answerAfter).toBeGreaterThanOrEqual(HOLD_MS);
+		expect(result.answer).toEqual({ ready: true });
+		expect(result.storedAtAnswer).toEqual(['saved while the device was slow']);
 	});
 
 	test('a page whose device refused a save says it is not ready, and neither Reload nor hiding reloads it', async ({
@@ -103,7 +191,7 @@ test.describe('a newer version of the app takes over', () => {
 		await page.keyboard.type(' only in this tab');
 		await expect(page.getByRole('alert').filter({ hasText: 'could not save' })).toBeVisible();
 
-		expect(await askToReload(page)).toEqual({ ready: false });
+		expect(await askToReload(page)).toEqual([{ ack: true }, { ready: false }]);
 
 		await markPage(page);
 		await tellUpdateReady(page);

@@ -17,6 +17,8 @@ export function listenForUpdate(source: MessageSource, handlers: UpdateHandlers)
 			handlers.updateReady();
 		} else if (type === PREPARE_RELOAD) {
 			const port = event.ports[0];
+			// Said at once, so the worker knows this page will answer and waits for its saves.
+			port?.postMessage({ ack: true });
 			// Any failure is "not ready": the page is then left as it is.
 			handlers.readyToReload().then(
 				(ready) => port?.postMessage({ ready }),

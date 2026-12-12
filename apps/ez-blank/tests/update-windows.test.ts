@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+	ANSWER_WAIT_MS,
 	PREPARE_RELOAD,
 	UPDATE_READY,
 	updateOpenWindows,
@@ -15,11 +16,19 @@ interface FakeWindow extends UpdateWindow {
 
 /**
  * A window as the service worker sees it. `answer` is what the page replies to "can I reload":
- * a value replies with it, `undefined` is a page that never answers (an older version).
+ * a value replies with it, `undefined` is a page that never answers (an older version). `ack`
+ * makes the page acknowledge first, as a page of this version does, and `answerAfterMs` delays
+ * the final answer.
  */
 function fakeWindow(
 	id: string,
-	state: { visibility: string; answer?: { ready: boolean }; navigateError?: boolean }
+	state: {
+		visibility: string;
+		answer?: { ready: boolean };
+		ack?: boolean;
+		answerAfterMs?: number;
+		navigateError?: boolean;
+	}
 ): FakeWindow {
 	const window: FakeWindow = {
 		id,
@@ -30,10 +39,13 @@ function fakeWindow(
 		postMessage(message, transfer) {
 			const { type } = message as { type: string };
 			window.messages.push(type);
-			if (type === PREPARE_RELOAD && state.answer) {
-				const [port] = transfer as unknown as MessagePort[];
-				port!.postMessage(state.answer);
-			}
+			if (type !== PREPARE_RELOAD) return;
+			const [port] = transfer as unknown as MessagePort[];
+			if (state.ack) port!.postMessage({ ack: true });
+			const answer = state.answer;
+			if (!answer) return;
+			if (state.answerAfterMs === undefined) port!.postMessage(answer);
+			else setTimeout(() => port!.postMessage(answer), state.answerAfterMs);
 		},
 		async navigate() {
 			if (state.navigateError) throw new Error('not allowed');
@@ -129,6 +141,70 @@ test('an older page that never answers is reloaded only after it stayed hidden',
 	);
 });
 
+test('a page that acknowledged is waited for past the acknowledgement window, and reloaded only on its answer', async () => {
+	const window = fakeWindow('w', {
+		visibility: 'hidden',
+		ack: true,
+		answer: { ready: true },
+		answerAfterMs: ANSWER_WAIT_MS + 300
+	});
+	const asked = Date.now();
+	let answeredAt = 0;
+	const navigate = window.navigate.bind(window);
+	window.navigate = async (url) => {
+		answeredAt = Date.now();
+		return navigate(url);
+	};
+	const reports = await updateOpenWindows({
+		sleep: async () => {},
+		quietMs: 0,
+		listWindows: async () => [window]
+	});
+
+	assert.deepEqual(outcomes(reports), { w: 'reloaded' });
+	assert.equal(window.navigated, 1);
+	assert.ok(answeredAt - asked >= ANSWER_WAIT_MS + 300, 'not before the page had answered');
+});
+
+test('a page that acknowledged but never answers is not reloaded', async () => {
+	const window = fakeWindow('w', { visibility: 'hidden', ack: true });
+	const reports = await updateOpenWindows({
+		...quick,
+		finalAnswerMs: 100,
+		listWindows: async () => [window]
+	});
+
+	assert.equal(window.navigated, 0);
+	assert.deepEqual(outcomes(reports), { w: 'unsaved' });
+});
+
+test('a page that acknowledged and then says it is not ready is not reloaded', async () => {
+	const window = fakeWindow('w', {
+		visibility: 'hidden',
+		ack: true,
+		answer: { ready: false },
+		answerAfterMs: 60
+	});
+	const reports = await updateOpenWindows({ ...quick, listWindows: async () => [window] });
+
+	assert.equal(window.navigated, 0);
+	assert.deepEqual(outcomes(reports), { w: 'unsaved' });
+});
+
+test('a window that turns visible while its page finishes saving is not reloaded', async () => {
+	const window = fakeWindow('w', {
+		visibility: 'hidden',
+		ack: true,
+		answer: { ready: true },
+		answerAfterMs: 80
+	});
+	setTimeout(() => (window.visibilityState = 'visible'), 40);
+	const reports = await updateOpenWindows({ ...quick, listWindows: async () => [window] });
+
+	assert.equal(window.navigated, 0);
+	assert.deepEqual(outcomes(reports), { w: 'warned' });
+});
+
 test('a garbled answer counts as no answer, not as permission or refusal', async () => {
 	const window = fakeWindow('w', { visibility: 'hidden' });
 	const post = window.postMessage;
@@ -202,10 +278,10 @@ test('a page answers the worker only after it has saved, and not at all about vi
 		new MessageEvent('message', { data: { type: PREPARE_RELOAD }, ports: [channel.port2] })
 	);
 	await new Promise((resolve) => setTimeout(resolve, 20));
-	assert.deepEqual(answered, [], 'no answer while the page is still saving');
+	assert.deepEqual(answered, [{ ack: true }], 'only an acknowledgement while the page is saving');
 	release(true);
 	await new Promise((resolve) => setTimeout(resolve, 20));
-	assert.deepEqual(answered, [{ ready: true }]);
+	assert.deepEqual(answered, [{ ack: true }, { ready: true }]);
 
 	listeners.get('message')!(new MessageEvent('message', { data: { type: 'something-else' } }));
 	listeners.get('message')!(new MessageEvent('message', { data: null }));
@@ -235,7 +311,7 @@ test('a page whose save fails answers not ready', async () => {
 		new MessageEvent('message', { data: { type: PREPARE_RELOAD }, ports: [channel.port2] })
 	);
 	await new Promise((resolve) => setTimeout(resolve, 20));
-	assert.deepEqual(answered, [{ ready: false }]);
+	assert.deepEqual(answered, [{ ack: true }, { ready: false }]);
 	channel.port1.close();
 });
 
