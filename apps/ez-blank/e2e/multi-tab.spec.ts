@@ -607,80 +607,91 @@ test.describe('one account in several tabs', () => {
 		await expect(page.getByRole('dialog')).toHaveCount(0);
 	});
 
-	test('typing that waits behind a slow device write is still stored after the server ends the session', async ({
-		context
-	}) => {
-		const server = new FakeServer();
-		const data = server.signIn(accountA);
-		data.addPage(PAGE, 'seed');
-		await server.attach(context);
-		const page = await context.newPage();
-		await storeLocalPages(page, accountA, [{ id: PAGE, content: 'seed', updatedAt: EARLY }]);
-		await page.goto('/');
-		await expect(editorOf(page)).toContainText('seed', { timeout: 30000 });
-		await expect.poll(() => data.rows.get(PAGE)!.crdt_enabled, { timeout: 30000 }).toBe(true);
-		await page.waitForTimeout(1500);
+	for (const { ending, notice } of [
+		{
+			ending: 'the server ends the session',
+			notice: { type: 'auth-session-updated', userId: null, sessionId: null }
+		},
+		{
+			// The sign-in relay is shared by every app; signing out elsewhere deletes nothing of Blank's.
+			ending: 'another app signs the account out',
+			notice: {
+				type: 'auth-session-removed',
+				userId: accountA.userId,
+				sessionId: accountA.sessionId
+			}
+		}
+	]) {
+		test(`typing that waits behind a slow device write is still stored after ${ending}`, async ({
+			context
+		}) => {
+			const server = new FakeServer();
+			const data = server.signIn(accountA);
+			data.addPage(PAGE, 'seed');
+			await server.attach(context);
+			const page = await context.newPage();
+			await storeLocalPages(page, accountA, [{ id: PAGE, content: 'seed', updatedAt: EARLY }]);
+			await page.goto('/');
+			await expect(editorOf(page)).toContainText('seed', { timeout: 30000 });
+			await expect.poll(() => data.rows.get(PAGE)!.crdt_enabled, { timeout: 30000 }).toBe(true);
+			await page.waitForTimeout(1500);
 
-		// Another connection keeps a write open on the pages store, so this tab's next write waits
-		// for it and the writes after that wait in the tab's queue.
-		await page.evaluate(
-			() =>
-				new Promise<void>((resolve, reject) => {
-					const flags = window as unknown as { releaseHold?: boolean };
-					flags.releaseHold = false;
-					const open = indexedDB.open('blank');
-					open.onerror = () => reject(open.error);
-					open.onsuccess = () => {
-						const db = open.result;
-						const tx = db.transaction(['pages', 'settings'], 'readwrite');
-						const store = tx.objectStore('pages');
-						const spin = () => {
-							if (!flags.releaseHold) store.count().onsuccess = spin;
+			// Another connection keeps a write open on the pages store, so this tab's next write waits
+			// for it and the writes after that wait in the tab's queue.
+			await page.evaluate(
+				() =>
+					new Promise<void>((resolve, reject) => {
+						const flags = window as unknown as { releaseHold?: boolean };
+						flags.releaseHold = false;
+						const open = indexedDB.open('blank');
+						open.onerror = () => reject(open.error);
+						open.onsuccess = () => {
+							const db = open.result;
+							const tx = db.transaction(['pages', 'settings'], 'readwrite');
+							const store = tx.objectStore('pages');
+							const spin = () => {
+								if (!flags.releaseHold) store.count().onsuccess = spin;
+							};
+							tx.oncomplete = () => db.close();
+							spin();
+							resolve();
 						};
-						tx.oncomplete = () => db.close();
-						spin();
-						resolve();
-					};
+					})
+			);
+			await editorOf(page).click();
+			await page.keyboard.press('Control+End');
+			await page.keyboard.type(' typed-while-writing');
+			await expect(editorOf(page)).toContainText('seed typed-while-writing');
+
+			// The server no longer knows the session. The notice comes from elsewhere, and this tab asks
+			// the server, which confirms it. Nothing deleted the account's pages from this device.
+			server.signedIn = [];
+			server.activeSessionId = null;
+			await page.evaluate((message) => {
+				const channel = new BroadcastChannel('auth');
+				channel.postMessage({ ...message, sourceTabId: 'another-tab' });
+				channel.close();
+			}, notice);
+			await expect
+				.poll(() => page.evaluate(() => localStorage.getItem('blank-last-auth-session') ?? ''), {
+					timeout: 15000
 				})
-		);
-		await editorOf(page).click();
-		await page.keyboard.press('Control+End');
-		await page.keyboard.type(' typed-while-writing');
-		await expect(editorOf(page)).toContainText('seed typed-while-writing');
-
-		// The server no longer knows the session. Another tab noticed, and this tab asks the server,
-		// which confirms it. Nothing deleted the account's pages from this device.
-		server.signedIn = [];
-		server.activeSessionId = null;
-		await page.evaluate(() => {
-			const channel = new BroadcastChannel('auth');
-			channel.postMessage({
-				type: 'auth-session-updated',
-				sourceTabId: 'another-tab',
-				userId: null,
-				sessionId: null
+				.not.toContain(accountA.userId);
+			await page.evaluate(() => {
+				(window as unknown as { releaseHold?: boolean }).releaseHold = true;
 			});
-			channel.close();
-		});
-		await expect
-			.poll(() => page.evaluate(() => localStorage.getItem('blank-last-auth-session')), {
-				timeout: 15000
-			})
-			.not.toContain(accountA.userId);
-		await page.evaluate(() => {
-			(window as unknown as { releaseHold?: boolean }).releaseHold = true;
-		});
 
-		await expect
-			.poll(
-				async () =>
-					(await readStored(page)).find(
-						(entry) => entry.userId === accountA.userId && entry.id === PAGE
-					)?.content,
-				{ timeout: 15000 }
-			)
-			.toBe('seed typed-while-writing');
-	});
+			await expect
+				.poll(
+					async () =>
+						(await readStored(page)).find(
+							(entry) => entry.userId === accountA.userId && entry.id === PAGE
+						)?.content,
+					{ timeout: 15000 }
+				)
+				.toBe('seed typed-while-writing');
+		});
+	}
 
 	test('signing out offline with unsynced work asks first, and Cancel keeps everything', async ({
 		context
@@ -804,6 +815,86 @@ test.describe('several accounts on one device', () => {
 		).toBe(true);
 	});
 
+	test('a tab that never typed in a page makes no copy of it when another tab adopts the server document', async ({
+		context
+	}) => {
+		const server = new FakeServer();
+		const data = server.signIn(accountA);
+		data.addPage(PAGE, 'hello');
+		await server.attach(context);
+		const a = await context.newPage();
+		await storeLocalPages(a, accountA, [{ id: PAGE, content: 'hello', updatedAt: EARLY }]);
+		// Nothing reaches the server until tab A syncs on purpose.
+		server.pagesBlocked = true;
+		await a.goto('/');
+		await expect(editorOf(a)).toContainText('hello', { timeout: 30000 });
+		const b = await context.newPage();
+		// Tab B can be made to miss other tabs' notices for a while, as a tab in the background can.
+		await b.addInitScript(() => {
+			const flags = window as unknown as { dropNotices?: boolean };
+			const property = Object.getOwnPropertyDescriptor(BroadcastChannel.prototype, 'onmessage')!;
+			Object.defineProperty(BroadcastChannel.prototype, 'onmessage', {
+				configurable: true,
+				get() {
+					return property.get!.call(this);
+				},
+				set(handler: ((event: MessageEvent) => void) | null) {
+					property.set!.call(
+						this,
+						handler &&
+							((event: MessageEvent) => {
+								if (!flags.dropNotices) handler.call(this, event);
+							})
+					);
+				}
+			});
+		});
+		await b.goto('/');
+		await expect(editorOf(b)).toContainText('hello', { timeout: 30000 });
+
+		// Only tab A types; tab B takes the stored page in.
+		await editorOf(a).click();
+		await a.keyboard.press('Control+End');
+		await a.keyboard.type('X');
+		await expect(editorOf(b)).toContainText('helloX', { timeout: 15000 });
+		const bootstrap = (await readStored(a)).find((entry) => entry.id === PAGE)!.lineage;
+		expect(bootstrap).not.toBeNull();
+
+		// Tab A's sync replaces the page's document with the server's, and A keeps typing on it.
+		await b.evaluate(() => {
+			(window as unknown as { dropNotices?: boolean }).dropNotices = true;
+		});
+		server.pagesBlocked = false;
+		await triggerSync(a);
+		await expect
+			.poll(async () => (await readStored(a)).find((entry) => entry.id === PAGE)?.lineage, {
+				timeout: 30000
+			})
+			.not.toBe(bootstrap);
+		await editorOf(a).click();
+		await a.keyboard.press('Control+End');
+		await a.keyboard.type('Y');
+		await expect
+			.poll(async () => (await readStored(a)).find((entry) => entry.id === PAGE)?.content)
+			.toBe('helloXY');
+
+		// Tab B catches up with the stored page.
+		await b.evaluate(() => {
+			(window as unknown as { dropNotices?: boolean }).dropNotices = false;
+			window.dispatchEvent(new Event('focus'));
+		});
+		await expect(editorOf(b)).toContainText('helloXY', { timeout: 15000 });
+		await editorOf(b).click();
+		await b.keyboard.press('Control+End');
+		await b.keyboard.type('Z');
+
+		await expect
+			.poll(async () => (await readStored(a)).find((entry) => entry.id === PAGE)?.content)
+			.toBe('helloXYZ');
+		const pages = (await readStored(a)).filter((entry) => entry.deletedAt === null);
+		expect(pages.filter((entry) => entry.title.includes('Local conflict'))).toEqual([]);
+	});
+
 	test('a background sync of another account and a sync of the account on screen both run, one after the other', async ({
 		context
 	}) => {
@@ -862,10 +953,14 @@ test.describe('several accounts on one device', () => {
 			.poll(() => dataB.text(OTHER) || dataB.rows.get(OTHER)!.content, { timeout: 15000 })
 			.toContain('kept-offline');
 		await expect
-			.poll(() =>
-				server.dataRequests
-					.slice(triggeredAt)
-					.some((entry) => entry.sessionId === accountA.sessionId && entry.path === '/pages/sync')
+			.poll(
+				() =>
+					server.dataRequests
+						.slice(triggeredAt)
+						.some(
+							(entry) => entry.sessionId === accountA.sessionId && entry.path === '/pages/sync'
+						),
+				{ timeout: 15000 }
 			)
 			.toBe(true);
 		await page.waitForTimeout(1000);

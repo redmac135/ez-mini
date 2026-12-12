@@ -210,8 +210,9 @@
 	// Pages this tab has written with the current record format. A stored copy of one that no
 	// longer carries the stamp was rewritten by an older version of the app.
 	const savedByThisTab = new SvelteSet<string>();
-	// The text of each page as this tab last wrote it to the device.
-	const writtenTexts = new SvelteMap<string, string>();
+	// The text of each page as this tab last wrote it to the device or read it from there.
+	const storedTexts = new SvelteMap<string, string>();
+	const ACCOUNT_DATA_DELETED = 'account-data-deleted';
 	let olderTabSeen = false;
 	// A newer version is installed; this tab keeps running the one it loaded.
 	let updateAvailable = false;
@@ -365,11 +366,6 @@
 		onAuthChanged(nextUser) {
 			writeCachedAuthSession(nextUser);
 			setActiveSession(nextUser?.sessionId ?? null);
-		},
-		// An account another tab signed out is gone from this device; this tab must not write
-		// its pages back from saves still on their way.
-		onAccountRemovedElsewhere(userId) {
-			saveQueue.discard(userId);
 		}
 	});
 	let accountState = account.getState();
@@ -1766,6 +1762,7 @@
 				preferences: localPreferences,
 				appSyncStatus: localSyncStatus
 			}) {
+				for (const page of localSession.pages) storedTexts.set(page.id, page.content);
 				const hydrated = applyHydratedSession(localSession);
 				const localIds = new Set(hydrated.session.pages.map((page) => page.id));
 				const carried = anonymousLinksToCarry.filter((page) => !localIds.has(page.id));
@@ -1902,6 +1899,7 @@
 		// A save that is already running finishes first and none is left waiting, so nothing
 		// writes the account's pages back after they are deleted.
 		saveQueue.discard(userId);
+		pagesChannel?.postMessage({ type: ACCOUNT_DATA_DELETED, userId });
 		await saveQueue.idle();
 		await EditorStorage.deleteUserData(userId);
 		clearCachedAuthSessionForUser(userId);
@@ -1992,7 +1990,7 @@
 				: await EditorStorage.saveUserState(job.userId, job.snapshot, options);
 		for (const page of job.snapshot.pages) {
 			if (page.crdt) savedByThisTab.add(page.id);
-			writtenTexts.set(page.id, page.content);
+			storedTexts.set(page.id, page.content);
 		}
 		broadcastPageUpdates(
 			[...job.events, ...result.forkedIds.map((id) => ({ type: 'new-page' as const, id }))],
@@ -2057,6 +2055,12 @@
 		pagesChannel?.close();
 		pagesChannel = new BroadcastChannel(PAGES_CHANNEL_NAME);
 		pagesChannel.onmessage = (event) => {
+			// Another Blank tab is deleting this account's pages from the device; saves of them
+			// still waiting here must not write them back.
+			if (event.data?.type === ACCOUNT_DATA_DELETED && typeof event.data.userId === 'string') {
+				saveQueue.discard(event.data.userId);
+				return;
+			}
 			const message = readPageBroadcastMessage(
 				event.data,
 				LOCAL_PAGE_EVENT_TYPES,
@@ -2128,6 +2132,7 @@
 			return;
 		}
 		const copies: EditorPage[] = [];
+		if (!existingPage) storedTexts.set(page.id, page.content);
 		const merged = existingPage ? absorbStoredPage(page, existingPage, copies) : { ...page };
 		const repair = checkStoredCopy(page, merged) || copies.length > 0;
 		const nextSession: EditorSession = existingPage
@@ -2225,7 +2230,7 @@
 	 * A stored copy of a page this tab shows. Documents merge, so text typed here after the copy
 	 * was read is kept, and the caret stays on its text. A page held as plain text takes the copy.
 	 * A stored document on another base, which another tab's sync adopted, replaces this tab's;
-	 * text this tab has not written yet is kept once, in `copies`.
+	 * text that is not on the device yet is kept once, in `copies`.
 	 */
 	function absorbStoredPage(
 		stored: EditorPage,
@@ -2237,10 +2242,11 @@
 			stored.crdt &&
 			!lineageCompatible(current.crdt, stored.crdt) &&
 			current.content !== stored.content &&
-			writtenTexts.get(current.id) !== current.content
+			storedTexts.get(current.id) !== current.content
 		) {
 			copies.push(forkConflictPage(current, new Date()));
 		}
+		storedTexts.set(stored.id, stored.content);
 		if (!stored.crdt && !current.crdt) {
 			return {
 				...stored,
@@ -2324,7 +2330,10 @@
 			pages.push(...copies);
 			repair ||= copies.length > 0;
 			for (const copy of stored.pages) {
-				if (!current.has(copy.id) && copy.userId === userId) pages.push({ ...copy });
+				if (!current.has(copy.id) && copy.userId === userId) {
+					storedTexts.set(copy.id, copy.content);
+					pages.push({ ...copy });
+				}
 			}
 			const storedIds = new Set(stored.pages.map((entry) => entry.id));
 			for (const page of session.pages) {

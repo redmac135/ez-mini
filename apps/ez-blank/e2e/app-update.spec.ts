@@ -42,10 +42,11 @@ const markPage = (page: Page) =>
 	page.evaluate(() => {
 		(window as unknown as { marker: string }).marker = 'this page, not a reload';
 	});
+// A page that is navigating away is not the same page any more.
 const isSamePage = (page: Page) =>
-	page.evaluate(
-		() => (window as unknown as { marker?: string }).marker === 'this page, not a reload'
-	);
+	page
+		.evaluate(() => (window as unknown as { marker?: string }).marker === 'this page, not a reload')
+		.catch(() => false);
 
 async function openWithText(context: Parameters<typeof mockAnonymous>[0], text: string) {
 	await mockAnonymous(context);
@@ -75,7 +76,7 @@ test.describe('a newer version of the app takes over', () => {
 
 		await updateNotice(page).getByRole('button', { name: 'Reload' }).click();
 		await expect.poll(() => isSamePage(page)).toBe(false);
-		await expect(editorOf(page)).toContainText('before the update');
+		await expect(editorOf(page)).toContainText('before the update', { timeout: 30000 });
 		expect((await readStored(page)).map((entry) => entry.content)).toEqual(['before the update']);
 	});
 
@@ -146,7 +147,7 @@ test.describe('a newer version of the app takes over', () => {
 
 		await updateNotice(page).getByRole('button', { name: 'Reload' }).click();
 		await expect.poll(() => isSamePage(page)).toBe(false);
-		await expect(editorOf(page)).toContainText('looked away');
+		await expect(editorOf(page)).toContainText('looked away', { timeout: 30000 });
 		expect((await readStored(page)).map((entry) => entry.content)).toEqual(['looked away']);
 	});
 
