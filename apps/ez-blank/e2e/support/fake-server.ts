@@ -1,4 +1,4 @@
-import type { BrowserContext, Page, Route } from 'playwright/test';
+import type { BrowserContext, Page, Route, WebSocketRoute } from 'playwright/test';
 import * as Y from 'yjs';
 
 export const TIME = '2099-01-01T00:00:00.000Z';
@@ -191,6 +191,82 @@ class AccountData {
 }
 
 /**
+ * A page's live room as the Worker models it: one entry per connected socket, which is how a
+ * second tab of the same account looks to the first. Relays carets only.
+ */
+export class FakeLiveRoom {
+	private peers = new Map<
+		WebSocketRoute,
+		{ id: string; name: string; color: string; role: 'owner'; cursor: unknown }
+	>();
+	private nextId = 0;
+
+	constructor(
+		private readonly account: FakeAccount,
+		private readonly head: () => number
+	) {}
+
+	attach(context: BrowserContext, pageId: string) {
+		return context.routeWebSocket(
+			(url) => url.pathname === `/v1/pages/${pageId}/live`,
+			(socket) => this.connect(socket)
+		);
+	}
+
+	get connections() {
+		return [...this.peers.values()];
+	}
+
+	private connect(socket: WebSocketRoute) {
+		const peer = {
+			id: `peer-${++this.nextId}`,
+			// The room knows the account's name, not which tab it is.
+			name: this.account.displayName,
+			color: '#2f7fd1',
+			role: 'owner' as const,
+			cursor: null as unknown
+		};
+		const others = [...this.peers.values()];
+		this.peers.set(socket, peer);
+		socket.send(
+			JSON.stringify({
+				type: 'welcome',
+				self: peer.id,
+				role: 'owner',
+				ownerId: this.account.userId,
+				head: String(this.head()),
+				peers: others
+			})
+		);
+		for (const [other, entry] of this.peers) {
+			if (entry !== peer) other.send(JSON.stringify({ type: 'join', peer }));
+		}
+		socket.onMessage((raw) => {
+			if (typeof raw !== 'string') return;
+			let message: Record<string, unknown>;
+			try {
+				message = JSON.parse(raw) as Record<string, unknown>;
+			} catch {
+				return;
+			}
+			if (message.type !== 'cursor') return;
+			peer.cursor = message.cursor;
+			for (const other of this.peers.keys()) {
+				if (other !== socket) {
+					other.send(JSON.stringify({ type: 'cursor', id: peer.id, cursor: peer.cursor }));
+				}
+			}
+		});
+		socket.onClose(() => {
+			if (!this.peers.delete(socket)) return;
+			for (const other of this.peers.keys()) {
+				other.send(JSON.stringify({ type: 'leave', id: peer.id }));
+			}
+		});
+	}
+}
+
+/**
  * The Worker for a device: a cookie that names the active session (shared by every tab), the
  * list of signed-in sessions, and one account's data per session. A data request acts as the
  * session it names in `x-ez-session`, as the real Worker does, and as the cookie's otherwise.
@@ -226,13 +302,28 @@ export class FakeServer {
 		};
 	}
 
-	async attach(context: BrowserContext) {
+	/** Set when a test gives a page a live room. */
+	room: FakeLiveRoom | null = null;
+
+	async attach(
+		context: BrowserContext,
+		options: { room?: { account: FakeAccount; pageId: string } } = {}
+	) {
 		await context.route(/supabase\.co/, (route) => route.abort());
-		// The live room's socket would otherwise reach whatever listens on :1350 on this machine.
-		await context.routeWebSocket(
-			(url) => url.port === '1350',
-			(socket) => socket.close()
-		);
+		if (options.room) {
+			const { account, pageId } = options.room;
+			this.room = new FakeLiveRoom(
+				account,
+				() => this.accounts.get(account.sessionId)?.docs.get(pageId)?.log.length ?? 0
+			);
+			await this.room.attach(context, pageId);
+		} else {
+			// The live room's socket would otherwise reach whatever listens on :1350 on this machine.
+			await context.routeWebSocket(
+				(url) => url.port === '1350',
+				(socket) => socket.close()
+			);
+		}
 		await context.route('http://localhost:1350/v1/**', (route) => this.handle(route));
 	}
 

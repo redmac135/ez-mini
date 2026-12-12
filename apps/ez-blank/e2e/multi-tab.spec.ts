@@ -191,6 +191,153 @@ test.describe('anonymous pages in several tabs', () => {
 	});
 });
 
+test.describe('warnings that are true', () => {
+	test('signed out, pages that reach no account say they are kept only in this browser', async ({
+		context
+	}) => {
+		await mockAnonymous(context);
+		const page = await context.newPage();
+		await page.goto('/');
+		const warning = page.getByRole('alert').filter({ hasText: 'Not saved to an account' });
+		await expect(editorOf(page)).toBeVisible({ timeout: 20000 });
+		await page.waitForTimeout(1000);
+		await expect(warning, 'nothing written yet, nothing to warn about').toHaveCount(0);
+
+		await editorOf(page).click();
+		await page.keyboard.type('a note nobody else has');
+		await expect(warning).toContainText('kept only in this browser');
+		await expect(warning).toContainText('private window');
+
+		// Dismissing hides it for this tab; it comes back with the next one.
+		await warning.getByRole('button', { name: 'Dismiss' }).click();
+		await expect(warning).toHaveCount(0);
+		await page.reload();
+		await expect(editorOf(page)).toContainText('a note nobody else has', { timeout: 20000 });
+		await expect(warning).toHaveCount(0);
+		const another = await context.newPage();
+		await another.goto('/');
+		const again = another.getByRole('alert').filter({ hasText: 'Not saved to an account' });
+		await expect(again).toBeVisible({ timeout: 20000 });
+
+		// Its sign-in button goes to sign-in.
+		await again.getByRole('button', { name: 'Sign in' }).click();
+		await expect(another.getByRole('dialog', { name: 'Login' })).toBeVisible();
+	});
+
+	test('signed in, the pages are in an account and the warning is not shown', async ({
+		context
+	}) => {
+		const server = new FakeServer();
+		server.signIn(accountA).addPage(PAGE, 'in an account');
+		await server.attach(context);
+		const page = await context.newPage();
+		await storeLocalPages(page, accountA, [
+			{ id: PAGE, content: 'in an account', updatedAt: EARLY }
+		]);
+		await page.goto('/');
+		await expect(editorOf(page)).toContainText('in an account', { timeout: 30000 });
+		await page.waitForTimeout(1500);
+		await expect(
+			page.getByRole('alert').filter({ hasText: 'Not saved to an account' })
+		).toHaveCount(0);
+	});
+});
+
+test.describe('other tabs’ cursors', () => {
+	test('while the live room is joined, another tab of the account is still shown, once, as its own tab', async ({
+		context
+	}) => {
+		const server = new FakeServer();
+		const data = server.signIn(accountA);
+		data.addPage(PAGE, 'alpha beta gamma');
+		await server.attach(context, { room: { account: accountA, pageId: PAGE } });
+		const a = await context.newPage();
+		await storeLocalPages(a, accountA, [
+			{ id: PAGE, content: 'alpha beta gamma', updatedAt: EARLY }
+		]);
+		await a.goto('/');
+		const b = await context.newPage();
+		await b.goto('/');
+		await expect(editorOf(a)).toContainText('alpha', { timeout: 30000 });
+		await expect(editorOf(b)).toContainText('alpha', { timeout: 30000 });
+		await expect.poll(() => data.rows.get(PAGE)!.crdt_enabled, { timeout: 30000 }).toBe(true);
+		// Both tabs are in the room, which lists each as the account and not as a tab.
+		await expect.poll(() => server.room!.connections.length, { timeout: 30000 }).toBe(2);
+
+		await editorOf(a).click();
+		await a.keyboard.press('Control+Home');
+		await a.keyboard.press('ArrowRight');
+		await a.keyboard.press('ArrowRight');
+
+		const carets = b.locator('[data-remote-cursor]');
+		await expect(carets).toHaveCount(1, { timeout: 15000 });
+		await expect(carets.first()).toHaveAttribute('data-remote-cursor', /^Tab /);
+		await expect(b.locator(`[data-remote-cursor="${accountA.displayName}"]`)).toHaveCount(0);
+		// It follows the caret as it moves, and does not multiply.
+		await a.keyboard.press('End');
+		await a.waitForTimeout(800);
+		await expect(carets).toHaveCount(1);
+	});
+});
+
+test.describe('older versions of the app', () => {
+	test('a tab restores what an older tab overwrote, and says so', async ({ context }) => {
+		await mockAnonymous(context);
+		const page = await context.newPage();
+		await page.goto('/');
+		await editorOf(page).click();
+		await page.keyboard.type('what this tab typed');
+		await expect.poll(() => allText(page)).toContain('what this tab typed');
+		const stored = (await readStored(page))[0]!;
+		expect(stored.crdt).toBe(true);
+
+		// An older tab writes the page back as plain text, as the previous version does: no
+		// document, no format stamp, and the text it last knew.
+		const older = await context.newPage();
+		await older.goto('/robots.txt');
+		await older.evaluate(
+			({ id }) =>
+				new Promise<void>((resolve, reject) => {
+					const open = indexedDB.open('blank');
+					open.onerror = () => reject(open.error);
+					open.onsuccess = () => {
+						const db = open.result;
+						const tx = db.transaction('pages', 'readwrite');
+						const store = tx.objectStore('pages');
+						const read = store.get(['anonymous', id]);
+						read.onsuccess = () => {
+							const record = read.result;
+							delete record.crdt;
+							delete record.format;
+							record.content = 'what an older tab last knew';
+							record.title = record.content;
+							store.put(record);
+						};
+						tx.oncomplete = () => {
+							db.close();
+							new BroadcastChannel('pages').postMessage({
+								type: 'page-updated',
+								id,
+								userId: 'anonymous'
+							});
+							resolve();
+						};
+						tx.onerror = () => reject(tx.error);
+					};
+				}),
+			{ id: stored.id }
+		);
+
+		await expect
+			.poll(async () => (await readStored(page))[0], { timeout: 20000 })
+			.toMatchObject({ content: 'what this tab typed', crdt: true });
+		await expect(editorOf(page)).toContainText('what this tab typed');
+		await expect(
+			page.getByRole('alert').filter({ hasText: 'older version of Blank' })
+		).toBeVisible();
+	});
+});
+
 test.describe('one account in several tabs', () => {
 	test('a stale tab cannot destroy another tab’s unsent offline edit', async ({ context }) => {
 		const server = new FakeServer();
