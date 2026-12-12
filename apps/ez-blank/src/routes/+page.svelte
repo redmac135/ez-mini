@@ -201,6 +201,7 @@
 	let tabCursorChannel: BroadcastChannel | null = null;
 	let tabPeerVersion = 0;
 	let suppressEditorFocus = false;
+	let shownUserId: string | null = null;
 	// The last write to this device's storage failed, so edits are only in memory.
 	let localSaveFailed = false;
 	let networkOnline = true;
@@ -330,6 +331,17 @@
 		onAuthChanged(nextUser) {
 			writeCachedAuthSession(nextUser);
 			setActiveSession(nextUser?.sessionId ?? null);
+			const previousUserId = shownUserId;
+			shownUserId = nextUser?.userId ?? null;
+			// An account another tab signed out is gone from this device; this tab must not write
+			// its pages back from saves still on their way.
+			if (
+				previousUserId &&
+				previousUserId !== shownUserId &&
+				!account.getState().sessions.some((entry) => entry.userId === previousUserId)
+			) {
+				saveQueue.discard(previousUserId);
+			}
 		}
 	});
 	let accountState = account.getState();
