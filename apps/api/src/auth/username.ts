@@ -9,7 +9,7 @@ type UsernameRecord = { username?: string; slug?: string };
 type UsernameClaim = UsernameRecord & { claimed: boolean };
 
 export async function getUsername(env: Env, context: RequestContext) {
-	const session = await requireActiveSession(env, context);
+	const session = await requireActiveSession(env, context, { cookieOnly: true });
 	const result = await supabaseRest<UsernameRecord | Record<string, never>>(
 		env,
 		session,
@@ -22,7 +22,7 @@ export async function getUsername(env: Env, context: RequestContext) {
 }
 
 export async function updateUsername(request: Request, env: Env, context: RequestContext) {
-	const session = await requireActiveSession(env, context);
+	const session = await requireActiveSession(env, context, { cookieOnly: true });
 	let body: unknown;
 	try {
 		body = await request.json();

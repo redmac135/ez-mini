@@ -11,7 +11,7 @@ import { listDeviceSessions, putSession, requireActiveSession } from './session-
 const DISPLAY_NAME_MAX_LENGTH = 80;
 
 export async function getProfile(env: Env, context: RequestContext) {
-	const session = await requireActiveSession(env, context);
+	const session = await requireActiveSession(env, context, { cookieOnly: true });
 	const user = await supabaseAuth<SupabaseUserProfile>(env, '/user', {
 		method: 'GET',
 		accessToken: session.supabaseAccessToken
@@ -46,7 +46,7 @@ export async function persistInitialDisplayName(
 }
 
 export async function updateProfile(request: Request, env: Env, context: RequestContext) {
-	const session = await requireActiveSession(env, context);
+	const session = await requireActiveSession(env, context, { cookieOnly: true });
 	let body: unknown;
 	try {
 		body = await request.json();

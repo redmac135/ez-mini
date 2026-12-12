@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { AuthClient, AuthSessionResponse, AuthSessionSummary } from '@ez/auth';
-import { createAccountDataController, type AccountDataAdapter } from '../src/index.ts';
+import {
+	createAccountDataController,
+	type AccountDataAdapter,
+	type OfflineAuthStore,
+	type PendingAuthActions
+} from '../src/index.ts';
 
 const userA = createSession('session-a', 'user-a', true);
 const userB = createSession('session-b', 'user-b', false);
@@ -1235,3 +1240,194 @@ async function waitFor(predicate: () => boolean, timeoutMs = 1000) {
 		await new Promise((resolve) => setTimeout(resolve, 0));
 	}
 }
+
+function memoryOfflineStore(initial?: AuthSessionSummary[]): OfflineAuthStore & {
+	pending: PendingAuthActions;
+	sessions: AuthSessionSummary[] | null;
+} {
+	const store = {
+		sessions: initial ?? null,
+		pending: { switchTo: null, signOuts: [] } as PendingAuthActions,
+		readSessions: () => store.sessions,
+		writeSessions: (sessions: AuthSessionSummary[]) => {
+			store.sessions = sessions;
+		},
+		readPending: () => store.pending,
+		writePending: (pending: PendingAuthActions) => {
+			store.pending = pending;
+		}
+	};
+	return store;
+}
+
+function recordingClient(sessions: AuthSessionSummary[]) {
+	const calls: string[] = [];
+	const base = createAuthClient({
+		activeSession: sessions.find((s) => s.active) ?? null,
+		sessions
+	});
+	const client: AuthClient = {
+		...base,
+		async logout(options) {
+			calls.push(`logout:${options?.sessionId}`);
+			return base.logout(options);
+		},
+		async switchSession(sessionId) {
+			calls.push(`switch:${sessionId}`);
+			return base.switchSession(sessionId);
+		},
+		async useAnonymous() {
+			calls.push('anonymous');
+			return base.useAnonymous();
+		}
+	};
+	return { client, calls };
+}
+
+test('signing out asks the app first, and keeps the account when it says no', async () => {
+	const requests: unknown[] = [];
+	const { client, calls } = recordingClient([userA]);
+	const adapter = {
+		...createDataAdapter(),
+		async beforeSignOut(request: unknown) {
+			requests.push(request);
+			return false;
+		}
+	};
+	const account = createAccountDataController({ authClient: client, adapter });
+	await account.initialize();
+	await account.logoutCurrentAccount();
+
+	assert.deepEqual(requests, [
+		{ userId: 'user-a', sessionId: userA.sessionId, active: true, online: true }
+	]);
+	assert.deepEqual(calls, [], 'the server was not asked to sign out');
+	assert.deepEqual(adapter.deletedUserIds, [], 'nothing was removed from this device');
+	assert.equal(account.getState().user?.userId, 'user-a');
+	account.destroy();
+});
+
+test('switching accounts never asks about signing out, online or offline', async () => {
+	let asked = 0;
+	const { client } = recordingClient([userA, userB]);
+	let online = true;
+	const adapter = {
+		...createDataAdapter(),
+		async beforeSignOut() {
+			asked += 1;
+			return true;
+		}
+	};
+	const account = createAccountDataController({
+		authClient: client,
+		adapter,
+		isOnline: () => online,
+		offlineStore: memoryOfflineStore()
+	});
+	await account.initialize({ initialUser: userA });
+	online = false;
+	await account.selectAccountSession('session-b');
+	assert.equal(asked, 0);
+	assert.equal(account.getState().user?.userId, 'user-b');
+	account.destroy();
+});
+
+test('an account can be switched to while offline, and the server learns of it on reconnect', async () => {
+	const userB = createSession('session-b', 'user-b', false);
+	const sessions = [{ ...userA, active: true }, userB];
+	const { client, calls } = recordingClient(sessions);
+	let online = true;
+	const store = memoryOfflineStore();
+	const adapter = createDataAdapter();
+	const account = createAccountDataController({
+		authClient: client,
+		adapter,
+		isOnline: () => online,
+		offlineStore: store
+	});
+	await account.initialize({ initialUser: sessions[0] });
+	calls.length = 0;
+
+	online = false;
+	await account.selectAccountSession('session-b');
+
+	assert.equal(account.getState().user?.userId, 'user-b');
+	assert.equal(account.getState().data, 'account:user-b', 'its saved pages loaded locally');
+	assert.deepEqual(calls, [], 'nothing was sent while offline');
+	assert.equal(store.pending.switchTo, 'session-b');
+	assert.equal(account.getState().sessions.find((entry) => entry.active)?.userId, 'user-b');
+
+	online = true;
+	await account.connectionReturned();
+	assert.ok(calls.includes('switch:session-b'));
+	assert.equal(store.pending.switchTo, null);
+	account.destroy();
+});
+
+test('a tab that starts offline lists the accounts this device already knows', async () => {
+	const userB = createSession('session-b', 'user-b', false);
+	const store = memoryOfflineStore([{ ...userA, active: true }, userB]);
+	const { client } = recordingClient([userA, userB]);
+	const account = createAccountDataController({
+		authClient: client,
+		adapter: createDataAdapter(),
+		isOnline: () => false,
+		offlineStore: store
+	});
+	await account.initialize({ initialUser: { ...userA, active: true } });
+	assert.deepEqual(
+		account.getState().sessions.map((entry) => [entry.userId, entry.active]),
+		[
+			['user-a', true],
+			['user-b', false]
+		]
+	);
+	account.destroy();
+});
+
+test('signing out offline removes the account here now and ends its session when back online', async () => {
+	const userB = createSession('session-b', 'user-b', false);
+	const sessions = [{ ...userA, active: true }, userB];
+	const { client, calls } = recordingClient(sessions);
+	let online = true;
+	const store = memoryOfflineStore();
+	const adapter = createDataAdapter();
+	const account = createAccountDataController({
+		authClient: client,
+		adapter,
+		isOnline: () => online,
+		offlineStore: store
+	});
+	await account.initialize({ initialUser: sessions[0] });
+	calls.length = 0;
+
+	online = false;
+	await account.logoutCurrentAccount();
+
+	assert.deepEqual(adapter.deletedUserIds, ['user-a']);
+	assert.deepEqual(calls, []);
+	assert.equal(account.getState().user?.userId, 'user-b', 'the next account is shown');
+	assert.deepEqual(store.pending.signOuts, [{ sessionId: userA.sessionId, userId: 'user-a' }]);
+
+	online = true;
+	await account.connectionReturned();
+	assert.ok(calls.includes(`logout:${userA.sessionId}`));
+	assert.equal(store.pending.signOuts.length, 0);
+	account.destroy();
+});
+
+test('without an offline store, signing out offline is refused as before', async () => {
+	const { client, calls } = recordingClient([userA]);
+	const adapter = createDataAdapter();
+	const account = createAccountDataController({
+		authClient: client,
+		adapter,
+		isOnline: () => false
+	});
+	await account.initialize({ initialUser: { ...userA, active: true } });
+	await account.logoutCurrentAccount();
+	assert.deepEqual(calls, []);
+	assert.deepEqual(adapter.deletedUserIds, []);
+	assert.match(account.getState().authMessage, /offline/i);
+	account.destroy();
+});
