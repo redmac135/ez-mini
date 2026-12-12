@@ -37,6 +37,8 @@ OAuth callbacks use `API_PUBLIC_URL` (the API origin without `/v1`); set it to t
 
 OAuth sign-in and identity management use the same API-owned device and active-session cookies as email sign-in. Blank, Repeat, and Journey therefore share the device's account list in one browser profile. OAuth uses PKCE through the API callback, which validates the flow and app return origin. Linking and unlinking change the Supabase account's identities across devices; unlinking is rejected when only one identity remains. The primary email can be changed by confirming links sent to both the current and new addresses. Adding a sign-in only adds or selects a session on the current device.
 
+Data requests may name which of the device's signed-in sessions they act as with the `x-ez-session` header. The active-session cookie is shared by every tab and cannot follow a switch made while offline, so Blank sends the header from the account its tab shows, and uses it to sync an account that is signed in but not active. The named session must belong to the device (the same lookup the cookie gets) or the request is rejected with 401. Routes that change the account itself (profile, username, email change) ignore the header and act as the cookie's active session. The header is optional and does not change the sync protocol version.
+
 ## API Shape
 
 - `POST /v1/auth/login`

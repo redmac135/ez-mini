@@ -43,7 +43,17 @@ export function readStored(page: Page): Promise<StoredPage[]> {
 					read.onsuccess = () => {
 						db.close();
 						resolve(
-							(read.result as Array<Record<string, any>>).map((record) => ({
+							(
+								read.result as Array<{
+									id: string;
+									userId: string;
+									content: string;
+									title: string;
+									crdt?: { lineage?: string };
+									syncStatus: string;
+									deletedAt?: string | null;
+								}>
+							).map((record) => ({
 								id: record.id,
 								userId: record.userId,
 								content: record.content,
