@@ -94,11 +94,21 @@ What is safe, and is tested:
 - **An older tab reads and edits new records without error**, and its saves keep the document's changes.
 - **An older tab's merge erases the base's name and the format stamp.** Documents are still recognised as one base (the base's changes sit under client IDs reserved for it, which no other document writes under), so they merge and are still synced as text, not added to the server's document a second time.
 - **An older tab that replaces a document with plain text, or removes a page's record, is undone** by any newer tab that holds the page: every record this version writes carries a format stamp, a tab that finds its own record without it, or a page it wrote gone, writes its copy back, and says so.
+- **Text the older tab wrote that this tab never held is kept as a copy of the page.** An older tab saves the whole page as text at every keystroke, so the newer tab waits until the older one has been quiet for a moment, puts its document back, and keeps what the older tab wrote once, as a "(Local conflict …)" page, not one copy per keystroke. A stored text this tab has held before is an old copy written back unchanged and adds nothing.
 
 What cannot be closed from the newer code:
 
-- The older code can still run after every newer tab holding a page has closed. If it then saves a stale copy of that page, or its sync replaces a page this version created and has not uploaded with a conflict copy (checked: it does, and removes the original record), the newer edits exist only if some newer tab still holds them. Reloading the older tab ends this; until then it is a window, not a defect of a single version.
+- The older code can still run after every newer tab holding a page has closed. If it then saves a stale copy of that page, or its sync replaces a page this version created and has not uploaded with a conflict copy (checked: it does, and removes the original record), the newer edits exist only if some newer tab still holds them. Reloading the older tab ends this; until then it is a window, not a defect of a single version. Checked in a browser against the deployed build with its sync refused: an older tab that had missed every notice typed after the only newer tab closed, and its text replaced the newer tab's text in the stored page with no copy of it.
 - An older tab's sync can leave a "(Local conflict …)" copy of such a page in the account.
+
+## Refusing older versions, and what that does not protect
+
+The API already refuses sync from clients below a minimum protocol (`426 client_unsupported`, on `/pages`, `/links`, `/settings`, `/journey`, `/repeat` and the live socket; the sign-in routes are not checked). That is a server rule about the server's data. It does not touch the tab's own IndexedDB, and an older tab keeps running the old code. Checked in a browser, running the deployed build with every sync request answered 426:
+
+- **The older tab keeps editing and saving locally.** Its sync stops after the first rejected request without changing any page, and its only sign is an "Update required" line in the settings menu. Its pages stay `dirty` in IndexedDB as plain text with no document and no format stamp.
+- **Its Logout deletes the account's local pages.** The deployed sign-out does not check for unsynced edits, and the sign-out route is not refused, so the edits that were refused for sync are removed from the device with the session.
+- **A refresh cannot be added to the older code.** The deployed page has no reload path. The only thing that reaches an already-open tab is the service worker file at the same address: a new worker takes over open tabs at once (the "App updated" notice shows) and can reload them with `WindowClient.navigate()`, which was checked to reload every controlled tab. It only runs once the browser has fetched the new worker file. The check was forced in these runs; how soon a browser makes it for a tab that is left open (the specification allows about a day) was not measured, and an offline tab cannot make it.
+- **A reload keeps what is in IndexedDB, but not typing that has not been saved yet.** Dirty pages stay `dirty` and are synced by the new version. A reload during a fast burst of typing lost most of it (about 20 of 300 characters saved; that burst was still being processed by the page, so this is the worst case, not a typical one); typing at 90 ms a key lost nothing in three runs.
 
 ## Limits and design choices
 
