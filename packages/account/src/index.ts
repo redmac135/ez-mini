@@ -1033,10 +1033,7 @@ export function createAccountDataController<TData>(
 		});
 		try {
 			const response = await options.authClient.logout({ sessionId });
-			supersedePending(
-				sessionId,
-				wasActiveAccount || response.activeSession?.userId !== previousActiveUserId
-			);
+			supersedePending(sessionId, wasActiveAccount);
 			if (!isLatest(nextRequestId)) return;
 			await options.adapter.deleteAccountData?.(userId);
 			if (wasActiveAccount || response.activeSession?.userId !== previousActiveUserId) {
@@ -1564,14 +1561,15 @@ export function createAccountDataController<TData>(
 
 	/**
 	 * Drops what an online action that succeeded made out of date: a queued sign-out of the same
-	 * session and, when the server's active account changed, a queued switch.
+	 * session and, when the action changed the server's active account on purpose or ended the
+	 * session a queued switch names, that switch.
 	 */
 	function supersedePending(sessionId: string | null, switched: boolean) {
 		const store = options.offlineStore;
 		if (!store) return;
 		const pending = store.readPending();
 		const signOuts = pending.signOuts.filter((entry) => entry.sessionId !== sessionId);
-		const switchTo = switched ? null : pending.switchTo;
+		const switchTo = switched || pending.switchTo === sessionId ? null : pending.switchTo;
 		if (signOuts.length === pending.signOuts.length && switchTo === pending.switchTo) return;
 		store.writePending({ switchTo, signOuts });
 	}

@@ -1621,3 +1621,34 @@ test('an online switch that fails keeps what was queued offline', async () => {
 	assert.deepEqual(store.pending, { switchTo: null, signOuts: [] });
 	account.destroy();
 });
+
+test('signing out another account online keeps a switch queued offline', async () => {
+	const userC = createSession('session-c', 'user-c', false);
+	const server = statefulClient([{ ...userA, active: true }, userB, userC]);
+	let online = true;
+	const store = memoryOfflineStore();
+	const account = createAccountDataController({
+		authClient: server.client,
+		adapter: createDataAdapter(),
+		isOnline: () => online,
+		offlineStore: store
+	});
+	await account.initialize({ initialUser: { ...userA, active: true } });
+
+	online = false;
+	await account.selectAccountSession('session-b');
+	assert.equal(account.getState().user?.userId, 'user-b');
+	online = true;
+	server.failNext.set('switch', new TypeError('Failed to fetch'));
+	await account.connectionReturned();
+	assert.equal(store.pending.switchTo, 'session-b');
+
+	await account.logoutAccountSession('session-c', 'user-c');
+	assert.ok(!server.sessions().some((entry) => entry.sessionId === 'session-c'));
+
+	await account.connectionReturned();
+	assert.equal(server.sessions().find((entry) => entry.active)?.sessionId, 'session-b');
+	await waitFor(() => account.getState().user?.userId === 'user-b');
+	assert.deepEqual(store.pending, { switchTo: null, signOuts: [] });
+	account.destroy();
+});
