@@ -313,8 +313,7 @@ export function createAccountDataController<TData>(
 				supersedePending(response.activeSession?.sessionId ?? null, true);
 				if (await flushPendingAuthActions()) response = await options.authClient.getSession();
 			} else {
-				await flushPendingAuthActions();
-				response = await options.authClient.getSession();
+				response = await sessionAfterPending();
 			}
 			if (!isLatest(nextRequestId)) return;
 			if (initialUser && response.activeSession?.userId === initialUser.userId) {
@@ -1036,12 +1035,17 @@ export function createAccountDataController<TData>(
 			supersedePending(sessionId, wasActiveAccount);
 			if (!isLatest(nextRequestId)) return;
 			await options.adapter.deleteAccountData?.(userId);
-			if (wasActiveAccount || response.activeSession?.userId !== previousActiveUserId) {
-				broadcastAuthSessionRemoved(userId, sessionId);
-				await applyAuthResponse(response, { requestId: nextRequestId });
+			let settled = response;
+			if (!wasActiveAccount && hasPendingAuthActions()) {
+				setState({ sessions: state.sessions.filter((entry) => entry.sessionId !== sessionId) });
+				settled = await sessionAfterPending();
+				if (!isLatest(nextRequestId)) return;
+			}
+			broadcastAuthSessionRemoved(userId, sessionId);
+			if (wasActiveAccount || settled.activeSession?.userId !== previousActiveUserId) {
+				await applyAuthResponse(settled, { requestId: nextRequestId });
 			} else {
-				broadcastAuthSessionRemoved(userId, sessionId);
-				setState({ sessions: response.sessions });
+				setState({ sessions: settled.sessions });
 			}
 		} catch (error) {
 			if (!isLatest(nextRequestId)) return;
@@ -1435,9 +1439,7 @@ export function createAccountDataController<TData>(
 		try {
 			// Offline, the tab that changed the account left what it knew on this device.
 			const response =
-				!isOnline() && options.offlineStore
-					? readLocalAuthResponse()
-					: await options.authClient.getSession();
+				!isOnline() && options.offlineStore ? readLocalAuthResponse() : await sessionAfterPending();
 			await applyAuthResponse(response, {
 				broadcast: optionsOverride.broadcast,
 				requestId: nextRequestId
@@ -1602,6 +1604,21 @@ export function createAccountDataController<TData>(
 		} finally {
 			flushingPending = false;
 		}
+	}
+
+	function hasPendingAuthActions() {
+		const pending = options.offlineStore?.readPending();
+		return !!pending && (pending.switchTo !== null || pending.signOuts.length > 0);
+	}
+
+	/**
+	 * Who is signed in: what the server says once it has every switch and sign-out made offline,
+	 * and what this device says while one of them cannot be sent yet.
+	 */
+	async function sessionAfterPending(): Promise<AuthSessionResponse> {
+		await flushPendingAuthActions();
+		if (hasPendingAuthActions()) return readLocalAuthResponse();
+		return options.authClient!.getSession();
 	}
 
 	async function connectionReturned() {

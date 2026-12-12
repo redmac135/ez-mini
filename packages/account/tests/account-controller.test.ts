@@ -1469,6 +1469,7 @@ function statefulClient(initial: AuthSessionSummary[]) {
 	let sessions = initial.map((entry) => ({ ...entry }));
 	const calls: string[] = [];
 	const failNext = new Map<string, Error>();
+	const down = new Set<string>();
 	const respond = (): AuthSessionResponse => ({
 		activeSession: sessions.find((entry) => entry.active) ?? null,
 		sessions: sessions.map((entry) => ({ ...entry }))
@@ -1477,6 +1478,7 @@ function statefulClient(initial: AuthSessionSummary[]) {
 		sessions = sessions.map((entry) => ({ ...entry, active: entry.sessionId === sessionId }));
 	};
 	const fail = (kind: string) => {
+		if (down.has(kind)) throw new TypeError('Failed to fetch');
 		const error = failNext.get(kind);
 		if (error) {
 			failNext.delete(kind);
@@ -1520,7 +1522,7 @@ function statefulClient(initial: AuthSessionSummary[]) {
 			return respond();
 		}
 	};
-	return { client, calls, failNext, sessions: () => sessions };
+	return { client, calls, failNext, down, sessions: () => sessions };
 }
 
 test('signing an account back in online cancels its sign-out queued offline', async () => {
@@ -1645,10 +1647,75 @@ test('signing out another account online keeps a switch queued offline', async (
 
 	await account.logoutAccountSession('session-c', 'user-c');
 	assert.ok(!server.sessions().some((entry) => entry.sessionId === 'session-c'));
+	assert.equal(account.getState().user?.userId, 'user-b', 'the tab stays on the chosen account');
+	assert.ok(!account.getState().sessions.some((entry) => entry.sessionId === 'session-c'));
 
 	await account.connectionReturned();
 	assert.equal(server.sessions().find((entry) => entry.active)?.sessionId, 'session-b');
 	await waitFor(() => account.getState().user?.userId === 'user-b');
 	assert.deepEqual(store.pending, { switchTo: null, signOuts: [] });
 	account.destroy();
+});
+
+async function switchedOfflineWhileSwitchesFail() {
+	const userC = createSession('session-c', 'user-c', false);
+	const server = statefulClient([{ ...userA, active: true }, userB, userC]);
+	let online = true;
+	const store = memoryOfflineStore();
+	const account = createAccountDataController({
+		authClient: server.client,
+		adapter: createDataAdapter(),
+		isOnline: () => online,
+		offlineStore: store
+	});
+	await account.initialize({ initialUser: { ...userA, active: true } });
+	online = false;
+	await account.selectAccountSession('session-b');
+	online = true;
+	server.down.add('switch');
+	await account.connectionReturned();
+	assert.equal(store.pending.switchTo, 'session-b');
+	assert.equal(server.sessions().find((entry) => entry.active)?.sessionId, userA.sessionId);
+	return { server, store, account };
+}
+
+test('signing out the account the server still has active keeps the tab on the account chosen offline', async () => {
+	const { server, store, account } = await switchedOfflineWhileSwitchesFail();
+
+	await account.logoutAccountSession(userA.sessionId, 'user-a');
+	assert.ok(!server.sessions().some((entry) => entry.sessionId === userA.sessionId));
+	assert.equal(account.getState().user?.userId, 'user-b');
+	assert.equal(store.pending.switchTo, 'session-b');
+
+	server.down.clear();
+	await account.connectionReturned();
+	assert.equal(server.sessions().find((entry) => entry.active)?.sessionId, 'session-b');
+	assert.equal(account.getState().user?.userId, 'user-b');
+	account.destroy();
+});
+
+test('a session refresh keeps the account chosen offline while the switch cannot be sent', async () => {
+	const { store, account } = await switchedOfflineWhileSwitchesFail();
+
+	await account.handleAuthFailure(new Error('No active session'));
+	assert.equal(account.getState().user?.userId, 'user-b');
+	assert.equal(store.pending.switchTo, 'session-b');
+	account.destroy();
+});
+
+test('a tab that starts while an offline switch cannot be sent shows the account chosen offline', async () => {
+	const { server, store, account } = await switchedOfflineWhileSwitchesFail();
+	account.destroy();
+
+	const restarted = createAccountDataController({
+		authClient: server.client,
+		adapter: createDataAdapter(),
+		isOnline: () => true,
+		offlineStore: store
+	});
+	await restarted.initialize({ initialUser: { ...userB, active: true } });
+	assert.equal(restarted.getState().user?.userId, 'user-b');
+	assert.equal(restarted.getState().data, 'account:user-b');
+	assert.equal(store.pending.switchTo, 'session-b');
+	restarted.destroy();
 });
