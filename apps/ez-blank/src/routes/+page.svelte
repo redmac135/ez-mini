@@ -2082,16 +2082,16 @@
 		}
 
 		const existingPage = session.pages.find((entry) => entry.id === noteId) ?? null;
+		if (isNewOlderText(page, existingPage)) {
+			waitForOlderTab(noteId);
+			return;
+		}
 		const merged = existingPage ? absorbStoredPage(page, existingPage) : { ...page };
-		const keptText = olderTextToKeep(page, existingPage);
-		const repair = checkStoredCopy(page, merged) || !!keptText;
+		const repair = checkStoredCopy(page, merged);
 		const nextSession: EditorSession = existingPage
 			? {
 					...session,
-					pages: [
-						...session.pages.map((entry) => (entry.id === noteId ? merged : entry)),
-						...(keptText ? [keptText] : [])
-					]
+					pages: session.pages.map((entry) => (entry.id === noteId ? merged : entry))
 				}
 			: {
 					...session,
@@ -2110,16 +2110,54 @@
 	}
 
 	/**
-	 * Text an older tab saved in place of this tab's document that this tab never held. It is
-	 * kept as a copy of the page rather than dropped when the document is put back. An old copy
-	 * of the page, written back unchanged by a stale tab, holds nothing new and needs none.
+	 * Whether the stored copy is plain text an older tab saved in place of this tab's document,
+	 * holding something this tab never had. An old copy of the page, written back unchanged by a
+	 * stale tab, holds nothing new.
 	 */
-	function olderTextToKeep(stored: EditorPage, current: EditorPage | null): EditorPage | null {
-		if (!current?.crdt || stored.crdt || stored.format === LOCAL_RECORD_FORMAT) return null;
-		if (!savedByThisTab.has(stored.id) || stored.deletedAt !== null) return null;
-		if (stored.content.trim() === '' || stored.content === current.content) return null;
-		if (heldTexts.get(stored.id)?.has(textHash(stored.content))) return null;
-		return forkConflictPage({ ...stored, title: current.title }, new Date());
+	function isNewOlderText(stored: EditorPage, current: EditorPage | null) {
+		if (!current?.crdt || stored.crdt || stored.format === LOCAL_RECORD_FORMAT) return false;
+		if (!savedByThisTab.has(stored.id) || stored.deletedAt !== null) return false;
+		if (stored.content.trim() === '' || stored.content === current.content) return false;
+		return !heldTexts.get(stored.id)?.has(textHash(stored.content));
+	}
+
+	// An older tab types one character at a time, and each save is a new text. Acting on every one
+	// would put the document back, and the older tab's screen with it, after every keystroke. The
+	// tab waits until the older one goes quiet, then puts the document back and keeps what the
+	// older tab wrote, once, as a copy of the page.
+	const olderTextTimers = new SvelteMap<string, ReturnType<typeof setTimeout>>();
+	const OLDER_TEXT_QUIET_MS = 1500;
+
+	function waitForOlderTab(pageId: string) {
+		const earlier = olderTextTimers.get(pageId);
+		if (earlier) clearTimeout(earlier);
+		olderTextTimers.set(
+			pageId,
+			setTimeout(() => {
+				olderTextTimers.delete(pageId);
+				void settleOlderText(pageId);
+			}, OLDER_TEXT_QUIET_MS)
+		);
+	}
+
+	async function settleOlderText(pageId: string) {
+		const { user } = account.getState();
+		const key = sharingAccountKey(user);
+		const stored = await EditorStorage.loadUserPage(getScopedUserId(user?.userId ?? null), pageId);
+		if (olderTextTimers.has(pageId) || !stored) return;
+		if (key !== sharingAccountKey(account.getState().user) || account.getState().contextTransition)
+			return;
+		const current = session.pages.find((entry) => entry.id === pageId) ?? null;
+		if (!current || !isNewOlderText(stored, current)) {
+			await refreshPageFromIndexedDb('page-updated', pageId);
+			return;
+		}
+		olderTabSeen = true;
+		const copy = forkConflictPage({ ...stored, title: current.title }, new Date());
+		replaceLocalSession(
+			{ ...session, pages: [...session.pages, copy] },
+			{ persist: true, source: 'refreshPageFromIndexedDb:older-text', details: { pageId } }
+		);
 	}
 
 	function wasRemovedByOlderTab(page: EditorPage) {
@@ -2211,17 +2249,17 @@
 			if (account.getState().contextTransition) return;
 			const current = new Map(session.pages.map((page) => [page.id, page]));
 			let repair = false;
-			const keptCopies: EditorPage[] = [];
 			const pages = session.pages.map((page) => {
 				const copy = stored.pages.find((entry) => entry.id === page.id);
 				if (!copy) return page;
+				if (isNewOlderText(copy, page)) {
+					waitForOlderTab(page.id);
+					return page;
+				}
 				const merged = absorbStoredPage(copy, page);
-				const keptText = olderTextToKeep(copy, page);
-				if (keptText) keptCopies.push(keptText);
-				repair = checkStoredCopy(copy, merged) || !!keptText || repair;
+				repair = checkStoredCopy(copy, merged) || repair;
 				return merged;
 			});
-			pages.push(...keptCopies);
 			for (const copy of stored.pages) {
 				if (!current.has(copy.id) && copy.userId === userId) pages.push({ ...copy });
 			}
