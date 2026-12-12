@@ -197,6 +197,7 @@
 	let tabCursors: TabCursors | null = null;
 	let tabCursorChannel: BroadcastChannel | null = null;
 	let tabPeerVersion = 0;
+	let suppressEditorFocus = false;
 	// The last write to this device's storage failed, so edits are only in memory.
 	let localSaveFailed = false;
 	let networkOnline = true;
@@ -484,7 +485,23 @@
 	) {
 		const previousSession = session;
 		for (const adoption of options.adoptions ?? []) tabDocs.reset(adoption.pageId);
-		session = ensureValidActivePage(mergeIntoLiveDocs(nextSession, previousSession));
+		const editingBefore = !!document.activeElement?.closest?.('.editable');
+		const showsOtherPage = (next: EditorSession) =>
+			next.activePageId !== previousSession.activePageId;
+		const nextWithDocs = ensureValidActivePage(mergeIntoLiveDocs(nextSession, previousSession));
+		// Another tab removed the page being typed in. The page shown instead must not take the
+		// caret, or what is typed next lands in it unseen.
+		if (
+			showsOtherPage(nextWithDocs) &&
+			editingBefore &&
+			/^(refreshPageFromIndexedDb|recoverFromIndexedDb|executeSync|live)/.test(options.source ?? '')
+		) {
+			suppressEditorFocus = true;
+			showStatusNotice('The page you were typing in was changed in another tab.');
+			// Long enough for the page shown instead to mount without taking the caret.
+			setTimeout(() => (suppressEditorFocus = false), 600);
+		}
+		session = nextWithDocs;
 		tabDocs.retain(new Set(session.pages.map((page) => page.id)));
 		queueRemoteActivePageUpdate(previousSession, session);
 		if (loaded && options.persist) {
@@ -1453,6 +1470,8 @@
 		showQueuedAppUpdatedNotice();
 		setupNotesChannel();
 		setupTabCursors();
+		EditorStorage.onSuperseded = () =>
+			showStatusNotice('Blank was updated in another tab. Reload this tab to keep saving.');
 		setTimeout(() => void account.initialize({ initialUser: cachedAuthSession }), 0);
 
 		window.addEventListener(APP_UPDATED_NOTICE_EVENT, handleAppUpdatedNotice);
@@ -2720,6 +2739,7 @@
 						<p class="view-only" role="status">View only</p>
 					{/if}
 					<Editor
+						autofocus={!suppressEditorFocus}
 						readOnly={editingBlocked || page.sharedRole === 'view'}
 						resetHistoryOnExternalText
 						remoteCursors={page.id === activePage.id ? remoteCursors : []}

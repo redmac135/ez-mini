@@ -595,3 +595,30 @@ test('an unsent document edit is still pending after a sibling tab saves a synce
 	assert.ok(hasPendingChanges(createPageDoc(saved.crdt), saved.crdt!));
 	doc.destroy();
 });
+
+test('a failed indexedDB.open is tried again by the next read or write', async () => {
+	let opens = 0;
+	const target = globalThis as unknown as { indexedDB?: unknown };
+	const original = target.indexedDB;
+	target.indexedDB = {
+		open() {
+			opens += 1;
+			const request: Record<string, unknown> = {};
+			queueMicrotask(() => {
+				request.error = new Error('UnknownError (simulated transient failure)');
+				(request.onerror as () => void)();
+			});
+			return request;
+		}
+	};
+	try {
+		EditorStorage.resetForTests();
+		await assert.rejects(EditorStorage.loadUserState('user-a'));
+		await assert.rejects(EditorStorage.loadUserState('user-a'));
+		assert.equal(opens, 2, 'each call opened the database again');
+	} finally {
+		if (original === undefined) delete target.indexedDB;
+		else target.indexedDB = original;
+		EditorStorage.resetForTests();
+	}
+});

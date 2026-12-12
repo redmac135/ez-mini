@@ -141,15 +141,28 @@ export class EditorStorage {
 		this.memoryBackend = createMemoryBackend();
 	}
 
+	/** Called when another tab needs to upgrade the database and this tab let go of it. */
+	static onSuperseded: (() => void) | null = null;
+
 	private static async getBackend(): Promise<StorageBackend> {
 		if (!this.backendPromise) {
-			this.backendPromise =
+			const opening =
 				typeof indexedDB === 'undefined'
 					? Promise.resolve(this.memoryBackend)
 					: createIndexedDbBackend();
+			this.backendPromise = opening;
+			// A failed open is not kept: the next read or write tries again.
+			opening.catch(() => {
+				if (this.backendPromise === opening) this.backendPromise = null;
+			});
 		}
 
 		return this.backendPromise;
+	}
+
+	/** Forgets the open connection after the browser closed it, so the next use reopens it. */
+	static connectionClosed() {
+		this.backendPromise = null;
 	}
 }
 
@@ -447,7 +460,19 @@ async function openDatabase(): Promise<IDBDatabase> {
 			BLANK_LOCAL_SCHEMA.upgrade(request.result, request.transaction!, event.oldVersion);
 		};
 
-		request.onsuccess = () => resolve(request.result);
+		request.onsuccess = () => {
+			const db = request.result;
+			// A newer version of the app in another tab cannot upgrade the database while this tab
+			// holds it open. Let go, so that tab is not stuck waiting, and say so.
+			db.onversionchange = () => {
+				db.close();
+				EditorStorage.connectionClosed();
+				EditorStorage.onSuperseded?.();
+			};
+			// The browser closed the connection on its own, for example under storage pressure.
+			db.onclose = () => EditorStorage.connectionClosed();
+			resolve(db);
+		};
 		request.onerror = () => reject(request.error);
 	});
 }

@@ -35,6 +35,8 @@
 		resetHistoryOnExternalText?: boolean;
 		/** Collaborators' selections, drawn over the text with their names on hover. */
 		remoteCursors?: RemoteCursor[];
+		/** Take the caret when the editor appears. Off when the page changed without the person asking. */
+		autofocus?: boolean;
 	};
 
 	let {
@@ -46,7 +48,8 @@
 		spellcheckEnabled = true,
 		readOnly = false,
 		resetHistoryOnExternalText = false,
-		remoteCursors = []
+		remoteCursors = [],
+		autofocus = true
 	}: Props = $props();
 
 	let text = $state('');
@@ -382,9 +385,10 @@
 		);
 
 		editorHistory.push(initialState);
-		applyState(initialState, true);
+		// Placing the selection in the text would also give the editor the caret.
+		applyState(initialState, true, autofocus);
 		mounted = true;
-		editor.focus();
+		if (autofocus) editor.focus();
 
 		// Text reflows when the editor resizes or fonts load; cursors follow it.
 		const relayout = () => (layoutVersion += 1);
