@@ -515,6 +515,8 @@
 		return changed ? { ...next, pages } : next;
 	}
 
+	let adoptionCount = 0;
+
 	function replaceLocalSession(
 		nextSession: EditorSession,
 		options: {
@@ -526,6 +528,7 @@
 		} = {}
 	) {
 		const previousSession = session;
+		if (options.adoptions?.length) adoptionCount += 1;
 		for (const adoption of options.adoptions ?? []) tabDocs.reset(adoption.pageId);
 		const editingBefore = !!document.activeElement?.closest?.('.editable');
 		const showsOtherPage = (next: EditorSession) =>
@@ -2087,15 +2090,17 @@
 	/**
 	 * Reads the stored pages once what this tab holds is stored, so a stored copy is never older
 	 * than the pages it is merged into. What the tab is still writing is read back with the copy,
-	 * not overtaken by it; a change made while the read was in flight means it is read again.
+	 * not overtaken by it. A document the tab adopted while the read was in flight is newer than
+	 * the copy read, so it is read again; undefined when adoptions keep landing.
 	 */
-	async function readSettledStore<T>(read: () => Promise<T>): Promise<T> {
-		for (;;) {
+	async function readSettledStore<T>(read: () => Promise<T>): Promise<T | undefined> {
+		for (let attempt = 0; attempt < 3; attempt += 1) {
 			await saveQueue.idle();
-			const held = session;
+			const adopted = adoptionCount;
 			const value = await read();
-			if (session === held) return value;
+			if (adoptionCount === adopted) return value;
 		}
+		return undefined;
 	}
 
 	async function refreshPageFromIndexedDb(eventType: LocalPageEventType, noteId: string) {
@@ -2104,6 +2109,7 @@
 		const page = await readSettledStore(() =>
 			EditorStorage.loadUserPage(getScopedUserId(user?.userId ?? null), noteId)
 		);
+		if (page === undefined) return;
 		if (key !== sharingAccountKey(account.getState().user) || account.getState().contextTransition)
 			return;
 		if (!page) {

@@ -967,6 +967,82 @@ test.describe('several accounts on one device', () => {
 		expect(pages.find((entry) => entry.id === PAGE)!.lineage).not.toBe(bootstrap);
 	});
 
+	test('typing while a tab reads its stored pages back does not start the read over', async ({
+		context
+	}) => {
+		const server = new FakeServer();
+		const data = server.signIn(accountA);
+		data.addPage(PAGE, 'hello');
+		await server.attach(context);
+		const a = await context.newPage();
+		await storeLocalPages(a, accountA, [{ id: PAGE, content: 'hello', updatedAt: EARLY }]);
+		server.pagesBlocked = true;
+		// Counts reads of every stored page, which read the pages and settings stores together.
+		await a.addInitScript(() => {
+			const counter = window as unknown as { storedReads: number };
+			counter.storedReads = 0;
+			const transaction = IDBDatabase.prototype.transaction;
+			IDBDatabase.prototype.transaction = function (
+				this: IDBDatabase,
+				stores: string | string[],
+				mode?: IDBTransactionMode,
+				options?: IDBTransactionOptions
+			) {
+				if (Array.isArray(stores) && stores.length === 2 && (mode ?? 'readonly') === 'readonly')
+					counter.storedReads += 1;
+				return transaction.call(this, stores, mode, options);
+			} as typeof transaction;
+		});
+		await a.goto('/');
+		await expect(editorOf(a)).toContainText('hello', { timeout: 30000 });
+		await editorOf(a).click();
+		await a.keyboard.press('Control+End');
+		await a.keyboard.type('X');
+		await expect
+			.poll(async () => (await readStored(a)).find((entry) => entry.id === PAGE)?.content)
+			.toBe('helloX');
+		await a.waitForTimeout(500);
+
+		await a.evaluate(
+			() =>
+				new Promise<void>((resolve, reject) => {
+					const flags = window as unknown as { releaseHold?: boolean };
+					flags.releaseHold = false;
+					const open = indexedDB.open('blank');
+					open.onerror = () => reject(open.error);
+					open.onsuccess = () => {
+						const db = open.result;
+						const tx = db.transaction(['pages', 'settings'], 'readwrite');
+						const store = tx.objectStore('pages');
+						const spin = () => {
+							if (!flags.releaseHold) store.count().onsuccess = spin;
+						};
+						tx.oncomplete = () => db.close();
+						spin();
+						resolve();
+					};
+				})
+		);
+		const before = await a.evaluate(
+			() => (window as unknown as { storedReads: number }).storedReads
+		);
+		await a.evaluate(() => window.dispatchEvent(new Event('focus')));
+		await a.waitForTimeout(300);
+		await a.keyboard.type('YZ', { delay: 100 });
+		await a.evaluate(() => {
+			(window as unknown as { releaseHold?: boolean }).releaseHold = true;
+		});
+
+		await expect
+			.poll(async () => (await readStored(a)).find((entry) => entry.id === PAGE)?.content)
+			.toBe('helloXYZ');
+		await a.waitForTimeout(1000);
+		const reads = await a.evaluate(
+			() => (window as unknown as { storedReads: number }).storedReads
+		);
+		expect(reads - before).toBe(1);
+	});
+
 	test('a background sync of another account and a sync of the account on screen both run, one after the other', async ({
 		context
 	}) => {
