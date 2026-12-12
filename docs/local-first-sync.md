@@ -103,12 +103,40 @@ What cannot be closed from the newer code:
 
 ## Refusing older versions, and what that does not protect
 
-The API already refuses sync from clients below a minimum protocol (`426 client_unsupported`, on `/pages`, `/links`, `/settings`, `/journey`, `/repeat` and the live socket; the sign-in routes are not checked). That is a server rule about the server's data. It does not touch the tab's own IndexedDB, and an older tab keeps running the old code. Checked in a browser, running the deployed build with every sync request answered 426:
+The API refuses sync from an app's versions below that app's minimum protocol (`426 client_unsupported`, on `/pages`, `/links`, `/settings`, `/journey`, `/repeat` and the live socket; the sign-in routes are not checked). Each app has its own minimum (`docs/versioning.md`). It is a server rule about the server's data. It does not touch the tab's own IndexedDB, and an older tab keeps running the old code. Checked in a browser, running the deployed build with every sync request answered 426:
 
 - **The older tab keeps editing and saving locally.** Its sync stops after the first rejected request without changing any page, and its only sign is an "Update required" line in the settings menu. Its pages stay `dirty` in IndexedDB as plain text with no document and no format stamp.
 - **Its Logout deletes the account's local pages.** The deployed sign-out does not check for unsynced edits, and the sign-out route is not refused, so the edits that were refused for sync are removed from the device with the session.
-- **A refresh cannot be added to the older code.** The deployed page has no reload path. The only thing that reaches an already-open tab is the service worker file at the same address: a new worker takes over open tabs at once (the "App updated" notice shows) and can reload them with `WindowClient.navigate()`, which was checked to reload every controlled tab. It only runs once the browser has fetched the new worker file. The check was forced in these runs; how soon a browser makes it for a tab that is left open (the specification allows about a day) was not measured, and an offline tab cannot make it.
-- **A reload keeps what is in IndexedDB, but not typing that has not been saved yet.** Dirty pages stay `dirty` and are synced by the new version. A reload during a fast burst of typing lost most of it (about 20 of 300 characters saved; that burst was still being processed by the page, so this is the worst case, not a typical one); typing at 90 ms a key lost nothing in three runs.
+- **The deployed page has no reload path and cannot be given one.** A deploy takes it over (the "App updated" toast shows for about 3.5 seconds, then nothing remains) but does not reload it. The only thing that reaches an already-open tab is the service worker file at the same address.
+
+## How a new service worker brings open tabs forward
+
+When a new worker activates and finds an older version's cache, it looks at every open window. It never reloads a tab someone may be using.
+
+- **A visible tab is left alone.** A tab of this version shows "A new version of Blank is ready" with a Reload button, and Reload first saves what the tab holds and refuses if the device refused a save. A tab of the deployed version has only its toast.
+- **A hidden tab is reloaded** once it has stayed hidden for 2.5 seconds, its page has said nothing it holds is unsaved, and it is still hidden. A page of this version saves, then answers; an older page does not answer, which is taken to mean nothing is pending. A hidden tab receives no typing, and the page writes each change to IndexedDB as it is made, so there is no delayed save for a reload to cut off.
+- **A tab of this version that was visible when the update arrived reloads itself** after it has been hidden for the same time and is safe, so it does not depend on the worker being awake.
+- **A first visit is not an update.** With no older cache, nothing is announced and nothing is reloaded.
+- **The pass never delays a page load.** It runs after activation, not inside it. If the worker is stopped first, no tab is reloaded.
+
+Checked in Chromium with the real worker, real handshake and real navigation, on production builds (visibility of a window was substituted, see below):
+
+| Situation                                                                                               | Result                                                                                                                                                                                        |
+| ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Two hidden tabs and one visible tab running the deployed build, one hidden tab holding an unsynced edit | The two hidden tabs reloaded onto the new build; the visible tab stayed on the old one; the unsynced edit was still stored, still unsynced, and shown                                         |
+| A page opened while the pass was running                                                                | Loaded in about 1.2 seconds                                                                                                                                                                   |
+| The device cannot reach the server when the new build is deployed                                       | The worker's update check fails and the tab stays on its old build, unsynced edit intact. After reconnecting and checking again it reloaded and kept the edit                                 |
+| The network drops after the new worker took over                                                        | The hidden tab reloaded offline from the device's copy of the app and showed its unsynced edit; the visible tab was left alone                                                                |
+| Tabs of this version, then a newer build                                                                | The visible tab showed the notice and stayed; the saved hidden tab reloaded; a hidden tab whose device refused its save was **not** reloaded and still showed the text that exists only in it |
+| First visit                                                                                             | No reload and no notice                                                                                                                                                                       |
+
+What this does not do, and what was not checked:
+
+- **A tab that cannot reach the new worker file stays old.** That includes an offline tab and a tab the browser has frozen or discarded. How soon a browser checks for a new worker file for a tab that is simply left open (the specification allows about a day) was not measured.
+- **A tab that is visible when the worker looks is not reloaded later by the worker.** A deployed older tab then stays on the old version until it is reloaded or closed.
+- **A deployed older page whose last device write failed** holds text only in memory and cannot say so, so if it is hidden it would be reloaded and that text lost (read from the code, not run). The deployed page shows its own alert in that case.
+- **Real tab visibility was not exercised.** The machine had no display, and headless Chromium reports every tab as visible, so the harness made the worker see a window as hidden by a flag in its address. The worker's decision, the handshake, the navigation, offline behaviour and data preservation are real; whether a browser reports a background tab as `hidden` to the worker is the platform's documented behaviour and needs one check in a headed browser before release.
+- **The minimum is a separate decision.** Nothing here raises one.
 
 ## Limits and design choices
 
@@ -123,5 +151,6 @@ The API already refuses sync from clients below a minimum protocol (`426 client_
 
 - `apps/ez-blank/tests/storage.test.ts`, `tab-docs.test.ts`, `save-queue.test.ts`, `tab-cursors.test.ts`, `crdt-sync.test.ts`, `offline-auth-store.test.ts`
 - `packages/account/tests/account-controller.test.ts` (sign-out hook, offline switch and sign-out, queue on reconnect)
-- `apps/api/tests/session-header.test.ts`
+- `apps/api/tests/session-header.test.ts`, `apps/api/tests/versioning.test.ts`, `packages/version/tests/version.test.ts` (each app's own protocol row, a Blank-only minimum)
+- `apps/ez-blank/tests/update-windows.test.ts` and `apps/ez-blank/e2e/app-update.spec.ts` (only hidden tabs reload, a page that is unsaved is not reloaded, the notice for a visible tab)
 - `apps/ez-blank/e2e/multi-tab.spec.ts`: overlapping typing, a stale tab, a deleted page, a stale tab against an unsent offline edit, signing out online and offline, switching accounts offline, an account that is not shown, the signed-out warning, other tabs' carets beside the live room, and repair after an older tab overwrote or removed a page

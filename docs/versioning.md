@@ -5,7 +5,7 @@ ez-mini tracks four versions. Each one changes for a different reason, and `pnpm
 | Version            | Where it lives                                                              | Change it when                                                  |
 | ------------------ | --------------------------------------------------------------------------- | --------------------------------------------------------------- |
 | Release            | `version` in the root `package.json` and `RELEASE_VERSION` in `@ez/version` | Every production release. The apps and the API Worker share it. |
-| Sync protocol      | `SYNC_PROTOCOL_VERSION` and `MIN_SYNC_PROTOCOL_VERSION` in `@ez/version`    | An API change needs clients to behave differently.              |
+| Sync protocol      | `APP_SYNC_PROTOCOLS` in `@ez/version`, one row per app                      | An API change needs one app's clients to behave differently.    |
 | Database migration | `supabase/migrations/` and `DATABASE_MIGRATION` in `@ez/version`            | The Worker needs a new database migration.                      |
 | Local data         | Each app's `defineLocalSchema([...])` steps in its storage module           | An app changes what it stores in IndexedDB.                     |
 
@@ -14,15 +14,17 @@ ez-mini tracks four versions. Each one changes for a different reason, and `pnpm
 Every app sends two headers with each API request:
 
 - `x-ez-client`: the app and its release, such as `blank@0.1.0`.
-- `x-ez-sync-protocol`: the protocol the app speaks, such as `2`.
+- `x-ez-sync-protocol`: the protocol that app speaks, such as `2`.
+
+Each app has its own row in `APP_SYNC_PROTOCOLS`: the protocol it speaks now (`current`) and the oldest it may still sync with (`minimum`). The Worker holds each request to the row of the app it names. A request that names no known app, such as one from a client released before versioning, is held to the default pair, `SYNC_PROTOCOL_VERSION` and `MIN_SYNC_PROTOCOL_VERSION`, which Repeat and Journey also start from.
 
 Every API response carries the Worker's view:
 
 - `x-ez-api-version`: the Worker's release version.
-- `x-ez-api-sync-protocol` and `x-ez-api-sync-protocol-min`: the newest protocol the Worker speaks, and the oldest it still serves.
+- `x-ez-api-sync-protocol` and `x-ez-api-sync-protocol-min`: the newest protocol the Worker speaks, and the oldest it still serves, for the app the request names (the default pair for any other).
 - `x-ez-latest-client`: the newest released app version.
 
-`GET /v1/version` returns the same information and the database migration the Worker requires.
+`GET /v1/version` returns the same information, every app's row, and the database migration the Worker requires.
 
 The Worker checks the protocol on every sync route (`/pages`, `/settings`, `/repeat`, `/journey`):
 
@@ -35,18 +37,23 @@ The headers are claims from the client. They select compatible behavior only. Ev
 
 ### Protocol history
 
-| Protocol | Clients                                                                                |
-| -------- | -------------------------------------------------------------------------------------- |
-| 1        | Released before versioning (v0.0.1 and earlier). Send no version headers.              |
-| 2        | v0.1.0 and later. Send version headers; Blank merges page text through CRDT documents. |
+| Protocol | Clients                                                                                                                             |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| 1        | Released before versioning (v0.0.1 and earlier). Send no version headers.                                                           |
+| 2        | v0.1.0 and later. Send version headers; Blank merges page text through CRDT documents.                                              |
+| 3        | Blank only. Sends the session a request is for in `x-ez-session` and keeps one CRDT document per tab. Repeat and Journey stay on 2. |
 
 The whole-collection `/pages` endpoint of earlier Blank clients is already rejected with a 426, independent of the protocol header.
 
 ### Changing the protocol
 
-1. Keep the Worker able to serve every protocol from `MIN_SYNC_PROTOCOL_VERSION` to `SYNC_PROTOCOL_VERSION`. Branch on the request's protocol where behavior differs.
-2. Bump `SYNC_PROTOCOL_VERSION` in the release that ships the new client behavior, and add a row to the table above.
-3. Raise `MIN_SYNC_PROTOCOL_VERSION` only after the old clients no longer need to sync. Their users see **Update required** until they reload.
+1. Keep the Worker able to serve every protocol from an app's `minimum` to its `current`. Branch on the request's protocol where behavior differs.
+2. Raise one app's `current` in the release that ships that app's new client behavior, and add a row to the table above. **Deploy the Worker before the app**: an app that speaks a protocol the Worker does not know yet gets `503 api_outdated` and keeps its edits, which is also what stops it from sending a header an older Worker would ignore.
+3. Raise one app's `minimum` only after that app's older versions no longer need to sync. Only that app's older versions are refused, and their users see **Update required** until they reload. Raising a minimum is a decision of its own, taken after the new version is out.
+
+### What a minimum does not do
+
+A minimum is a rule about the server's data. It does not reach a tab that is already open: that tab keeps running the old code, keeps editing and saving to the device's IndexedDB, and can still overwrite a stored page with plain text or, at sign-out, delete local pages that were never synced. Refusing sync stops only the sync. See [local-first-sync.md](local-first-sync.md) for what a newer tab does about an older one, and for how a new service worker brings the tabs it replaces forward.
 
 ## Local data migrations
 
