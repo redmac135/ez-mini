@@ -425,6 +425,24 @@ export async function syncUserPages(
 					local.deletedAt === null
 				)
 					return syncCrdtFromRow(local, remote);
+				if (
+					!remote &&
+					local.serverRevision != null &&
+					local.crdt.serverSeq === '0' &&
+					local.syncStatus !== 'synced' &&
+					local.deletedAt === null
+				) {
+					return syncCrdtFromRow(local, {
+						id: local.id,
+						user_id: userId,
+						title: UNTITLED_PAGE,
+						content: '',
+						created_at: local.createdAt,
+						updated_at: local.updatedAt,
+						deleted_at: null,
+						revision: local.serverRevision
+					});
+				}
 			}
 			return syncOwnedWhole(local, remote);
 		}

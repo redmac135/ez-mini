@@ -515,7 +515,7 @@
 		return changed ? { ...next, pages } : next;
 	}
 
-	let adoptionCount = 0;
+	let baseChanges = 0;
 
 	function replaceLocalSession(
 		nextSession: EditorSession,
@@ -528,7 +528,7 @@
 		} = {}
 	) {
 		const previousSession = session;
-		if (options.adoptions?.length) adoptionCount += 1;
+		if (options.adoptions?.length) baseChanges += 1;
 		for (const adoption of options.adoptions ?? []) tabDocs.reset(adoption.pageId);
 		const editingBefore = !!document.activeElement?.closest?.('.editable');
 		const showsOtherPage = (next: EditorSession) =>
@@ -2090,15 +2090,15 @@
 	/**
 	 * Reads the stored pages once what this tab holds is stored, so a stored copy is never older
 	 * than the pages it is merged into. What the tab is still writing is read back with the copy,
-	 * not overtaken by it. A document the tab adopted while the read was in flight is newer than
-	 * the copy read, so it is read again; undefined when adoptions keep landing.
+	 * not overtaken by it. A document the tab moved to another base while the read was in flight
+	 * is newer than the copy read, so it is read again; undefined when that keeps happening.
 	 */
 	async function readSettledStore<T>(read: () => Promise<T>): Promise<T | undefined> {
 		for (let attempt = 0; attempt < 3; attempt += 1) {
 			await saveQueue.idle();
-			const adopted = adoptionCount;
+			const bases = baseChanges;
 			const value = await read();
-			if (adoptionCount === adopted) return value;
+			if (baseChanges === bases) return value;
 		}
 		return undefined;
 	}
@@ -2257,14 +2257,10 @@
 		current: EditorPage,
 		copies: EditorPage[]
 	): EditorPage {
-		if (
-			current.crdt &&
-			stored.crdt &&
-			!lineageCompatible(current.crdt, stored.crdt) &&
-			current.content !== stored.content &&
-			storedTexts.get(current.id) !== current.content
-		) {
-			copies.push(forkConflictPage(current, new Date()));
+		if (current.crdt && stored.crdt && !lineageCompatible(current.crdt, stored.crdt)) {
+			baseChanges += 1;
+			if (current.content !== stored.content && storedTexts.get(current.id) !== current.content)
+				copies.push(forkConflictPage(current, new Date()));
 		}
 		storedTexts.set(stored.id, stored.content);
 		if (!stored.crdt && !current.crdt) {

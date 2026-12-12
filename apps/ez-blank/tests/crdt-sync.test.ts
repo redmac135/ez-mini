@@ -1010,33 +1010,41 @@ test('a text page an older tab renamed the base of still syncs as text, and is n
 	assert.ok(server.text().includes('+edit'));
 });
 
-test('an empty page the server holds as text, typed into here, reaches the server', async () => {
-	EditorStorage.resetForTests();
-	const server = new FakeServer();
-	server.addPage('');
-	const first = await syncUserPages(server.api(OWNER), OWNER, {
-		pages: [],
-		activePageId: 'other-page'
+for (const listed of [true, false]) {
+	test(`an empty page the server holds as text, typed into here, reaches the server (${listed ? 'listed again' : 'unchanged since the last pass'})`, async () => {
+		EditorStorage.resetForTests();
+		const server = new FakeServer();
+		server.addPage('');
+		const first = await syncUserPages(server.api(OWNER), OWNER, {
+			pages: [],
+			activePageId: 'other-page'
+		});
+		const known = first.session.pages.find((entry) => entry.id === PAGE)!;
+		assert.equal(server.rows.get(PAGE)!.crdt_enabled, false, 'still text on the server');
+
+		const tab = createTabDocs({ writerId: 'tab' });
+		let page = known;
+		for (const ch of 'typed') page = await typeInTab(tab, page, OWNER, (text) => text + ch, 'tab');
+
+		const result = await syncUserPages(server.api(OWNER), OWNER, {
+			pages: [page],
+			activePageId: PAGE,
+			...(listed ? {} : { syncCursor: first.session.syncCursor })
+		});
+
+		assert.equal(result.pageSyncError, undefined);
+		assert.equal(server.rows.get(PAGE)!.content, 'typed');
+		assert.equal(server.text(), 'typed');
+		const synced = result.session.pages.find((entry) => entry.id === PAGE)!;
+		assert.equal(synced.syncStatus, 'synced');
+		assert.equal(synced.content, 'typed');
+
+		const again = await syncUserPages(server.api(OWNER), OWNER, result.session);
+		assert.equal(again.pageSyncError, undefined);
+		assert.equal(server.text(), 'typed');
+		assert.equal(again.session.pages.find((entry) => entry.id === PAGE)!.syncStatus, 'synced');
 	});
-	const known = first.session.pages.find((entry) => entry.id === PAGE)!;
-	assert.equal(server.rows.get(PAGE)!.crdt_enabled, false, 'still text on the server');
-
-	const tab = createTabDocs({ writerId: 'tab' });
-	let page = known;
-	for (const ch of 'typed') page = await typeInTab(tab, page, OWNER, (text) => text + ch, 'tab');
-
-	const result = await syncUserPages(server.api(OWNER), OWNER, {
-		pages: [page],
-		activePageId: PAGE
-	});
-
-	assert.equal(result.pageSyncError, undefined);
-	assert.equal(server.rows.get(PAGE)!.content, 'typed');
-	assert.equal(server.text(), 'typed');
-	const synced = result.session.pages.find((entry) => entry.id === PAGE)!;
-	assert.equal(synced.syncStatus, 'synced');
-	assert.equal(synced.content, 'typed');
-});
+}
 
 test('a new page whose seed failed after its empty row was made reaches the server next pass', async () => {
 	EditorStorage.resetForTests();

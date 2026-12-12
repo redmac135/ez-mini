@@ -967,6 +967,98 @@ test.describe('several accounts on one device', () => {
 		expect(pages.find((entry) => entry.id === PAGE)!.lineage).not.toBe(bootstrap);
 	});
 
+	test('a slow read of every stored page does not pull a tab back to a base a sibling replaced', async ({
+		context
+	}) => {
+		const server = new FakeServer();
+		const data = server.signIn(accountA);
+		data.addPage(PAGE, 'hello');
+		await server.attach(context);
+		const a = await context.newPage();
+		await storeLocalPages(a, accountA, [{ id: PAGE, content: 'hello', updatedAt: EARLY }]);
+		server.pagesBlocked = true;
+		await a.goto('/');
+		await expect(editorOf(a)).toContainText('hello', { timeout: 30000 });
+		const b = await context.newPage();
+		// Tab B's reads of every stored page can be made to finish late, after what they read.
+		await b.addInitScript(() => {
+			const flags = window as unknown as { slowFullRead?: boolean; releaseRead?: boolean };
+			const transaction = IDBDatabase.prototype.transaction;
+			IDBDatabase.prototype.transaction = function (
+				this: IDBDatabase,
+				stores: string | string[],
+				mode?: IDBTransactionMode,
+				options?: IDBTransactionOptions
+			) {
+				const tx = transaction.call(this, stores, mode, options);
+				if (
+					flags.slowFullRead &&
+					Array.isArray(stores) &&
+					stores.length === 2 &&
+					(mode ?? 'readonly') === 'readonly'
+				) {
+					let handler: ((event: Event) => void) | null = null;
+					const done = (event: Event) => {
+						if (flags.releaseRead) handler?.call(tx, event);
+						else setTimeout(() => done(event), 50);
+					};
+					Object.defineProperty(tx, 'oncomplete', {
+						configurable: true,
+						get: () => handler,
+						set: (value) => {
+							handler = value;
+						}
+					});
+					tx.addEventListener('complete', done);
+				}
+				return tx;
+			} as typeof transaction;
+		});
+		await b.goto('/');
+		await expect(editorOf(b)).toContainText('hello', { timeout: 30000 });
+
+		await editorOf(a).click();
+		await a.keyboard.press('Control+End');
+		await a.keyboard.type('X');
+		await expect(editorOf(b)).toContainText('helloX', { timeout: 15000 });
+		const bootstrap = (await readStored(a)).find((entry) => entry.id === PAGE)!.lineage;
+		expect(bootstrap).not.toBeNull();
+
+		// Tab B starts reading every stored page; the read sees the old base and finishes late.
+		await b.evaluate(() => {
+			(window as unknown as { slowFullRead?: boolean }).slowFullRead = true;
+			window.dispatchEvent(new Event('focus'));
+		});
+		await b.waitForTimeout(300);
+
+		// Meanwhile tab A's sync adopts the server document, and tab B takes it in from storage.
+		server.pagesBlocked = false;
+		await triggerSync(a);
+		await expect
+			.poll(async () => (await readStored(a)).find((entry) => entry.id === PAGE)?.lineage, {
+				timeout: 30000
+			})
+			.not.toBe(bootstrap);
+		await b.waitForTimeout(1000);
+		await b.evaluate(() => {
+			const flags = window as unknown as { slowFullRead?: boolean; releaseRead?: boolean };
+			flags.slowFullRead = false;
+			flags.releaseRead = true;
+		});
+		await b.waitForTimeout(1000);
+
+		await editorOf(b).click();
+		await b.keyboard.press('Control+End');
+		await b.keyboard.type('Z');
+		await expect
+			.poll(async () => (await readStored(b)).find((entry) => entry.id === PAGE)?.content)
+			.toBe('helloXZ');
+		await b.waitForTimeout(1000);
+		const pages = (await readStored(b)).filter((entry) => entry.deletedAt === null);
+		expect(pages.filter((entry) => entry.title.includes('Local conflict'))).toEqual([]);
+		expect(pages.find((entry) => entry.id === PAGE)!.lineage).not.toBe(bootstrap);
+	});
+
 	test('typing while a tab reads its stored pages back does not start the read over', async ({
 		context
 	}) => {
