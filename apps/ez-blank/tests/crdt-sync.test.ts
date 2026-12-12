@@ -957,3 +957,25 @@ test('a page the server holds as text, edited in two tabs, syncs once and the se
 	assert.equal(saved.syncStatus, 'synced');
 	assert.equal(saved.content, server.text());
 });
+
+test('a new page on a server that cannot keep documents still syncs its text', async () => {
+	EditorStorage.resetForTests();
+	const server = new FakeServer();
+	const tab = createTabDocs({ writerId: 'tab' });
+	let page = createPage('', { id: PAGE, userId: OWNER, isEphemeral: false });
+	for (const ch of 'plain text')
+		page = await typeInTab(tab, page, OWNER, (text) => text + ch, 'tab');
+	const api = server.api(OWNER);
+	api.docs!.seedPageDoc = async () => {
+		throw Object.assign(new Error('Page documents are not configured.'), { status: 503 });
+	};
+
+	const result = await syncUserPages(api, OWNER, { pages: [page], activePageId: PAGE });
+
+	assert.equal(server.rows.get(PAGE)!.content, 'plain text', 'the text reached the server');
+	const synced = result.session.pages.find((entry) => entry.id === PAGE)!;
+	assert.equal(synced.syncStatus, 'synced');
+	assert.equal(synced.content, 'plain text');
+	assert.equal(result.adoptions?.length, 1);
+	assert.equal(result.pageSyncError, undefined);
+});

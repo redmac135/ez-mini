@@ -383,6 +383,17 @@ export function createAccountDataController<TData>(
 	async function openLoginOrAccountList() {
 		if (state.authBusy || state.loginLookup === 'loading') return;
 		if (!isOnline()) {
+			// The accounts this device already knows can be switched between without the server.
+			if (options.offlineStore && state.sessions.length > 0) {
+				setState({
+					accountModalOpen: true,
+					loginModalOpen: false,
+					loginLookup: 'idle',
+					authBusy: false,
+					authMessage: ''
+				});
+				return;
+			}
 			setState({
 				loginModalOpen: true,
 				accountModalOpen: false,

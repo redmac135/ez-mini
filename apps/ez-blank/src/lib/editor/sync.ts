@@ -366,13 +366,21 @@ export async function syncUserPages(
 			}
 			let revision = row.revision;
 			if (!row.crdt_enabled) {
-				const seeded = await docs!.seedPageDoc(local.id, row.revision, signal);
-				if (!seeded || seeded.conflict || seeded.enabled !== true) {
-					throw new Error(
-						'The page could not be prepared to sync. Your local draft was preserved.'
-					);
+				let enabled = false;
+				try {
+					const seeded = await docs!.seedPageDoc(local.id, row.revision, signal);
+					enabled = !!seeded && !seeded.conflict && seeded.enabled === true;
+					if (enabled) revision = seeded.revision;
+				} catch (error) {
+					if (stopsSyncPass(error, signal)) throw error;
 				}
-				revision = seeded.revision;
+				if (!enabled) {
+					// A server that cannot keep this page as a document still keeps its text. The
+					// row exists, empty; the text goes in as a whole revision.
+					adoptions.push(adoptionOf(local));
+					await syncOwnedWhole({ ...local, crdt: undefined, serverRevision: row.revision }, row);
+					return;
+				}
 			}
 			await syncCrdt(
 				{ ...local, serverRevision: revision },

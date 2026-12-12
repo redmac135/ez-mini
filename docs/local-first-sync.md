@@ -1,0 +1,99 @@
+# Local-first editing across tabs, accounts and devices
+
+What the person typed is never replaced by another tab, an older copy, the server, or a sign-out they did not confirm. This page says how that is kept, where the source of truth is at each step, and what it cannot promise.
+
+## Where the truth lives
+
+```mermaid
+flowchart LR
+  subgraph tab1[Tab 1]
+    ed1[Editor text] --> doc1[(Page document, client ID of tab 1)]
+  end
+  subgraph tab2[Tab 2]
+    ed2[Editor text] --> doc2[(Page document, client ID of tab 2)]
+  end
+  doc1 -->|merge write| idb[(IndexedDB page record: document state + server marks)]
+  doc2 -->|merge write| idb
+  idb -.->|notice, and a read when a tab is shown again| doc1
+  idb -.-> doc2
+  idb <-->|sync pass, as the account the tab shows| api[API: page document log]
+  api -.->|live room: validated updates and cursors| doc1
+```
+
+- **IndexedDB is the durable source of truth on a device.** An edit is in a tab's document first, then in IndexedDB; the network is never in that path.
+- **A tab's document is its working copy.** The editor still works on the page's Markdown text; every change is recorded in the page's document at once, and the text and the AST are derived from that document.
+- **The server is the durable copy across devices.** It stores accepted document updates; a device sends what the server lacks and merges what it has.
+- Anonymous pages have the same documents and no server. They live only in the browser context that made them.
+
+## A tab is a collaborator
+
+Each tab keeps one document per page it has opened, and writes it under its own client ID for as long as the tab lives. Two tabs of one browser therefore merge the way two people do: neither can take back the other's text, and a late or stale read cannot undo what was typed (`apps/ez-blank/src/lib/editor/collab/tab-docs.ts`).
+
+- A client ID is never used for two different changes. The tab's document is only ever merged into, never replaced by a stored copy.
+- Other tabs show each tab's caret with a name of its own (`Tab Maple`, `Tab Otter`, …) through `BroadcastChannel`. Carets carry positions in the document, never text. When the page's live room is joined, the room's carets are shown instead, because the room already lists every connected tab.
+- A page becomes a document **before** its first change, from the text it has then. Every tab that starts editing the same text builds byte-identical bytes, so they share one base and the text is not added twice. The base's name is the document's `lineage`.
+
+## Writes merge, never replace
+
+`mergeConcurrentPageRecord` (`persistence/storage.ts`) decides what a save does to the stored page, inside one IndexedDB read-write transaction:
+
+| Stored page | Saved page                                                      | Result                                                                                     |
+| ----------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| document    | document, same lineage                                          | the documents merge; nothing either tab typed is lost                                      |
+| document    | document, different lineage                                     | the stored page stays; the saved text becomes a conflict copy (a new page)                 |
+| document    | plain text                                                      | the document stays; the stale tab's text is ignored                                        |
+| document    | plain text, from a sync pass that adopted the server's document | the server's text replaces it, unless another tab typed meanwhile, which is kept as a copy |
+| plain text  | anything                                                        | the saved page                                                                             |
+
+Around that:
+
+- **Saves are coalesced.** Each snapshot carries all earlier edits, so only the newest waiting one is written (`persistence/save-queue.ts`). A save that is running always finishes before anything after it, including deleting an account's data.
+- **Tabs catch up.** A notice after each save is a hint. A tab also reads every stored page back when it is shown again (focus, becoming visible, `pageshow`, coming online) and merges it, so a tab that was asleep or missed notices cannot later overwrite what it never saw.
+- **Seeding, adopting the server's document, or moving the server marks** posts a notice too, not only a change of text.
+- When another tab deletes the page being typed in, the page shown instead does not take the caret, and a toast says why, so keystrokes never land in a page the person was not looking at.
+
+## Syncing a page with the server
+
+| Page                                     | What a sync pass does                                                                                                                                                                                                                      |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Created on this device                   | The server row is made **empty**, seeded, and the document's changes are pushed. The server's document and this one then share a base. Uploading the text first would seed the server from that text, a base this document does not share. |
+| Known to the server as text, edited here | The text goes through the usual text sync, which seeds the server's document; that document replaces this one (`adoptions` in the result). Text another tab added to the old document meanwhile is saved as a copy.                        |
+| Already a server document                | The document's missing changes are pushed and the server's are merged.                                                                                                                                                                     |
+| Server without document routes           | Whole-text sync, as before. A page that cannot be seeded falls back to this.                                                                                                                                                               |
+
+A single document update may not exceed 256 KiB. Edits since the last sync are sent as one update, so a very long stretch of offline typing can exceed it; the page then stays unsent and every local edit stays safe.
+
+## Accounts
+
+- **Account requests name their account.** Requests carry `x-ez-session`, the session of the account the tab shows. The API acts as that session if it belongs to the device (the same check the cookie gets), so a tab and a background sync act as their own account even though the active-session cookie is shared by every tab. Routes that change the account itself ignore the header.
+- **Signing out saves first.** The pages that never reached the account are synced. If that works there is no question. If it cannot (offline, or the server refused), the person is asked: signing out removes the account's pages from the device, so unsynced changes would be lost. Cancel keeps everything. Signing out is never delayed by this when nothing is unsynced.
+- **Signing out offline** removes the account from the device at once and ends its session on the server when the connection returns (a queue in this browser's storage). Until then the session cookie still exists on the device. It still asks first when work is unsynced.
+- **Switching accounts never asks and works offline** for accounts this device already knows (their summaries, never tokens, are kept in this browser's storage). The server is told when the connection returns, before it is asked who is active.
+- **Accounts that are signed in but not shown keep syncing** in the background from what the device stored, as themselves. While one cannot (offline, or the server cannot be reached) a warning says which account has changes that are not saved to it yet, that nothing is being sent, and that they sync automatically later.
+- Deleting an account's data waits for saves in flight and drops those waiting, so a signed-out account is not written back.
+
+## When it says nothing is being saved
+
+The app warns only when it is true:
+
+- This device could not write to its own storage (the last save failed): the latest changes exist only in the tab. A retry button saves again.
+- Saved pages are still being read, and text has been typed: it is in memory only until that finishes.
+- A signed-in account that is not shown has unsynced changes and cannot reach the server.
+- Signing out would lose changes that could not be saved first.
+
+## Limits and design choices
+
+- **Anonymous and private data is local to its browser context.** Another browser, a private window and a second profile never see it, it never reaches the server, and closing a private window ends it. Signing in offers to copy anonymous pages into the account as new pages.
+- **Tabs running an older version of the app** during an update still replace records the old way. Reload them; a storage upgrade by a newer tab also makes the older tab let go of the database and say so.
+- **Pages the server knows only as text** become documents on first edit; if two tabs of different ages start from different text, the later one is saved as a conflict copy rather than merged.
+- **Shared and public-link pages** get their document from the server, never from a tab's text, until the server has seeded them.
+- **Carets of other tabs** are shown only while the page's live room is not joined.
+- **A failed `indexedDB.open` is retried** by the next read or write, and no write is acknowledged that did not happen.
+- **The editor itself is still a whole-text editor.** Making the document the editor's own mutation model, with per-keystroke operations and undo, is a separate redesign (`docs/live-collaboration.md`).
+
+## Where it is tested
+
+- `apps/ez-blank/tests/storage.test.ts`, `tab-docs.test.ts`, `save-queue.test.ts`, `tab-cursors.test.ts`, `crdt-sync.test.ts`, `offline-auth-store.test.ts`
+- `packages/account/tests/account-controller.test.ts` (sign-out hook, offline switch and sign-out, queue on reconnect)
+- `apps/api/tests/session-header.test.ts`
+- `apps/ez-blank/e2e/multi-tab.spec.ts`: overlapping typing, a stale tab, a deleted page, a stale tab against an unsent offline edit, signing out online and offline, switching accounts offline, an account that is not shown

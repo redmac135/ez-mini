@@ -1431,3 +1431,35 @@ test('without an offline store, signing out offline is refused as before', async
 	assert.match(account.getState().authMessage, /offline/i);
 	account.destroy();
 });
+
+test('offline, the account list opens from the accounts this device already knows', async () => {
+	const { client } = recordingClient([userA, userB]);
+	const store = memoryOfflineStore([{ ...userA, active: true }, userB]);
+	const account = createAccountDataController({
+		authClient: client,
+		adapter: createDataAdapter(),
+		isOnline: () => false,
+		offlineStore: store
+	});
+	await account.initialize({ initialUser: { ...userA, active: true } });
+	await account.openLoginOrAccountList();
+	assert.equal(account.getState().accountModalOpen, true);
+	assert.equal(account.getState().loginModalOpen, false);
+	assert.equal(account.getState().sessions.length, 2);
+	account.destroy();
+});
+
+test('offline with no known accounts, opening the list still shows the offline login message', async () => {
+	const { client } = recordingClient([]);
+	const account = createAccountDataController({
+		authClient: client,
+		adapter: createDataAdapter(),
+		isOnline: () => false,
+		offlineStore: memoryOfflineStore()
+	});
+	await account.initialize();
+	await account.openLoginOrAccountList();
+	assert.equal(account.getState().loginModalOpen, true);
+	assert.match(account.getState().authMessage, /offline/i);
+	account.destroy();
+});
