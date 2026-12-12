@@ -31,6 +31,7 @@ import {
 	createPageDoc,
 	hasPendingChanges,
 	readPageText,
+	sameLineage,
 	snapshotPageDoc,
 	type PageText
 } from '../collab/page-doc';
@@ -40,16 +41,20 @@ export class EditorStorage {
 	private static memoryBackend = createMemoryBackend();
 
 	static async saveAnonymousState(session: EditorSession, options?: SaveSessionOptions) {
-		await this.saveUserState(ANONYMOUS_USERID, session, options);
+		return this.saveUserState(ANONYMOUS_USERID, session, options);
 	}
 
 	static async loadAnonymousState(): Promise<EditorSession> {
 		return (await this.loadUserState(ANONYMOUS_USERID)) ?? createSession(ANONYMOUS_USERID);
 	}
 
-	static async saveUserState(userId: string, session: EditorSession, options?: SaveSessionOptions) {
+	static async saveUserState(
+		userId: string,
+		session: EditorSession,
+		options?: SaveSessionOptions
+	): Promise<SaveSessionResult> {
 		const backend = await this.getBackend();
-		await backend.saveSession(userId, session, options);
+		return backend.saveSession(userId, session, options);
 	}
 
 	static async loadUserState(userId: string): Promise<EditorSession | null> {
@@ -150,15 +155,34 @@ export class EditorStorage {
 
 const SETTING_SYNC_CURSOR = 'syncCursor';
 
+export interface PageAdoption {
+	pageId: string;
+	/** The lineage of the document the sync pass replaced with the server's. */
+	fromLineage: string;
+	/** The text that pass started from, to tell whether a tab edited the page meanwhile. */
+	fromContent: string;
+}
+
 export interface SaveSessionOptions {
 	/** Page removals are explicit so a stale tab cannot prune another tab's new pages. */
 	removedPageIds?: string[];
 	/** Random per-tab identity; it never participates in the server document identity. */
 	writerId?: string;
+	/** Pages whose local document a sync pass replaced with the server's on purpose. */
+	adoptions?: PageAdoption[];
+}
+
+export interface SaveSessionResult {
+	/** Conflict copies this save created instead of overwriting a page on another base. */
+	forkedIds: string[];
 }
 
 interface StorageBackend {
-	saveSession(userId: string, session: EditorSession, options?: SaveSessionOptions): Promise<void>;
+	saveSession(
+		userId: string,
+		session: EditorSession,
+		options?: SaveSessionOptions
+	): Promise<SaveSessionResult>;
 	loadSession(userId: string): Promise<EditorSession | null>;
 	loadPage(userId: string, pageId: string): Promise<EditorPage | null>;
 	getSetting<T>(userId: string, key: string): Promise<T | undefined>;
@@ -172,6 +196,8 @@ function createMemoryBackend(): StorageBackend {
 
 	return {
 		async saveSession(userId: string, session: EditorSession, options?: SaveSessionOptions) {
+			const forkedIds: string[] = [];
+			const adoptions = new Map(options?.adoptions?.map((entry) => [entry.pageId, entry]));
 			const nextKeys = new Set(session.pages.map((page) => buildCompositeKey(userId, page.id)));
 			const explicitRemovals = options?.removedPageIds && new Set(options.removedPageIds);
 			for (const [key, page] of pages) {
@@ -187,7 +213,12 @@ function createMemoryBackend(): StorageBackend {
 			for (const page of session.pages) {
 				const key = buildCompositeKey(userId, page.id);
 				const record = toPageRecord(page, userId, options?.writerId);
-				pages.set(key, mergeConcurrentPageRecord(pages.get(key), record));
+				const merged = mergeConcurrentPageRecord(pages.get(key), record, adoptions.get(page.id));
+				pages.set(key, merged.record);
+				if (merged.fork) {
+					pages.set(buildCompositeKey(userId, merged.fork.id), merged.fork);
+					forkedIds.push(merged.fork.id);
+				}
 			}
 
 			settings.set(
@@ -198,6 +229,7 @@ function createMemoryBackend(): StorageBackend {
 				buildCompositeKey(userId, SETTING_SYNC_CURSOR),
 				createSettingRecord(userId, SETTING_SYNC_CURSOR, session.syncCursor ?? null)
 			);
+			return { forkedIds };
 		},
 		async loadSession(userId: string) {
 			const userPages = sortPagesByRecency(
@@ -260,6 +292,8 @@ async function createIndexedDbBackend(): Promise<StorageBackend> {
 			const existingById = new Map(existing.map((page) => [page.id, page]));
 			const nextIds = new Set(session.pages.map((page) => page.id));
 			const explicitRemovals = options?.removedPageIds && new Set(options.removedPageIds);
+			const forkedIds: string[] = [];
+			const adoptions = new Map(options?.adoptions?.map((entry) => [entry.pageId, entry]));
 
 			for (const page of existing) {
 				if (!nextIds.has(page.id) && (explicitRemovals ? explicitRemovals.has(page.id) : true)) {
@@ -269,7 +303,16 @@ async function createIndexedDbBackend(): Promise<StorageBackend> {
 
 			for (const page of session.pages) {
 				const record = toPageRecord(page, userId, options?.writerId);
-				pagesStore.put(mergeConcurrentPageRecord(existingById.get(page.id), record));
+				const merged = mergeConcurrentPageRecord(
+					existingById.get(page.id),
+					record,
+					adoptions.get(page.id)
+				);
+				pagesStore.put(merged.record);
+				if (merged.fork) {
+					pagesStore.put(merged.fork);
+					forkedIds.push(merged.fork.id);
+				}
 			}
 
 			settingsStore.put(createSettingRecord(userId, SETTING_ACTIVE_PAGE_ID, session.activePageId));
@@ -277,6 +320,7 @@ async function createIndexedDbBackend(): Promise<StorageBackend> {
 				createSettingRecord(userId, SETTING_SYNC_CURSOR, session.syncCursor ?? null)
 			);
 			await transactionToPromise(tx);
+			return { forkedIds };
 		},
 		async loadSession(userId: string) {
 			const tx = db.transaction([PAGES_STORE_NAME, SETTINGS_STORE_NAME], 'readonly');
@@ -421,47 +465,150 @@ function toPageRecord(page: EditorPage, userId: string, writerId?: string): Page
 	};
 }
 
+interface MergedPageRecord {
+	record: PageRecord;
+	/** A copy of text that could not be merged into `record`; save it as its own page. */
+	fork?: PageRecord;
+}
+
+/**
+ * What a page record becomes when a tab saves over what another tab stored. Text on one
+ * base always merges as a document, so a tab can never replace a sibling's edits; text on
+ * different bases, or text saved without a document, is never silently overwritten either.
+ */
 function mergeConcurrentPageRecord(
 	existing: PageRecord | undefined,
-	incoming: PageRecord
-): PageRecord {
-	if (!existing || existing.userId !== incoming.userId) return incoming;
+	incoming: PageRecord,
+	adoption?: PageAdoption
+): MergedPageRecord {
+	if (!existing || existing.userId !== incoming.userId) return { record: incoming };
 
 	if (existing.crdt && incoming.crdt) {
-		const merged = sameCrdtState(existing.crdt, incoming.crdt)
-			? { text: incoming, crdt: incoming.crdt, syncStatus: incoming.syncStatus }
-			: mergeCrdtStates(existing, existing.crdt, incoming, incoming.crdt);
-		const syncStatus =
-			existing.deletedAt && !incoming.deletedAt
-				? mergePageSyncStatus(existing.syncStatus, merged.syncStatus)
-				: merged.syncStatus;
+		if (sameLineage(existing.crdt.lineage, incoming.crdt.lineage)) {
+			return { record: mergeSameBaseRecords(existing, incoming) };
+		}
+		return mergeAcrossBases(existing, incoming, adoption);
+	}
 
+	if (existing.crdt) {
+		// A tab that holds the page as plain text must not replace its document. Only a sync
+		// pass that replaced the document with the server's, from the text stored now, may.
+		if (isAdoptionOf(existing, adoption)) return { record: incoming };
 		return {
-			...incoming,
-			title: merged.text.title,
-			content: merged.text.content,
-			selectionStart: clampOffset(incoming.selectionStart, merged.text.content.length),
-			selectionEnd: clampOffset(incoming.selectionEnd, merged.text.content.length),
-			createdAt: earliestTimestamp(existing.createdAt, incoming.createdAt),
-			updatedAt: latestTimestamp(existing.updatedAt, incoming.updatedAt),
-			deletedAt: existing.deletedAt ?? incoming.deletedAt,
-			lastSyncedAt: latestNullableTimestamp(existing.lastSyncedAt, incoming.lastSyncedAt),
-			serverRevision: latestRevision(existing.serverRevision, incoming.serverRevision),
-			editGeneration: Math.max(existing.editGeneration ?? 0, incoming.editGeneration ?? 0),
-			lastKnownRemoteUpdatedAt: latestNullableTimestamp(
-				existing.lastKnownRemoteUpdatedAt,
-				incoming.lastKnownRemoteUpdatedAt
-			),
-			lastKnownRemoteDeletedAt: latestNullableTimestamp(
-				existing.lastKnownRemoteDeletedAt,
-				incoming.lastKnownRemoteDeletedAt
-			),
-			syncStatus,
-			crdt: merged.crdt
+			record: mergeRecordFields(existing, incoming, {
+				text: existing,
+				crdt: existing.crdt,
+				syncStatus: existing.syncStatus
+			})
 		};
 	}
 
-	return incoming;
+	return { record: incoming };
+}
+
+function isAdoptionOf(existing: PageRecord, adoption: PageAdoption | undefined) {
+	return (
+		!!adoption &&
+		existing.crdt?.lineage === adoption.fromLineage &&
+		existing.content === adoption.fromContent
+	);
+}
+
+function mergeAcrossBases(
+	existing: PageRecord,
+	incoming: PageRecord,
+	adoption: PageAdoption | undefined
+): MergedPageRecord {
+	if (adoption && existing.crdt?.lineage === adoption.fromLineage) {
+		// The server's document replaces the local one. Text another tab added to the old
+		// document since the pass began is kept as a copy.
+		return {
+			record: incoming,
+			...(existing.content !== adoption.fromContent && existing.content !== incoming.content
+				? { fork: createForkRecord(existing) }
+				: {})
+		};
+	}
+	// Documents on different bases cannot merge. Keep what is stored; keep the other text too.
+	return {
+		record: mergeRecordFields(existing, incoming, {
+			text: existing,
+			crdt: existing.crdt!,
+			syncStatus: existing.syncStatus
+		}),
+		...(incoming.content !== existing.content ? { fork: createForkRecord(incoming) } : {})
+	};
+}
+
+function createForkRecord(source: PageRecord): PageRecord {
+	const now = new Date().toISOString();
+	return {
+		id: createForkId(),
+		userId: source.userId,
+		...(source.writerId && { writerId: source.writerId }),
+		title: `${source.title} (Local conflict)`.trim(),
+		content: source.content,
+		selectionStart: clampOffset(source.selectionStart, source.content.length),
+		selectionEnd: clampOffset(source.selectionEnd, source.content.length),
+		createdAt: now,
+		updatedAt: now,
+		deletedAt: null,
+		lastSyncedAt: null,
+		serverRevision: null,
+		editGeneration: 0,
+		lastKnownRemoteUpdatedAt: null,
+		lastKnownRemoteDeletedAt: null,
+		syncStatus: 'dirty',
+		isEphemeral: false
+	};
+}
+
+function createForkId() {
+	if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+		return crypto.randomUUID();
+	}
+	return `page-${Math.random().toString(36).slice(2, 10)}-${Date.now().toString(36)}`;
+}
+
+function mergeSameBaseRecords(existing: PageRecord, incoming: PageRecord): PageRecord {
+	const merged = sameCrdtState(existing.crdt!, incoming.crdt!)
+		? { text: incoming, crdt: incoming.crdt!, syncStatus: incoming.syncStatus }
+		: mergeCrdtStates(existing, existing.crdt!, incoming, incoming.crdt!);
+	const syncStatus =
+		existing.deletedAt && !incoming.deletedAt
+			? mergePageSyncStatus(existing.syncStatus, merged.syncStatus)
+			: merged.syncStatus;
+	return mergeRecordFields(existing, incoming, { ...merged, syncStatus });
+}
+
+function mergeRecordFields(
+	existing: PageRecord,
+	incoming: PageRecord,
+	merged: { text: PageText; crdt: PageCrdtState; syncStatus: PageRecord['syncStatus'] }
+): PageRecord {
+	return {
+		...incoming,
+		title: merged.text.title,
+		content: merged.text.content,
+		selectionStart: clampOffset(incoming.selectionStart, merged.text.content.length),
+		selectionEnd: clampOffset(incoming.selectionEnd, merged.text.content.length),
+		createdAt: earliestTimestamp(existing.createdAt, incoming.createdAt),
+		updatedAt: latestTimestamp(existing.updatedAt, incoming.updatedAt),
+		deletedAt: existing.deletedAt ?? incoming.deletedAt,
+		lastSyncedAt: latestNullableTimestamp(existing.lastSyncedAt, incoming.lastSyncedAt),
+		serverRevision: latestRevision(existing.serverRevision, incoming.serverRevision),
+		editGeneration: Math.max(existing.editGeneration ?? 0, incoming.editGeneration ?? 0),
+		lastKnownRemoteUpdatedAt: latestNullableTimestamp(
+			existing.lastKnownRemoteUpdatedAt,
+			incoming.lastKnownRemoteUpdatedAt
+		),
+		lastKnownRemoteDeletedAt: latestNullableTimestamp(
+			existing.lastKnownRemoteDeletedAt,
+			incoming.lastKnownRemoteDeletedAt
+		),
+		syncStatus: merged.syncStatus,
+		crdt: merged.crdt
+	};
 }
 
 // Same-profile tabs may save from the same IndexedDB snapshot. Merge their captured Yjs
@@ -488,7 +635,7 @@ function mergeCrdtStates(
 			: incoming.syncStatus;
 		return {
 			text: readPageText(doc),
-			crdt: snapshotPageDoc(doc, server, server.serverSeq),
+			crdt: snapshotPageDoc(doc, server, server.serverSeq, incomingCrdt.lineage ?? existingCrdt.lineage),
 			syncStatus: hasPendingChanges(doc, server) && syncStatus !== 'conflict' ? 'dirty' : syncStatus
 		};
 	} finally {

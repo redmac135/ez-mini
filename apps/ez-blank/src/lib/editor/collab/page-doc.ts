@@ -86,13 +86,84 @@ export function hasPendingChanges(doc: Y.Doc, server: ServerMark) {
 	return false;
 }
 
-export function snapshotPageDoc(doc: Y.Doc, server: ServerMark, serverSeq: string) {
+export function snapshotPageDoc(
+	doc: Y.Doc,
+	server: ServerMark,
+	serverSeq: string,
+	lineage?: string
+) {
 	return {
 		state: Y.encodeStateAsUpdate(doc),
 		serverVector: server.serverVector.slice(),
 		...(server.serverDeletes && { serverDeletes: server.serverDeletes.slice() }),
-		serverSeq
+		serverSeq,
+		...(lineage && { lineage })
 	} satisfies PageCrdtState;
+}
+
+/** Prefix of the lineage of a document a tab built from the text of a page that had none. */
+export const BOOTSTRAP_LINEAGE_PREFIX = 'base:';
+
+export function isBootstrapLineage(lineage: string | undefined): lineage is string {
+	return !!lineage && lineage.startsWith(BOOTSTRAP_LINEAGE_PREFIX);
+}
+
+/** Documents merge only when they were built on the same base. */
+export function sameLineage(left: string | undefined, right: string | undefined) {
+	return (left ?? '') === (right ?? '');
+}
+
+/** A 53-bit string hash (cyrb53). Not a security boundary; it names a base text. */
+export function textHash(...parts: string[]) {
+	let h1 = 0xdeadbeef;
+	let h2 = 0x41c6ce57;
+	for (const part of parts) {
+		for (let index = 0; index < part.length; index += 1) {
+			const code = part.charCodeAt(index);
+			h1 = Math.imul(h1 ^ code, 2654435761);
+			h2 = Math.imul(h2 ^ code, 1597334677);
+		}
+		// A separator, so ('ab', 'c') and ('a', 'bc') differ.
+		h1 = Math.imul(h1 ^ 0xff, 2654435761);
+		h2 = Math.imul(h2 ^ 0xff, 1597334677);
+	}
+	h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+	h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+	return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16).padStart(14, '0');
+}
+
+/** A document with no text, which is also what the server seeds for an empty page. */
+export function emptyPageCrdt(): PageCrdtState {
+	const doc = new Y.Doc({ gc: true });
+	const crdt = snapshotPageDoc(doc, markServerState(doc), '0');
+	doc.destroy();
+	return crdt;
+}
+
+/**
+ * The document for a page that has none, built from its text. Every tab that builds it from
+ * the same text gets the same bytes, so two tabs starting to edit the same page together
+ * agree on one base instead of each adding the page's text again.
+ */
+export function bootstrapPageCrdt(page: { id: string; content: string; title: string }) {
+	const customTitle = page.title === derivePageTitle(page.content) ? '' : page.title;
+	if (!page.content && !customTitle) return emptyPageCrdt();
+	const lineage = `${BOOTSTRAP_LINEAGE_PREFIX}${textHash(page.id, page.content, customTitle)}`;
+	const doc = new Y.Doc({ gc: true });
+	// Reserved 0 is the server's seed; any other fixed ID derived from the base is fine.
+	doc.clientID = (Number.parseInt(lineage.slice(-8), 16) >>> 0 || 1) >>> 0;
+	if (doc.clientID === 0) doc.clientID = 1;
+	applyLocalPageText(doc, page);
+	const empty = new Y.Doc({ gc: true });
+	const crdt = snapshotPageDoc(
+		doc,
+		{ serverVector: Y.encodeStateVector(empty) },
+		'0',
+		lineage
+	);
+	doc.destroy();
+	empty.destroy();
+	return crdt;
 }
 
 export function encodeDocState(doc: Y.Doc) {

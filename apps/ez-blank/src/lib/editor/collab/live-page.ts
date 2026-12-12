@@ -87,7 +87,7 @@ export function applyLiveUpdates(
 		content: text.content,
 		text: text.content,
 		...selection(),
-		crdt: snapshotPageDoc(doc, mark, String(seq)),
+		crdt: snapshotPageDoc(doc, mark, String(seq), page.crdt.lineage),
 		syncStatus: hasPendingChanges(doc, mark) ? 'dirty' : 'synced'
 	};
 	doc.destroy();
