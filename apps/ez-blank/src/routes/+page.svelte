@@ -877,10 +877,12 @@
 					undefined,
 					{ includeShared: false }
 				);
-				await EditorStorage.saveUserState(target.userId, result.session, {
+				await saveQueue.enqueue({
+					userId: target.userId,
+					snapshot: result.session,
 					removedPageIds: [],
-					writerId: tabId,
-					adoptions: result.adoptions
+					adoptions: result.adoptions ?? [],
+					events: []
 				});
 				return result.pageSyncError === undefined;
 			} catch (error) {
@@ -930,6 +932,16 @@
 		} finally {
 			inactiveSyncing = false;
 		}
+	}
+
+	// An account signed in again is saved again; signing it out stopped its saves in this tab.
+	let signedInUserIds = new Set<string>();
+	$: allowSignedInSaves(accountState.sessions ?? []);
+
+	function allowSignedInSaves(sessions: AuthSessionSummary[]) {
+		const next = new Set(sessions.map((entry) => entry.userId));
+		for (const userId of next) if (!signedInUserIds.has(userId)) saveQueue.allow(userId);
+		signedInUserIds = next;
 	}
 
 	// Re-checked when the set of signed-in accounts, or the one on screen, changes.

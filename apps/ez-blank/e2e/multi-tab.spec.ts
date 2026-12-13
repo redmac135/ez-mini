@@ -1207,6 +1207,93 @@ test.describe('several accounts on one device', () => {
 		expect(await page.evaluate(() => (window as unknown as { seen: string[] }).seen)).toEqual([]);
 		// Account B's pass ran rather than being reported as unable to reach the server.
 		await expect(warning).toHaveCount(0, { timeout: 10000 });
+		// Its result is stored on the device: account B is still signed in.
+		await expect
+			.poll(
+				async () =>
+					(await readStored(page)).find((entry) => entry.id === OTHER)?.syncStatus ?? 'missing'
+			)
+			.toBe('synced');
+	});
+
+	test('a background sync of an account another tab signs out does not write its pages back', async ({
+		context
+	}) => {
+		const server = new FakeServer();
+		const dataA = server.signIn(accountA);
+		const dataB = server.signIn(accountB, { active: false });
+		dataA.addPage(PAGE, 'A page');
+		dataB.addPage(OTHER, 'B page');
+		await server.attach(context);
+		const page = await context.newPage();
+		const known = [accountA, accountB];
+		await storeLocalPages(
+			page,
+			accountB,
+			[{ id: OTHER, content: 'B page kept-offline', updatedAt: LATE, syncStatus: 'dirty' }],
+			{ active: false, knownAccounts: known }
+		);
+		await storeLocalPages(page, accountA, [{ id: PAGE, content: 'A page', updatedAt: EARLY }], {
+			knownAccounts: known
+		});
+		server.pagesBlocked = true;
+		await page.goto('/');
+		await expect(editorOf(page)).toContainText('A page', { timeout: 30000 });
+		const warning = page.getByRole('alert').filter({ hasText: accountB.displayName });
+		await expect(warning).toContainText('the server cannot be reached', { timeout: 15000 });
+
+		// Account B's pass has read B's pages and is waiting for the server.
+		server.pagesBlocked = false;
+		server.slowSessions.set(accountB.sessionId, 1500);
+		const before = server.dataRequests.length;
+		await warning.getByRole('button', { name: 'Try now' }).click();
+		await expect
+			.poll(() =>
+				server.dataRequests.slice(before).some((entry) => entry.sessionId === accountB.sessionId)
+			)
+			.toBe(true);
+
+		// Meanwhile another Blank tab signs account B out and deletes its pages from the device.
+		await page.evaluate(
+			(userId) =>
+				new Promise<void>((resolve, reject) => {
+					const channel = new BroadcastChannel('pages');
+					channel.postMessage({ type: 'account-data-deleted', userId });
+					channel.close();
+					const open = indexedDB.open('blank');
+					open.onerror = () => reject(open.error);
+					open.onsuccess = () => {
+						const db = open.result;
+						const tx = db.transaction('pages', 'readwrite');
+						const cursor = tx.objectStore('pages').openCursor();
+						cursor.onsuccess = () => {
+							const entry = cursor.result;
+							if (!entry) return;
+							if ((entry.value as { userId: string }).userId === userId) entry.delete();
+							entry.continue();
+						};
+						tx.oncomplete = () => {
+							db.close();
+							resolve();
+						};
+						tx.onerror = () => reject(tx.error);
+					};
+				}),
+			accountB.userId
+		);
+		expect((await readStored(page)).filter((entry) => entry.userId === accountB.userId)).toEqual(
+			[]
+		);
+
+		// The pass finishes after the deletion, and writes nothing of account B back.
+		await expect
+			.poll(() => dataB.text(OTHER) || dataB.rows.get(OTHER)!.content, { timeout: 15000 })
+			.toContain('kept-offline');
+		await expect(warning).toHaveCount(0, { timeout: 30000 });
+		await page.waitForTimeout(1000);
+		expect((await readStored(page)).filter((entry) => entry.userId === accountB.userId)).toEqual(
+			[]
+		);
 	});
 
 	test('an account that is no longer on screen keeps syncing, and says so while it cannot', async ({
