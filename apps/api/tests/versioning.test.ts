@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+	APP_SYNC_PROTOCOLS,
 	API_MIN_PROTOCOL_HEADER,
 	API_PROTOCOL_HEADER,
 	API_VERSION_HEADER,
@@ -67,6 +68,7 @@ test('GET /version reports the Worker release, protocol range, and database migr
 	assert.deepEqual(await response.json(), {
 		worker: RELEASE_VERSION,
 		syncProtocol: { current: SYNC_PROTOCOL_VERSION, minimum: MIN_SYNC_PROTOCOL_VERSION },
+		appSyncProtocols: APP_SYNC_PROTOCOLS,
 		latestClient: RELEASE_VERSION,
 		databaseMigration: DATABASE_MIGRATION
 	});
@@ -185,4 +187,64 @@ test('unsupported clients get a 426 that names the latest client and keeps draft
 			error.details?.minimumSyncProtocol === 2 &&
 			error.details?.latestClient === RELEASE_VERSION
 	);
+});
+
+test("responses to a Blank request carry Blank's protocol range, not the default one", async () => {
+	const response = await handleRequest(
+		new Request('https://mini.api.ethanzhao.ca/v1/auth/session', {
+			headers: clientVersionHeaders('blank')
+		}),
+		createEnv()
+	);
+	assert.equal(response.headers.get(API_PROTOCOL_HEADER), String(APP_SYNC_PROTOCOLS.blank.current));
+	assert.equal(
+		response.headers.get(API_MIN_PROTOCOL_HEADER),
+		String(APP_SYNC_PROTOCOLS.blank.minimum)
+	);
+});
+
+test("the released Blank and the current Blank both pass the gate, each under Blank's own row", async (t) => {
+	failOnNetwork(t);
+	for (const headers of [
+		clientVersionHeaders('blank'),
+		{ [CLIENT_HEADER]: 'blank@0.2.0', [CLIENT_PROTOCOL_HEADER]: '2' }
+	]) {
+		const response = await handleRequest(
+			new Request('https://mini.api.ethanzhao.ca/v1/pages/sync', { headers }),
+			createEnv()
+		);
+		assert.equal(response.status, 401, JSON.stringify(headers));
+	}
+});
+
+test('a protocol one app speaks is not served to another app that does not', async (t) => {
+	failOnNetwork(t);
+	const response = await handleRequest(
+		new Request('https://mini.api.ethanzhao.ca/v1/repeat/habits', {
+			headers: {
+				[CLIENT_HEADER]: 'repeat@0.2.0',
+				[CLIENT_PROTOCOL_HEADER]: String(APP_SYNC_PROTOCOLS.blank.current)
+			}
+		}),
+		createEnv()
+	);
+	assert.equal(response.status, 503);
+});
+
+test('a Blank-only minimum refuses the released Blank with a 426 and leaves the other apps alone', () => {
+	const blank = new Request('https://mini.api.ethanzhao.ca/v1/pages/sync', {
+		headers: { [CLIENT_HEADER]: 'blank@0.2.0', [CLIENT_PROTOCOL_HEADER]: '2' }
+	});
+	assert.throws(
+		() => assertCompatibleClient(blank, { current: 3, minimum: 3 }),
+		(error: unknown) =>
+			error instanceof ApiError &&
+			error.status === 426 &&
+			error.details?.code === 'client_unsupported' &&
+			error.details?.minimumSyncProtocol === 3
+	);
+	const repeat = new Request('https://mini.api.ethanzhao.ca/v1/repeat/habits', {
+		headers: { [CLIENT_HEADER]: 'repeat@0.2.0', [CLIENT_PROTOCOL_HEADER]: '2' }
+	});
+	assert.equal(assertCompatibleClient(repeat).status, 'compatible');
 });

@@ -57,7 +57,7 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
 
 	const responseHeaders = new Headers(corsHeaders);
 	responseHeaders.set('content-type', 'application/json');
-	setApiVersionHeaders(responseHeaders);
+	setApiVersionHeaders(responseHeaders, request);
 
 	try {
 		const url = new URL(request.url);

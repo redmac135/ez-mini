@@ -20,6 +20,19 @@ export const auth = configureAuth({
 	publicUsername: true
 });
 
+const SESSION_HEADER = 'x-ez-session';
+
+// The account this tab is showing. The API's active-session cookie is shared by every tab and
+// can lag behind a switch made while offline, so account requests name their own session.
+let activeSessionId: string | null = null;
+
+export function setActiveSession(sessionId: string | null) {
+	activeSessionId = sessionId;
+}
+
+const sessionHeaders = (sessionId: string | null): Record<string, string> =>
+	sessionId ? { [SESSION_HEADER]: sessionId } : {};
+
 const sharesPath = (pageId: string) => `/pages/${encodeURIComponent(pageId)}/shares`;
 
 export const pageSharingApi: PageSharingApi = {
@@ -130,64 +143,82 @@ export const pageLinkApi = {
 	}
 };
 
-export const pagesApi: PagesApi = {
-	shared: {
-		listSharedPages: (signal) => sharingRequest('/pages/shared', 'GET', undefined, signal),
-		writeSharedPage: (page, signal) => sharingRequest('/pages/shared', 'POST', page, signal)
-	},
-	docs: {
-		getPageDoc: (pageId, sinceSeq, signal) =>
-			sharingRequest(
-				`${pageDocPath(pageId)}?${new URLSearchParams({ since_seq: sinceSeq })}`,
-				'GET',
-				undefined,
-				signal
-			),
-		seedPageDoc: (pageId, expectedRevision, signal) =>
-			sharingRequest(
-				`${pageDocPath(pageId)}/seed`,
-				'POST',
-				{ expected_revision: expectedRevision },
-				signal
-			),
-		pushPageDocUpdate: (pageId, body, signal) =>
-			sharingRequest(pageDocPath(pageId), 'POST', body, signal),
-		writePageMetadata: (page, signal) =>
-			sharingRequest('/pages/sync', 'POST', { ...page, metadata_only: true }, signal)
-	},
-	async listPages(options = {}) {
-		const params = new URLSearchParams();
-		if (options.since) {
-			params.set('since', options.since);
+/** The page API acting as one signed-in session of this device, or as the one the tab shows. */
+export function createPagesApi(sessionId: () => string | null = () => activeSessionId): PagesApi {
+	const request = <T>(path: string, method: string, data: unknown, signal?: AbortSignal) =>
+		sharingRequest<T>(path, method, data, signal, sessionId());
+	return {
+		shared: {
+			listSharedPages: (signal) => request('/pages/shared', 'GET', undefined, signal),
+			writeSharedPage: (page, signal) => request('/pages/shared', 'POST', page, signal)
+		},
+		docs: {
+			getPageDoc: (pageId, sinceSeq, signal) =>
+				request(
+					`${pageDocPath(pageId)}?${new URLSearchParams({ since_seq: sinceSeq })}`,
+					'GET',
+					undefined,
+					signal
+				),
+			seedPageDoc: (pageId, expectedRevision, signal) =>
+				request(
+					`${pageDocPath(pageId)}/seed`,
+					'POST',
+					{ expected_revision: expectedRevision },
+					signal
+				),
+			pushPageDocUpdate: (pageId, body, signal) =>
+				request(pageDocPath(pageId), 'POST', body, signal),
+			writePageMetadata: (page, signal) =>
+				request('/pages/sync', 'POST', { ...page, metadata_only: true }, signal)
+		},
+		async listPages(options = {}) {
+			const params = new URLSearchParams();
+			if (options.since) {
+				params.set('since', options.since);
+			}
+			return readJson(
+				await auth.authFetch(`/pages/sync${params.size > 0 ? `?${params}` : ''}`, {
+					headers: sessionHeaders(sessionId()),
+					signal: options.signal
+				})
+			);
+		},
+		async upsertPage(page, options = {}) {
+			return readJson(
+				await auth.authFetch('/pages/sync', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json', ...sessionHeaders(sessionId()) },
+					body: JSON.stringify(page),
+					signal: options.signal
+				})
+			);
+		},
+		async getSettings(options = {}) {
+			return readJson(
+				await auth.authFetch('/settings', {
+					headers: sessionHeaders(sessionId()),
+					signal: options.signal
+				})
+			);
+		},
+		async updateSettings(settings, options = {}) {
+			return readJson(
+				await auth.authFetch('/settings', {
+					method: 'PATCH',
+					headers: { 'content-type': 'application/json', ...sessionHeaders(sessionId()) },
+					body: JSON.stringify(settings),
+					signal: options.signal
+				})
+			);
 		}
-		return readJson(
-			await auth.authFetch(`/pages/sync${params.size > 0 ? `?${params}` : ''}`, {
-				signal: options.signal
-			})
-		);
-	},
-	async upsertPage(page, options = {}) {
-		return readJson(
-			await auth.authFetch('/pages/sync', {
-				method: 'POST',
-				body: JSON.stringify(page),
-				signal: options.signal
-			})
-		);
-	},
-	async getSettings(options = {}) {
-		return readJson(await auth.authFetch('/settings', { signal: options.signal }));
-	},
-	async updateSettings(settings, options = {}) {
-		return readJson(
-			await auth.authFetch('/settings', {
-				method: 'PATCH',
-				body: JSON.stringify(settings),
-				signal: options.signal
-			})
-		);
-	}
-};
+	};
+}
+
+export const pagesApi: PagesApi = createPagesApi();
+
+/** The page API for one signed-in session, such as an account that is not the active one. */
+export const pagesApiForSession = (sessionId: string) => createPagesApi(() => sessionId);
 
 /**
  * The page's live room. A browser cannot set headers on a WebSocket, so the version claims
@@ -204,7 +235,10 @@ export function pageLiveUrl(pageId: string) {
 
 /** The page's live-update topic, or null when the API has live updates turned off. */
 export async function getPageDocTopic(pageId: string, signal?: AbortSignal) {
-	const response = await auth.authFetch(`${pageDocPath(pageId)}/topic`, { signal });
+	const response = await auth.authFetch(`${pageDocPath(pageId)}/topic`, {
+		headers: sessionHeaders(activeSessionId),
+		signal
+	});
 	if (response.status === 404) return null;
 	const body = await readJson<{ topic?: unknown }>(response);
 	return typeof body.topic === 'string' ? body.topic : null;
@@ -234,12 +268,16 @@ async function sharingRequest<T>(
 	path: string,
 	method: string,
 	data: unknown,
-	signal?: AbortSignal
+	signal?: AbortSignal,
+	sessionId: string | null = activeSessionId
 ): Promise<T> {
 	return readJson(
 		await auth.authFetch(path, {
 			method,
-			headers: data ? { 'content-type': 'application/json' } : undefined,
+			headers: {
+				...(data ? { 'content-type': 'application/json' } : {}),
+				...sessionHeaders(sessionId)
+			},
 			body: data ? JSON.stringify(data) : undefined,
 			signal
 		})

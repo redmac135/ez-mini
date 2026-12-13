@@ -11,6 +11,15 @@ import type {
 
 export const DEVICE_COOKIE = 'ez_mini_device_id';
 export const ACTIVE_SESSION_COOKIE = 'ez_mini_active_session_id';
+/**
+ * Names which of the device's signed-in sessions a data request acts as. The active-session
+ * cookie is shared by every tab, so a tab that is showing another account, or a background
+ * sync of an account that is not the active one, could not otherwise talk to its own account.
+ * The session must still belong to this device (its cookie), so this gives no access to any
+ * session the cookie holder could not already switch to.
+ */
+export const SESSION_HEADER = 'x-ez-session';
+const SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
 export async function getRequestContext(
 	request: Request,
@@ -26,16 +35,33 @@ export async function getRequestContext(
 	return {
 		deviceId,
 		activeSessionId: cookies.get(ACTIVE_SESSION_COOKIE) ?? null,
+		requestedSessionId: readRequestedSessionId(request),
 		headers
 	};
 }
 
-export async function requireActiveSession(env: Env, context: RequestContext) {
-	if (!context.activeSessionId) {
+function readRequestedSessionId(request: Request) {
+	const value = request.headers.get(SESSION_HEADER)?.trim();
+	return value && SESSION_ID.test(value) ? value : null;
+}
+
+/**
+ * The session a data request acts as: the one it names, or else the active one. Routes that
+ * change the account itself pass `cookieOnly` and always act as the active session.
+ */
+export async function requireActiveSession(
+	env: Env,
+	context: RequestContext,
+	options: { cookieOnly?: boolean } = {}
+) {
+	const sessionId = options.cookieOnly
+		? context.activeSessionId
+		: (context.requestedSessionId ?? context.activeSessionId);
+	if (!sessionId) {
 		throw new ApiError(401, 'No active session.');
 	}
 
-	const session = await getOwnedSession(env, context.deviceId, context.activeSessionId);
+	const session = await getOwnedSession(env, context.deviceId, sessionId);
 	return refreshStoredSession(env, session, false);
 }
 

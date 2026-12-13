@@ -122,7 +122,8 @@ test('OAuth startup failure returns to login with an app-visible message', async
 			await route.fulfill({
 				status: 302,
 				headers: {
-					location: 'http://localhost:1351/?oauth=error&oauth_reason=provider_start_failed'
+					// Back to the app wherever it is served, not to one fixed dev port.
+					location: `${new URL(page.url()).origin}/?oauth=error&oauth_reason=provider_start_failed`
 				}
 			});
 			return;

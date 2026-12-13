@@ -96,6 +96,13 @@ export function validateRelease(input) {
 	if (versionModule.MIN_SYNC_PROTOCOL_VERSION > versionModule.SYNC_PROTOCOL_VERSION) {
 		errors.push('MIN_SYNC_PROTOCOL_VERSION cannot be newer than SYNC_PROTOCOL_VERSION.');
 	}
+	for (const [app, row] of Object.entries(versionModule.APP_SYNC_PROTOCOLS ?? {})) {
+		if (row.minimum > row.current) {
+			errors.push(
+				`APP_SYNC_PROTOCOLS ${app} minimum (${row.minimum}) cannot be newer than its current protocol (${row.current}).`
+			);
+		}
+	}
 
 	const migrations = validateMigrations(migrationFiles);
 	errors.push(...migrations.errors);

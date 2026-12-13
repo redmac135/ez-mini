@@ -3,10 +3,16 @@ import assert from 'node:assert/strict';
 import * as Y from 'yjs';
 import { DEFAULT_PREFERENCES } from '../src/lib/editor/core/preferences.ts';
 import { createPage, type EditorSession } from '../src/lib/editor/core/session.ts';
-import { EditorStorage } from '../src/lib/editor/persistence/storage.ts';
+import { EditorStorage, storedPageBehind } from '../src/lib/editor/persistence/storage.ts';
+import { LOCAL_RECORD_FORMAT } from '../src/lib/editor/persistence/records.ts';
 import { ANONYMOUS_USERID } from '../src/lib/editor/persistence/records.ts';
 import { captureSessionCrdtEdits } from '../src/lib/editor/sync.ts';
-import { createPageDoc, readPageText } from '../src/lib/editor/collab/page-doc.ts';
+import {
+	bootstrapPageCrdt,
+	createPageDoc,
+	hasPendingChanges,
+	readPageText
+} from '../src/lib/editor/collab/page-doc.ts';
 
 function createSession(userId: string, activePageId = 'page-a'): EditorSession {
 	const pageA = createPage('alpha', {
@@ -414,4 +420,285 @@ test('EditorStorage tracks whether an account has been prompted to import anonym
 
 	assert.equal(await EditorStorage.hasPromptedForAnonymousImport('user-a'), true);
 	assert.equal(await EditorStorage.hasPromptedForAnonymousImport('user-b'), false);
+});
+
+function documentOf(text: string, serverSeq = '1') {
+	const doc = new Y.Doc({ gc: true });
+	doc.clientID = 0;
+	doc.getText('content').insert(0, text);
+	const crdt = {
+		state: Y.encodeStateAsUpdate(doc),
+		serverVector: Y.encodeStateVector(doc),
+		serverSeq
+	};
+	doc.destroy();
+	return crdt;
+}
+
+function edit(session: EditorSession, id: string, text: string) {
+	const page = session.pages.find((entry) => entry.id === id)!;
+	page.content = page.text = page.title = text;
+	page.syncStatus = 'dirty';
+	page.editGeneration = (page.editGeneration ?? 0) + 1;
+}
+
+test('a tab holding a page as plain text cannot replace its stored document or unsent edits', async () => {
+	// Regression for the stale-tab overwrite: tab B seeded the page and has an unsent edit,
+	// tab A still holds it without a document and saves.
+	const base = createSession('user-a');
+	await EditorStorage.saveUserState('user-a', base);
+	const stale = (await EditorStorage.loadUserState('user-a'))!;
+	const seeded = (await EditorStorage.loadUserState('user-a'))!;
+	seeded.pages.find((entry) => entry.id === 'page-a')!.crdt = documentOf('alpha');
+	edit(seeded, 'page-a', 'alpha plus B-UNSENT');
+	await EditorStorage.saveUserState('user-a', captureSessionCrdtEdits(seeded), {
+		removedPageIds: [],
+		writerId: 'tab-b'
+	});
+
+	edit(stale, 'page-a', 'alpha plus A');
+	await EditorStorage.saveUserState('user-a', stale, { removedPageIds: [], writerId: 'tab-a' });
+
+	const saved = (await EditorStorage.loadUserPage('user-a', 'page-a'))!;
+	assert.equal(saved.content, 'alpha plus B-UNSENT');
+	assert.ok(saved.crdt, 'the stored document stays');
+	assert.equal(saved.syncStatus, 'dirty');
+});
+
+test('a stale save without a document does not revert a sibling edit to another page', async () => {
+	const base = createSession('user-a');
+	for (const page of base.pages) page.crdt = documentOf(page.content);
+	await EditorStorage.saveUserState('user-a', base);
+	const left = (await EditorStorage.loadUserState('user-a'))!;
+	const stale = (await EditorStorage.loadUserState('user-a'))!;
+	edit(left, 'page-a', 'alpha edited in the other tab');
+	await EditorStorage.saveUserState('user-a', captureSessionCrdtEdits(left), {
+		removedPageIds: [],
+		writerId: 'left'
+	});
+
+	// The stale tab only switches pages.
+	stale.activePageId = 'page-b';
+	await EditorStorage.saveUserState('user-a', stale, { removedPageIds: [], writerId: 'stale' });
+
+	assert.equal(
+		(await EditorStorage.loadUserPage('user-a', 'page-a'))?.content,
+		'alpha edited in the other tab'
+	);
+});
+
+test('pages start as documents on the same base in every tab, so edits to their text merge', async () => {
+	const first = createSession('user-a');
+	const second = createSession('user-a');
+	for (const session of [first, second]) {
+		for (const page of session.pages) page.crdt = bootstrapPageCrdt(page);
+	}
+	assert.deepEqual(
+		first.pages[0]!.crdt!.state,
+		second.pages[0]!.crdt!.state,
+		'the same text gives the same document'
+	);
+	edit(first, 'page-a', 'alpha one');
+	edit(second, 'page-a', 'alpha two');
+	await EditorStorage.saveUserState('user-a', captureSessionCrdtEdits(first), {
+		removedPageIds: [],
+		writerId: 'first'
+	});
+	await EditorStorage.saveUserState('user-a', captureSessionCrdtEdits(second), {
+		removedPageIds: [],
+		writerId: 'second'
+	});
+
+	const saved = (await EditorStorage.loadUserPage('user-a', 'page-a'))!;
+	assert.equal(saved.content.match(/alpha/g)?.length, 1, 'the base text is not added twice');
+	assert.match(saved.content, /one/);
+	assert.match(saved.content, /two/);
+});
+
+test('documents built on different bases are never merged: the later text becomes a copy', async () => {
+	const stored = createSession('user-a');
+	stored.pages[0]!.crdt = bootstrapPageCrdt({ id: 'page-a', content: 'alpha', title: 'A' });
+	await EditorStorage.saveUserState('user-a', stored);
+
+	const other = createSession('user-a');
+	const page = other.pages[0]!;
+	page.content = page.text = 'alpha from another base';
+	page.crdt = bootstrapPageCrdt({ id: 'page-a', content: page.content, title: 'A' });
+	page.syncStatus = 'dirty';
+	const result = await EditorStorage.saveUserState('user-a', other, {
+		removedPageIds: [],
+		writerId: 'other'
+	});
+
+	assert.equal((await EditorStorage.loadUserPage('user-a', 'page-a'))?.content, 'alpha');
+	assert.equal(result.forkedIds.length, 1);
+	const copy = (await EditorStorage.loadUserPage('user-a', result.forkedIds[0]!))!;
+	assert.equal(copy.content, 'alpha from another base');
+	assert.equal(copy.syncStatus, 'dirty');
+	assert.match(copy.title, /Local conflict/);
+});
+
+test('a sync pass that adopts the server document replaces the local one and keeps newer tab text', async () => {
+	const stored = createSession('user-a');
+	const local = bootstrapPageCrdt({ id: 'page-a', content: 'alpha', title: 'A' });
+	stored.pages[0]!.crdt = local;
+	await EditorStorage.saveUserState('user-a', stored);
+
+	const synced = createSession('user-a');
+	const page = synced.pages[0]!;
+	page.crdt = documentOf('alpha');
+	page.syncStatus = 'synced';
+	const adoption = { pageId: 'page-a', fromLineage: local.lineage!, fromContent: 'alpha' };
+	const result = await EditorStorage.saveUserState('user-a', synced, {
+		removedPageIds: [],
+		adoptions: [adoption]
+	});
+	const adopted = (await EditorStorage.loadUserPage('user-a', 'page-a'))!;
+	assert.equal(result.forkedIds.length, 0);
+	assert.equal(adopted.crdt?.lineage, undefined);
+	assert.equal(adopted.syncStatus, 'synced');
+
+	// Another tab typed into the old document while the pass ran: its text is kept as a copy.
+	const typed = createSession('user-a');
+	typed.pages[0]!.crdt = local;
+	typed.pages[0]!.content = typed.pages[0]!.text = 'alpha typed meanwhile';
+	await EditorStorage.resetForTests();
+	await EditorStorage.saveUserState('user-a', typed);
+	const again = await EditorStorage.saveUserState('user-a', synced, {
+		removedPageIds: [],
+		adoptions: [adoption]
+	});
+	assert.equal(again.forkedIds.length, 1);
+	const kept = (await EditorStorage.loadUserPage('user-a', again.forkedIds[0]!))!;
+	assert.equal(kept.content, 'alpha typed meanwhile');
+});
+
+test('an unsent document edit is still pending after a sibling tab saves a synced mark', async () => {
+	const doc = new Y.Doc({ gc: true });
+	const stored = createSession('user-a');
+	stored.pages[0]!.crdt = {
+		state: Y.encodeStateAsUpdate(doc),
+		serverVector: Y.encodeStateVector(doc),
+		serverSeq: '1'
+	};
+	await EditorStorage.saveUserState('user-a', stored);
+	const tab = (await EditorStorage.loadUserState('user-a'))!;
+	edit(tab, 'page-a', 'typed offline');
+	await EditorStorage.saveUserState('user-a', captureSessionCrdtEdits(tab), {
+		removedPageIds: [],
+		writerId: 'typing'
+	});
+	const clean = (await EditorStorage.loadUserState('user-a'))!;
+	await EditorStorage.saveUserState('user-a', clean, { removedPageIds: [], writerId: 'clean' });
+
+	const saved = (await EditorStorage.loadUserPage('user-a', 'page-a'))!;
+	assert.equal(saved.content, 'typed offline');
+	assert.ok(hasPendingChanges(createPageDoc(saved.crdt), saved.crdt!));
+	doc.destroy();
+});
+
+test('a failed indexedDB.open is tried again by the next read or write', async () => {
+	let opens = 0;
+	const target = globalThis as unknown as { indexedDB?: unknown };
+	const original = target.indexedDB;
+	target.indexedDB = {
+		open() {
+			opens += 1;
+			const request: Record<string, unknown> = {};
+			queueMicrotask(() => {
+				request.error = new Error('UnknownError (simulated transient failure)');
+				(request.onerror as () => void)();
+			});
+			return request;
+		}
+	};
+	try {
+		EditorStorage.resetForTests();
+		await assert.rejects(EditorStorage.loadUserState('user-a'));
+		await assert.rejects(EditorStorage.loadUserState('user-a'));
+		assert.equal(opens, 2, 'each call opened the database again');
+	} finally {
+		if (original === undefined) delete target.indexedDB;
+		else target.indexedDB = original;
+		EditorStorage.resetForTests();
+	}
+});
+
+// An older version of the app merges documents without keeping the name of their base, and
+// writes records without the format stamp. These cover what a newer tab must then do.
+
+test('a document whose base lost its name by an older version still merges with its own base', async () => {
+	const stored = createSession('user-a');
+	const based = bootstrapPageCrdt({ id: 'page-a', content: 'alpha', title: 'A' });
+	stored.pages[0]!.crdt = based;
+	stored.pages[0]!.content = stored.pages[0]!.text = 'alpha';
+	await EditorStorage.saveUserState('user-a', stored);
+
+	// What an older tab writes back after merging: the same changes, the base unnamed.
+	const rewritten = createSession('user-a');
+	const unnamed = { ...based, lineage: undefined };
+	delete (unnamed as { lineage?: string }).lineage;
+	rewritten.pages[0]!.crdt = unnamed;
+	rewritten.pages[0]!.content = rewritten.pages[0]!.text = 'alpha';
+	const result = await EditorStorage.saveUserState('user-a', rewritten, {
+		removedPageIds: [],
+		writerId: 'older'
+	});
+
+	assert.deepEqual(result.forkedIds, [], 'no conflict copy for the same base');
+	const saved = (await EditorStorage.loadUserPage('user-a', 'page-a'))!;
+	assert.equal(saved.content, 'alpha');
+	assert.equal(saved.crdt?.lineage, based.lineage, 'the base keeps its name');
+});
+
+test('a stored page that lost the document, its changes, or its stamp is behind the tab that has them', () => {
+	const doc = new Y.Doc({ gc: true });
+	doc.getText('content').insert(0, 'kept');
+	const full = {
+		state: Y.encodeStateAsUpdate(doc),
+		serverVector: Y.encodeStateVector(new Y.Doc()),
+		serverSeq: '0'
+	};
+	const older = new Y.Doc({ gc: true });
+	older.clientID = doc.clientID;
+	older.getText('content').insert(0, 'ke');
+	const fewer = { ...full, state: Y.encodeStateAsUpdate(older) };
+	const page = (crdt: typeof full | undefined, format: number | undefined) => ({
+		...createPage('kept', { id: 'p', userId: 'u', isEphemeral: false }),
+		...(crdt && { crdt }),
+		...(format !== undefined && { format })
+	});
+
+	assert.equal(
+		storedPageBehind(page(full, LOCAL_RECORD_FORMAT), page(full, LOCAL_RECORD_FORMAT)),
+		false
+	);
+	assert.equal(
+		storedPageBehind(page(undefined, LOCAL_RECORD_FORMAT), page(full, LOCAL_RECORD_FORMAT)),
+		true,
+		'document replaced by text'
+	);
+	assert.equal(
+		storedPageBehind(page(fewer, LOCAL_RECORD_FORMAT), page(full, LOCAL_RECORD_FORMAT)),
+		true,
+		'changes missing'
+	);
+	assert.equal(
+		storedPageBehind(page(full, undefined), page(full, LOCAL_RECORD_FORMAT)),
+		true,
+		'stamp lost'
+	);
+	assert.equal(
+		storedPageBehind(page(full, LOCAL_RECORD_FORMAT), page(undefined, undefined)),
+		false,
+		'nothing to restore'
+	);
+	doc.destroy();
+	older.destroy();
+});
+
+test('every record this version writes carries the format stamp', async () => {
+	await EditorStorage.saveUserState('user-a', createSession('user-a'));
+	const page = (await EditorStorage.loadUserPage('user-a', 'page-a'))!;
+	assert.equal(page.format, LOCAL_RECORD_FORMAT);
 });

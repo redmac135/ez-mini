@@ -6,6 +6,13 @@ export const UPDATED_AT_INDEX = 'updatedAt';
 
 export const ANONYMOUS_USERID = 'anonymous';
 
+/**
+ * Stamped on every page record this version of the app writes. An older version rebuilds
+ * records without it, so a tab that finds its own record without the stamp knows an older tab
+ * wrote over it.
+ */
+export const LOCAL_RECORD_FORMAT = 2;
+
 export type PageShareRole = 'view' | 'edit';
 
 export interface PageLinkAccess {
@@ -21,6 +28,8 @@ export interface PageRecord {
 	userId: string;
 	/** Random per-tab id used only to distinguish a continuing draft from a sibling-tab edit. */
 	writerId?: string;
+	/** The record format of the version of the app that wrote this record; see LOCAL_RECORD_FORMAT. */
+	format?: number;
 	sharedRole?: PageShareRole;
 	link?: PageLinkAccess;
 	title: string;
@@ -55,6 +64,14 @@ export interface PageCrdtState {
 	serverDeletes?: Uint8Array;
 	/** Server update log position already included in `state`. */
 	serverSeq: string;
+	/**
+	 * Which base the document was built on. Absent for the empty base and for the server's
+	 * seed, which every tab can merge. A `base:` token names a document a tab built from the
+	 * text of a page that had none; tabs that built it from the same text agree on it, so
+	 * their edits merge. Documents on different bases never merge: the later one becomes a
+	 * conflict copy instead.
+	 */
+	lineage?: string;
 }
 
 export function isPageCrdtState(value: unknown): value is PageCrdtState {
@@ -66,7 +83,9 @@ export function isPageCrdtState(value: unknown): value is PageCrdtState {
 		((value as PageCrdtState).serverDeletes === undefined ||
 			(value as PageCrdtState).serverDeletes instanceof Uint8Array) &&
 		typeof (value as PageCrdtState).serverSeq === 'string' &&
-		/^(0|[1-9]\d*)$/.test((value as PageCrdtState).serverSeq)
+		/^(0|[1-9]\d*)$/.test((value as PageCrdtState).serverSeq) &&
+		((value as PageCrdtState).lineage === undefined ||
+			typeof (value as PageCrdtState).lineage === 'string')
 	);
 }
 

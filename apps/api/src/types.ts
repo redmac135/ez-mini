@@ -43,6 +43,8 @@ export interface PublicSession {
 export interface RequestContext {
 	deviceId: string;
 	activeSessionId: string | null;
+	/** A signed-in session of this device that the request names for itself. See SESSION_HEADER. */
+	requestedSessionId?: string | null;
 	headers: Headers;
 }
 

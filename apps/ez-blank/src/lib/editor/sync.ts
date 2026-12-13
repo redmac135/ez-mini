@@ -1,4 +1,5 @@
 import {
+	UNTITLED_PAGE,
 	createPage,
 	ensureValidActivePage,
 	sortPagesByRecency,
@@ -6,6 +7,8 @@ import {
 	type EditorSession
 } from './core/session';
 import type { PageShareRole } from './persistence/records';
+import type { PageAdoption } from './persistence/storage';
+import { hasBootstrapBase } from './collab/page-doc';
 import {
 	AccountChangedError,
 	captureCrdtEdits,
@@ -87,6 +90,8 @@ export interface SyncRunResult {
 	pageSyncError?: unknown;
 	/** Pages merged as CRDT documents, for rebasing edits made during the pass. */
 	crdtMerges?: CrdtMerge[];
+	/** Pages whose local document this pass replaced with the server's, from the text sent. */
+	adoptions?: PageAdoption[];
 }
 
 let syncInProgress = false;
@@ -231,6 +236,7 @@ export async function syncUserPages(
 		const pulledIds: string[] = [];
 		const conflictIds: string[] = [];
 		const crdtMerges: CrdtMerge[] = [];
+		const adoptions: PageAdoption[] = [];
 		const docs = api.docs;
 
 		async function write(local: EditorPage) {
@@ -342,7 +348,106 @@ export async function syncUserPages(
 			pages.push(local);
 		}
 
+		/**
+		 * A page created here is made on the server empty and seeded, and its document's changes
+		 * follow. The server's document then starts from the same empty base as this one, so the
+		 * two merge. Uploading the text first would seed the server from that text instead, a
+		 * base this document does not share.
+		 */
+		async function createCrdtPage(local: EditorPage) {
+			const created = await write({ ...local, title: UNTITLED_PAGE, content: '' });
+			const row = created.page;
+			if (!row) throw new Error('Missing page sync response.');
+			await syncCrdtFromRow(local, row);
+		}
+
+		/**
+		 * A page with a local document whose server row is still text. An empty row is seeded
+		 * from the same empty base as the local document; a row with text is not ours to seed.
+		 */
+		async function syncCrdtFromRow(local: EditorPage, row: RemotePageRow) {
+			if (row.content !== '' && !row.crdt_enabled) {
+				// Someone already uploaded text for this page, so its base is not ours to seed.
+				adoptions.push(adoptionOf(local));
+				await syncOwnedWhole({ ...local, crdt: undefined }, row);
+				return;
+			}
+			let revision = row.revision;
+			if (!row.crdt_enabled) {
+				let enabled = false;
+				try {
+					const seeded = await docs!.seedPageDoc(local.id, row.revision, signal);
+					enabled = !!seeded && !seeded.conflict && seeded.enabled === true;
+					if (enabled) revision = seeded.revision;
+				} catch (error) {
+					if (stopsSyncPass(error, signal)) throw error;
+				}
+				if (!enabled) {
+					// A server that cannot keep this page as a document still keeps its text. The
+					// row exists, empty; the text goes in as a whole revision.
+					adoptions.push(adoptionOf(local));
+					await syncOwnedWhole({ ...local, crdt: undefined, serverRevision: row.revision }, row);
+					return;
+				}
+			}
+			await syncCrdt(
+				{ ...local, serverRevision: revision },
+				{ ...row, revision, crdt_enabled: true }
+			);
+		}
+
+		function adoptionOf(local: EditorPage): PageAdoption {
+			return {
+				pageId: local.id,
+				fromLineage: local.crdt?.lineage ?? '',
+				fromContent: local.content
+			};
+		}
+
 		async function syncOwned(local: EditorPage, remote: RemotePageRow | undefined) {
+			if (docs && local.crdt) {
+				if (!remote && local.serverRevision == null) {
+					// Never uploaded. A page deleted before that has nothing to merge, only a tombstone.
+					if (local.deletedAt === null) return createCrdtPage(local);
+					return syncOwnedWhole({ ...local, crdt: undefined }, remote);
+				}
+				if (hasBootstrapBase(local.crdt) && local.serverRevision != null) {
+					// The server knows this page as text, and it was edited here before it was a
+					// document. Its text goes through the usual text sync, which seeds the server's
+					// document; that document then replaces this one.
+					adoptions.push(adoptionOf(local));
+					return syncOwnedWhole({ ...local, crdt: undefined }, remote);
+				}
+				if (
+					remote &&
+					!remote.crdt_enabled &&
+					remote.deleted_at === null &&
+					local.deletedAt === null
+				)
+					return syncCrdtFromRow(local, remote);
+				if (
+					!remote &&
+					local.serverRevision != null &&
+					local.crdt.serverSeq === '0' &&
+					local.syncStatus !== 'synced' &&
+					local.deletedAt === null
+				) {
+					return syncCrdtFromRow(local, {
+						id: local.id,
+						user_id: userId,
+						title: UNTITLED_PAGE,
+						content: '',
+						created_at: local.createdAt,
+						updated_at: local.updatedAt,
+						deleted_at: null,
+						revision: local.serverRevision
+					});
+				}
+			}
+			return syncOwnedWhole(local, remote);
+		}
+
+		async function syncOwnedWhole(local: EditorPage, remote: RemotePageRow | undefined) {
 			if (docs && (local.crdt || remote?.crdt_enabled)) {
 				await syncCrdt(local, remote);
 				return;
@@ -478,6 +583,7 @@ export async function syncUserPages(
 			conflictIds,
 			...(sharedSyncFailed && { sharedSyncFailed }),
 			...(pageSyncError !== undefined && { pageSyncError }),
+			...(adoptions.length > 0 && { adoptions }),
 			...(crdtMerges.length > 0 && { crdtMerges })
 		};
 	} finally {

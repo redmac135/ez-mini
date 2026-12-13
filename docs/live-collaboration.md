@@ -40,13 +40,9 @@ flowchart LR
 
 ### Same-profile tabs and safe local writes
 
-Tabs in one browser profile share an IndexedDB database but have independent in-memory snapshots and persistence queues. A `BroadcastChannel` message is only a change notice; it is not a lock or merge algorithm. Each save therefore uses a read-write IndexedDB transaction to inspect the latest stored page records before applying the tab's session:
+Tabs in one browser profile share an IndexedDB database. Each tab keeps its own document per page and merges into the stored record in a read-write transaction; a notice or a read when the tab is shown again only brings the stored copy into the tab's document. Stored documents are never replaced by a tab's text, and a save that would mix documents built on different bases keeps the stored one and saves the other text as a conflict copy. How this works, what it cannot promise, and how accounts and sign-out fit in is in [local-first-sync.md](local-first-sync.md). A random per-tab `writerId` identifies the writer of a record; it is local storage metadata, **not** a Yjs client ID or an authorization identity.
 
-- If both page records have CRDT state, the transaction applies the incoming Yjs update to the stored document and saves the merged state. The incoming server mark and sync status are kept, except when the stored record came from a different (or unidentified) writer and holds updates the incoming server vector does not cover: then the lower server sequence is kept as the retry point, so that sibling's unsent update is not marked as server-accepted. A random per-tab `writerId` identifies the writer; it is local storage metadata, **not** a Yjs client ID or an authorization identity. The shared role always comes from the incoming record, the latest grant the tab received.
-- Pages without CRDT state are saved as the incoming snapshot.
-- A stale session cannot prune a page created by another tab merely because that page is missing from its snapshot. Actual page removals are passed explicitly to storage.
-
-This is a local durability safeguard, not a replacement for server synchronization. Edits to CRDT pages converge in the document. Separate devices and incognito/private contexts have separate IndexedDB databases and converge through the authenticated server sync after connectivity returns.
+Separate devices and incognito/private contexts have separate IndexedDB databases and converge through the authenticated server sync after connectivity returns.
 
 ### Server and live transport
 
@@ -70,7 +66,7 @@ The editor's source is a Markdown string plus numeric selection offsets—not th
 
 The parser normalizes line endings and builds source-ranged nodes for paragraphs, headings, lists, code blocks, and inline formatting. Rendering and selection helpers use those ranges, but edits still change the Markdown string; the parser then produces a new AST. Do not treat old AST ranges as stable positions after a text change.
 
-For CRDT-enabled pages, `captureCrdtEdits` translates a local string/title snapshot into Yjs text updates, and document synchronization merges those updates with the server log. This is currently a sync-time adapter, not a per-keystroke Yjs editor. Numeric selections remain the persisted representation; relative Yjs positions are used temporarily to keep a selection anchored while applying a concurrent merge. Making the AST or Yjs document the editor's primary mutation model would require a separate, explicit redesign of input, undo, IME, and selection behavior.
+For documents, `TabDocs.capture` (`collab/tab-docs.ts`) translates a local string/title snapshot into Yjs text updates in the tab's own document, and document synchronization merges those updates with the server log. Local text is diffed into the tab's page document as each change is saved; this is still not a per-keystroke Yjs editor. Numeric selections remain the persisted representation; relative Yjs positions are used temporarily to keep a selection anchored while applying a concurrent merge. Making the AST or Yjs document the editor's primary mutation model would require a separate, explicit redesign of input, undo, IME, and selection behavior.
 
 ## Verification
 

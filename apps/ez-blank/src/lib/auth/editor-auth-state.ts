@@ -32,6 +32,8 @@ export async function loadEditorAuthState(options: {
 	user: AuthSessionSummary | null;
 	loader: EditorAuthStateLoader;
 	pagesApi: PagesApi;
+	/** Runs the account's first sync after any other sync pass this tab has started. */
+	queueSync?: <T>(pass: () => Promise<T>) => Promise<T>;
 	isOnline: boolean;
 	signal?: AbortSignal;
 	onLocalStateLoaded?: (state: {
@@ -101,14 +103,12 @@ export async function loadEditorAuthState(options: {
 
 	// The initial switch only needs owned page context. Pull incoming shares in
 	// the background once this account is active, rather than gating the switch on them.
-	const syncResult = await syncUserPages(
-		options.pagesApi,
-		options.user.userId,
-		baseSession,
-		new Date(),
-		options.signal,
-		{ includeShared: false }
-	);
+	const user = options.user;
+	const firstSync = () =>
+		syncUserPages(options.pagesApi, user.userId, baseSession, new Date(), options.signal, {
+			includeShared: false
+		});
+	const syncResult = await (options.queueSync ? options.queueSync(firstSync) : firstSync());
 	const remoteActivePageId = await fetchRemoteActivePageId(options.pagesApi, options.signal);
 	const hasInitialRemoteContext = userLocal === null && syncResult.pulledCount > 0;
 	const syncedSession = hasInitialRemoteContext

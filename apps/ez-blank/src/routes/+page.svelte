@@ -5,9 +5,10 @@
 	import { resolve } from '$app/paths';
 	import { page as appPage } from '$app/state';
 	import type { AuthSessionSummary } from '@ez/auth';
-	import { createAccountDataController } from '@ez/account';
+	import { createAccountDataController, type SignOutRequest } from '@ez/account';
+	import { createOfflineAuthStore } from '$lib/auth/offline-auth-store';
 	import { onDestroy, onMount, tick } from 'svelte';
-	import { SvelteMap } from 'svelte/reactivity';
+	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import { fade } from 'svelte/transition';
 	import { Editor, type EditorDocument } from '@ez/editor';
 	import {
@@ -73,11 +74,11 @@
 		type ThemeMode
 	} from '$lib/editor/core/preferences';
 	import { EditorStorage } from '$lib/editor/persistence/storage';
-	import { ANONYMOUS_USERID } from '$lib/editor/persistence/records';
+	import { ANONYMOUS_USERID, LOCAL_RECORD_FORMAT } from '$lib/editor/persistence/records';
 	import { getAnonymousFruitName } from '$lib/editor/anonymous-name';
 	import {
 		applyCrdtMerges,
-		captureSessionCrdtEdits,
+		forkConflictPage,
 		pushRemoteActivePageId,
 		reconcileSyncResult,
 		syncUserPages
@@ -85,6 +86,8 @@
 	import {
 		auth,
 		getPageDocTopic,
+		pagesApiForSession,
+		setActiveSession,
 		pageLinkApi,
 		pageLinkSharingApi,
 		pageLiveUrl,
@@ -93,13 +96,21 @@
 	} from '$lib/api';
 	import { PUBLIC_SUPABASE_PUBLISHABLE_KEY, PUBLIC_SUPABASE_URL } from '$env/static/public';
 	import { connectSupabaseRealtime, createDoorbell } from '$lib/editor/collab/doorbell';
-	import { captureCrdtEdits, syncCrdtPage } from '$lib/editor/collab/crdt-sync';
-	import { createLiveRoom, type LiveJoin, type LivePeer } from '$lib/editor/collab/live-room';
+	import { syncCrdtPage } from '$lib/editor/collab/crdt-sync';
+	import { createTabDocs } from '$lib/editor/collab/tab-docs';
+	import { listenForUpdate, safeToReload } from '$lib/pwa/update-listener';
+	import { lineageCompatible, textHash } from '$lib/editor/collab/page-doc';
 	import {
-		applyLiveUpdates,
-		encodeLiveCursor,
-		resolveLiveCursors
-	} from '$lib/editor/collab/live-page';
+		createTabCursors,
+		type TabChannel,
+		type TabCursors,
+		type TabCursorSource
+	} from '$lib/editor/collab/tab-cursors';
+	import { createSaveQueue, type SaveJob } from '$lib/editor/persistence/save-queue';
+	import { storedPageBehind, type PageAdoption } from '$lib/editor/persistence/storage';
+	import type { RemoteCursorSource } from '$lib/editor/collab/live-page';
+	import { createLiveRoom, type LiveJoin, type LivePeer } from '$lib/editor/collab/live-room';
+	import { applyLiveUpdates } from '$lib/editor/collab/live-page';
 	import ShareModal from '$lib/ShareModal.svelte';
 	import { mergeScopedLinkPages } from '$lib/editor/sharing';
 	import {
@@ -143,6 +154,8 @@
 	let inviteStatus: 'waiting' | 'unavailable' | 'error' = 'waiting';
 	let syncBusy = false;
 	let activeSync: Promise<void> | null = null;
+	// Every sync pass in this tab, for any account, runs after the one before it.
+	let syncSlot: Promise<unknown> = Promise.resolve();
 	let syncAbort: AbortController | null = null;
 	let appSyncStatus: AppSyncStatus = 'synced';
 
@@ -183,8 +196,46 @@
 
 	let toastNotices: Array<{ id: number; message: string }> = [];
 	const toastController = createToastController((notices) => (toastNotices = notices));
-	let workspacePersistQueue: Promise<void> = Promise.resolve();
-	let workspaceWriterId: string | null = null;
+	// This tab's identity. It names the tab as a writer of local data and as a collaborator,
+	// and it is never an account or a Yjs client ID.
+	const tabId = browser ? crypto.randomUUID() : 'prerender';
+	const tabDocs = createTabDocs({ writerId: tabId });
+	// Pages whose text this tab changed since their edits were last recorded in their document.
+	const editedPageIds = new SvelteSet<string>();
+	const saveQueue = createSaveQueue(runSave);
+	let tabCursors: TabCursors | null = null;
+	let tabCursorChannel: BroadcastChannel | null = null;
+	let tabPeerVersion = 0;
+	let suppressEditorFocus = false;
+	// Pages this tab has written with the current record format. A stored copy of one that no
+	// longer carries the stamp was rewritten by an older version of the app.
+	const savedByThisTab = new SvelteSet<string>();
+	// The text of each page as this tab last wrote it to the device or read it from there.
+	const storedTexts = new SvelteMap<string, string>();
+	const ACCOUNT_DATA_DELETED = 'account-data-deleted';
+	let olderTabSeen = false;
+	// A newer version is installed; this tab keeps running the one it loaded.
+	let updateAvailable = false;
+	// What each page has said in this tab, by hash. A stored text that is one of these is an old
+	// copy written back by a stale tab; any other text holds something this tab never had.
+	const heldTexts = new SvelteMap<string, SvelteSet<string>>();
+	const HELD_TEXT_LIMIT = 4000;
+
+	function rememberText(page: EditorPage) {
+		let held = heldTexts.get(page.id);
+		if (!held) heldTexts.set(page.id, (held = new SvelteSet()));
+		held.add(textHash(page.content));
+		if (held.size > HELD_TEXT_LIMIT) held.delete(held.values().next().value!);
+	}
+
+	function rememberChangedTexts(previous: EditorSession, next: EditorSession) {
+		const before = new Map(previous.pages.map((page) => [page.id, page.content]));
+		for (const page of next.pages) {
+			if (before.get(page.id) !== page.content) rememberText(page);
+		}
+	}
+	// The last write to this device's storage failed, so edits are only in memory.
+	let localSaveFailed = false;
 	let networkOnline = true;
 	// Live notices for the open CRDT page. Joined only after load, while online and signed
 	// in; a ring just starts a normal sync, so nothing ever waits on this socket.
@@ -234,7 +285,10 @@
 			requestImmediateSync();
 		},
 		onLeft(pageId) {
-			if (liveJoin?.pageId === pageId) liveJoin = null;
+			if (liveJoin?.pageId === pageId) {
+				liveJoin = null;
+				queueLiveCursor();
+			}
 			livePeers = [];
 			liveUpdates.delete(pageId);
 		}
@@ -283,7 +337,10 @@
 	});
 	const account = createAccountDataController<LoadedEditorAuthState>({
 		authClient: auth,
+		appName: 'blank',
+		offlineStore: browser ? createOfflineAuthStore(window.localStorage) : undefined,
 		adapter: {
+			beforeSignOut: confirmSignOut,
 			loadAnonymous: () => loadBlankAccountData(null),
 			loadAccount: (user, options) => loadBlankAccountData(user, options),
 			async restoreLocalContext(user) {
@@ -309,6 +366,7 @@
 		},
 		onAuthChanged(nextUser) {
 			writeCachedAuthSession(nextUser);
+			setActiveSession(nextUser?.sessionId ?? null);
 		}
 	});
 	let accountState = account.getState();
@@ -397,8 +455,14 @@
 	);
 
 	$: liveOnActivePage = liveJoin !== null && liveJoin.pageId === activePage.id;
-	$: remoteCursors = liveOnActivePage ? resolveLiveCursors(activePage, livePeers) : [];
-	$: if (liveOnActivePage && activePage) queueLiveCursor();
+	// Other collaborators' carets: the live room's when it is joined, otherwise the other tabs'.
+	$: tabPeers = readTabPeers(tabPeerVersion, activePage, authUser);
+	$: cursorSources = mergeCursorSources(tabPeers, liveOnActivePage ? livePeers : []);
+	$: remoteCursors =
+		activePage?.crdt && cursorSources.some((peer) => peer.cursor)
+			? tabDocs.resolve(activePage, cursorSources)
+			: [];
+	$: if (loaded && activePage) queueLiveCursor();
 
 	function getActivePage(currentSession: EditorSession): EditorPage {
 		const visiblePage =
@@ -437,19 +501,58 @@
 		}
 	}
 
+	/** Brings document state a sync pass or another tab produced into the tab's live documents. */
+	function mergeIntoLiveDocs(next: EditorSession, previous: EditorSession): EditorSession {
+		const before = new Map(previous.pages.map((page) => [page.id, page]));
+		let changed = false;
+		const pages = next.pages.map((page) => {
+			const earlier = before.get(page.id);
+			if (!page.crdt || !earlier || earlier.crdt === page.crdt || !tabDocs.has(page.id))
+				return page;
+			const merged = tabDocs.merge(page);
+			changed ||= merged !== page;
+			return merged;
+		});
+		return changed ? { ...next, pages } : next;
+	}
+
+	let baseChanges = 0;
+
 	function replaceLocalSession(
 		nextSession: EditorSession,
 		options: {
 			persist?: boolean;
 			source?: string;
 			details?: Record<string, unknown>;
+			/** Pages whose local document the server's replaced on purpose. */
+			adoptions?: PageAdoption[];
 		} = {}
 	) {
 		const previousSession = session;
-		session = ensureValidActivePage(nextSession);
+		if (options.adoptions?.length) baseChanges += 1;
+		for (const adoption of options.adoptions ?? []) tabDocs.reset(adoption.pageId);
+		const editingBefore = !!document.activeElement?.closest?.('.editable');
+		const showsOtherPage = (next: EditorSession) =>
+			next.activePageId !== previousSession.activePageId;
+		const nextWithDocs = ensureValidActivePage(mergeIntoLiveDocs(nextSession, previousSession));
+		// Another tab removed the page being typed in. The page shown instead must not take the
+		// caret, or what is typed next lands in it unseen.
+		if (
+			showsOtherPage(nextWithDocs) &&
+			editingBefore &&
+			/^(refreshPageFromIndexedDb|recoverFromIndexedDb|executeSync|live)/.test(options.source ?? '')
+		) {
+			suppressEditorFocus = true;
+			showStatusNotice('The page you were typing in was changed in another tab.');
+			// Long enough for the page shown instead to mount without taking the caret.
+			setTimeout(() => (suppressEditorFocus = false), 600);
+		}
+		session = nextWithDocs;
+		rememberChangedTexts(previousSession, session);
+		tabDocs.retain(new Set(session.pages.map((page) => page.id)));
 		queueRemoteActivePageUpdate(previousSession, session);
 		if (loaded && options.persist) {
-			void persistWorkspaceState(previousSession, session);
+			void persistWorkspaceState(previousSession, session, getScopedUserId(), options.adoptions);
 		}
 	}
 
@@ -458,12 +561,14 @@
 			return;
 		}
 
+		prepareEdit(update.pageId, update.state.text);
 		const previousSession = session;
 		const transition = applyEditorStateUpdate({ session, loaded }, update);
 		session = {
 			...transition.state.session,
 			pages: sortPagesByRecency(transition.state.session.pages)
 		};
+		rememberChangedTexts(previousSession, session);
 		queueRemoteActivePageUpdate(previousSession, transition.state.session);
 		if (transition.persistedSession) {
 			const previousPage = previousSession.pages.find(
@@ -487,6 +592,24 @@
 			}
 			void persistWorkspaceState(previousSession, transition.persistedSession);
 		}
+	}
+
+	/**
+	 * A page becomes a document before its first change, from the text it has now, so every
+	 * tab that starts editing it agrees on the same base. The change itself is recorded in the
+	 * document when the page is saved.
+	 */
+	function prepareEdit(pageId: string, nextText?: string) {
+		const page = session.pages.find((entry) => entry.id === pageId);
+		if (!page || (nextText !== undefined && nextText === page.content)) return;
+		const ensured = tabDocs.ensure(page);
+		if (ensured !== page) {
+			session = {
+				...session,
+				pages: session.pages.map((entry) => (entry.id === pageId ? ensured : entry))
+			};
+		}
+		editedPageIds.add(pageId);
 	}
 
 	function handleEditorFocusChange(focused: boolean) {
@@ -631,6 +754,7 @@
 
 		const pageId = editingPageId;
 		editingPageId = null;
+		prepareEdit(pageId);
 		persistSession({
 			...session,
 			pages: session.pages.map((entry) =>
@@ -644,14 +768,6 @@
 	function cancelTitleEdit() {
 		editingPageId = null;
 		titleDraft = '';
-	}
-
-	function queueWorkspacePersist(task: () => Promise<void>) {
-		workspacePersistQueue = workspacePersistQueue.then(task).catch((error) => {
-			console.error('Failed to persist editor workspace:', error);
-		});
-
-		return workspacePersistQueue;
 	}
 
 	function openDeleteModal(pageId: string) {
@@ -682,6 +798,155 @@
 		clearAllToasts();
 		await account.logoutAccountSession(sessionId, userId);
 	}
+
+	// Signing out removes the account's pages from this device, so the pages that never reached
+	// the account are saved first. Only when that cannot be done is the person asked.
+	let signOutPrompt: {
+		offline: boolean;
+		pages: number;
+		resolve: (proceed: boolean) => void;
+	} | null = null;
+
+	/** Pages with changes the account does not have, and that are worth keeping. */
+	function unsyncedPages(pages: EditorPage[], userId: string) {
+		return pages.filter(
+			(page) =>
+				page.userId === userId &&
+				!page.isEphemeral &&
+				page.syncStatus !== 'synced' &&
+				// A page deleted or emptied before it ever reached the account holds nothing.
+				!(page.serverRevision == null && (page.deletedAt !== null || page.content.trim() === ''))
+		);
+	}
+
+	async function countUnsynced(userId: string, active: boolean): Promise<number> {
+		if (active) return unsyncedPages(session.pages, userId).length;
+		const stored = await EditorStorage.loadUserState(userId).catch(() => null);
+		return stored ? unsyncedPages(stored.pages, userId).length : 0;
+	}
+
+	async function confirmSignOut(request: SignOutRequest): Promise<boolean> {
+		await saveQueue.idle();
+		let unsynced = await countUnsynced(request.userId, request.active);
+		if (unsynced === 0) return true;
+		if (request.online) {
+			// Always try to save first.
+			if (request.active) await executeSync({ showSuccessNotice: false });
+			else {
+				const target = (accountState.sessions ?? []).find(
+					(entry) => entry.userId === request.userId
+				);
+				if (target) await syncInactiveAccount(target);
+			}
+			unsynced = await countUnsynced(request.userId, request.active);
+			if (unsynced === 0) return true;
+		}
+		return new Promise<boolean>((resolve) => {
+			signOutPrompt = { offline: !request.online, pages: unsynced, resolve };
+		});
+	}
+
+	function answerSignOutPrompt(proceed: boolean) {
+		const prompt = signOutPrompt;
+		signOutPrompt = null;
+		prompt?.resolve(proceed);
+	}
+
+	function describeUnsynced(pages: number) {
+		return `${pages} ${pages === 1 ? 'page' : 'pages'}`;
+	}
+
+	function inSyncSlot<T>(pass: () => Promise<T>): Promise<T> {
+		const run = syncSlot.then(pass, pass);
+		syncSlot = run.catch(() => {});
+		return run;
+	}
+
+	/** Syncs a signed-in account that is not the one on screen, from what this device stored. */
+	function syncInactiveAccount(target: AuthSessionSummary): Promise<boolean> {
+		return inSyncSlot(async () => {
+			if (!isBrowserOnline()) return false;
+			try {
+				const stored = await EditorStorage.loadUserState(target.userId);
+				if (!stored || unsyncedPages(stored.pages, target.userId).length === 0) return true;
+				const result = await syncUserPages(
+					pagesApiForSession(target.sessionId),
+					target.userId,
+					stored,
+					new Date(),
+					undefined,
+					{ includeShared: false }
+				);
+				await saveQueue.enqueue({
+					userId: target.userId,
+					snapshot: result.session,
+					removedPageIds: [],
+					adoptions: result.adoptions ?? [],
+					events: []
+				});
+				return result.pageSyncError === undefined;
+			} catch (error) {
+				console.error('Could not sync an account that is not active:', error);
+				return false;
+			}
+		});
+	}
+
+	// Accounts that are signed in but not shown keep syncing in the background, and say so when
+	// they cannot.
+	let inactiveUnsynced: Array<{ userId: string; label: string; pages: number }> = [];
+	let inactiveSyncing = false;
+	let inactiveSyncTimer: ReturnType<typeof setTimeout> | null = null;
+
+	function scheduleInactiveSync(delayMs = 800) {
+		if (!browser) return;
+		if (inactiveSyncTimer) clearTimeout(inactiveSyncTimer);
+		inactiveSyncTimer = setTimeout(() => {
+			inactiveSyncTimer = null;
+			void syncInactiveAccounts();
+		}, delayMs);
+	}
+
+	async function syncInactiveAccounts() {
+		if (!loaded || inactiveSyncing || accountState.contextTransition) return;
+		inactiveSyncing = true;
+		try {
+			const remaining: typeof inactiveUnsynced = [];
+			for (const other of (accountState.sessions ?? []).filter(
+				(entry) => entry.userId !== authUser?.userId
+			)) {
+				let pages = await countUnsynced(other.userId, false);
+				if (pages > 0 && isBrowserOnline()) {
+					await syncInactiveAccount(other);
+					pages = await countUnsynced(other.userId, false);
+				}
+				if (pages > 0) {
+					remaining.push({
+						userId: other.userId,
+						label: other.displayName || other.email || 'Another account',
+						pages
+					});
+				}
+			}
+			inactiveUnsynced = remaining;
+		} finally {
+			inactiveSyncing = false;
+		}
+	}
+
+	// An account signed in again is saved again; signing it out stopped its saves in this tab.
+	let signedInUserIds = new Set<string>();
+	$: allowSignedInSaves(accountState.sessions ?? []);
+
+	function allowSignedInSaves(sessions: AuthSessionSummary[]) {
+		const next = new Set(sessions.map((entry) => entry.userId));
+		for (const userId of next) if (!signedInUserIds.has(userId)) saveQueue.allow(userId);
+		signedInUserIds = next;
+	}
+
+	// Re-checked when the set of signed-in accounts, or the one on screen, changes.
+	$: inactiveSyncKey = `${(accountState.sessions ?? []).map((entry) => entry.sessionId).join(',')}|${authUser?.sessionId ?? ''}`;
+	$: if (loaded && inactiveSyncKey) scheduleInactiveSync();
 
 	async function resolveAnonymousImport(addAnonymousToAccount: boolean) {
 		if (authUser && pendingAnonymousImportSession) {
@@ -936,15 +1201,6 @@
 		if (!isBrowserOnline()) return false;
 		const original = session.pages.find((page) => page.id === pageId);
 		if (!original?.link || original.link.role !== 'edit') return false;
-		const captured = captureCrdtEdits(original);
-		if (captured !== original) {
-			const previous = session;
-			session = {
-				...session,
-				pages: session.pages.map((page) => (page.id === pageId ? captured : page))
-			};
-			await persistWorkspaceState(previous, session);
-		}
 		const sourceSession = session;
 		const local = sourceSession.pages.find((page) => page.id === pageId);
 		if (!local?.link) return false;
@@ -1358,9 +1614,32 @@
 	}
 
 	function handleDocumentVisibilityChange() {
-		if (browser && document.visibilityState === 'hidden') {
-			requestImmediateSync();
+		if (!browser) return;
+		if (document.visibilityState === 'hidden') requestImmediateSync();
+		else void recoverFromIndexedDb();
+	}
+
+	/** Saves everything this tab holds, then says whether reloading now would lose any of it. */
+	async function readyToReload() {
+		await saveQueue.idle();
+		return safeToReload({
+			loaded,
+			localSaveFailed,
+			savingBlocked,
+			promptOpen: signOutPrompt !== null
+		});
+	}
+
+	function markUpdateAvailable() {
+		updateAvailable = true;
+	}
+
+	async function reloadToUpdate() {
+		if (!(await readyToReload())) {
+			showStatusNotice('Blank has changes it could not save yet. Fix that before reloading.');
+			return;
 		}
+		location.reload();
 	}
 
 	function handleWindowOffline() {
@@ -1409,12 +1688,26 @@
 			if (!isBrowserOnline()) appSyncStatus = 'offline';
 		}
 		showQueuedAppUpdatedNotice();
+		const stopListeningForUpdate = navigator.serviceWorker
+			? listenForUpdate(navigator.serviceWorker, {
+					readyToReload,
+					updateReady: markUpdateAvailable
+				})
+			: () => {};
 		setupNotesChannel();
+		setupTabCursors();
+		EditorStorage.onSuperseded = () =>
+			showStatusNotice('Blank was updated in another tab. Reload this tab to keep saving.');
 		setTimeout(() => void account.initialize({ initialUser: cachedAuthSession }), 0);
 
 		window.addEventListener(APP_UPDATED_NOTICE_EVENT, handleAppUpdatedNotice);
+		const inactiveRetry = setInterval(() => {
+			if (inactiveUnsynced.length > 0 && isBrowserOnline()) void syncInactiveAccounts();
+		}, 45_000);
 
 		return () => {
+			clearInterval(inactiveRetry);
+			stopListeningForUpdate();
 			mobileViewportMedia.removeEventListener('change', syncMobileViewport);
 		};
 	});
@@ -1434,6 +1727,10 @@
 		}
 		pagesChannel?.close();
 		pagesChannel = null;
+		tabCursors?.close();
+		tabCursors = null;
+		if (inactiveSyncTimer) clearTimeout(inactiveSyncTimer);
+		tabDocs.destroy();
 		doorbell.close();
 		liveRoom.close();
 		liveAbort?.abort();
@@ -1459,6 +1756,7 @@
 		}
 
 		const targetUserId = user?.userId ?? ANONYMOUS_USERID;
+		saveQueue.allow(targetUserId);
 		let preHydrationSession: EditorSession | null = null;
 		const loadedState = loadEditorAuthState({
 			user,
@@ -1469,7 +1767,10 @@
 					EditorStorage.hasPromptedForAnonymousImport(userId),
 				loadPreferences
 			},
-			pagesApi,
+			// The account being loaded may not be the one the tab shows yet; its first sync acts as
+			// itself, not as the account that is still on screen.
+			pagesApi: user ? pagesApiForSession(user.sessionId) : pagesApi,
+			queueSync: inSyncSlot,
 			isOnline: isBrowserOnline(),
 			signal: options.signal,
 			onLocalStateLoaded({
@@ -1477,6 +1778,7 @@
 				preferences: localPreferences,
 				appSyncStatus: localSyncStatus
 			}) {
+				for (const page of localSession.pages) storedTexts.set(page.id, page.content);
 				const hydrated = applyHydratedSession(localSession);
 				const localIds = new Set(hydrated.session.pages.map((page) => page.id));
 				const carried = anonymousLinksToCarry.filter((page) => !localIds.has(page.id));
@@ -1489,6 +1791,7 @@
 				session = preHydrationSession
 					? keepPreHydrationDrafts(stored, preHydrationSession, targetUserId)
 					: stored;
+				rememberChangedTexts({ pages: [], activePageId: '' }, session);
 				loaded = hydrated.loaded;
 				localReadFailed = false;
 				if (session !== stored) void persistWorkspaceState(stored, session, targetUserId);
@@ -1609,24 +1912,43 @@
 	}
 
 	async function deleteLocalUserData(userId: string) {
+		// A save that is already running finishes first and none is left waiting, so nothing
+		// writes the account's pages back after they are deleted.
+		saveQueue.discard(userId);
+		pagesChannel?.postMessage({ type: ACCOUNT_DATA_DELETED, userId });
+		await saveQueue.idle();
 		await EditorStorage.deleteUserData(userId);
 		clearCachedAuthSessionForUser(userId);
+	}
+
+	/** Records the text this tab changed in each page's own document before it is stored. */
+	function captureEditedPages(snapshot: EditorSession): EditorSession {
+		if (editedPageIds.size === 0) return snapshot;
+		let changed = false;
+		const pages = snapshot.pages.map((page) => {
+			if (!editedPageIds.has(page.id)) return page;
+			const captured = tabDocs.capture(page);
+			changed ||= captured !== page;
+			return captured;
+		});
+		editedPageIds.clear();
+		return changed ? { ...snapshot, pages } : snapshot;
 	}
 
 	async function persistWorkspaceState(
 		previousSession: EditorSession,
 		nextSession: EditorSession,
-		targetUserId = getScopedUserId()
+		targetUserId = getScopedUserId(),
+		adoptions: PageAdoption[] = []
 	): Promise<ChangedPageEvent[]> {
 		const sessionSnapshot: EditorSession = {
 			activePageId: nextSession.activePageId,
 			syncCursor: nextSession.syncCursor,
 			pages: nextSession.pages.map((page) => ({ ...page, userId: targetUserId }))
 		};
-		// Capture CRDT-backed local edits before the IndexedDB write. The transaction can
-		// then merge this tab's update with a sibling tab's saved document instead of
-		// replacing it with a stale text-only snapshot.
-		const persistedSnapshot = captureSessionCrdtEdits(sessionSnapshot);
+		// Edits become document changes before the IndexedDB write. The write then merges this
+		// tab's document with a sibling tab's stored one instead of replacing it.
+		const persistedSnapshot = captureEditedPages(sessionSnapshot);
 		const changedEvents = getChangedPageEvents(previousSession, persistedSnapshot);
 		const nextPageIds = new Set(persistedSnapshot.pages.map((page) => page.id));
 		const removedPageIds =
@@ -1635,7 +1957,6 @@
 						.filter((page) => page.userId === targetUserId && !nextPageIds.has(page.id))
 						.map((page) => page.id)
 				: [];
-		workspaceWriterId ??= crypto.randomUUID();
 
 		if (targetUserId === getScopedUserId() && persistedSnapshot !== sessionSnapshot) {
 			const capturedPages = new Map(persistedSnapshot.pages.map((page) => [page.id, page]));
@@ -1655,21 +1976,91 @@
 			if (updated) session = { ...session, pages };
 		}
 
-		await queueWorkspacePersist(async () => {
-			const saveOptions = {
+		try {
+			await saveQueue.enqueue({
+				userId: targetUserId,
+				snapshot: persistedSnapshot,
 				removedPageIds,
-				writerId: workspaceWriterId!
-			};
-			if (targetUserId === ANONYMOUS_USERID) {
-				await EditorStorage.saveAnonymousState(persistedSnapshot, saveOptions);
-			} else {
-				await EditorStorage.saveUserState(targetUserId, persistedSnapshot, saveOptions);
-			}
-
-			broadcastPageUpdates(changedEvents, targetUserId);
-		});
+				adoptions,
+				events: changedEvents
+			});
+			localSaveFailed = false;
+		} catch (error) {
+			localSaveFailed = true;
+			console.error('Failed to persist editor workspace:', error);
+		}
 
 		return changedEvents;
+	}
+
+	/** Writes one saved snapshot, then tells the other tabs. Runs one at a time, in order. */
+	async function runSave(job: SaveJob) {
+		const options = {
+			removedPageIds: job.removedPageIds,
+			writerId: tabId,
+			adoptions: job.adoptions
+		};
+		const result =
+			job.userId === ANONYMOUS_USERID
+				? await EditorStorage.saveAnonymousState(job.snapshot, options)
+				: await EditorStorage.saveUserState(job.userId, job.snapshot, options);
+		for (const page of job.snapshot.pages) {
+			if (page.crdt) savedByThisTab.add(page.id);
+			storedTexts.set(page.id, page.content);
+		}
+		broadcastPageUpdates(
+			[...job.events, ...result.forkedIds.map((id) => ({ type: 'new-page' as const, id }))],
+			job.userId
+		);
+		// A save that met a document on another base kept both texts; show the copy here too.
+		for (const id of result.forkedIds) void refreshPageFromIndexedDb('new-page', id);
+	}
+
+	/**
+	 * Every other collaborator's caret: the other tabs of this browser, and the live room's
+	 * peers. A tab also in the room is listed by both, so the room's entry for it is dropped and
+	 * it keeps the name of its own tab.
+	 */
+	function mergeCursorSources(
+		tabs: TabCursorSource[],
+		room: RemoteCursorSource[]
+	): RemoteCursorSource[] {
+		const inRoomAsTab = new Set(tabs.map((peer) => peer.roomPeerId).filter(Boolean));
+		return [...tabs, ...room.filter((peer) => !inRoomAsTab.has(peer.id))];
+	}
+
+	function readTabPeers(
+		version: number,
+		page: EditorPage,
+		user: AuthSessionSummary | null
+	): TabCursorSource[] {
+		void version;
+		return tabCursors && page
+			? tabCursors.peers(getScopedUserId(user?.userId ?? null), page.id)
+			: [];
+	}
+
+	function setupTabCursors() {
+		if (!browser) return;
+		tabCursorChannel =
+			typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('ez-blank-tab-cursors');
+		const channel = tabCursorChannel;
+		const adapter: TabChannel | null = channel
+			? {
+					onmessage: null,
+					postMessage: (message) => channel.postMessage(message),
+					close: () => channel.close()
+				}
+			: null;
+		if (channel && adapter)
+			channel.onmessage = (event) => adapter.onmessage?.({ data: event.data });
+		tabCursors = createTabCursors({
+			tabId,
+			channel: adapter,
+			onChange: () => {
+				tabPeerVersion += 1;
+			}
+		});
 	}
 
 	function setupNotesChannel() {
@@ -1680,6 +2071,12 @@
 		pagesChannel?.close();
 		pagesChannel = new BroadcastChannel(PAGES_CHANNEL_NAME);
 		pagesChannel.onmessage = (event) => {
+			// Another Blank tab is deleting this account's pages from the device; saves of them
+			// still waiting here must not write them back.
+			if (event.data?.type === ACCOUNT_DATA_DELETED && typeof event.data.userId === 'string') {
+				saveQueue.discard(event.data.userId);
+				return;
+			}
 			const message = readPageBroadcastMessage(
 				event.data,
 				LOCAL_PAGE_EVENT_TYPES,
@@ -1703,14 +2100,46 @@
 		}
 	}
 
+	/**
+	 * Reads the stored pages once what this tab holds is stored, so a stored copy is never older
+	 * than the pages it is merged into. What the tab is still writing is read back with the copy,
+	 * not overtaken by it. A document the tab moved to another base while the read was in flight
+	 * is newer than the copy read, so it is read again; undefined when that keeps happening.
+	 */
+	async function readSettledStore<T>(read: () => Promise<T>): Promise<T | undefined> {
+		for (let attempt = 0; attempt < 3; attempt += 1) {
+			await saveQueue.idle();
+			const bases = baseChanges;
+			const value = await read();
+			if (baseChanges === bases) return value;
+		}
+		return undefined;
+	}
+
 	async function refreshPageFromIndexedDb(eventType: LocalPageEventType, noteId: string) {
 		const { user } = account.getState();
 		const key = sharingAccountKey(user);
-		const page = await EditorStorage.loadUserPage(getScopedUserId(user?.userId ?? null), noteId);
+		const page = await readSettledStore(() =>
+			EditorStorage.loadUserPage(getScopedUserId(user?.userId ?? null), noteId)
+		);
+		if (page === undefined) return;
 		if (key !== sharingAccountKey(account.getState().user) || account.getState().contextTransition)
 			return;
 		if (!page) {
 			if (eventType !== 'deleted-page') {
+				return;
+			}
+			// This version marks a page deleted and keeps its record; only a shared-page link is
+			// ever removed outright. A missing record of a page this tab wrote means an older tab
+			// removed it, so the tab that still holds it writes it back.
+			const removed = session.pages.find((entry) => entry.id === noteId);
+			if (removed && wasRemovedByOlderTab(removed)) {
+				olderTabSeen = true;
+				replaceLocalSession(session, {
+					persist: true,
+					source: 'refreshPageFromIndexedDb:restore',
+					details: { eventType, noteId }
+				});
 				return;
 			}
 
@@ -1731,25 +2160,225 @@
 		}
 
 		const existingPage = session.pages.find((entry) => entry.id === noteId) ?? null;
+		if (isNewOlderText(page, existingPage)) {
+			waitForOlderTab(noteId);
+			return;
+		}
+		const copies: EditorPage[] = [];
+		if (!existingPage) storedTexts.set(page.id, page.content);
+		const merged = existingPage ? absorbStoredPage(page, existingPage, copies) : { ...page };
+		const repair = checkStoredCopy(page, merged) || copies.length > 0;
 		const nextSession: EditorSession = existingPage
 			? {
 					...session,
-					pages: session.pages.map((entry) => (entry.id === noteId ? { ...page } : entry))
+					pages: [
+						...session.pages.map((entry) => (entry.id === noteId ? merged : entry)),
+						...copies
+					]
 				}
 			: {
 					...session,
-					pages: [...session.pages, { ...page }]
+					pages: [...session.pages, merged]
 				};
 
-		if (areEditorSessionsEquivalent(nextSession, session)) {
+		if (!repair && areEditorSessionsEquivalent(nextSession, session)) {
 			return;
 		}
 
-		replaceLocalSession(mergeEditorSelections(nextSession, session), {
-			persist: false,
+		replaceLocalSession(nextSession, {
+			persist: repair,
 			source: 'refreshPageFromIndexedDb:page-load',
 			details: { eventType, noteId }
 		});
+	}
+
+	/**
+	 * Whether the stored copy is plain text an older tab saved in place of this tab's document,
+	 * holding something this tab never had. An old copy of the page, written back unchanged by a
+	 * stale tab, holds nothing new.
+	 */
+	function isNewOlderText(stored: EditorPage, current: EditorPage | null) {
+		if (!current?.crdt || stored.crdt || stored.format === LOCAL_RECORD_FORMAT) return false;
+		if (!savedByThisTab.has(stored.id) || stored.deletedAt !== null) return false;
+		if (stored.content.trim() === '' || stored.content === current.content) return false;
+		return !heldTexts.get(stored.id)?.has(textHash(stored.content));
+	}
+
+	// An older tab types one character at a time, and each save is a new text. Acting on every one
+	// would put the document back, and the older tab's screen with it, after every keystroke. The
+	// tab waits until the older one goes quiet, then puts the document back and keeps what the
+	// older tab wrote, once, as a copy of the page.
+	const olderTextTimers = new SvelteMap<string, ReturnType<typeof setTimeout>>();
+	const OLDER_TEXT_QUIET_MS = 1500;
+
+	function waitForOlderTab(pageId: string) {
+		const earlier = olderTextTimers.get(pageId);
+		if (earlier) clearTimeout(earlier);
+		olderTextTimers.set(
+			pageId,
+			setTimeout(() => {
+				olderTextTimers.delete(pageId);
+				void settleOlderText(pageId);
+			}, OLDER_TEXT_QUIET_MS)
+		);
+	}
+
+	async function settleOlderText(pageId: string) {
+		const { user } = account.getState();
+		const key = sharingAccountKey(user);
+		const stored = await EditorStorage.loadUserPage(getScopedUserId(user?.userId ?? null), pageId);
+		if (olderTextTimers.has(pageId) || !stored) return;
+		if (key !== sharingAccountKey(account.getState().user) || account.getState().contextTransition)
+			return;
+		const current = session.pages.find((entry) => entry.id === pageId) ?? null;
+		if (!current || !isNewOlderText(stored, current)) {
+			await refreshPageFromIndexedDb('page-updated', pageId);
+			return;
+		}
+		olderTabSeen = true;
+		const copy = forkConflictPage({ ...stored, title: current.title }, new Date());
+		replaceLocalSession(
+			{ ...session, pages: [...session.pages, copy] },
+			{ persist: true, source: 'refreshPageFromIndexedDb:older-text', details: { pageId } }
+		);
+	}
+
+	function wasRemovedByOlderTab(page: EditorPage) {
+		return !page.link && !page.isEphemeral && savedByThisTab.has(page.id);
+	}
+
+	/**
+	 * Whether the stored copy of a page lost what this tab holds, which another tab never does.
+	 * An older version of the app can: it rebuilds records without the stamp and replaces a
+	 * document with plain text. The tab then writes its copy back, and says what happened.
+	 */
+	function checkStoredCopy(stored: EditorPage, merged: EditorPage) {
+		if (stored.format !== LOCAL_RECORD_FORMAT && savedByThisTab.has(stored.id)) {
+			olderTabSeen = true;
+		}
+		return storedPageBehind(stored, merged);
+	}
+
+	/**
+	 * A stored copy of a page this tab shows. Documents merge, so text typed here after the copy
+	 * was read is kept, and the caret stays on its text. A page held as plain text takes the copy.
+	 * A stored document on another base, which another tab's sync adopted, replaces this tab's;
+	 * text that is not on the device yet is kept once, in `copies`.
+	 */
+	function absorbStoredPage(
+		stored: EditorPage,
+		current: EditorPage,
+		copies: EditorPage[]
+	): EditorPage {
+		if (current.crdt && stored.crdt && !lineageCompatible(current.crdt, stored.crdt)) {
+			baseChanges += 1;
+			if (current.content !== stored.content && storedTexts.get(current.id) !== current.content)
+				copies.push(forkConflictPage(current, new Date()));
+		}
+		storedTexts.set(stored.id, stored.content);
+		if (!stored.crdt && !current.crdt) {
+			return {
+				...stored,
+				selectionStart: Math.min(current.selectionStart, stored.content.length),
+				selectionEnd: Math.min(current.selectionEnd, stored.content.length)
+			};
+		}
+		return tabDocs.absorb(stored, current);
+	}
+
+	let recovering = false;
+
+	// Signed out, nothing reaches an account: the pages live only in this browser context, and
+	// a private window or cleared site data takes them. Said while that is true.
+	let anonymousNoticeDismissed = false;
+	if (browser) {
+		try {
+			anonymousNoticeDismissed = sessionStorage.getItem('blank-anonymous-notice') === 'dismissed';
+		} catch {
+			anonymousNoticeDismissed = false;
+		}
+	}
+	$: anonymousUnsaved =
+		loaded &&
+		!authUser &&
+		!accountState.contextTransition &&
+		!anonymousNoticeDismissed &&
+		session.pages.some(
+			(page) =>
+				!page.isEphemeral && !page.link && page.deletedAt === null && page.content.trim() !== ''
+		);
+	// Without IndexedDB nothing is kept; the in-memory fallback lives only as long as the tab.
+	const storageDurable = !browser || typeof indexedDB !== 'undefined';
+
+	function dismissAnonymousNotice() {
+		anonymousNoticeDismissed = true;
+		try {
+			sessionStorage.setItem('blank-anonymous-notice', 'dismissed');
+		} catch {
+			// The notice stays dismissed for this page load.
+		}
+	}
+
+	// Typing before the saved pages are read is kept in memory only, and says so.
+	$: savingBlocked = !loaded && !localReadFailed && editedPageIds.size > 0;
+
+	function retryLocalSave() {
+		void persistWorkspaceState(session, session);
+	}
+
+	/**
+	 * Reads every stored page back in and merges it. Notices from other tabs are only a hint;
+	 * a tab that was asleep, frozen or offline missed them, so it catches up here when it is
+	 * shown again. Nothing it typed is replaced.
+	 */
+	async function recoverFromIndexedDb() {
+		if (!loaded || recovering || account.getState().contextTransition) return;
+		recovering = true;
+		try {
+			const user = account.getState().user;
+			const key = sharingAccountKey(user);
+			const userId = getScopedUserId(user?.userId ?? null);
+			const stored = await readSettledStore(() => EditorStorage.loadUserState(userId));
+			if (!stored || key !== sharingAccountKey(account.getState().user)) return;
+			if (account.getState().contextTransition) return;
+			const current = new Map(session.pages.map((page) => [page.id, page]));
+			let repair = false;
+			const copies: EditorPage[] = [];
+			const pages = session.pages.map((page) => {
+				const copy = stored.pages.find((entry) => entry.id === page.id);
+				if (!copy) return page;
+				if (isNewOlderText(copy, page)) {
+					waitForOlderTab(page.id);
+					return page;
+				}
+				const merged = absorbStoredPage(copy, page, copies);
+				repair = checkStoredCopy(copy, merged) || repair;
+				return merged;
+			});
+			pages.push(...copies);
+			repair ||= copies.length > 0;
+			for (const copy of stored.pages) {
+				if (!current.has(copy.id) && copy.userId === userId) {
+					storedTexts.set(copy.id, copy.content);
+					pages.push({ ...copy });
+				}
+			}
+			const storedIds = new Set(stored.pages.map((entry) => entry.id));
+			for (const page of session.pages) {
+				if (!storedIds.has(page.id) && wasRemovedByOlderTab(page)) {
+					olderTabSeen = true;
+					repair = true;
+				}
+			}
+			const nextSession = { ...session, pages };
+			if (repair || !areEditorSessionsEquivalent(nextSession, session)) {
+				replaceLocalSession(nextSession, { persist: repair, source: 'recoverFromIndexedDb' });
+			}
+		} catch (error) {
+			console.error('Failed to catch up with stored pages:', error);
+		} finally {
+			recovering = false;
+		}
 	}
 
 	function showStatusNotice(message: string) {
@@ -1884,16 +2513,7 @@
 		if (!isBrowserOnline()) return;
 		const page = session.pages.find((entry) => entry.id === pageId);
 		if (!page?.crdt || page.deletedAt !== null) return;
-		// Record edits in the document and save that before pushing, as a full sync does.
-		const captured = captureCrdtEdits(page);
-		if (captured !== page) {
-			const previousSession = session;
-			session = {
-				...session,
-				pages: session.pages.map((entry) => (entry.id === pageId ? captured : entry))
-			};
-			await persistWorkspaceState(previousSession, session);
-		}
+		// Edits are recorded in the page's document as they are typed, and saved with it.
 		const sourceSession = session;
 		const local = sourceSession.pages.find((entry) => entry.id === pageId);
 		if (!local?.crdt || local.deletedAt !== null) return;
@@ -1972,9 +2592,12 @@
 		if (liveCursorTimer) return;
 		liveCursorTimer = setTimeout(() => {
 			liveCursorTimer = null;
+			// Null while edits are not yet in the document; the next one sends it.
+			const cursor = activePage.deletedAt === null ? tabDocs.cursor(activePage) : null;
+			// Other tabs of this account show where this one is, with or without a connection.
+			const roomPeerId = liveJoin && liveJoin.pageId === activePage.id ? liveJoin.self : null;
+			tabCursors?.setCursor(getScopedUserId(), activePage.id, cursor, roomPeerId);
 			if (!liveJoin || liveJoin.role === 'view' || liveJoin.pageId !== activePage.id) return;
-			// Null while edits are not yet in the document; the push after them sends it.
-			const cursor = encodeLiveCursor(activePage);
 			if (cursor) liveRoom.sendCursor(cursor);
 		}, LIVE_CURSOR_DELAY_MS);
 	}
@@ -2020,16 +2643,10 @@
 			return;
 		}
 
-		// Record local edits in their CRDT documents and save that before any push, so a
+		// Edits are recorded in their documents as they are typed and saved with them, so a
 		// retry re-sends the same document changes rather than duplicating text.
-		for (let attempt = 0; attempt < 3; attempt += 1) {
-			const captured = captureSessionCrdtEdits(session);
-			if (captured === session) break;
-			const previousSession = session;
-			session = captured;
-			await persistWorkspaceState(previousSession, captured);
-			if (!authUser || !loaded || authBusy) return;
-		}
+		await saveQueue.idle();
+		if (!authUser || !loaded || authBusy) return;
 		const syncSourceSession = session;
 		const user = authUser;
 		const accountKey = sharingAccountKey(user);
@@ -2042,12 +2659,8 @@
 		authMessage = '';
 
 		try {
-			const result = await syncUserPages(
-				pagesApi,
-				user.userId,
-				syncSourceSession,
-				new Date(),
-				controller.signal
+			const result = await inSyncSlot(() =>
+				syncUserPages(pagesApi, user.userId, syncSourceSession, new Date(), controller.signal)
 			);
 			if (!current()) return;
 
@@ -2060,6 +2673,7 @@
 				);
 				replaceLocalSession(mergeEditorSelections(merged.session, session, merged.mappedIds), {
 					persist: true,
+					adoptions: result.adoptions,
 					source: 'executeSync:reconciled-result'
 				});
 				openInvitedPage(result.session, !!result.sharedSyncFailed);
@@ -2071,6 +2685,7 @@
 			const merged = applyCrdtMerges(result.session, session, syncSourceSession, result.crdtMerges);
 			replaceLocalSession(mergeEditorSelections(merged.session, session, merged.mappedIds), {
 				persist: true,
+				adoptions: result.adoptions,
 				source: 'executeSync:result'
 			});
 
@@ -2116,13 +2731,21 @@
 		requestImmediateSync();
 	}
 
+	function handleWindowPageShow() {
+		void recoverFromIndexedDb();
+	}
+
 	function handleWindowFocus() {
+		void recoverFromIndexedDb();
 		// Grants can change while this account is away; refresh in the background.
 		if (session.pages.some((page) => page.sharedRole)) requestImmediateSync();
 	}
 
 	function handleWindowOnline() {
 		networkOnline = true;
+		void account.connectionReturned();
+		scheduleInactiveSync(0);
+		void recoverFromIndexedDb();
 		appSyncStatus = getSettledAppSyncStatus(session);
 		requestImmediateSync();
 		liveRoom.retry();
@@ -2140,6 +2763,7 @@
 
 <svelte:window
 	on:beforeunload={handleWindowBeforeUnload}
+	on:pageshow={handleWindowPageShow}
 	on:blur={handleWindowBlur}
 	on:focus={handleWindowFocus}
 	on:online={handleWindowOnline}
@@ -2293,6 +2917,79 @@
 			</div>
 		</Navbar>
 	</div>
+
+	{#if localSaveFailed || savingBlocked || inactiveUnsynced.length > 0 || olderTabSeen || anonymousUnsaved || updateAvailable || !storageDurable}
+		<div class="save-warnings">
+			{#if localSaveFailed}
+				<div class="save-warning" role="alert">
+					This device could not save your latest changes, so they exist only in this tab. Keep it
+					open and copy anything important.
+					<Button size="sm" onclick={retryLocalSave}>Retry saving</Button>
+				</div>
+			{:else if savingBlocked}
+				<div class="save-warning" role="alert">
+					Your saved pages are still loading. What you type now is not saved yet.
+				</div>
+			{/if}
+			{#if !storageDurable}
+				<div class="save-warning" role="alert">
+					This browser is not letting Blank keep pages on this device, so what you write is lost
+					when this tab closes.
+				</div>
+			{/if}
+			{#if olderTabSeen}
+				<div class="save-warning" role="alert">
+					A tab running an older version of Blank changed your pages. This tab put back its latest
+					changes. Reload the older tab so it stops overwriting them.
+				</div>
+			{/if}
+			{#if updateAvailable}
+				<!-- A status, not an alert: nothing is wrong, and nothing is lost by waiting. -->
+				<div class="save-warning" role="status">
+					A new version of Blank is ready. This tab keeps running the version it loaded, and your
+					pages are saved on this device. Reload to update.
+					<Button size="sm" onclick={() => void reloadToUpdate()}>Reload</Button>
+				</div>
+			{/if}
+			{#if anonymousUnsaved}
+				<!-- A standing notice, not an interruption: a status, where the rest are alerts. -->
+				<div class="save-warning" role="status">
+					Not saved to an account. You are signed out, so these pages are kept only in this browser;
+					clearing site data or closing a private window deletes them.
+					<Button size="sm" onclick={() => void openLoginOrAccountList()}>Sign in</Button>
+					<Button size="sm" onclick={dismissAnonymousNotice}>Dismiss</Button>
+				</div>
+			{/if}
+			{#if inactiveUnsynced.length > 0}
+				<div class="save-warning" role="alert">
+					{inactiveUnsynced
+						.map((entry) => `${entry.label} (${describeUnsynced(entry.pages)})`)
+						.join(', ')}
+					{inactiveUnsynced.length === 1 ? 'has' : 'have'} changes that are not saved to
+					{inactiveUnsynced.length === 1 ? 'that account' : 'those accounts'} yet. They are kept on this
+					device and nothing is being sent while
+					{networkOnline ? 'the server cannot be reached' : "you're offline"}; they sync as soon as
+					that changes.
+					{#if networkOnline}
+						<Button size="sm" onclick={() => scheduleInactiveSync(0)}>Try now</Button>
+					{/if}
+				</div>
+			{/if}
+		</div>
+	{/if}
+
+	{#if signOutPrompt}
+		<ConfirmModal
+			title="Sign out without saving?"
+			message={signOutPrompt.offline
+				? `You're offline, so changes to ${describeUnsynced(signOutPrompt.pages)} in this account cannot be saved to it first. Signing out now removes the account from this device, and those changes will be lost.`
+				: `Changes to ${describeUnsynced(signOutPrompt.pages)} in this account could not be saved to it just now. Signing out now removes the account from this device, and those changes will be lost.`}
+			actionLabel="Sign out anyway"
+			danger
+			onCancel={() => answerSignOutPrompt(false)}
+			onConfirm={() => answerSignOutPrompt(true)}
+		/>
+	{/if}
 
 	{#if pendingPublicLink && (linkState === 'loading' || linkState === 'offline' || linkState === 'error' || linkState === 'ready')}
 		<div
@@ -2534,6 +3231,7 @@
 						<p class="view-only" role="status">View only</p>
 					{/if}
 					<Editor
+						autofocus={!suppressEditorFocus}
 						readOnly={editingBlocked || page.sharedRole === 'view'}
 						resetHistoryOnExternalText
 						remoteCursors={page.id === activePage.id ? remoteCursors : []}
@@ -2643,6 +3341,26 @@
 </AppShell>
 
 <style>
+	.save-warnings {
+		position: fixed;
+		z-index: 29;
+		inset-inline: var(--space-3);
+		bottom: var(--space-3);
+		max-width: 36rem;
+		margin-inline: auto;
+		display: grid;
+		gap: var(--space-2);
+	}
+
+	.save-warning {
+		padding: var(--space-2) var(--space-3);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-2);
+		background: var(--color-bg);
+		box-shadow: var(--shadow-2);
+		font-size: var(--font-size-sm);
+	}
+
 	.page-link-status {
 		position: fixed;
 		z-index: 28;
@@ -2657,6 +3375,7 @@
 		box-shadow: var(--shadow-2);
 		font-size: var(--font-size-sm);
 	}
+	.save-warning :global(button),
 	.page-link-status :global(button) {
 		margin-inline-start: var(--space-2);
 	}

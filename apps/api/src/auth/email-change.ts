@@ -21,7 +21,7 @@ export async function beginEmailChange(request: Request, env: Env, context: Requ
 	const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
 	if (!email) throw new ApiError(400, 'Email is required.');
 	const returnTo = validateReturnTo(typeof body.returnTo === 'string' ? body.returnTo : null, env);
-	const session = await requireActiveSession(env, context);
+	const session = await requireActiveSession(env, context, { cookieOnly: true });
 	const current = await supabaseAuth<{ id: string; email?: string | null }>(env, '/user', {
 		method: 'GET',
 		accessToken: session.supabaseAccessToken

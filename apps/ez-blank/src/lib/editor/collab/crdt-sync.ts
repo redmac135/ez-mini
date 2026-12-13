@@ -112,7 +112,7 @@ export function captureCrdtEdits(page: EditorPage): EditorPage {
 		return page;
 	}
 	applyLocalPageText(doc, page);
-	const crdt = snapshotPageDoc(doc, page.crdt, page.crdt.serverSeq);
+	const crdt = snapshotPageDoc(doc, page.crdt, page.crdt.serverSeq, page.crdt.lineage);
 	doc.destroy();
 	return { ...page, crdt };
 }
@@ -204,7 +204,7 @@ export async function syncCrdtPage(
 	}
 
 	const text = readPageText(doc);
-	const merged = snapshotPageDoc(doc, server, serverSeq);
+	const merged = snapshotPageDoc(doc, server, serverSeq, crdt?.lineage);
 	const contentChanged = text.content !== local.content || text.title !== local.title;
 	const page: EditorPage = {
 		...local,
@@ -263,7 +263,7 @@ export function rebaseCrdtPage(
 		content: text.content,
 		text: text.content,
 		...selection(),
-		crdt: snapshotPageDoc(doc, merge.merged, merge.merged.serverSeq),
+		crdt: snapshotPageDoc(doc, merge.merged, merge.merged.serverSeq, merge.merged.lineage),
 		serverRevision: merge.revision ?? next.serverRevision,
 		syncStatus: pending || next.syncStatus !== 'synced' ? 'dirty' : 'synced'
 	};
