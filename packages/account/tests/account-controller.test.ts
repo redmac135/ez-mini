@@ -1911,3 +1911,57 @@ test("offline, another app's later switch drops the queued one without a request
 	channel.close();
 	blank.destroy();
 });
+
+test("two offline Blank tabs both follow another app's later switch once back online", async () => {
+	const userC = createSession('session-c', 'user-c', false);
+	const server = statefulClient([{ ...userA, active: true }, userB, userC]);
+	const channelName = `cross-app-${Math.random()}`;
+	let online = true;
+	const store = memoryOfflineStore();
+	const blankTab = () =>
+		createAccountDataController({
+			authClient: server.client,
+			adapter: createDataAdapter(),
+			isOnline: () => online,
+			offlineStore: store,
+			appName: 'blank',
+			channelName
+		});
+	const first = blankTab();
+	const second = blankTab();
+	await first.initialize({ initialUser: { ...userA, active: true } });
+	await second.initialize({ initialUser: { ...userA, active: true } });
+
+	online = false;
+	await first.selectAccountSession('session-b');
+	await waitFor(() => second.getState().user?.userId === 'user-b');
+	assert.equal(store.pending.switchTo, 'session-b');
+
+	await settle();
+	await server.client.switchSession('session-c');
+	server.calls.length = 0;
+	const journey = new BroadcastChannel(channelName);
+	journey.postMessage({
+		type: 'auth-session-updated',
+		sourceTabId: 'journey-tab',
+		userId: 'user-c',
+		sessionId: 'session-c',
+		app: 'journey',
+		chosenAt: Date.now()
+	});
+	await waitFor(() => store.pending.switchTo === null);
+	await settle();
+	assert.deepEqual(server.calls, [], 'nothing was sent while offline');
+
+	online = true;
+	await first.connectionReturned();
+	await second.connectionReturned();
+	await waitFor(
+		() => first.getState().user?.userId === 'user-c' && second.getState().user?.userId === 'user-c'
+	);
+	assert.ok(!server.calls.includes('switch:session-b'));
+	assert.equal(server.sessions().find((entry) => entry.active)?.sessionId, 'session-c');
+	journey.close();
+	first.destroy();
+	second.destroy();
+});

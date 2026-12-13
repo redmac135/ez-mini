@@ -1611,16 +1611,19 @@ export function createAccountDataController<TData>(
 
 	/**
 	 * Another app's sign-in or switch replaces a switch this app queued offline, when it is known
-	 * to have come later. Only the queued switch goes; queued sign-outs stay.
+	 * to have come later. Only the queued switch goes; queued sign-outs stay. Offline, every tab
+	 * that hears it follows the server once back, whichever tab dropped the shared queued switch.
 	 */
 	function supersedeQueuedSwitch(message: AccountBroadcastMessage) {
 		const store = options.offlineStore;
 		if (!store || !options.appName || message.type !== 'auth-session-updated') return;
 		if (!message.app || message.app === options.appName || message.chosenAt === undefined) return;
 		const pending = store.readPending();
-		if (pending.switchTo === null || pending.switchQueuedAt === undefined) return;
-		if (message.chosenAt <= pending.switchQueuedAt) return;
-		store.writePending({ switchTo: null, signOuts: pending.signOuts });
+		if (pending.switchTo !== null) {
+			if (pending.switchQueuedAt === undefined || message.chosenAt <= pending.switchQueuedAt)
+				return;
+			store.writePending({ switchTo: null, signOuts: pending.signOuts });
+		}
 		if (!isOnline()) followServerOnReturn = true;
 	}
 
