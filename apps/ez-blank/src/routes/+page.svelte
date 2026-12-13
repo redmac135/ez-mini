@@ -337,6 +337,7 @@
 	});
 	const account = createAccountDataController<LoadedEditorAuthState>({
 		authClient: auth,
+		appName: 'blank',
 		offlineStore: browser ? createOfflineAuthStore(window.localStorage) : undefined,
 		adapter: {
 			beforeSignOut: confirmSignOut,

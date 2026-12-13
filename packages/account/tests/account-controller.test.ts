@@ -1489,6 +1489,8 @@ function statefulClient(initial: AuthSessionSummary[]) {
 	const client: AuthClient = {
 		...base,
 		async getSession() {
+			calls.push('session');
+			fail('session');
 			return respond();
 		},
 		async getAccounts() {
@@ -1718,4 +1720,194 @@ test('a tab that starts while an offline switch cannot be sent shows the account
 	assert.equal(restarted.getState().data, 'account:user-b');
 	assert.equal(store.pending.switchTo, 'session-b');
 	restarted.destroy();
+});
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+
+/** Blank with a switch to B queued offline that cannot reach the server, and its channel. */
+async function blankWithQueuedSwitch() {
+	const userC = createSession('session-c', 'user-c', false);
+	const server = statefulClient([{ ...userA, active: true }, userB, userC]);
+	const channelName = `cross-app-${Math.random()}`;
+	let online = true;
+	const store = memoryOfflineStore();
+	const blank = createAccountDataController({
+		authClient: server.client,
+		adapter: createDataAdapter(),
+		isOnline: () => online,
+		offlineStore: store,
+		appName: 'blank',
+		channelName
+	});
+	await blank.initialize({ initialUser: { ...userA, active: true } });
+	online = false;
+	await blank.selectAccountSession('session-b');
+	online = true;
+	server.down.add('switch');
+	await blank.connectionReturned();
+	assert.equal(store.pending.switchTo, 'session-b');
+	assert.equal(typeof store.pending.switchQueuedAt, 'number');
+	server.down.clear();
+	return {
+		server,
+		store,
+		blank,
+		channelName,
+		setOnline: (value: boolean) => {
+			online = value;
+		}
+	};
+}
+
+test('a sign-in or switch made later in another app replaces a switch queued offline', async () => {
+	const { server, store, blank, channelName } = await blankWithQueuedSwitch();
+	const journey = createAccountDataController({
+		authClient: server.client,
+		adapter: createDataAdapter(),
+		appName: 'journey',
+		channelName
+	});
+	await journey.initialize({ initialUser: { ...userA, active: true } });
+	await settle();
+	await journey.selectAccountSession('session-c');
+	server.calls.length = 0;
+
+	await waitFor(() => blank.getState().user?.userId === 'user-c');
+	assert.equal(store.pending.switchTo, null);
+	await blank.connectionReturned();
+	assert.ok(!server.calls.includes('switch:session-b'), 'the stale switch is never sent');
+	assert.equal(server.sessions().find((entry) => entry.active)?.sessionId, 'session-c');
+
+	// What was dropped stays dropped after a restart.
+	blank.destroy();
+	const restarted = createAccountDataController({
+		authClient: server.client,
+		adapter: createDataAdapter(),
+		offlineStore: store,
+		appName: 'blank',
+		channelName
+	});
+	await restarted.initialize({
+		initialUser: { ...createSession('session-c', 'user-c', true) }
+	});
+	assert.ok(!server.calls.includes('switch:session-b'));
+	assert.equal(server.sessions().find((entry) => entry.active)?.sessionId, 'session-c');
+	assert.equal(restarted.getState().user?.userId, 'user-c');
+	restarted.destroy();
+	journey.destroy();
+});
+
+test('a broadcast names its app and when the switch behind it succeeded', async () => {
+	const server = statefulClient([{ ...userA, active: true }, userB]);
+	const channelName = `cross-app-${Math.random()}`;
+	const received: unknown[] = [];
+	const listener = new BroadcastChannel(channelName);
+	listener.onmessage = (event) => received.push(event.data);
+	const journey = createAccountDataController({
+		authClient: server.client,
+		adapter: createDataAdapter(),
+		appName: 'journey',
+		channelName
+	});
+	await journey.initialize({ initialUser: { ...userA, active: true } });
+	const before = Date.now();
+	await journey.selectAccountSession('session-b');
+	const after = Date.now();
+	await waitFor(() => received.length > 0);
+	const message = received.at(-1) as Record<string, unknown>;
+	assert.equal(message.type, 'auth-session-updated');
+	assert.equal(message.sessionId, 'session-b');
+	assert.equal(message.app, 'journey');
+	assert.ok(typeof message.chosenAt === 'number');
+	assert.ok((message.chosenAt as number) >= before && (message.chosenAt as number) <= after);
+	listener.close();
+	journey.destroy();
+});
+
+for (const [label, extra] of [
+	['from the same app', { app: 'blank', chosenAt: Number.MAX_SAFE_INTEGER }],
+	['without an app name', { chosenAt: Number.MAX_SAFE_INTEGER }],
+	['without a time', { app: 'journey' }],
+	['from before the switch was queued', { app: 'journey', chosenAt: 1 }]
+] as const) {
+	test(`a broadcast ${label} keeps a switch queued offline`, async () => {
+		const { server, store, blank, channelName } = await blankWithQueuedSwitch();
+		await server.client.switchSession('session-c');
+		server.down.add('switch');
+		const channel = new BroadcastChannel(channelName);
+		channel.postMessage({
+			type: 'auth-session-updated',
+			sourceTabId: 'other-tab',
+			userId: 'user-c',
+			sessionId: 'session-c',
+			...extra
+		});
+		await settle();
+		await waitFor(() => !blank.getState().authBusy);
+		assert.equal(store.pending.switchTo, 'session-b');
+		assert.equal(blank.getState().user?.userId, 'user-b');
+		channel.close();
+		blank.destroy();
+	});
+}
+
+test("another app's switch leaves a sign-out of a different session queued", async () => {
+	const { server, store, blank, channelName, setOnline } = await blankWithQueuedSwitch();
+	setOnline(false);
+	await blank.logoutAccountSession('session-c', 'user-c');
+	assert.deepEqual(store.pending.signOuts, [{ sessionId: 'session-c', userId: 'user-c' }]);
+	setOnline(true);
+	server.down.add('logout');
+	server.down.add('switch');
+
+	const channel = new BroadcastChannel(channelName);
+	channel.postMessage({
+		type: 'auth-session-updated',
+		sourceTabId: 'other-tab',
+		userId: 'user-a',
+		sessionId: userA.sessionId,
+		app: 'journey',
+		chosenAt: store.pending.switchQueuedAt! + 1
+	});
+	await waitFor(() => store.pending.switchTo === null);
+	assert.deepEqual(store.pending.signOuts, [{ sessionId: 'session-c', userId: 'user-c' }]);
+	await waitFor(() => blank.getState().user?.userId === 'user-a');
+	assert.ok(!blank.getState().sessions.some((entry) => entry.sessionId === 'session-c'));
+	assert.ok(server.sessions().some((entry) => entry.sessionId === 'session-c'));
+	channel.close();
+	blank.destroy();
+});
+
+test("offline, another app's later switch drops the queued one without a request", async () => {
+	const { server, store, blank, channelName, setOnline } = await blankWithQueuedSwitch();
+	setOnline(false);
+	await server.client.switchSession('session-c');
+	server.calls.length = 0;
+
+	const channel = new BroadcastChannel(channelName);
+	channel.postMessage({
+		type: 'auth-session-updated',
+		sourceTabId: 'other-tab',
+		userId: 'user-c',
+		sessionId: 'session-c',
+		app: 'journey',
+		chosenAt: store.pending.switchQueuedAt! + 1
+	});
+	await waitFor(() => store.pending.switchTo === null);
+	await settle();
+	assert.deepEqual(server.calls, [], 'nothing was sent while offline');
+
+	setOnline(true);
+	await blank.connectionReturned();
+	assert.equal(blank.getState().user?.userId, 'user-c', 'back online it follows the server');
+	assert.ok(!server.calls.includes('switch:session-b'));
+
+	setOnline(false);
+	await blank.selectAccountSession('session-b');
+	assert.equal(store.pending.switchTo, 'session-b', 'switching offline still queues');
+	setOnline(true);
+	await blank.connectionReturned();
+	assert.equal(server.sessions().find((entry) => entry.active)?.sessionId, 'session-b');
+	channel.close();
+	blank.destroy();
 });

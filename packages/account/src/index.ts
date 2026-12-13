@@ -30,6 +30,8 @@ export interface SignOutRequest {
 export interface PendingAuthActions {
 	/** A session to make the server's active one, `'anonymous'` for none, or null for no change. */
 	switchTo: string | null;
+	/** When `switchTo` was chosen, by this device's clock. Absent in queues saved before it was kept. */
+	switchQueuedAt?: number;
 	/** Sessions to end on the server. Their data is already removed from this device. */
 	signOuts: Array<{ sessionId: string; userId: string }>;
 }
@@ -109,6 +111,11 @@ export interface AccountControllerOptions<TData> {
 	isOnline?: () => boolean;
 	/** Lets the account list, switching and signing out keep working while offline. */
 	offlineStore?: OfflineAuthStore;
+	/**
+	 * Names this app in its account broadcasts, so an app sharing the sign-in can tell another
+	 * app's sign-in or switch from its own tabs' messages.
+	 */
+	appName?: string;
 	channelName?: string;
 	tabId?: string;
 	resendCooldownSeconds?: number;
@@ -165,6 +172,10 @@ type AccountBroadcastMessage =
 			sourceTabId: string;
 			userId: string | null;
 			sessionId: string | null;
+			/** The app that sent it. Older apps send none. */
+			app?: string;
+			/** When the person's own sign-in or switch behind it succeeded, by the device clock. */
+			chosenAt?: number;
 	  }
 	| {
 			type: 'auth-session-removed';
@@ -227,6 +238,10 @@ export function createAccountDataController<TData>(
 	};
 	const subscribers = new Set<(state: AccountControllerState<TData>) => void>();
 	let requestId = 0;
+	/** When this tab's latest sign-in or switch succeeded online, for its broadcast. */
+	let chosenAt: number | null = null;
+	/** Another app's choice replaced a switch queued here while offline; follow the server back online. */
+	let followServerOnReturn = false;
 	let loginLookupAbortController: AbortController | null = null;
 	let unsubscribeDataChanges: (() => void) | null = null;
 	let resendCooldownInterval: ReturnType<typeof setInterval> | null = null;
@@ -310,7 +325,7 @@ export function createAccountDataController<TData>(
 			let response: AuthSessionResponse;
 			if (oauthResult?.successfulSignIn) {
 				response = await options.authClient.getSession();
-				supersedePending(response.activeSession?.sessionId ?? null, true);
+				choseOnline(response.activeSession?.sessionId ?? null);
 				if (await flushPendingAuthActions()) response = await options.authClient.getSession();
 			} else {
 				response = await sessionAfterPending();
@@ -524,7 +539,7 @@ export function createAccountDataController<TData>(
 		setState({ otpVerifying: true, authMessage: '' });
 		try {
 			const response = await options.authClient.verify(state.emailDraft.trim(), code);
-			supersedePending(response.activeSession?.sessionId ?? null, true);
+			choseOnline(response.activeSession?.sessionId ?? null);
 			if (!isLatest(nextRequestId)) return;
 			stopResendCooldown();
 			setState({
@@ -888,7 +903,7 @@ export function createAccountDataController<TData>(
 		setState({ authBusy: true, accountBusySessionId: sessionId, authMessage: '' });
 		try {
 			const response = await options.authClient.switchSession(sessionId);
-			supersedePending(sessionId, true);
+			choseOnline(sessionId);
 			if (!isLatest(nextRequestId)) return;
 			await applyAuthResponse(response, { requestId: nextRequestId, transition: true });
 			if (isLatest(nextRequestId)) {
@@ -919,7 +934,7 @@ export function createAccountDataController<TData>(
 		setState({ authBusy: true, authMessage: '' });
 		try {
 			const response = await options.authClient.useAnonymous();
-			supersedePending(null, true);
+			choseOnline(null);
 			if (!isLatest(nextRequestId)) return;
 			await applyAuthResponse(response, { requestId: nextRequestId, transition: true });
 			if (isLatest(nextRequestId)) {
@@ -1352,7 +1367,9 @@ export function createAccountDataController<TData>(
 			type: 'auth-session-updated',
 			sourceTabId: tabId,
 			userId: user?.userId ?? null,
-			sessionId: user?.sessionId ?? null
+			sessionId: user?.sessionId ?? null,
+			...(options.appName && { app: options.appName }),
+			...(chosenAt !== null && { chosenAt })
 		});
 	}
 
@@ -1405,6 +1422,7 @@ export function createAccountDataController<TData>(
 			return;
 		}
 
+		supersedeQueuedSwitch(message);
 		const currentUserId = state.user?.userId ?? null;
 		const currentSessionId = state.user?.sessionId ?? null;
 		if (message.type === 'auth-session-updated') {
@@ -1494,7 +1512,11 @@ export function createAccountDataController<TData>(
 	async function switchWithoutServer(target: AuthSessionSummary | null) {
 		const store = options.offlineStore!;
 		const nextRequestId = beginRequest();
-		store.writePending({ ...store.readPending(), switchTo: target?.sessionId ?? 'anonymous' });
+		store.writePending({
+			...store.readPending(),
+			switchTo: target?.sessionId ?? 'anonymous',
+			switchQueuedAt: Date.now()
+		});
 		setState({ authBusy: true, accountBusySessionId: target?.sessionId ?? null, authMessage: '' });
 		try {
 			await applyAuthResponse(localAuthResponse(target), {
@@ -1517,7 +1539,7 @@ export function createAccountDataController<TData>(
 		const wasActive = state.user?.userId === userId;
 		const pending = store.readPending();
 		store.writePending({
-			switchTo: pending.switchTo,
+			...pending,
 			signOuts: [...pending.signOuts, { sessionId, userId }]
 		});
 		const remaining = state.sessions.filter((entry) => entry.sessionId !== sessionId);
@@ -1529,7 +1551,8 @@ export function createAccountDataController<TData>(
 				const next = remaining[0] ?? null;
 				store.writePending({
 					...store.readPending(),
-					switchTo: next?.sessionId ?? 'anonymous'
+					switchTo: next?.sessionId ?? 'anonymous',
+					switchQueuedAt: Date.now()
 				});
 				setState({ sessions: remaining });
 				await applyAuthResponse(
@@ -1573,7 +1596,32 @@ export function createAccountDataController<TData>(
 		const signOuts = pending.signOuts.filter((entry) => entry.sessionId !== sessionId);
 		const switchTo = switched || pending.switchTo === sessionId ? null : pending.switchTo;
 		if (signOuts.length === pending.signOuts.length && switchTo === pending.switchTo) return;
-		store.writePending({ switchTo, signOuts });
+		store.writePending(
+			switchTo === null
+				? { switchTo, signOuts }
+				: { switchTo, switchQueuedAt: pending.switchQueuedAt, signOuts }
+		);
+	}
+
+	/** A sign-in or switch made here online: newer than what was queued, and told to other apps. */
+	function choseOnline(sessionId: string | null) {
+		supersedePending(sessionId, true);
+		chosenAt = Date.now();
+	}
+
+	/**
+	 * Another app's sign-in or switch replaces a switch this app queued offline, when it is known
+	 * to have come later. Only the queued switch goes; queued sign-outs stay.
+	 */
+	function supersedeQueuedSwitch(message: AccountBroadcastMessage) {
+		const store = options.offlineStore;
+		if (!store || !options.appName || message.type !== 'auth-session-updated') return;
+		if (!message.app || message.app === options.appName || message.chosenAt === undefined) return;
+		const pending = store.readPending();
+		if (pending.switchTo === null || pending.switchQueuedAt === undefined) return;
+		if (message.chosenAt <= pending.switchQueuedAt) return;
+		store.writePending({ switchTo: null, signOuts: pending.signOuts });
+		if (!isOnline()) followServerOnReturn = true;
 	}
 
 	/** Sends the switches and sign-outs made offline. Returns whether there was anything to send. */
@@ -1617,15 +1665,30 @@ export function createAccountDataController<TData>(
 	 */
 	async function sessionAfterPending(): Promise<AuthSessionResponse> {
 		await flushPendingAuthActions();
-		if (hasPendingAuthActions()) return readLocalAuthResponse();
-		return options.authClient!.getSession();
+		const pending = options.offlineStore?.readPending();
+		if (pending?.switchTo) return readLocalAuthResponse();
+		const response = await options.authClient!.getSession();
+		if (!pending?.signOuts.length) return response;
+		const signedOut = new Set(pending.signOuts.map((entry) => entry.sessionId));
+		if (response.activeSession && signedOut.has(response.activeSession.sessionId)) {
+			return readLocalAuthResponse();
+		}
+		return {
+			activeSession: response.activeSession,
+			sessions: response.sessions.filter((entry) => !signedOut.has(entry.sessionId))
+		};
 	}
 
 	async function connectionReturned() {
-		if (await flushPendingAuthActions()) await refreshAuthFromBroadcast({ broadcast: false });
+		const follow = followServerOnReturn;
+		followServerOnReturn = false;
+		if ((await flushPendingAuthActions()) || follow) {
+			await refreshAuthFromBroadcast({ broadcast: false });
+		}
 	}
 
 	function beginRequest() {
+		chosenAt = null;
 		requestId += 1;
 		return requestId;
 	}
@@ -1755,7 +1818,10 @@ function readAccountBroadcastMessage(value: unknown): AccountBroadcastMessage | 
 					type: 'auth-session-updated',
 					sourceTabId: record.sourceTabId,
 					userId: record.userId,
-					sessionId: record.sessionId
+					sessionId: record.sessionId,
+					...(typeof record.app === 'string' && { app: record.app }),
+					...(typeof record.chosenAt === 'number' &&
+						Number.isFinite(record.chosenAt) && { chosenAt: record.chosenAt })
 				}
 			: null;
 	}

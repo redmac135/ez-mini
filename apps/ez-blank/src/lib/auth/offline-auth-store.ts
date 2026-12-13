@@ -47,8 +47,12 @@ export function createOfflineAuthStore(storage: Storage): OfflineAuthStore {
 				const raw = storage.getItem(AUTH_PENDING_KEY);
 				if (!raw) return { ...EMPTY };
 				const parsed = JSON.parse(raw) as Partial<PendingAuthActions>;
+				const switchTo = typeof parsed.switchTo === 'string' ? parsed.switchTo : null;
 				return {
-					switchTo: typeof parsed.switchTo === 'string' ? parsed.switchTo : null,
+					switchTo,
+					...(switchTo !== null &&
+						typeof parsed.switchQueuedAt === 'number' &&
+						Number.isFinite(parsed.switchQueuedAt) && { switchQueuedAt: parsed.switchQueuedAt }),
 					signOuts: Array.isArray(parsed.signOuts)
 						? parsed.signOuts.filter(
 								(entry) =>

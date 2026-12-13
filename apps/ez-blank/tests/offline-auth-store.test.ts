@@ -59,3 +59,16 @@ test('damaged or foreign storage is ignored, and no token is ever stored', () =>
 		'username'
 	]);
 });
+
+test('when a switch was queued survives a restart, and goes with the switch', () => {
+	const storage = memoryStorage();
+	const store = createOfflineAuthStore(storage);
+	store.writePending({ switchTo: 's1', switchQueuedAt: 1234, signOuts: [] });
+	assert.deepEqual(createOfflineAuthStore(storage).readPending(), {
+		switchTo: 's1',
+		switchQueuedAt: 1234,
+		signOuts: []
+	});
+	storage.setItem('blank-auth-pending', JSON.stringify({ switchTo: null, switchQueuedAt: 1234 }));
+	assert.deepEqual(createOfflineAuthStore(storage).readPending(), { switchTo: null, signOuts: [] });
+});

@@ -61,6 +61,7 @@
 	};
 	const account = createAccountDataController<LoadedJourneyPage>({
 		authClient: auth,
+		appName: 'journey',
 		adapter: {
 			loadAnonymous: () => JourneyStorage.loadPage(null, null),
 			async loadAccount(user, options = {}) {
