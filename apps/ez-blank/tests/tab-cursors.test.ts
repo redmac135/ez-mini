@@ -1,10 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
-	createTabCursors,
-	tabIdentity,
-	type TabChannel
-} from '../src/lib/editor/collab/tab-cursors.ts';
+import { createTabCursors, tabIdentity, type TabChannel } from '../src/lib/blank/tab-cursors.ts';
 
 /** Delivers a tab's messages to every other tab, as BroadcastChannel does. */
 function network() {

@@ -48,4 +48,12 @@ Last, the fixture applies the document read guard and runs `blank_page_doc_read_
 anyone but the owner are refused without the Worker key, for share recipients and link visitors alike, while
 owner reads and pages without a document are unaffected.
 
+Then it applies the Blank protocol 4 migration and runs `blank_page_local_first.sql`: pages are created only by the
+Worker from a first update (a wrong key is refused, a retried create changes nothing, a future creation time is not
+stored, and another account or an editor cannot create over an existing page), a 1,000,000-character update fits in one
+append, the owner feed and the shared feed carry no page text and honour their cursor, a revoked share and a deleted page
+leave every recipient's list, and a deleted page refuses further updates and cannot be created again. Last, it applies
+the migration that retires whole-text sync, checks that `write_page`, `write_shared_page`, `sync_pages` and
+`shared_pages` are gone while the Worker's `seed_page_doc` remains, and runs `blank_page_local_first.sql` again.
+
 For production rollout requirements and the sync contract, see the [API README](../../apps/api/README.md#api-shape).

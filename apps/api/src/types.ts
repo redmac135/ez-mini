@@ -6,6 +6,9 @@ export interface Env {
 	SUPABASE_URL: string;
 	SUPABASE_PUBLISHABLE_KEY: string;
 	RESEND_API_KEY?: string;
+	/** Local development only; invitation mail is sent to this loopback sink. */
+	DEV_MAILBOX_URL?: string;
+	ENVIRONMENT?: string;
 	API_PUBLIC_URL?: string;
 	CORS_ORIGINS?: string;
 	COOKIE_DOMAIN?: string;
@@ -84,16 +87,6 @@ export interface OAuthFlow {
 	returnTo: string;
 	sessionId: string | null;
 	createdAt: number;
-}
-
-export interface RemotePageRow {
-	id: string;
-	user_id: string;
-	title: string;
-	content: string;
-	created_at: string;
-	updated_at: string;
-	deleted_at: string | null;
 }
 
 export interface RemoteRepeatHabitRow {

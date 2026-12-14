@@ -14,8 +14,9 @@ export const DOC_CONTENT = 'content';
 export const DOC_TITLE = 'title';
 export const UNTITLED_PAGE = 'Untitled';
 
-const PAGE_DOC_PATH = /^\/pages\/([^/]+)\/doc(?:\/(seed|topic))?$/;
-const MAX_UPDATE_BYTES = 256 * 1024;
+const PAGE_DOC_PATH = /^\/pages\/([^/]+)\/doc(?:\/(topic))?$/;
+// Large enough for a whole page in any script, so a page can be created in one update.
+const MAX_UPDATE_BYTES = 4 * 1024 * 1024;
 const MAX_UPDATE_BASE64 = Math.ceil(MAX_UPDATE_BYTES / 3) * 4;
 const MAX_PAGE_TEXT_LENGTH = 1_000_000;
 const MAX_TITLE_LENGTH = 48;
@@ -68,29 +69,17 @@ export async function handlePageDocs(
 		return { topic: await pageTopic(env.CRDT_TOPIC_SECRET, pageId) };
 	}
 
-	if (action === 'seed') {
-		if (request.method !== 'POST') throw new ApiError(405, 'Method not allowed.');
-		const body = await readJson<Record<string, unknown> | null>(request);
-		const expectedRevision = body?.expected_revision;
-		if (
-			typeof expectedRevision !== 'number' ||
-			!Number.isSafeInteger(expectedRevision) ||
-			expectedRevision < 1
-		) {
-			throw new ApiError(400, 'Expected revision is required. Refresh the app and try again.');
-		}
-		return seedPageDoc(env, active, pageId, expectedRevision, requireWorkerKey(env));
-	}
-
 	if (request.method === 'GET') {
 		const since = new URL(request.url).searchParams.get('since_seq') ?? '0';
 		if (!/^(0|[1-9]\d{0,17})$/.test(since)) throw new ApiError(400, 'Invalid document cursor.');
-		const record = await loadPageDoc(env, active, pageId, since);
+		const record = await loadSeededPageDoc(env, active, pageId, since);
 		if (BigInt(since) > BigInt(record.head_seq)) {
 			throw new ApiError(409, 'Document cursor is ahead of the server.');
 		}
 		if (record.role === 'owner') return toClientDoc(record);
-		return toRecipientDoc(since === '0' ? record : await loadPageDoc(env, active, pageId, '0'));
+		return toRecipientDoc(
+			since === '0' ? record : await loadSeededPageDoc(env, active, pageId, '0')
+		);
 	}
 
 	if (request.method === 'POST') {
@@ -100,7 +89,20 @@ export async function handlePageDocs(
 		if (typeof clientId !== 'number' || !Number.isSafeInteger(clientId) || clientId < 0) {
 			throw new ApiError(400, 'Invalid document client id.');
 		}
-		return appendPageUpdate(env, active, pageId, update, clientId, requireWorkerKey(env));
+		const workerKey = requireWorkerKey(env);
+		// A page this device created is created on the server by its first update.
+		if (body?.create === true) {
+			const createdAt = body.created_at;
+			if (typeof createdAt !== 'string' || Number.isNaN(Date.parse(createdAt))) {
+				throw new ApiError(400, 'Page created_at is required.');
+			}
+			await supabaseRest(env, active, '/rpc/create_page_doc', {
+				method: 'POST',
+				schema: 'blank',
+				body: { p_page_id: pageId, p_created_at: createdAt, p_worker_key: workerKey }
+			});
+		}
+		return appendPageUpdate(env, active, pageId, update, clientId, workerKey);
 	}
 
 	throw new ApiError(405, 'Method not allowed.');
@@ -286,42 +288,49 @@ function loadLinkPageDoc(
 	});
 }
 
-async function seedPageDoc(
+/**
+ * The page's document from `sinceSeq`, turning a page written before documents existed into
+ * one first. Its document is built here, from the server's own text, with the reserved client
+ * ID 0, so every device merges onto the same base. View-only recipients cannot store it, so
+ * they get the same base built on the fly; it stays identical to the stored one.
+ */
+async function loadSeededPageDoc(
 	env: Env,
 	active: StoredSession,
 	pageId: string,
-	expectedRevision: number,
-	workerKey: string
-) {
-	const server = await loadPageDoc(env, active, pageId, '0');
-	if (server.enabled) return { conflict: false, enabled: true, revision: server.revision };
-	if (server.revision !== expectedRevision) {
-		return { conflict: true, enabled: false, revision: server.revision };
-	}
-	// Every client must merge onto this exact base, so it is built only here, from the
-	// server's text, with the reserved client ID 0. The RPC re-checks the revision.
-	const seed = new Y.Doc({ gc: true });
-	seed.clientID = 0;
-	seed.transact(() => {
-		if (server.content) seed.getText(DOC_CONTENT).insert(0, server.content);
-		const customTitle = customTitleFor(server.title, server.content);
-		if (customTitle) seed.getText(DOC_TITLE).insert(0, customTitle);
-	});
-	return supabaseRest<{ conflict: boolean; enabled: boolean; revision: number }>(
-		env,
-		active,
-		'/rpc/seed_page_doc',
-		{
+	sinceSeq: string
+): Promise<PageDocRecord> {
+	for (let attempt = 0; attempt < 3; attempt += 1) {
+		const record = await loadPageDoc(env, active, pageId, sinceSeq);
+		if (record.enabled) return record;
+		const seed = encodeBase64(seedFromText(record.title, record.content));
+		if (record.role === 'view') {
+			return { ...record, head_seq: '0', compacted_seq: '0', snapshot: seed, updates: [] };
+		}
+		// The RPC re-checks the revision, so text that changed meanwhile is seeded on the retry.
+		await supabaseRest(env, active, '/rpc/seed_page_doc', {
 			method: 'POST',
 			schema: 'blank',
 			body: {
 				p_page_id: pageId,
-				p_expected_revision: expectedRevision,
-				p_state_base64: encodeBase64(Y.encodeStateAsUpdate(seed)),
-				p_worker_key: workerKey
+				p_expected_revision: record.revision,
+				p_state_base64: seed,
+				p_worker_key: requireWorkerKey(env)
 			}
-		}
-	);
+		});
+	}
+	throw new ApiError(503, 'Page is changing too quickly to open. Please retry.');
+}
+
+export function seedFromText(title: string, content: string) {
+	const seed = new Y.Doc({ gc: true });
+	seed.clientID = 0;
+	seed.transact(() => {
+		if (content) seed.getText(DOC_CONTENT).insert(0, content);
+		const customTitle = customTitleFor(title, content);
+		if (customTitle) seed.getText(DOC_TITLE).insert(0, customTitle);
+	});
+	return Y.encodeStateAsUpdate(seed);
 }
 
 async function appendPageUpdate(
@@ -332,8 +341,7 @@ async function appendPageUpdate(
 	clientId: number,
 	workerKey: string
 ) {
-	const current = await loadPageDoc(env, active, pageId, '0');
-	if (!current.enabled) throw new ApiError(409, 'Page document is not seeded yet.');
+	const current = await loadSeededPageDoc(env, active, pageId, '0');
 	if (current.role === 'view') throw new ApiError(403, 'This page is shared view only.');
 	const doc = decodePageDoc(current);
 	applyUpdate(doc, update);

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from 'playwright/test';
+import * as Y from 'yjs';
 import { editorOf, mockAnonymous, readStored } from './support/helpers';
 
 // What the service worker says to a page when a newer version of the app takes over. The worker
@@ -108,12 +109,12 @@ test.describe('a newer version of the app takes over', () => {
 				new Promise<void>((resolve, reject) => {
 					const flags = window as unknown as { releaseHold?: boolean };
 					flags.releaseHold = false;
-					const open = indexedDB.open('blank');
+					const open = indexedDB.open('blank-pages');
 					open.onerror = () => reject(open.error);
 					open.onsuccess = () => {
 						const db = open.result;
-						const tx = db.transaction(['pages', 'settings'], 'readwrite');
-						const store = tx.objectStore('pages');
+						const tx = db.transaction(['pages', 'updates'], 'readwrite');
+						const store = tx.objectStore('updates');
 						const spin = () => {
 							if (!flags.releaseHold) store.count().onsuccess = spin;
 						};
@@ -133,7 +134,7 @@ test.describe('a newer version of the app takes over', () => {
 					ackAfter: number | null;
 					answerAfter: number;
 					answer: unknown;
-					storedAtAnswer: string[];
+					storedAtAnswer: number[][];
 				}>((resolve) => {
 					const asked = performance.now();
 					let ackAfter: number | null = null;
@@ -145,18 +146,18 @@ test.describe('a newer version of the app takes over', () => {
 							return;
 						}
 						const answerAfter = performance.now() - asked;
-						const open = indexedDB.open('blank');
+						const open = indexedDB.open('blank-pages');
 						open.onsuccess = () => {
-							const read = open.result.transaction('pages').objectStore('pages').getAll();
+							const read = open.result.transaction('updates').objectStore('updates').getAll();
 							read.onsuccess = () => {
 								open.result.close();
 								resolve({
 									ackAfter,
 									answerAfter,
 									answer: data,
-									storedAtAnswer: (read.result as Array<{ content: string }>).map(
-										(record) => record.content
-									)
+									storedAtAnswer: (read.result as Array<{ update: Uint8Array }>).map((record) => [
+										...record.update
+									])
 								});
 							};
 						};
@@ -176,7 +177,9 @@ test.describe('a newer version of the app takes over', () => {
 		expect(result.ackAfter!).toBeLessThan(1500);
 		expect(result.answerAfter).toBeGreaterThanOrEqual(HOLD_MS);
 		expect(result.answer).toEqual({ ready: true });
-		expect(result.storedAtAnswer).toEqual(['saved while the device was slow']);
+		const stored = new Y.Doc();
+		for (const update of result.storedAtAnswer) Y.applyUpdate(stored, new Uint8Array(update));
+		expect(stored.getText('content').toString()).toEqual('saved while the device was slow');
 	});
 
 	test('a page whose device refused a save says it is not ready, and neither Reload nor hiding reloads it', async ({

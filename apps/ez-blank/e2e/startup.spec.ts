@@ -1,15 +1,17 @@
 import { expect, test, type Page } from 'playwright/test';
 import * as Y from 'yjs';
+import { FakeServer, accountA, rememberSignIn } from './support/fake-server';
+
+// Start-up never waits for IndexedDB or the network: the editor shows at once, from the last
+// picture of the page this browser showed, and what is typed before the device answers is
+// kept. When the device's storage cannot be read, nothing is presented as a new, empty set
+// of pages and nothing is written over the saved ones.
 
 const IDB_MODE_KEY = 'test-indexeddb-mode';
 
 test.beforeEach(async ({ page }) => {
 	await page.route('http://localhost:1350/v1/**', (route) =>
-		route.fulfill({
-			status: 200,
-			contentType: 'application/json',
-			body: JSON.stringify({ activeSession: null, sessions: [] })
-		})
+		route.fulfill({ json: { activeSession: null, sessions: [] } })
 	);
 	await page.addInitScript((modeKey) => {
 		const target = window as unknown as {
@@ -18,14 +20,16 @@ test.beforeEach(async ({ page }) => {
 		};
 		const open = IDBFactory.prototype.open;
 		const released = new Promise<void>((resolve) => (target.releaseIndexedDb = resolve));
-		target.openStoredDatabase = () => open.call(indexedDB, 'blank');
+		target.openStoredDatabase = () => open.call(indexedDB, 'blank-pages');
 
-		// One failed page read on an open database, so that a later read succeeds.
+		// Reads of pages fail on an open database until the test lets them succeed.
 		const transaction = IDBDatabase.prototype.transaction;
-		let failedOnce = false;
 		IDBDatabase.prototype.transaction = function (stores, mode, options) {
-			if (!failedOnce && sessionStorage.getItem(modeKey) === 'fail-once' && Array.isArray(stores)) {
-				failedOnce = true;
+			if (
+				sessionStorage.getItem(modeKey) === 'fail-reads' &&
+				Array.isArray(stores) &&
+				stores.includes('updates')
+			) {
 				throw new DOMException('Test read failure', 'UnknownError');
 			}
 			return transaction.call(this, stores, mode, options);
@@ -50,100 +54,72 @@ test.beforeEach(async ({ page }) => {
 	await page.goto('/');
 });
 
-test('the editor is usable while IndexedDB loads and early text cannot replace saved pages', async ({
+test('the saved page shows at once while IndexedDB loads, and early typing lands in it', async ({
 	page
 }) => {
 	const editor = await savePage(page, 'Saved before reload');
 	const stored = await readStored(page);
 	await reloadWithIndexedDb(page, 'delay');
 
-	await expect(editor).toBeVisible({ timeout: 5000 });
-	await editor.pressSequentially('Typed while loading');
-	await page.getByRole('button', { name: 'Open editor settings' }).click();
-	const darkMode = page.getByRole('button', { name: 'Dark mode' });
-	await expect(darkMode).toBeDisabled();
-	await page.evaluate(() => window.dispatchEvent(new Event('beforeunload')));
+	// Shown from the picture before the device answers.
+	await expect(editor).toHaveText('Saved before reload');
+	await editor.click();
+	await editor.press('End');
+	await editor.pressSequentially(', typed while loading');
+	await expect(page.getByRole('alert')).toContainText('still loading');
+	await openSettings(page);
+	await expect(page.getByRole('button', { name: 'Dark mode' })).toBeDisabled();
+	await page.keyboard.press('Escape');
 	expect(await readStored(page)).toEqual(stored);
 
 	await releaseIndexedDb(page);
 
-	await expect(darkMode).toBeEnabled();
-	// The early text stays on screen, in its own page beside the saved one.
-	await expect(editor).toHaveText('Typed while loading');
+	await expect(editor).toHaveText('Saved before reload, typed while loading');
 	await expect
-		.poll(async () => (await readStored(page)).contents)
-		.toEqual(['Saved before reload', 'Typed while loading']);
-	await editor.press('End');
-	await editor.pressSequentially('!');
-	await expect
-		.poll(async () => (await readStored(page)).contents)
-		.toEqual(['Saved before reload', 'Typed while loading!']);
-
+		.poll(async () => (await readStored(page)).map((entry) => entry.text))
+		.toEqual(['Saved before reload, typed while loading']);
 	await reloadWithIndexedDb(page, null);
-	await expect(editor).toHaveText('Typed while loading!');
-	await openPages(page);
-	await page.getByRole('button', { name: 'Saved before reload', exact: true }).click();
-	await expect(editor).toHaveText('Saved before reload');
+	await expect(editor).toHaveText('Saved before reload, typed while loading');
 });
 
-test('a delayed load without early edits shows the saved page', async ({ page }) => {
-	const editor = await savePage(page, 'Saved before reload');
-	const stored = await readStored(page);
+test('a first visit can type before IndexedDB answers, and the text becomes a saved page', async ({
+	page
+}) => {
 	await reloadWithIndexedDb(page, 'delay');
-	await expect(editor).toBeVisible({ timeout: 5000 });
-	await expect(editor).toHaveText('');
-
+	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
+	await expect(editor).toBeVisible();
+	await editor.pressSequentially('Typed before the device answered');
 	await releaseIndexedDb(page);
-
-	await expect(editor).toHaveText('Saved before reload');
-	await expect.poll(() => readStored(page)).toEqual(stored);
+	await expect
+		.poll(async () => (await readStored(page)).map((entry) => entry.text))
+		.toEqual(['Typed before the device answered']);
+	await expect(editor).toHaveText('Typed before the device answered');
+	await editor.pressSequentially('!');
+	await expect
+		.poll(async () => (await readStored(page)).map((entry) => entry.text))
+		.toEqual(['Typed before the device answered!']);
 });
 
 test('text a signed-in user types while IndexedDB loads stays on screen and syncs to the account', async ({
-	page
+	page,
+	context
 }) => {
-	const account = {
-		sessionId: 'session-a',
-		userId: 'user-a',
-		email: 'a@example.test',
-		username: 'A',
-		createdAt: 1,
-		lastUsedAt: 2,
-		active: true
-	};
-	const pushed: { user_id: string; content: string }[] = [];
-	await page.route('http://localhost:1350/v1/**', async (route) => {
-		const url = new URL(route.request().url());
-		if (url.pathname.endsWith('/auth/session') || url.pathname.endsWith('/auth/accounts')) {
-			await route.fulfill({ json: { activeSession: account, sessions: [account] } });
-		} else if (url.pathname.endsWith('/pages/sync') && route.request().method() === 'GET') {
-			await route.fulfill({ json: { pages: [], cursor: '0' } });
-		} else if (url.pathname.endsWith('/pages/sync') && route.request().method() === 'POST') {
-			const payload = route.request().postDataJSON();
-			pushed.push(payload);
-			await route.fulfill({ json: { conflict: false, page: { ...payload, revision: 1 } } });
-		} else if (url.pathname.endsWith('/pages/shared')) {
-			await route.fulfill({ json: { pages: [] } });
-		} else {
-			await route.fulfill({ json: null });
-		}
-	});
-	await page.reload();
-	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
-	await expect(page.getByRole('button', { name: 'Open editor settings' })).toBeVisible();
-	// The next startup reads this cache to know the user before the session check answers.
-	await expect
-		.poll(() => page.evaluate(() => localStorage.getItem('blank-last-auth-session')))
-		.toContain('user-a');
+	const server = new FakeServer();
+	await page.unrouteAll({ behavior: 'ignoreErrors' });
+	await server.attach(context, [accountA]);
+	await rememberSignIn(context, accountA);
 	await reloadWithIndexedDb(page, 'delay');
 
-	await expect(editor).toBeVisible({ timeout: 5000 });
+	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
+	await expect(editor).toBeVisible();
 	await editor.pressSequentially('Typed while loading');
 	await releaseIndexedDb(page);
 
 	await expect
-		.poll(() => pushed.map((entry) => [entry.user_id, entry.content]), { timeout: 10000 })
-		.toContainEqual(['user-a', 'Typed while loading']);
+		.poll(() => [...server.pages.values()].map((entry) => [entry.owner, server.text(entry.id)]), {
+			timeout: 15000
+		})
+		.toEqual([[accountA.userId, 'Typed while loading']]);
 	await expect(editor).toHaveText('Typed while loading');
 });
 
@@ -156,7 +132,9 @@ test('a failed read is not presented as a new page and leaves saved content alon
 
 	await expect(page.getByRole('alert')).toContainText("Couldn't read your saved pages");
 	await expect(editor).toHaveAttribute('aria-readonly', 'true');
-	await page.evaluate(() => window.dispatchEvent(new Event('beforeunload')));
+	await openPages(page);
+	await expect(page.getByRole('button', { name: 'New page' })).toBeDisabled();
+	await page.keyboard.press('Escape');
 	expect(await readStored(page)).toEqual(stored);
 
 	await reloadWithIndexedDb(page, null);
@@ -164,20 +142,15 @@ test('a failed read is not presented as a new page and leaves saved content alon
 	await expect(page.getByRole('alert')).toHaveCount(0);
 });
 
-test('editing stays off after a failed read, so a later successful read saves nothing new', async ({
+test('editing stays off while reads fail, and a later successful read shows the saved page and saves nothing new', async ({
 	page
 }) => {
 	const editor = await savePage(page, 'Saved before reload');
 	const stored = await readStored(page);
-	let answerSession = () => {};
-	const sessionAnswered = new Promise<void>((resolve) => (answerSession = resolve));
-	await page.route('http://localhost:1350/v1/auth/session', async (route) => {
-		await sessionAnswered;
-		await route.fulfill({ json: { activeSession: null, sessions: [] } });
-	});
-	await reloadWithIndexedDb(page, 'fail-once');
+	await reloadWithIndexedDb(page, 'fail-reads');
 
 	await expect(page.getByRole('alert')).toContainText("Couldn't read your saved pages");
+	await expect(editor).toHaveAttribute('aria-readonly', 'true');
 	await editor.click();
 	await page.keyboard.type('Typed after the failure');
 	await page.keyboard.press('Control+Shift+N');
@@ -186,8 +159,9 @@ test('editing stays off after a failed read, so a later successful read saves no
 	await expect(page.getByRole('button', { name: /^Page menu for/ })).toHaveCount(0);
 	await page.keyboard.press('Escape');
 
-	// The session check answers, and this time storage can be read.
-	answerSession();
+	// Storage can be read again; the tab reads it when it is looked at.
+	await page.evaluate((key) => sessionStorage.removeItem(key), IDB_MODE_KEY);
+	await page.evaluate(() => window.dispatchEvent(new Event('focus')));
 
 	await expect(page.getByRole('alert')).toHaveCount(0);
 	await expect(editor).toHaveText('Saved before reload');
@@ -227,16 +201,7 @@ test('after a failed read a shared link still opens read-only and nothing is wri
 			return route.fulfill({ json: { seq: '1', revision: 2 } });
 		}
 		return route.fulfill({
-			json: {
-				page_id: sharedPageId,
-				role: 'edit',
-				enabled: true,
-				revision: 1,
-				head_seq: '0',
-				compacted_seq: '0',
-				snapshot,
-				updates: []
-			}
+			json: { page_id: sharedPageId, role: 'edit', head_seq: '1', snapshot, updates: [] }
 		});
 	});
 	const editor = await savePage(page, 'Saved before reload');
@@ -249,7 +214,6 @@ test('after a failed read a shared link still opens read-only and nothing is wri
 	await expect(editor).toHaveAttribute('aria-readonly', 'true');
 	await openPages(page);
 	await expect(page.getByRole('button', { name: 'Close pages' }).first()).toBeVisible();
-	await page.evaluate(() => window.dispatchEvent(new Event('beforeunload')));
 
 	expect(docWrites).toEqual([]);
 	expect(await readStored(page)).toEqual(stored);
@@ -259,11 +223,13 @@ async function savePage(page: Page, content: string) {
 	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
 	await expect(editor).toBeVisible();
 	await editor.fill(content);
-	await expect.poll(async () => (await readStored(page)).contents).toEqual([content]);
+	await expect
+		.poll(async () => (await readStored(page)).map((entry) => entry.text))
+		.toEqual([content]);
 	return editor;
 }
 
-async function reloadWithIndexedDb(page: Page, mode: 'delay' | 'fail' | 'fail-once' | null) {
+async function reloadWithIndexedDb(page: Page, mode: 'delay' | 'fail' | 'fail-reads' | null) {
 	await page.evaluate(
 		([key, value]) => {
 			if (value) sessionStorage.setItem(key!, value);
@@ -289,9 +255,17 @@ async function openPages(page: Page) {
 	}).toPass();
 }
 
-/** Reads the database directly, bypassing the delayed or failing open the app sees. */
+async function openSettings(page: Page) {
+	await expect(async () => {
+		await page.mouse.move(400, 20);
+		await page.mouse.move(380, 10);
+		await page.getByRole('button', { name: 'Open editor settings' }).click({ timeout: 1000 });
+	}).toPass();
+}
+
+/** Reads the device's pages directly, bypassing the delayed or failing open the app sees. */
 async function readStored(page: Page) {
-	return page.evaluate(async () => {
+	const raw = await page.evaluate(async () => {
 		const request = (
 			window as unknown as { openStoredDatabase: () => IDBOpenDBRequest }
 		).openStoredDatabase();
@@ -299,20 +273,35 @@ async function readStored(page: Page) {
 			request.onsuccess = () => resolve(request.result);
 			request.onerror = () => reject(request.error);
 		});
+		if (!db.objectStoreNames.contains('pages')) {
+			db.close();
+			return { metas: [], rows: [] };
+		}
 		const getAll = <T>(store: string) =>
 			new Promise<T[]>((resolve, reject) => {
 				const query = db.transaction(store).objectStore(store).getAll();
 				query.onsuccess = () => resolve(query.result as T[]);
 				query.onerror = () => reject(query.error);
 			});
-		const pages = await getAll<{ content: string; createdAt: string }>('pages');
-		const settings = await getAll<{ key: string; value: unknown }>('settings');
+		const metas = await getAll<{ id: string; createdAt: string; deletedAt: string | null }>(
+			'pages'
+		);
+		const rows = await getAll<{ pageId: string; update: Uint8Array }>('updates');
 		db.close();
 		return {
-			contents: pages
-				.sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-				.map((entry) => entry.content),
-			settings: settings.map(({ key, value }) => ({ key, value }))
+			metas: metas.map(({ id, createdAt, deletedAt }) => ({ id, createdAt, deletedAt })),
+			rows: rows.map(({ pageId, update }) => ({ pageId, update: [...update] }))
 		};
 	});
+	return raw.metas
+		.sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+		.map((meta) => {
+			const doc = new Y.Doc();
+			for (const row of raw.rows.filter((entry) => entry.pageId === meta.id)) {
+				Y.applyUpdate(doc, new Uint8Array(row.update));
+			}
+			const text = doc.getText('content').toString();
+			doc.destroy();
+			return { id: meta.id, deletedAt: meta.deletedAt, text };
+		});
 }

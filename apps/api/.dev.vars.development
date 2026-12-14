@@ -1,3 +1,7 @@
-SUPABASE_URL=https://nvotqrfyxscapwbqbblv.supabase.co
-SUPABASE_PUBLISHABLE_KEY=sb_publishable_RHdoQj-QOBHxKzucL97MMQ_fzxrTl1n
-CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174
+SUPABASE_URL=http://127.0.0.1:54321
+SUPABASE_PUBLISHABLE_KEY=local-development-key
+ENVIRONMENT=development
+DEV_MAILBOX_URL=http://127.0.0.1:1354/emails
+RESEND_API_KEY=local-development-key
+CORS_ORIGINS=http://localhost:1351,http://127.0.0.1:1351,http://localhost:1352,http://127.0.0.1:1352,http://localhost:1353,http://127.0.0.1:1353
+CRDT_WORKER_KEY=local-development-worker-key

@@ -4,7 +4,7 @@ import {
 	createLiveRoom,
 	type LiveRoomOptions,
 	type LiveSocketLike
-} from '../src/lib/editor/collab/live-room.ts';
+} from '../src/lib/blank/live-room.ts';
 
 class FakeSocket implements LiveSocketLike {
 	readyState = 1;

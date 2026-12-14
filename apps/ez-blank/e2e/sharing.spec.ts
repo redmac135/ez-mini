@@ -1,4 +1,6 @@
 import { expect, test, type Locator, type Page } from 'playwright/test';
+import { FakeServer, accountA, accountB, pageUpdate, rememberSignIn } from './support/fake-server';
+import { openPages } from './support/helpers';
 
 const account = {
 	sessionId: 'share-session',
@@ -23,49 +25,55 @@ const note = {
 
 type Share = { email: string; role: 'view' | 'edit'; pending?: boolean };
 
+/** The note's text as one document update, shared by the device copy and the server copy. */
+const noteUpdate = pageUpdate(note.content, note.title);
+const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64');
+
 async function seedAccount(page: Page, savedNote: boolean, online = true) {
 	await page.addInitScript(
-		({ account, savedNote, note, online }) => {
+		({ account, savedNote, note, online, update }) => {
 			localStorage.setItem('blank-last-auth-session', JSON.stringify(account));
 			Object.defineProperty(navigator, 'onLine', { configurable: true, value: online });
-			if (!savedNote) return;
-			const request = indexedDB.open('blank', 1);
+			if (!savedNote || sessionStorage.getItem('seeded')) return;
+			sessionStorage.setItem('seeded', '1');
+			const request = indexedDB.open('blank-pages', 1);
 			request.onupgradeneeded = () => {
-				const pages = request.result.createObjectStore('pages', { keyPath: ['userId', 'id'] });
-				pages.createIndex('userId', 'userId');
-				pages.createIndex('updatedAt', ['userId', 'updatedAt']);
-				const settings = request.result.createObjectStore('settings', {
-					keyPath: ['userId', 'key']
-				});
-				settings.createIndex('userId', 'userId');
-				pages.put({
+				const db = request.result;
+				db.createObjectStore('pages', { keyPath: ['scope', 'id'] }).createIndex('scope', 'scope');
+				const updates = db.createObjectStore('updates', { keyPath: 'key', autoIncrement: true });
+				updates.createIndex('page', ['scope', 'pageId']);
+				updates.createIndex('pending', ['scope', 'pending']);
+				updates.createIndex('scope', 'scope');
+				db.createObjectStore('settings', { keyPath: ['scope', 'key'] });
+			};
+			request.onsuccess = () => {
+				const tx = request.result.transaction(['pages', 'updates'], 'readwrite');
+				tx.objectStore('pages').put({
+					scope: account.userId,
 					id: note.id,
-					userId: account.userId,
-					title: note.title,
-					content: note.content,
+					access: 'owner',
 					createdAt: note.created_at,
 					updatedAt: note.updated_at,
 					deletedAt: null,
-					isEphemeral: false,
-					syncStatus: 'synced',
-					serverRevision: note.revision
+					remote: true,
+					serverSeq: '1'
 				});
+				tx.objectStore('updates').add({
+					scope: account.userId,
+					pageId: note.id,
+					update: new Uint8Array(update),
+					pending: 0
+				});
+				tx.oncomplete = () => request.result.close();
 			};
-			request.onsuccess = () => request.result.close();
 		},
-		{ account, savedNote, note, online }
+		{ account, savedNote, note, online, update: [...noteUpdate] }
 	);
 }
 
 async function mockOwner(
 	page: Page,
-	{
-		published = true,
-		failListOnce = false,
-		limitLookupOnce = false,
-		failInviteOnce = false,
-		failSeedOnce = false
-	} = {}
+	{ published = true, failListOnce = false, limitLookupOnce = false, failInviteOnce = false } = {}
 ) {
 	const requests: string[] = [];
 	const grants: Share[] = [];
@@ -74,8 +82,9 @@ async function mockOwner(
 	let pageLinks: Array<{ role: 'view' | 'edit'; created_at: string }> = [];
 	const usernameSlug: string | null = 'account';
 	let pageSlug: string | null = null;
-	let remote = published ? note : null;
-	const seededDocs = new Map<string, { head: number; revision: number }>();
+	let remote: typeof note | null = published ? note : null;
+	// The server's update log for the note: its text, when it is published.
+	const serverLog: Uint8Array[] = published ? [noteUpdate] : [];
 	await page.route('http://localhost:1350/v1/**', async (route) => {
 		const request = route.request();
 		const path = new URL(request.url()).pathname;
@@ -84,49 +93,58 @@ async function mockOwner(
 		if (path === '/v1/auth/session' || path === '/v1/auth/accounts') {
 			return route.fulfill({ json: { activeSession: account, sessions: [account] } });
 		}
-		if (path === '/v1/pages/sync') {
-			if (method === 'GET')
-				return route.fulfill({ json: { pages: remote ? [remote] : [], cursor: '1' } });
-			remote = { ...request.postDataJSON(), revision: (remote?.revision ?? 0) + 1 };
-			return route.fulfill({ json: { conflict: false, page: remote } });
-		}
-		if (path === '/v1/pages/shared') return route.fulfill({ json: { pages: [] } });
-		const docMatch = /^\/v1\/pages\/([^/]+)\/doc(\/seed)?$/.exec(path);
-		if (docMatch) {
-			const docPageId = docMatch[1]!;
-			const state = seededDocs.get(docPageId);
-			if (docMatch[2]) {
-				if (failSeedOnce) {
-					failSeedOnce = false;
-					return route.fulfill({ status: 503, json: { error: 'Seeding is unavailable.' } });
-				}
-				const revision = remote?.id === docPageId ? remote.revision : 1;
-				seededDocs.set(docPageId, state ?? { head: 0, revision });
-				return route.fulfill({ json: { conflict: false, enabled: true, revision } });
-			}
-			if (method === 'POST') {
-				if (!state) return route.fulfill({ status: 409, json: { error: 'Not seeded.' } });
-				state.head += 1;
-				return route.fulfill({ json: { seq: String(state.head), revision: state.revision } });
-			}
+		if (path === '/v1/pages/feed') {
 			return route.fulfill({
 				json: {
-					page_id: docPageId,
-					owner_id: account.userId,
+					pages: remote
+						? [
+								{
+									id: remote.id,
+									created_at: remote.created_at,
+									updated_at: remote.updated_at,
+									deleted_at: null,
+									head_seq: String(serverLog.length)
+								}
+							]
+						: [],
+					cursor: String(serverLog.length + 1)
+				}
+			});
+		}
+		if (path === '/v1/pages/shared') return route.fulfill({ json: { pages: [] } });
+		const docMatch = /^\/v1\/pages\/([^/]+)\/doc$/.exec(path);
+		if (docMatch) {
+			if (method === 'POST') {
+				const body = request.postDataJSON();
+				if (body.create && !remote) {
+					remote = { ...note, id: docMatch[1]!, created_at: body.created_at };
+				}
+				if (!remote || remote.id !== docMatch[1]) {
+					return route.fulfill({ status: 404, json: { error: 'page not found' } });
+				}
+				serverLog.push(new Uint8Array(Buffer.from(body.update, 'base64')));
+				return route.fulfill({ json: { seq: String(serverLog.length), revision: 1 } });
+			}
+			if (!remote || remote.id !== docMatch[1]) {
+				return route.fulfill({ status: 404, json: { error: 'page not found' } });
+			}
+			const since = Number(new URL(request.url()).searchParams.get('since_seq') ?? 0);
+			return route.fulfill({
+				json: {
+					page_id: remote.id,
 					role: 'owner',
-					enabled: Boolean(state),
-					revision: state?.revision ?? 1,
-					head_seq: String(state?.head ?? 0),
-					compacted_seq: '0',
+					head_seq: String(serverLog.length),
 					snapshot: null,
-					updates: []
+					updates: serverLog
+						.map((update, index) => ({ seq: String(index + 1), update: b64(update) }))
+						.slice(since)
 				}
 			});
 		}
 		const linkPageId = /^\/v1\/pages\/([^/]+)\/(?:links|slug)/.exec(path)?.[1] ?? note.id;
 		if (path === `/v1/pages/${linkPageId}/links`) {
 			if (method === 'GET') return route.fulfill({ json: { links: pageLinks } });
-			if (!seededDocs.has(linkPageId)) {
+			if (remote?.id !== linkPageId) {
 				return route.fulfill({
 					status: 422,
 					json: { error: 'Page must be synced before creating a link.' }
@@ -410,7 +428,7 @@ test('sharing an unpublished page saves it before granting access', async ({ pag
 	await dialog.getByLabel('Email', { exact: true }).press(',');
 	await dialog.getByRole('button', { name: 'Share', exact: true }).click();
 	await expect(dialog.getByRole('button', { name: 'Can view: friend@example.com' })).toBeVisible();
-	const write = requests.findIndex((request) => request === 'POST /v1/pages/sync');
+	const write = requests.findIndex((request) => /^POST \/v1\/pages\/[^/]+\/doc$/.test(request));
 	const grant = requests.findIndex((request) => /PUT .*\/shares$/.test(request));
 	expect(write).toBeGreaterThanOrEqual(0);
 	expect(grant).toBeGreaterThan(write);
@@ -428,11 +446,12 @@ test('opening sharing on an unpublished page saves nothing until the owner saves
 	const blankDialog = await openShare(page);
 	await expect(blankDialog.getByRole('textbox', { name: 'Page URL' })).toBeEnabled();
 	await page.waitForTimeout(1000);
-	expect(requests).not.toContain('POST /v1/pages/sync');
-	expect(requests.some((request) => /\/(slug|links|doc\/seed)$/.test(request))).toBe(false);
+	const created = () => requests.some((request) => /^POST \/v1\/pages\/[^/]+\/doc$/.test(request));
+	expect(created()).toBe(false);
+	expect(requests.some((request) => /\/(slug|links)$/.test(request))).toBe(false);
 	await blankDialog.getByRole('button', { name: 'Done' }).click();
 	await expect(blankDialog).toHaveCount(0);
-	expect(requests).not.toContain('POST /v1/pages/sync');
+	expect(created()).toBe(false);
 
 	await editor.click();
 	await page.keyboard.type('Trip plans');
@@ -444,7 +463,7 @@ test('opening sharing on an unpublished page saves nothing until the owner saves
 	await expect(dialog.getByRole('status').filter({ hasText: 'Public URL saved' })).toContainText(
 		'/account/trip-plans'
 	);
-	const write = requests.lastIndexOf('POST /v1/pages/sync');
+	const write = requests.findIndex((request) => /^POST \/v1\/pages\/[^/]+\/doc$/.test(request));
 	const save = requests.findIndex((request) => /^PUT \/v1\/pages\/[^/]+\/slug$/.test(request));
 	expect(write).toBeGreaterThanOrEqual(0);
 	expect(save).toBeGreaterThan(write);
@@ -454,31 +473,6 @@ test('opening sharing on an unpublished page saves nothing until the owner saves
 			.filter({ hasText: 'View link' })
 			.getByRole('button', { name: 'Enable & copy' })
 	).toBeEnabled();
-});
-
-test('enabling a public URL seeds a synced page that has no shared document yet', async ({
-	page
-}) => {
-	await seedAccount(page, true);
-	const { requests } = await mockOwner(page, { failSeedOnce: true });
-	await page.goto('/');
-	await expect(page.getByRole('textbox', { name: 'Markdown editor' })).toHaveText(note.content, {
-		timeout: 20000
-	});
-	const seed = `POST /v1/pages/${note.id}/doc/seed`;
-	await expect.poll(() => requests.includes(seed)).toBe(true);
-	const dialog = await openShare(page);
-	const pageUrl = dialog.getByRole('textbox', { name: 'Page URL' });
-	await expect(pageUrl).toHaveValue('trip-plans');
-	await dialog.getByRole('button', { name: 'Save URL' }).click();
-	await expect(dialog.getByRole('status').filter({ hasText: 'Public URL saved' })).toBeVisible();
-	const viewRow = dialog.locator('.link-row').filter({ hasText: 'View link' });
-	await viewRow.getByRole('button', { name: 'Enable & copy' }).click();
-	await expect(dialog.getByRole('textbox', { name: 'view link' })).toHaveValue(
-		/\/account\/trip-plans$/
-	);
-	await expect(dialog.getByRole('alert')).toHaveCount(0);
-	expect(requests.filter((request) => request === seed).length).toBeGreaterThan(1);
 });
 
 test('cached owner can open sharing offline, edit chips, and retry on reconnect', async ({
@@ -538,11 +532,36 @@ test('invitation link opens Login offline and opens the authorized page after em
 			verified = true;
 			return route.fulfill({ json: { activeSession: recipient, sessions: [recipient] } });
 		}
-		if (pathname === '/v1/pages/sync') return route.fulfill({ json: { cursor: '1', pages: [] } });
+		if (pathname === '/v1/pages/feed') return route.fulfill({ json: { cursor: '1', pages: [] } });
 		if (pathname === '/v1/pages/shared') {
-			return route.fulfill({ json: { pages: verified ? [{ ...note, role: 'view' }] : [] } });
+			return route.fulfill({
+				json: {
+					pages: verified
+						? [
+								{
+									id: note.id,
+									role: 'view',
+									created_at: note.created_at,
+									updated_at: note.updated_at,
+									head_seq: '1'
+								}
+							]
+						: []
+				}
+			});
 		}
-		return route.fulfill({ json: {} });
+		if (verified && pathname === `/v1/pages/${note.id}/doc`) {
+			return route.fulfill({
+				json: {
+					page_id: note.id,
+					role: 'view',
+					head_seq: '1',
+					snapshot: b64(noteUpdate),
+					updates: []
+				}
+			});
+		}
+		return route.fulfill({ status: 404, json: { error: 'Not found' } });
 	});
 	await page.goto(`/?invite=${note.id}&keep=1`);
 	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
@@ -586,66 +605,41 @@ test('forwarding the link does not open a page for an unrelated signed-in accoun
 });
 
 test('recipient can read, gains edit access, and loses the cached page after revocation', async ({
-	page
+	context
 }) => {
-	await seedAccount(page, false);
-	let shared: (typeof note & { role: 'view' | 'edit' }) | null = {
-		...note,
-		user_id: 'other-account',
-		role: 'view'
-	};
-	let sharedWrites = 0;
-	let ownerWrites = 0;
-	await page.route('http://localhost:1350/v1/**', async (route) => {
-		const { pathname } = new URL(route.request().url());
-		const method = route.request().method();
-		if (pathname === '/v1/auth/session' || pathname === '/v1/auth/accounts') {
-			return route.fulfill({ json: { activeSession: account, sessions: [account] } });
-		}
-		if (pathname === '/v1/pages/sync') {
-			if (method === 'POST') ownerWrites++;
-			return route.fulfill({ json: { cursor: '1', pages: [] } });
-		}
-		if (pathname === '/v1/pages/shared' && method === 'POST') {
-			sharedWrites++;
-			const { content, title, expected_revision } = route.request().postDataJSON();
-			if (!shared || shared.role !== 'edit' || expected_revision !== shared.revision) {
-				return route.fulfill({ status: 403, json: { error: 'View only' } });
-			}
-			shared = { ...shared, content, title, revision: shared.revision + 1 };
-			return route.fulfill({ json: { conflict: false, page: shared } });
-		}
-		if (pathname === '/v1/pages/shared')
-			return route.fulfill({ json: { pages: shared ? [shared] : [] } });
-		return route.fulfill({ json: {} });
-	});
+	const server = new FakeServer();
+	server.register(accountA);
+	server.addPage(accountA, note.id, note.content, note.title);
+	server.share(note.id, accountB, 'view');
+	await server.attach(context, [accountB]);
+	await rememberSignIn(context, accountB);
+	const page = await context.newPage();
 	await page.goto('/');
 	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
 	await expect(editor).toBeVisible();
 	const sync = () => page.keyboard.press('Control+Shift+s');
-	await page.mouse.move(20, 20);
-	await page.getByRole('button', { name: 'Open pages' }).click();
-	await page.getByRole('button', { name: /Trip plans.*View only/ }).click();
+	await expect(async () => {
+		await openPages(page);
+		await page.getByRole('button', { name: /Trip plans.*View only/ }).click({ timeout: 1000 });
+	}).toPass({ timeout: 20000 });
 	await expect(editor).toHaveText(note.content);
 	await expect(editor).toHaveAttribute('aria-readonly', 'true');
 	await editor.press('End');
 	await editor.press('Enter');
 	await page.keyboard.type('not allowed');
 	await expect(editor).toHaveText(note.content);
-	expect(sharedWrites).toBe(0);
-	shared = { ...shared!, role: 'edit' };
+	expect(server.text(note.id)).toBe(note.content);
+
+	server.share(note.id, accountB, 'edit');
 	await sync();
 	await expect(editor).toHaveAttribute('aria-readonly', 'false');
 	await editor.fill('Edited ferry plans');
-	await sync();
-	await expect.poll(() => shared?.content).toBe('Edited ferry plans');
-	expect(sharedWrites).toBe(1);
-	expect(ownerWrites).toBe(0);
-	shared = null;
+	await expect.poll(() => server.text(note.id)).toBe('Edited ferry plans');
+
+	server.unshare(note.id, accountB);
 	await sync();
 	await expect(editor).not.toHaveText('Edited ferry plans');
-	await page.mouse.move(20, 20);
-	await page.getByRole('button', { name: 'Open pages' }).click();
+	await openPages(page);
 	await expect(page.getByRole('button', { name: /Trip plans/ })).toHaveCount(0);
-	expect(ownerWrites).toBe(0);
+	expect(server.text(note.id)).toBe('Edited ferry plans');
 });

@@ -1,10 +1,9 @@
 import { PUBLIC_EZ_API_URL } from '$env/static/public';
 import { configureAuth, createApiError } from '@ez/auth';
 import { CLIENT_HEADER, CLIENT_PROTOCOL_HEADER, clientVersionHeaders } from '@ez/version';
-import type { PagesApi } from '$lib/editor/sync';
 import type { PageLinkSharingApi, PageSharingApi } from '$lib/editor/sharing';
-import type { PageDocsApi } from '$lib/editor/collab/crdt-sync';
-import type { PageLinkAccess } from '$lib/editor/persistence/records';
+import type { PageLink } from '$lib/blank/local-store';
+import type { AccountApi, DocApi } from '$lib/blank/sync';
 
 const apiUrl = PUBLIC_EZ_API_URL.trim();
 const API_FETCH_TIMEOUT_MS = 8000;
@@ -111,11 +110,12 @@ export const pageLinkApi = {
 		const params = new URLSearchParams({ username, page, role });
 		return linkRequest<ResolvedPageLink>(`/links/resolve?${params}`, 'GET', undefined, signal);
 	},
-	docs(link: PageLinkAccess, authorLabel: string): PageDocsApi {
+	/** A page's document through its public URL, as the visitor named `authorLabel`. */
+	docs(link: PageLink, authorLabel: () => string): DocApi {
 		const [username = '', page = ''] = (link.path.split('?')[0] ?? '').split('/').filter(Boolean);
 		const target = { username, page, role: link.role };
 		return {
-			getPageDoc(pageId, sinceSeq, signal) {
+			getDoc(pageId, sinceSeq, signal) {
 				const params = new URLSearchParams({ ...target, since_seq: sinceSeq });
 				return linkRequest(
 					`/links/${encodeURIComponent(pageId)}/doc?${params}`,
@@ -124,101 +124,45 @@ export const pageLinkApi = {
 					signal
 				);
 			},
-			seedPageDoc() {
-				return Promise.reject(new Error('A public link cannot seed a page document.'));
-			},
-			pushPageDocUpdate(pageId, body, signal) {
+			pushDoc(pageId, body, signal) {
+				const { update, client_id } = body;
 				return linkRequest(
 					`/links/${encodeURIComponent(pageId)}/doc?${new URLSearchParams({ ...target, role: 'edit' })}`,
 					'POST',
-					body,
+					{ update, client_id },
 					signal,
-					authorLabel
+					authorLabel()
 				);
-			},
-			writePageMetadata() {
-				return Promise.reject(new Error('A public link cannot change page metadata.'));
 			}
 		};
 	}
 };
 
-/** The page API acting as one signed-in session of this device, or as the one the tab shows. */
-export function createPagesApi(sessionId: () => string | null = () => activeSessionId): PagesApi {
+/** The page API acting as one signed-in session of this device. */
+export function accountApi(sessionId: string): AccountApi {
 	const request = <T>(path: string, method: string, data: unknown, signal?: AbortSignal) =>
-		sharingRequest<T>(path, method, data, signal, sessionId());
+		sharingRequest<T>(path, method, data, signal, sessionId);
 	return {
-		shared: {
-			listSharedPages: (signal) => request('/pages/shared', 'GET', undefined, signal),
-			writeSharedPage: (page, signal) => request('/pages/shared', 'POST', page, signal)
-		},
-		docs: {
-			getPageDoc: (pageId, sinceSeq, signal) =>
-				request(
-					`${pageDocPath(pageId)}?${new URLSearchParams({ since_seq: sinceSeq })}`,
-					'GET',
-					undefined,
-					signal
-				),
-			seedPageDoc: (pageId, expectedRevision, signal) =>
-				request(
-					`${pageDocPath(pageId)}/seed`,
-					'POST',
-					{ expected_revision: expectedRevision },
-					signal
-				),
-			pushPageDocUpdate: (pageId, body, signal) =>
-				request(pageDocPath(pageId), 'POST', body, signal),
-			writePageMetadata: (page, signal) =>
-				request('/pages/sync', 'POST', { ...page, metadata_only: true }, signal)
-		},
-		async listPages(options = {}) {
-			const params = new URLSearchParams();
-			if (options.since) {
-				params.set('since', options.since);
-			}
-			return readJson(
-				await auth.authFetch(`/pages/sync${params.size > 0 ? `?${params}` : ''}`, {
-					headers: sessionHeaders(sessionId()),
-					signal: options.signal
-				})
-			);
-		},
-		async upsertPage(page, options = {}) {
-			return readJson(
-				await auth.authFetch('/pages/sync', {
-					method: 'POST',
-					headers: { 'content-type': 'application/json', ...sessionHeaders(sessionId()) },
-					body: JSON.stringify(page),
-					signal: options.signal
-				})
-			);
-		},
-		async getSettings(options = {}) {
-			return readJson(
-				await auth.authFetch('/settings', {
-					headers: sessionHeaders(sessionId()),
-					signal: options.signal
-				})
-			);
-		},
-		async updateSettings(settings, options = {}) {
-			return readJson(
-				await auth.authFetch('/settings', {
-					method: 'PATCH',
-					headers: { 'content-type': 'application/json', ...sessionHeaders(sessionId()) },
-					body: JSON.stringify(settings),
-					signal: options.signal
-				})
-			);
-		}
+		feed: (since, signal) =>
+			request(
+				`/pages/feed${since === null ? '' : `?${new URLSearchParams({ since })}`}`,
+				'GET',
+				undefined,
+				signal
+			),
+		shared: (signal) => request('/pages/shared', 'GET', undefined, signal),
+		getDoc: (pageId, sinceSeq, signal) =>
+			request(
+				`${pageDocPath(pageId)}?${new URLSearchParams({ since_seq: sinceSeq })}`,
+				'GET',
+				undefined,
+				signal
+			),
+		pushDoc: (pageId, body, signal) => request(pageDocPath(pageId), 'POST', body, signal),
+		deletePage: (pageId, signal) =>
+			request(`/pages/${encodeURIComponent(pageId)}`, 'DELETE', undefined, signal)
 	};
 }
-
-export const pagesApi: PagesApi = createPagesApi();
-
-/** The page API for one signed-in session, such as an account that is not the active one. */
-export const pagesApiForSession = (sessionId: string) => createPagesApi(() => sessionId);
 
 /**
  * The page's live room. A browser cannot set headers on a WebSocket, so the version claims

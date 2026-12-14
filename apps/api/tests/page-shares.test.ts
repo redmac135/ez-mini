@@ -240,77 +240,35 @@ test('owner lists and revokes shares for a page', async () => {
 	]);
 });
 
-test('viewer lists pages shared with their account', async () => {
+test('viewer lists pages shared with their account, without their text', async () => {
 	const sharedPage = {
 		id: PAGE_ID,
-		user_id: 'owner',
-		title: 'Plan',
-		content: 'Body',
-		revision: 3,
 		role: 'view',
-		owner_email: 'owner@example.com'
+		created_at: '2026-01-01T00:00:00.000Z',
+		updated_at: '2026-01-02T00:00:00.000Z',
+		head_seq: '4'
 	};
 	const calls = mockSupabase(() => Response.json({ pages: [sharedPage] }));
 
 	const listed = await call('/pages/shared', { session: 'viewer-session' });
 	assert.equal(listed.status, 200);
 	assert.deepEqual(await listed.json(), { pages: [sharedPage] });
-	assert.deepEqual(calls, [{ rpc: 'shared_pages', token: 'Bearer access-viewer', body: {} }]);
+	assert.deepEqual(calls, [{ rpc: 'shared_page_feed', token: 'Bearer access-viewer', body: {} }]);
 });
 
-test('editor writes only title and content with the expected revision', async () => {
-	const calls = mockSupabase(() =>
-		Response.json({ conflict: false, page: { id: PAGE_ID, revision: 4, role: 'edit' } })
-	);
-
+test('shared pages are no longer written as whole text', async () => {
+	failOnSupabase();
 	const response = await call('/pages/shared', {
 		session: 'editor-session',
 		method: 'POST',
-		body: {
-			id: PAGE_ID.toUpperCase(),
-			user_id: 'editor',
-			title: 'Plan',
-			content: 'Edited',
-			created_at: '2000-01-01T00:00:00.000Z',
-			updated_at: '2026-01-02T00:00:00.000Z',
-			deleted_at: '2026-01-02T00:00:00.000Z',
-			expected_revision: 3
-		}
+		body: { id: PAGE_ID, title: 'Plan', content: 'Edited', expected_revision: 3 }
 	});
-
-	assert.equal(response.status, 200);
-	assert.deepEqual(await response.json(), {
-		conflict: false,
-		page: { id: PAGE_ID, revision: 4, role: 'edit' }
-	});
-	assert.deepEqual(calls, [
-		{
-			rpc: 'write_shared_page',
-			token: 'Bearer access-editor',
-			body: {
-				p_page: {
-					id: PAGE_ID,
-					title: 'Plan',
-					content: 'Edited',
-					updated_at: '2026-01-02T00:00:00.000Z'
-				},
-				p_expected_revision: 3
-			}
-		}
-	]);
+	assert.equal(response.status, 405);
 });
 
 test('share RPC errors keep the PostgREST status and message as { error }', async () => {
-	const edit = {
-		id: PAGE_ID,
-		title: '',
-		content: 'Body',
-		updated_at: '2026-01-02T00:00:00.000Z',
-		expected_revision: 1
-	};
 	const requests: Array<[string, { method?: string; body?: unknown }]> = [
 		['/pages/shared', {}],
-		['/pages/shared', { method: 'POST', body: edit }],
 		[`/pages/${PAGE_ID}/shares`, {}],
 		[`/pages/${PAGE_ID}/shares`, { method: 'PUT', body: { email: 'x@example.com', role: 'edit' } }],
 		[`/pages/${PAGE_ID}/shares/x%40example.com`, { method: 'DELETE' }]
@@ -346,13 +304,6 @@ test('share routes require an active session before contacting Supabase', async 
 
 test('invalid share input is rejected before contacting Supabase', async () => {
 	failOnSupabase();
-	const valid = {
-		id: PAGE_ID,
-		title: '',
-		content: '',
-		updated_at: '2026-01-02T00:00:00.000Z',
-		expected_revision: 1
-	};
 	const cases: Array<[string, string, unknown]> = [
 		['/pages/page-a/shares', 'GET', undefined],
 		['/pages/shares/lookup', 'POST', { email: '%@' }],
@@ -362,12 +313,7 @@ test('invalid share input is rejected before contacting Supabase', async () => {
 		[`/pages/${PAGE_ID}/shares`, 'PUT', { email: `${'a'.repeat(250)}@example.com`, role: 'view' }],
 		[`/pages/${PAGE_ID}/shares`, 'PUT', { email: 'friend@example.com', role: 'owner' }],
 		[`/pages/${PAGE_ID}/shares`, 'PUT', { email: 'friend@example.com' }],
-		[`/pages/${PAGE_ID}/shares/%E0%A4%A`, 'DELETE', undefined],
-		['/pages/shared', 'POST', { ...valid, expected_revision: null }],
-		['/pages/shared', 'POST', { ...valid, expected_revision: 0 }],
-		['/pages/shared', 'POST', { ...valid, id: 'page-a' }],
-		['/pages/shared', 'POST', { ...valid, content: undefined }],
-		['/pages/shared', 'POST', { ...valid, updated_at: 'yesterday' }]
+		[`/pages/${PAGE_ID}/shares/%E0%A4%A`, 'DELETE', undefined]
 	];
 	for (const [path, method, body] of cases) {
 		const response = await call(path, { session: 'owner-session', method, body });
@@ -375,6 +321,7 @@ test('invalid share input is rejected before contacting Supabase', async () => {
 	}
 	for (const [path, method] of [
 		['/pages/shared', 'DELETE'],
+		['/pages/shared', 'POST'],
 		[`/pages/${PAGE_ID}/shares`, 'POST'],
 		[`/pages/${PAGE_ID}/shares/a%40example.com`, 'PUT']
 	]) {

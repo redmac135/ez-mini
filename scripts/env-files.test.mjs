@@ -43,19 +43,28 @@ test('ez-blank build modes include public API URLs from dotenv', async () => {
 
 	assert.equal(parseEnv(developmentEnv).PUBLIC_EZ_API_URL, 'http://localhost:1350/v1');
 	assert.equal(parseEnv(productionEnv).PUBLIC_EZ_API_URL, 'https://mini.api.ethanzhao.ca/v1');
-	assert.equal(
-		parseEnv(developmentEnv).PUBLIC_SUPABASE_URL,
-		'https://nvotqrfyxscapwbqbblv.supabase.co'
-	);
+	assert.equal(parseEnv(developmentEnv).PUBLIC_SUPABASE_URL, 'http://127.0.0.1:54321');
 	assert.equal(
 		parseEnv(productionEnv).PUBLIC_SUPABASE_URL,
 		'https://nvotqrfyxscapwbqbblv.supabase.co'
 	);
-	assert.ok(parseEnv(developmentEnv).PUBLIC_SUPABASE_PUBLISHABLE_KEY.startsWith('sb_publishable_'));
+	assert.equal(parseEnv(developmentEnv).PUBLIC_SUPABASE_PUBLISHABLE_KEY, 'local-development-key');
 	assert.ok(parseEnv(productionEnv).PUBLIC_SUPABASE_PUBLISHABLE_KEY.startsWith('sb_publishable_'));
 	assert.equal(config.vars, undefined);
 	assert.equal(config.env?.preview?.vars, undefined);
 	assert.equal(config.preview_urls, undefined);
+});
+
+test('development API configuration cannot default to the hosted database', async () => {
+	const wrangler = parseToml(
+		await readFile(new URL('../apps/api/wrangler.toml', import.meta.url), 'utf8')
+	);
+	const vars = parseEnv(
+		await readFile(new URL('../apps/api/.dev.vars.development', import.meta.url), 'utf8')
+	);
+	assert.equal(wrangler.env.development.vars.SUPABASE_URL, 'http://127.0.0.1:54321');
+	assert.equal(vars.SUPABASE_URL, 'http://127.0.0.1:54321');
+	assert.equal(vars.SUPABASE_PUBLISHABLE_KEY, 'local-development-key');
 });
 
 test('ez-journey build modes include the shared API URL', async () => {

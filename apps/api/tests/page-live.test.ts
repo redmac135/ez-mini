@@ -164,7 +164,7 @@ function connect(
 	const session = options.session === undefined ? 'owner-session' : options.session;
 	return handleRequest(
 		new Request(
-			`${API}/pages/${options.pageId ?? PAGE_ID}/live${options.query ?? '?client=blank@0.1.0&protocol=2'}`,
+			`${API}/pages/${options.pageId ?? PAGE_ID}/live${options.query ?? '?client=blank@0.2.0&protocol=4'}`,
 			{
 				headers: {
 					cookie: session
@@ -217,7 +217,8 @@ test('live connections are refused before reaching a room', async () => {
 		['signed out', { session: null }, 401, access()],
 		['bad page id', { pageId: 'not-a-uuid' }, 400, access()],
 		['newer protocol', { query: '?client=blank@0.1.0&protocol=99' }, 503, access()],
-		['bad version', { query: '?client=blank@x&protocol=2' }, 400, access()],
+		['bad version', { query: '?client=blank@x&protocol=4' }, 400, access()],
+		['retired protocol', { query: '?client=blank@0.1.0&protocol=3' }, 426, access()],
 		[
 			'no access',
 			{},
@@ -316,21 +317,11 @@ test('changing sharing or deleting the page makes the room check access again', 
 	]);
 
 	rooms.requests = [];
-	const page = {
-		id: PAGE_ID,
-		created_at: '2026-01-01T00:00:00.000Z',
-		updated_at: '2026-01-02T00:00:00.000Z',
-		deleted_at: '2026-01-02T00:00:00.000Z',
-		expected_revision: 3,
-		metadata_only: true
-	};
-	mockSupabase(() => ({ conflict: true, page: null }));
-	await send('/pages/sync', 'POST', page);
-	assert.deepEqual(rooms.commands(), [], 'a refused delete keeps the room open');
-	mockSupabase(() => ({ conflict: false, page: { id: PAGE_ID } }));
-	await send('/pages/sync', 'POST', page);
-	mockSupabase(() => ({ conflict: false, page: { id: PAGE_ID } }));
-	await send('/pages/sync', 'POST', { ...page, deleted_at: null });
+	mockSupabase(() => ({ deleted: false }));
+	await send(`/pages/${PAGE_ID}`, 'DELETE');
+	assert.deepEqual(rooms.commands(), [], 'a page that was not deleted keeps its room open');
+	mockSupabase(() => ({ deleted: true }));
+	await send(`/pages/${PAGE_ID}`, 'DELETE');
 	assert.deepEqual(rooms.commands(), [{ room: PAGE_ID, type: 'reauthorize', scope: 'all' }]);
 });
 

@@ -25,7 +25,7 @@ export const MIN_SYNC_PROTOCOL_VERSION = 1;
 export const LEGACY_SYNC_PROTOCOL_VERSION = 1;
 
 /** Newest supabase/migrations file this release's API Worker requires. */
-export const DATABASE_MIGRATION = '20261211000000_blank_page_doc_read_guard';
+export const DATABASE_MIGRATION = '20261214000001_blank_retire_text_sync';
 
 /** Request header naming the calling app and its release, such as `blank@0.1.0`. */
 export const CLIENT_HEADER = 'x-ez-client';
@@ -75,9 +75,12 @@ export const SYNC_PROTOCOL_POLICY: SyncProtocolPolicy = {
  * Blank 3: sends the session a request is for in `x-ez-session` and keeps one CRDT document
  * per tab. A Worker that does not know protocol 3 answers `api_outdated`, so Blank never
  * sends that header to a Worker that would ignore it and sync as another account.
+ *
+ * Blank 4: pages are Yjs documents end to end. Whole-text page writes are retired, so Blank 4
+ * is also the oldest Blank the API serves; older Blank tabs keep their pages on the device.
  */
 export const APP_SYNC_PROTOCOLS: Record<ClientApp, SyncProtocolPolicy> = {
-	blank: { current: 3, minimum: MIN_SYNC_PROTOCOL_VERSION },
+	blank: { current: 4, minimum: 4 },
 	repeat: { current: SYNC_PROTOCOL_VERSION, minimum: MIN_SYNC_PROTOCOL_VERSION },
 	journey: { current: SYNC_PROTOCOL_VERSION, minimum: MIN_SYNC_PROTOCOL_VERSION }
 };

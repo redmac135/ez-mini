@@ -23,7 +23,7 @@ import {
 	getVersionInfo,
 	setApiVersionHeaders
 } from './http/versioning.ts';
-import { handlePages } from './pages/routes.ts';
+import { handlePages, isPagesPath } from './pages/routes.ts';
 import { handlePageDocs, handlePageLinkDocs, isPageDocPath } from './pages/crdt.ts';
 import {
 	handlePageLinks,
@@ -156,7 +156,7 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
 		if (isPageLinkPath(path)) {
 			return json(await handlePageLinks(request, env, context, path), { headers: responseHeaders });
 		}
-		if (path === '/pages' || path === '/pages/sync') {
+		if (isPagesPath(path)) {
 			return json(await handlePages(request, env, context, path), { headers: responseHeaders });
 		}
 		if (isPageSharePath(path)) {

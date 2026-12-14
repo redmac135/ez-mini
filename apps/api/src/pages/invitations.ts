@@ -20,6 +20,7 @@ export async function inviteToPage(
 	}
 	const apiKey = env.RESEND_API_KEY;
 	if (!apiKey) throw new ApiError(503, 'Email invitations are unavailable. Try again later.');
+	const endpoint = invitationDeliveryEndpoint(env);
 
 	const reservation = await supabaseRest<
 		{ share: unknown } | { limited: true } | { delivery_id: string; lease_id: string }
@@ -37,10 +38,12 @@ export async function inviteToPage(
 
 	// This URL identifies a page but confers no access. Do not include a recipient,
 	// page title/content, an auth token, or a caller-supplied redirect destination.
-	const url = new URL('https://blank.ethanzhao.ca/');
+	const url = new URL(
+		env.ENVIRONMENT === 'development' ? 'http://localhost:1351/' : 'https://blank.ethanzhao.ca/'
+	);
 	url.searchParams.set('invite', pageId);
 	try {
-		const response = await fetch('https://api.resend.com/emails', {
+		const response = await fetch(endpoint, {
 			method: 'POST',
 			// Workers support only 'follow' and 'manual'; a redirect then fails the `ok` check.
 			redirect: 'manual',
@@ -69,4 +72,27 @@ export async function inviteToPage(
 		schema: 'blank',
 		body: { p_page_id: pageId, p_email: email, p_lease_id: reservation.lease_id }
 	});
+}
+
+/** Development mail must never leave the machine, even with a mistaken mailbox URL. */
+export function invitationDeliveryEndpoint(env: Pick<Env, 'ENVIRONMENT' | 'DEV_MAILBOX_URL'>) {
+	if (env.ENVIRONMENT !== 'development') return 'https://api.resend.com/emails';
+	let endpoint: URL;
+	try {
+		endpoint = new URL(env.DEV_MAILBOX_URL ?? '');
+	} catch {
+		throw new ApiError(503, 'Development email mailbox is unavailable.');
+	}
+	if (
+		endpoint.protocol !== 'http:' ||
+		!['127.0.0.1', 'localhost', '[::1]'].includes(endpoint.hostname) ||
+		endpoint.username ||
+		endpoint.password ||
+		endpoint.pathname !== '/emails' ||
+		endpoint.search ||
+		endpoint.hash
+	) {
+		throw new ApiError(503, 'Development email mailbox is unavailable.');
+	}
+	return endpoint.toString();
 }
