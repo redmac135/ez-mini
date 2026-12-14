@@ -182,11 +182,9 @@ begin
   if to_regprocedure('blank.write_page(jsonb,bigint)') is not null
     or to_regprocedure('blank.write_shared_page(jsonb,bigint)') is not null
     or to_regprocedure('blank.sync_pages(text)') is not null
-    or to_regprocedure('blank.shared_pages()') is not null then
+    or to_regprocedure('blank.shared_pages()') is not null
+    or to_regprocedure('blank.seed_page_doc(uuid,bigint,text,text)') is not null then
     raise exception 'a whole-text sync function survived its retirement';
-  end if;
-  if to_regprocedure('blank.seed_page_doc(uuid,bigint,text,text)') is null then
-    raise exception 'the Worker''s seeding of pages written before documents was removed';
   end if;
 end $$;
 \ir blank_page_local_first.sql

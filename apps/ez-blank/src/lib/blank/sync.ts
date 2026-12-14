@@ -121,6 +121,7 @@ export class AccountSync {
 	private periodTimer: unknown = null;
 	private syncTimer: unknown = null;
 	private syncQueued: Promise<void> | null = null;
+	private syncNext: Promise<void> | null = null;
 	private retries = 0;
 	private readonly pushTimers = new Map<string, { timer: unknown; deadline: unknown }>();
 	private readonly pullTimers = new Map<string, unknown>();
@@ -208,7 +209,13 @@ export class AccountSync {
 	}
 
 	private runQueuedSync(): Promise<void> {
-		if (this.syncQueued) return this.syncQueued;
+		if (this.syncQueued) {
+			this.syncNext ??= this.syncQueued.then(() => {
+				this.syncNext = null;
+				return this.runQueuedSync();
+			});
+			return this.syncNext;
+		}
 		const run = (async () => {
 			if (!this.online() || this.stopped) return;
 			try {
@@ -314,8 +321,8 @@ export class AccountSync {
 		this.setState({ running: true });
 		try {
 			await locks.run(`blank-sync:${this.scope}`, async () => {
+				await this.sendDeletes(api);
 				if (api) {
-					await this.sendDeletes(api);
 					for (const id of await store.pendingPageIds(this.scope)) await this.pushPage(id);
 					await this.pullOwned(api);
 					await this.pullShared(api);
@@ -335,14 +342,22 @@ export class AccountSync {
 		}
 	}
 
-	private async sendDeletes(api: AccountApi) {
-		const { store } = this.options;
-		for (const meta of await store.listPages(this.scope)) {
-			if (meta.deletedAt === null) continue;
-			if (meta.remote && meta.access === 'owner' && !meta.link) {
-				await api.deletePage(meta.id, this.signal);
-			}
-			await this.remove(meta.id);
+	/**
+	 * Deletes pages the user deleted here. Holding the page's push lock lets a push that may
+	 * be creating the page finish first, so the server never keeps a page deleted here.
+	 */
+	private async sendDeletes(api: AccountApi | null) {
+		const { store, locks } = this.options;
+		for (const listed of await store.listPages(this.scope)) {
+			if (listed.deletedAt === null) continue;
+			await locks.run(`blank-push:${this.scope}:${listed.id}`, async () => {
+				const meta = await store.getMeta(this.scope, listed.id);
+				if (!meta || meta.deletedAt === null) return;
+				if (api && meta.access === 'owner' && !meta.link) {
+					await api.deletePage(meta.id, this.signal);
+				}
+				await this.remove(meta.id);
+			});
 		}
 	}
 

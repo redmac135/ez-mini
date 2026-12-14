@@ -15,6 +15,8 @@ alter table blank.page_doc_updates drop constraint if exists page_doc_update_siz
 alter table blank.page_doc_updates add constraint page_doc_update_size
   check (octet_length(doc_update) between 1 and 4194304);
 
+-- Pages written before documents existed have no document; devices never see them.
+
 -- Owned pages changed after the caller's cursor, without their text. The cursor is the
 -- account's change clock, which every accepted write, update and delete advances.
 create or replace function blank.page_feed(p_since text default null)
@@ -41,7 +43,7 @@ begin
       'enabled', p.crdt_enabled
     ) order by p.change_seq, p.id), '[]'::jsonb)
     into v_pages from blank.pages p
-    where p.user_id = v_user and (p_since is null or p.change_seq > p_since::bigint)
+    where p.user_id = v_user and p.crdt_enabled and (p_since is null or p.change_seq > p_since::bigint)
       and p.change_seq <= v_cursor;
   return jsonb_build_object('pages', v_pages, 'cursor', v_cursor::text);
 end;
@@ -71,7 +73,7 @@ begin
     ) order by p.updated_at desc, p.id), '[]'::jsonb)
     into v_pages
     from blank.page_shares s join blank.pages p on p.id = s.page_id
-    where s.email = v_email and p.deleted_at is null and p.user_id <> v_user;
+    where s.email = v_email and p.deleted_at is null and p.user_id <> v_user and p.crdt_enabled;
   return jsonb_build_object('pages', v_pages);
 end;
 $$;
@@ -197,6 +199,47 @@ begin
     perform realtime.send(jsonb_build_object('page_id', p_page_id::text, 'head_seq', v_page.crdt_seq::text),
       'doc', p_topic, false);
   end if;
+  return jsonb_build_object('seq', v_page.crdt_seq::text, 'revision', v_page.revision);
+end;
+$$;
+
+-- Same as before, with the larger update limit, so a public edit link takes what an account can.
+create or replace function blank.append_page_link_update(
+  p_page_id uuid, p_role text, p_username_slug text, p_page_slug text, p_update_base64 text, p_client_id bigint,
+  p_author_label text, p_worker_key text default null
+)
+returns jsonb
+language plpgsql security definer set search_path = ''
+as $$
+declare v_page blank.pages%rowtype; v_owner uuid; v_change bigint; v_bytes bytea;
+begin
+  perform blank.assert_crdt_worker(p_worker_key);
+  if p_role <> 'edit' or p_update_base64 is null
+    or length(p_update_base64) > 5592408 or p_client_id is null or p_client_id < 0
+    or p_author_label is null or char_length(p_author_label) > 48
+    or p_author_label !~ '^[A-Za-z][A-Za-z -]*$' then
+    raise exception 'invalid page link update' using errcode = '22023';
+  end if;
+  v_bytes := decode(p_update_base64, 'base64');
+  if octet_length(v_bytes) not between 1 and 4194304 then raise exception 'invalid page link update' using errcode = '22023'; end if;
+  if not blank.is_current_page_link(p_page_id, 'edit', p_username_slug, p_page_slug) then
+    raise exception 'page link not found' using errcode = 'PT404';
+  end if;
+  select user_id into v_owner from blank.pages where id = p_page_id and deleted_at is null;
+  if not found then raise exception 'page link not found' using errcode = 'PT404'; end if;
+  insert into blank.page_change_clock (user_id, value) values (v_owner, 0) on conflict (user_id) do nothing;
+  perform 1 from blank.page_change_clock where user_id = v_owner for update;
+  select * into v_page from blank.pages where id = p_page_id for update;
+  if not blank.is_current_page_link(p_page_id, 'edit', p_username_slug, p_page_slug)
+    or v_page.deleted_at is not null or v_page.user_id is distinct from v_owner then
+    raise exception 'page link not found' using errcode = 'PT404';
+  end if;
+  if not v_page.crdt_enabled then raise exception 'page document is not seeded' using errcode = '22023'; end if;
+  update blank.page_change_clock set value = value + 1 where user_id = v_owner returning value into v_change;
+  update blank.pages set crdt_seq = crdt_seq + 1, revision = revision + 1, change_seq = v_change, updated_at = now()
+    where id = p_page_id returning * into v_page;
+  insert into blank.page_doc_updates (page_id, seq, doc_update, author_id, author_label, client_id)
+    values (p_page_id, v_page.crdt_seq, v_bytes, auth.uid(), case when auth.uid() is null then p_author_label end, p_client_id);
   return jsonb_build_object('seq', v_page.crdt_seq::text, 'revision', v_page.revision);
 end;
 $$;

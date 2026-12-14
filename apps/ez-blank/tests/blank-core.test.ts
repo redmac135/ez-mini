@@ -265,6 +265,72 @@ test('a page deleted on one device disappears from another, even with edits it h
 	phone.closeAll();
 });
 
+test('a new page deleted while its first push is in flight stays deleted everywhere', async () => {
+	const server = new FakeBlankServer();
+	const laptop = device(server, 'ann');
+	const phone = device(server, 'ann');
+	const onLaptop = laptop.tab();
+	const onPhone = phone.tab();
+	await Promise.all([onLaptop.ws.hydrate(), onPhone.ws.hydrate()]);
+	const id = onLaptop.ws.createDraft();
+	type(onLaptop.ws, id, 'gone soon');
+	await onLaptop.ws.flush();
+
+	let release!: () => void;
+	const held = new Promise<void>((resolve) => (release = resolve));
+	server.beforeAnswer = (request) => (request.includes(`POST doc ${id} create`) ? held : undefined);
+	const push = onLaptop.sync.pushPage(id);
+	await settle();
+	await onLaptop.ws.delete(id);
+	server.beforeAnswer = null;
+	release();
+	await push;
+
+	await onLaptop.sync.syncAll();
+	await onPhone.sync.syncAll();
+	await onLaptop.sync.syncAll();
+	await settle();
+	assert.notEqual(server.pages.get(id)?.deletedAt ?? null, null);
+	assert.equal(onLaptop.ws.page(id), null);
+	assert.equal(await laptop.store.getMeta('ann', id), null);
+	assert.equal(onPhone.ws.page(id), null);
+	laptop.closeAll();
+	phone.closeAll();
+});
+
+test('a sync asked for while a pass runs runs again afterwards and sees what changed meanwhile', async () => {
+	const server = new FakeBlankServer();
+	const owner = device(server, 'owner');
+	const ownerTab = owner.tab();
+	await ownerTab.ws.hydrate();
+	const id = ownerTab.ws.createDraft();
+	type(ownerTab.ws, id, 'Plans');
+	await ownerTab.ws.flush();
+	await ownerTab.sync.syncAll();
+	const bea = device(server, 'bea');
+	const tab = bea.tab();
+	await tab.ws.hydrate();
+
+	let release!: () => void;
+	const held = new Promise<void>((resolve) => (release = resolve));
+	let reads = 0;
+	server.afterShared = () => (++reads === 1 ? held : undefined);
+	const first = tab.sync.syncNow();
+	await settle();
+	assert.equal(reads, 1);
+	// Shared after the running pass read the list: only another pass can bring it.
+	server.share(id, 'bea', 'edit');
+	const second = tab.sync.syncNow();
+	release();
+	await Promise.all([first, second]);
+	server.afterShared = null;
+	await settle();
+	assert.equal(reads, 2);
+	assert.equal(tab.ws.page(id)?.content, 'Plans');
+	owner.closeAll();
+	bea.closeAll();
+});
+
 async function sharedPage(server: FakeBlankServer, role: 'view' | 'edit') {
 	const owner = device(server, 'owner');
 	const ownerTab = owner.tab();

@@ -359,8 +359,8 @@ export class Workspace {
 	}
 
 	/**
-	 * Deletes an owned page, or removes a public-link page from this device. A deleted page
-	 * that reached the server stays as a hidden record until sync sends the delete.
+	 * Deletes an owned page, or removes a public-link page from this device. A deleted owned
+	 * page stays as a hidden record until sync sends the delete.
 	 */
 	async delete(id: string) {
 		const entry = this.entries.get(id);
@@ -372,7 +372,7 @@ export class Workspace {
 		this.emit();
 		await entry.saving;
 		if (entry.draft) return;
-		if (meta.link || !meta.remote) await this.options.store.removePage(this.scope, id);
+		if (meta.link) await this.options.store.removePage(this.scope, id);
 		else await this.options.store.updateMeta(this.scope, id, { deletedAt: this.now() });
 		this.post({ type: 'page', scope: this.scope, pageId: id, from: this.options.tabId });
 		this.options.onStored?.(id);

@@ -54,6 +54,6 @@ stored, and another account or an editor cannot create over an existing page), a
 append, the owner feed and the shared feed carry no page text and honour their cursor, a revoked share and a deleted page
 leave every recipient's list, and a deleted page refuses further updates and cannot be created again. Last, it applies
 the migration that retires whole-text sync, checks that `write_page`, `write_shared_page`, `sync_pages` and
-`shared_pages` are gone while the Worker's `seed_page_doc` remains, and runs `blank_page_local_first.sql` again.
+`shared_pages` and `seed_page_doc` are gone, and runs `blank_page_local_first.sql` again.
 
 For production rollout requirements and the sync contract, see the [API README](../../apps/api/README.md#api-shape).

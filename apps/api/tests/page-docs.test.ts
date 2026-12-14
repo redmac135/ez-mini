@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import * as Y from 'yjs';
 import { handleRequest, type Env } from '../src/index.ts';
 import { legacySessionKey } from '../src/auth/device-sessions.ts';
-import { customTitleFor, derivePageTitle, pageTopic, projectedTitle } from '../src/pages/crdt.ts';
+import { derivePageTitle, pageTopic, projectedTitle } from '../src/pages/crdt.ts';
 import { deviceSessionsNamespace } from './device-sessions-fake.ts';
 
 class MemoryKv {
@@ -210,51 +210,23 @@ test('a cursor ahead of the server fails closed', async () => {
 	assert.equal(response.status, 409);
 });
 
-test('a page written before documents existed is seeded from its own server text when first read', async () => {
-	for (const [title, content, expected] of [
-		['Pinned', 'body', seedState('body', 'Pinned')],
-		// Automatic titles stay empty in the document so they follow the merged text.
-		['body', 'body', seedState('body')]
-	] as const) {
-		let seeded = false;
-		const calls = mockSupabase(({ rpc }) => {
-			if (rpc === 'seed_page_doc') {
-				seeded = true;
-				return { conflict: false, enabled: true, revision: 3 };
-			}
-			return seeded
-				? pageDoc({ snapshot: b64(expected), title, content })
-				: pageDoc({ enabled: false, snapshot: null, title, content });
+test('a page without a document, written before documents existed, is missing', async () => {
+	for (const role of ['owner', 'edit', 'view']) {
+		const calls = mockSupabase(() =>
+			pageDoc({ role, enabled: false, snapshot: null, title: 'Pinned', content: 'body' })
+		);
+		const update = b64(editOf(seedState('hello'), (doc) => doc.getText('content').insert(0, 'x')));
+		assert.equal((await call(`/pages/${PAGE_ID}/doc`)).status, 404, role);
+		const response = await call(`/pages/${PAGE_ID}/doc`, {
+			method: 'POST',
+			body: { update, client_id: 1 }
 		});
-		const response = await call(`/pages/${PAGE_ID}/doc`);
-		assert.equal(response.status, 200);
-		assert.equal(((await response.json()) as { snapshot: string }).snapshot, b64(expected));
+		assert.equal(response.status, 404, role);
 		assert.deepEqual(
 			calls.map((entry) => entry.rpc),
-			['get_page_doc', 'seed_page_doc', 'get_page_doc']
+			['get_page_doc', 'get_page_doc']
 		);
-		assert.equal(calls[1]!.body.p_expected_revision, 3);
-		assert.equal(calls[1]!.body.p_state_base64, b64(expected));
-		assert.equal(calls[1]!.body.p_worker_key, WORKER_KEY);
 	}
-});
-
-test('a view-only recipient of a page without a document gets the same base, never stored', async () => {
-	const calls = mockSupabase(() =>
-		pageDoc({ role: 'view', enabled: false, snapshot: null, title: 'Pinned', content: 'body' })
-	);
-	const response = await call(`/pages/${PAGE_ID}/doc`);
-	assert.equal(response.status, 200);
-	const body = (await response.json()) as { snapshot: string; head_seq: string };
-	assert.deepEqual(
-		calls.map((entry) => entry.rpc),
-		['get_page_doc']
-	);
-	assert.equal(body.head_seq, '0');
-	const doc = new Y.Doc();
-	Y.applyUpdate(doc, Buffer.from(body.snapshot, 'base64'));
-	assert.equal(doc.getText('content').toString(), 'body');
-	assert.equal(doc.getText('title').toString(), 'Pinned');
 });
 
 test('a first push creates the page as the session account, then appends its update', async () => {
@@ -377,7 +349,7 @@ test('view-only access, unseeded pages and malformed updates never append', asyn
 	const update = b64(editOf(seedState('hello'), (doc) => doc.getText('content').insert(0, 'x')));
 	for (const [doc, status, body] of [
 		[pageDoc({ role: 'view' }), 403, { update, client_id: 1 }],
-		[pageDoc({ role: 'view', enabled: false, snapshot: null }), 403, { update, client_id: 1 }],
+		[pageDoc({ role: 'view', enabled: false, snapshot: null }), 404, { update, client_id: 1 }],
 		[pageDoc(), 400, { update: b64(new Uint8Array([255, 255, 255, 255])), client_id: 1 }]
 	] as const) {
 		const calls = mockSupabase(() => doc);
@@ -423,7 +395,6 @@ test('the worker key never appears in a response, even when Supabase refuses it'
 	]) {
 		for (const [label, options, doc, keyCall] of [
 			['append', { method: 'POST', body: { update, client_id: 1 } }, pageDoc(), 1],
-			['seed on read', {}, pageDoc({ enabled: false, snapshot: null }), 1],
 			[
 				'create',
 				{
@@ -557,8 +528,6 @@ test('the doorbell topic needs a configured secret and read access', async () =>
 test('server and client agree on automatic and custom titles', () => {
 	assert.equal(derivePageTitle('\n  # Hello   there \nbody'), '# Hello there');
 	assert.equal(derivePageTitle(''), 'Untitled');
-	assert.equal(customTitleFor('# Hello there', '# Hello there\n'), '');
-	assert.equal(customTitleFor('Pinned', 'body'), 'Pinned');
 	assert.equal(projectedTitle('', 'first\nsecond'), 'first');
 	assert.equal(projectedTitle(' Pinned ', 'first'), 'Pinned');
 });
