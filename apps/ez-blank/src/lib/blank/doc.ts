@@ -42,11 +42,7 @@ export interface ResolvedCursor {
 }
 
 export function newPageDoc(): Y.Doc {
-	// Client ID 0 is reserved for the base the server builds from a page written before
-	// documents existed; nothing else may write under it.
-	const doc = new Y.Doc({ gc: true });
-	if (doc.clientID === 0) doc.clientID = 1;
-	return doc;
+	return new Y.Doc({ gc: true });
 }
 
 export function derivePageTitle(content: string): string {
