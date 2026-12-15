@@ -101,8 +101,15 @@ test('tabs of one browser type into one page together, keep every character, and
 	}
 	// Every tab types its own word at the same time.
 	await Promise.all(tabs.map((tab, index) => typeAtEnd(tab, ` t${index}`)));
+	// Characters typed at the same spot may interleave, so assert none were lost, not that words stay whole.
+	const typed = [...' t0 t1 t2 t3'].sort().join('');
 	for (const tab of tabs) {
-		await expect.poll(() => text(tab)).toMatch(/^base(?=.* t0)(?=.* t1)(?=.* t2)(?=.* t3)/s);
+		await expect
+			.poll(async () => {
+				const value = await text(tab);
+				return value.startsWith('base') ? [...value.slice(4)].sort().join('') : value;
+			})
+			.toBe(typed);
 	}
 	const texts = await Promise.all(tabs.map(text));
 	expect(new Set(texts).size).toBe(1);
@@ -144,6 +151,10 @@ test('deleting a page removes it from every tab, and a stale tab cannot bring it
 	await openPages(one);
 	await one.getByRole('button', { name: 'New page' }).click();
 	await editorOf(one).pressSequentially('Delete me');
+	await expect
+		.poll(async () => (await readStored(one)).map((entry) => entry.content))
+		.toContain('Delete me');
+	const deletedPage = (await readStored(one)).find((entry) => entry.content === 'Delete me')!;
 	const two = await context.newPage();
 	await dropBroadcastNotices(two);
 	await two.goto('/');
@@ -159,8 +170,17 @@ test('deleting a page removes it from every tab, and a stale tab cannot bring it
 	await typeAtEnd(two, ' again');
 	await expect(editorOf(two)).toHaveText('Keep me');
 	await expect
-		.poll(async () => (await readStored(one)).map((entry) => entry.content))
+		.poll(async () =>
+			(await readStored(one))
+				.filter((entry) => entry.deletedAt === null)
+				.map((entry) => entry.content)
+		)
 		.toEqual(['Keep me']);
+	const retained = (await readStored(one)).find((entry) => entry.id === deletedPage.id);
+	if (retained) {
+		expect(retained.deletedAt).not.toBeNull();
+		expect(retained.content).toBe('Delete me');
+	}
 });
 
 test('signed out, pages stay in this browser, never reach the API, and say so', async ({
