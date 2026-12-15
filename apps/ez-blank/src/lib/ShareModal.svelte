@@ -89,7 +89,6 @@
 	let copiedLinkId = $state<string | null>(null);
 	let copiedTimer: ReturnType<typeof setTimeout> | undefined;
 	/** Rows whose URL is open; a link just created starts open. */
-	let openLinkIds = $state<string[]>([]);
 	let linkMenuId = $state<string>();
 	let linkMenuButton: HTMLButtonElement | undefined;
 	let slugTimer: ReturnType<typeof setTimeout> | undefined;
@@ -204,7 +203,8 @@
 			usernameSlug = typeof slugResult.username_slug === 'string' ? slugResult.username_slug : null;
 			slugDraft = savedSlug || normalizeSlug(pageTitle);
 			linksLoaded = true;
-			if (slugDraft) void checkSlug(slugDraft);
+			if (slugDraft && slugDraft !== savedSlug) void checkSlug(slugDraft);
+			else slugStatus = 'idle';
 		} catch (error) {
 			if (stillCurrent(signal)) linkError = message(error, 'Could not load link settings.');
 		} finally {
@@ -269,7 +269,6 @@
 			const record = await linkApi.createLink(pageId, newLinkRole, newLinkLabel.trim(), signal);
 			if (!stillCurrent(signal)) return;
 			links = [...links, record];
-			openLinkIds = [...openLinkIds, record.id];
 			newLinkLabel = '';
 			await copyLink(record);
 		} catch (error) {
@@ -289,7 +288,6 @@
 			await linkApi.revokeLink(pageId, id, signal);
 			if (!stillCurrent(signal)) return;
 			links = links.filter((item) => item.id !== id);
-			openLinkIds = openLinkIds.filter((open) => open !== id);
 		} catch (error) {
 			if (stillCurrent(signal)) linkError = message(error, 'Could not revoke the link. Try again.');
 		} finally {
@@ -328,14 +326,7 @@
 			copiedTimer = setTimeout(() => (copiedLinkId = null), COPIED_MS);
 		} catch {
 			linkError = 'Could not copy the link. Select it and copy by hand.';
-			if (!openLinkIds.includes(item.id)) openLinkIds = [...openLinkIds, item.id];
 		}
-	}
-
-	function toggleLinkOpen(id: string) {
-		openLinkIds = openLinkIds.includes(id)
-			? openLinkIds.filter((open) => open !== id)
-			: [...openLinkIds, id];
 	}
 
 	function closeLinkMenu(restoreFocus = false) {
@@ -413,6 +404,8 @@
 			if (!stillCurrent(signal)) return;
 			savedSlug = result.slug;
 			slugDraft = result.slug;
+			slugRequest?.abort();
+			slugStatus = 'idle';
 			slugJustSaved = true;
 		} catch (error) {
 			if (stillCurrent(signal))
@@ -754,12 +747,7 @@
 					<h4>Active links ({links.length})</h4>
 					{#each links as item (item.id)}
 						<div class="link-row">
-							<button
-								type="button"
-								class="link-name"
-								aria-expanded={openLinkIds.includes(item.id)}
-								onclick={() => toggleLinkOpen(item.id)}
-							>
+							<span class="link-name">
 								<svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
 									{#if item.role === 'view'}
 										<path d="M1 8s2.5-4.5 7-4.5S15 8 15 8s-2.5 4.5-7 4.5S1 8 1 8z" />
@@ -772,7 +760,7 @@
 									>{item.role === 'view' ? 'Can view' : 'Can edit'}:</span
 								>
 								<span class="link-label">{item.label || 'Unlabeled'}</span>
-							</button>
+							</span>
 							<div class="access-menu">
 								<button
 									type="button"
@@ -808,32 +796,30 @@
 								{/if}
 							</div>
 						</div>
-						{#if openLinkIds.includes(item.id)}
-							<div class="url-field">
-								<input
-									aria-label={`${item.label || 'Unlabeled'} link URL`}
-									readonly
-									value={urlFor(item)}
-									onfocus={(event) => event.currentTarget.select()}
-									onclick={(event) => event.currentTarget.select()}
-								/>
-								<button
-									type="button"
-									class="icon-button"
-									aria-label={`Copy URL for ${item.label || 'Unlabeled'}`}
-									onclick={() => void copyLink(item)}
-								>
-									<svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
-										{#if copiedLinkId === item.id}
-											<path d="M3 8.5l3.2 3.2L13 4.8" />
-										{:else}
-											<rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
-											<path d="M10.5 5.5v-2a1 1 0 00-1-1h-6a1 1 0 00-1 1v6a1 1 0 001 1h2" />
-										{/if}
-									</svg>
-								</button>
-							</div>
-						{/if}
+						<div class="url-field">
+							<input
+								aria-label={`${item.label || 'Unlabeled'} link URL`}
+								readonly
+								value={urlFor(item)}
+								onfocus={(event) => event.currentTarget.select()}
+								onclick={(event) => event.currentTarget.select()}
+							/>
+							<button
+								type="button"
+								class="icon-button"
+								aria-label={`Copy URL for ${item.label || 'Unlabeled'}`}
+								onclick={() => void copyLink(item)}
+							>
+								<svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
+									{#if copiedLinkId === item.id}
+										<path d="M3 8.5l3.2 3.2L13 4.8" />
+									{:else}
+										<rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
+										<path d="M10.5 5.5v-2a1 1 0 00-1-1h-6a1 1 0 00-1 1v6a1 1 0 001 1h2" />
+									{/if}
+								</svg>
+							</button>
+						</div>
 					{/each}
 					{#if linksLoading}<p class="status" role="status">Loading…</p>{/if}
 					{#if linkError}<p class="error" role="alert">{linkError}</p>{/if}
@@ -1030,12 +1016,6 @@
 		align-items: center;
 		gap: var(--space-2);
 		padding: var(--space-1) 0;
-		border: 0;
-		background: transparent;
-		color: var(--color-fg);
-		font: inherit;
-		text-align: left;
-		cursor: pointer;
 	}
 	.link-label {
 		overflow: hidden;

@@ -450,12 +450,11 @@ test('owners save canonical page URLs, set the public level and manage revocable
 	await expect(dialog.locator('.link-row')).toHaveCount(1);
 	await expect(dialog.getByRole('textbox', { name: 'Reviewers link URL' })).toHaveCount(0);
 
-	// The URL is still there after the dialog is reopened, selects whole on click and copies.
+	// Each link's URL is always shown, selects whole on click and is the only copy control.
 	await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
 	await dialog.getByRole('button', { name: 'Done' }).click();
 	const reopened = await openShare(page);
 	await expect(reopened.locator('.link-row')).toHaveCount(1);
-	await reopened.getByRole('button', { name: /^Can (view|edit): Design review/ }).click();
 	const reopenedUrl = reopened.getByRole('textbox', { name: 'Design review link URL' });
 	await expect(reopenedUrl).toHaveValue(/\/share#fake-secret-key-number-1-/);
 	await reopenedUrl.click();
@@ -464,7 +463,7 @@ test('owners save canonical page URLs, set the public level and manage revocable
 			(input: HTMLInputElement) => input.selectionEnd! - input.selectionStart!
 		)
 	).toBe((await reopenedUrl.inputValue()).length);
-	await expect(reopened.getByText('Address saved')).toHaveCount(0);
+	await expect(reopened.locator('.slug-field > p')).toHaveCount(0);
 	await expect(reopened.getByRole('button', { name: /^Copy link/ })).toHaveCount(0);
 	const copy = reopened.getByRole('button', { name: 'Copy URL for Design review' });
 	await copy.click();
