@@ -420,7 +420,6 @@ function requireWorkerKey(env: Env) {
 	return env.CRDT_WORKER_KEY;
 }
 
-/** Document writes come only from an allowed app origin, as JSON (so CORS preflights). */
 async function loadPageDoc(env: Env, active: StoredSession, pageId: string, sinceSeq: string) {
 	return withDocument(
 		await supabaseRest<PageDocRecord>(env, active, '/rpc/get_page_doc', {
