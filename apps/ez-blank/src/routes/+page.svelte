@@ -73,6 +73,7 @@
 	import { connectSupabaseRealtime, createDoorbell } from '$lib/blank/doorbell';
 	import { createLiveRoom, type LiveJoin, type LivePeer } from '$lib/blank/live-room';
 	import { deferredStore, openLocalStore } from '$lib/blank/local-store';
+	import { importLegacyOnce } from '$lib/blank/legacy-import';
 	import { browserLocks } from '$lib/blank/locks';
 	import {
 		forgetScope,
@@ -1531,7 +1532,14 @@
 
 		// Synchronous, in the same task as the first render: the editor shows at once, from the
 		// last picture of the page, while IndexedDB opens and the account is checked.
-		const store = deferredStore(() => openLocalStore());
+		const store = deferredStore(async () => {
+			const opened = await openLocalStore();
+			// Pages saved by Blank before version 4 come across before any page list is read.
+			await importLegacyOnce(opened, browserLocks()).catch((error) =>
+				console.error('Importing pages from the earlier Blank database failed', error)
+			);
+			return opened;
+		});
 		void store.ready().then(
 			(opened) => (storeDurable = opened.durable),
 			() => {}
