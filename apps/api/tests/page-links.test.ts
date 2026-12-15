@@ -146,15 +146,14 @@ test('owner link management requires an active session', async () => {
 	);
 });
 
-test('creating an unlisted link returns a 128-bit-plus key once and stores only its hash', async () => {
+test('creating an unlisted link makes a 128-bit-plus key and hands it to the owner-only function', async () => {
 	await signInOwner();
 	const calls = mockSupabase(() => ({
 		id: 'b5e2d6f0-3c2a-4a43-9d8e-0c3f2a1b7e11',
 		role: 'edit',
 		label: 'Team',
-		created_at: '2026-12-15T00:00:00Z',
-		username_slug: 'bob-marley',
-		page_slug: 'trip-plans'
+		key: 'echoed-by-database',
+		created_at: '2026-12-15T00:00:00Z'
 	}));
 	const response = await request(`/pages/${PAGE_ID}/links`, {
 		method: 'POST',
@@ -162,8 +161,7 @@ test('creating an unlisted link returns a 128-bit-plus key once and stores only 
 		session: true
 	});
 	assert.equal(response.status, 200);
-	const created = (await response.json()) as { key: string; role: string };
-	assert.match(created.key, /^[A-Za-z0-9_-]{32}$/); // 24 bytes = 192 bits
+	const created = (await response.json()) as { role: string };
 	assert.equal(created.role, 'edit');
 	assert.equal(calls[0]?.rpc, 'create_page_link_key');
 	assert.equal(calls[0]?.authorization, 'Bearer owner-access');
@@ -171,16 +169,17 @@ test('creating an unlisted link returns a 128-bit-plus key once and stores only 
 		p_page_id: PAGE_ID,
 		p_role: 'edit',
 		p_label: 'Team',
-		p_key_hash: await sha256Hex(created.key)
+		p_key: calls[0]?.body.p_key
 	});
-	assert.equal(JSON.stringify(calls[0]?.body).includes(created.key), false);
+	assert.match(String(calls[0]?.body.p_key), /^[A-Za-z0-9_-]{32}$/); // 24 bytes = 192 bits
 
 	const second = await request(`/pages/${PAGE_ID}/links`, {
 		method: 'POST',
 		body: { role: 'view' },
 		session: true
 	});
-	assert.notEqual(((await second.json()) as { key: string }).key, created.key);
+	assert.equal(second.status, 200);
+	assert.notEqual(calls[1]?.body.p_key, calls[0]?.body.p_key);
 
 	for (const body of [
 		{ role: 'owner' },
@@ -190,6 +189,50 @@ test('creating an unlisted link returns a 128-bit-plus key once and stores only 
 		const bad = await request(`/pages/${PAGE_ID}/links`, { method: 'POST', body, session: true });
 		assert.equal(bad.status, 400);
 	}
+});
+
+test('changing an unlisted link between view and edit goes to the owner-only function', async () => {
+	await signInOwner();
+	const calls = mockSupabase(() => ({ changed: true, role: 'view' }));
+	const keyId = 'b5e2d6f0-3c2a-4a43-9d8e-0c3f2a1b7e11';
+	const changed = await request(`/pages/${PAGE_ID}/links/${keyId}`, {
+		method: 'PATCH',
+		body: { role: 'view' },
+		session: true
+	});
+	assert.equal(changed.status, 200);
+	assert.equal(calls[0]?.rpc, 'set_page_link_key_role');
+	assert.deepEqual(calls[0]?.body, { p_page_id: PAGE_ID, p_key_id: keyId, p_role: 'view' });
+	const invalid = await request(`/pages/${PAGE_ID}/links/${keyId}`, {
+		method: 'PATCH',
+		body: { role: 'owner' },
+		session: true
+	});
+	assert.equal(invalid.status, 400);
+});
+
+test('an unlisted link opens with its key alone, naming neither account nor page', async () => {
+	const calls = mockSupabase(() => documentRecord('view'));
+	const resolved = await request('/links/resolve', { linkKey: KEY });
+	assert.equal(resolved.status, 200);
+	const doc = await request(`/links/${PAGE_ID}/doc`, { linkKey: KEY });
+	assert.equal(doc.status, 200);
+	const hash = await sha256Hex(KEY);
+	for (const call of calls) {
+		assert.equal(call.body.p_username_slug, null);
+		assert.equal(call.body.p_page_slug, null);
+		assert.equal(call.body.p_key_hash, hash);
+	}
+});
+
+test('a half-named vanity route is refused even with a key', async () => {
+	const calls = mockSupabase(() => documentRecord('view'));
+	assert.equal((await request('/links/resolve?username=bob-marley', { linkKey: KEY })).status, 404);
+	assert.equal(
+		(await request(`/links/${PAGE_ID}/doc?page=trip-plans`, { linkKey: KEY })).status,
+		404
+	);
+	assert.equal(calls.length, 0);
 });
 
 test('public level and revoke go to the owner-only functions', async () => {

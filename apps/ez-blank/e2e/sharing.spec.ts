@@ -166,18 +166,12 @@ async function mockOwner(
 				id: `00000000-0000-4000-8000-00000000000${keyCounter}`,
 				role,
 				label,
+				key: `fake-secret-key-number-${keyCounter}-abcdefghijklmnop`,
 				created_at: timestamp,
 				last_used_at: null
 			};
 			pageLinks = [...pageLinks, created];
-			return route.fulfill({
-				json: {
-					...created,
-					key: `fake-secret-key-number-${keyCounter}-abcdefghijklmnop`,
-					username_slug: usernameSlug,
-					page_slug: pageSlug
-				}
-			});
+			return route.fulfill({ json: created });
 		}
 		if (path === `/v1/pages/${linkPageId}/links/public`) {
 			publicLevel = request.postDataJSON().level;
@@ -187,6 +181,13 @@ async function mockOwner(
 		}
 		const revokeMatch = new RegExp(`^/v1/pages/${linkPageId}/links/([0-9a-f-]{36})$`).exec(path);
 		if (revokeMatch) {
+			if (method === 'PATCH') {
+				const { role } = request.postDataJSON();
+				pageLinks = pageLinks.map((link) =>
+					link.id === revokeMatch[1] ? { ...link, role } : link
+				);
+				return route.fulfill({ json: { changed: true, role } });
+			}
 			if (method === 'DELETE') pageLinks = pageLinks.filter((link) => link.id !== revokeMatch[1]);
 			return route.fulfill({ json: { removed: true } });
 		}
@@ -200,7 +201,7 @@ async function mockOwner(
 						.replace(/[^a-z0-9]+/g, '-')
 						.replace(/^-|-$/g, '');
 					return route.fulfill({
-						json: { available: true, slug: normalized }
+						json: { available: normalized !== 'taken-name', slug: normalized }
 					});
 				}
 				return route.fulfill({ json: { slug: pageSlug, username_slug: usernameSlug } });
@@ -388,62 +389,83 @@ test('owners save canonical page URLs, set the public level and manage revocable
 		timeout: 20000
 	});
 	const dialog = await openShare(page);
-	const pageUrl = dialog.getByRole('textbox', { name: 'Page URL' });
+	const pageUrl = dialog.getByRole('textbox', { name: /\/account\// });
 	await expect(pageUrl).toHaveValue('trip-plans');
 	await expect(dialog.getByText('Available', { exact: true })).toBeVisible();
+	await pageUrl.fill('taken-name');
+	await expect(dialog.getByText('Address unavailable')).toBeVisible();
+	await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
 	await pageUrl.fill('Trip Plans');
 	await expect(dialog.getByText('Available', { exact: true })).toBeVisible();
-	await dialog.getByRole('button', { name: 'Save URL' }).click();
-	await expect(dialog.getByRole('status').filter({ hasText: 'Public URL saved' })).toContainText(
-		'/account/trip-plans'
-	);
+	await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect(dialog.getByText('Address saved')).toBeVisible();
 
 	// Public view applies at once; public edit asks first and can be cancelled.
-	const level = (name: string) => dialog.getByRole('radio', { name });
-	await expect(level(/Private/)).toBeChecked();
-	await level(/Public view/).check();
-	await expect(dialog.getByRole('status').filter({ hasText: 'can now view' })).toBeVisible();
-	await level(/Public edit/).click();
-	await expect(dialog.getByRole('alertdialog')).toContainText('will be able to change it');
+	const level = (name: string) => dialog.getByRole('radio', { name, exact: true });
+	await expect(level('Private')).toBeChecked();
+	await level('Public view').check();
+	await expect(level('Public view')).toBeChecked();
+	await level('Public edit').click();
+	await expect(dialog.getByRole('alertdialog')).toHaveText(
+		/Anyone who knows this page's URL will be able to edit/
+	);
 	await dialog.getByRole('button', { name: 'Cancel' }).click();
-	await expect(level(/Public view/)).toBeChecked();
-	await level(/Public edit/).click();
-	await dialog.getByRole('button', { name: 'Allow public editing' }).click();
-	await expect(dialog.getByRole('status').filter({ hasText: 'can now edit' })).toBeVisible();
-	await expect(level(/Public edit/)).toBeChecked();
-	await level(/Private/).check();
-	await expect(dialog.getByRole('status').filter({ hasText: 'no longer public' })).toBeVisible();
+	await expect(level('Public view')).toBeChecked();
+	await level('Public edit').click();
+	await dialog.getByRole('button', { name: 'Allow public edit' }).click();
+	await expect(level('Public edit')).toBeChecked();
+	await level('Private').check();
+	await expect(level('Private')).toBeChecked();
 
-	// Each unlisted link has its own label, role and secret; the secret is shown once.
+	// Each unlisted link has its own label and role. Its URL names no account or page.
 	await dialog.getByLabel('Label').fill('Design review');
 	await dialog.getByLabel('Access', { exact: true }).selectOption('edit');
 	await dialog.getByRole('button', { name: 'Create & copy link' }).click();
 	const editUrl = dialog.getByRole('textbox', { name: 'Design review link URL' });
-	await expect(editUrl).toHaveValue(/\/account\/trip-plans#k=fake-secret-key-number-1-/);
-	await expect(editUrl).not.toHaveValue(/access=edit/);
+	await expect(editUrl).toHaveValue(/\/l#k=fake-secret-key-number-1-/);
+	await expect(editUrl).not.toHaveValue(/trip-plans|account|access=edit/);
 	await dialog.getByLabel('Label').fill('Reviewers');
 	await dialog.getByRole('button', { name: 'Create & copy link' }).click();
-	const viewUrl = dialog.getByRole('textbox', { name: 'Reviewers link URL' });
-	await expect(viewUrl).toHaveValue(/#k=fake-secret-key-number-2-/);
-	await expect(dialog.locator('.link-row')).toHaveCount(2);
-	await dialog
-		.locator('.link-row')
-		.filter({ hasText: 'Reviewers' })
-		.getByRole('button', { name: 'Revoke' })
-		.click();
-	await expect(dialog.locator('.link-row')).toHaveCount(1);
-	await expect(viewUrl).toHaveCount(0);
-	await expect(editUrl).toBeVisible();
+	await expect(dialog.getByRole('textbox', { name: 'Reviewers link URL' })).toHaveValue(
+		/#k=fake-secret-key-number-2-/
+	);
+	await expect(dialog.getByRole('heading', { name: 'Active links (2)' })).toBeVisible();
+	const row = (label: string) => dialog.locator('.link-row').filter({ hasText: label });
+	await expect(row('Design review')).toContainText('Can edit');
 
-	// Reopening the dialog reads the saved links but never their secrets.
+	// Change access swaps view and edit at once, with no chooser; revoke removes the row.
+	await row('Design review')
+		.getByRole('button', { name: /^Options for/ })
+		.click();
+	await dialog.getByRole('menuitem', { name: 'Change access' }).click();
+	await expect(row('Design review')).toContainText('Can view');
+	await row('Reviewers')
+		.getByRole('button', { name: /^Options for/ })
+		.click();
+	await dialog.getByRole('menuitem', { name: 'Revoke' }).click();
+	await expect(dialog.locator('.link-row')).toHaveCount(1);
+	await expect(dialog.getByRole('textbox', { name: 'Reviewers link URL' })).toHaveCount(0);
+
+	// The URL is still there after the dialog is reopened, selects whole on click and copies.
+	await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
 	await dialog.getByRole('button', { name: 'Done' }).click();
 	const reopened = await openShare(page);
 	await expect(reopened.locator('.link-row')).toHaveCount(1);
-	await expect(reopened.getByText('Design review', { exact: true })).toBeVisible();
-	await expect(reopened.getByRole('textbox', { name: 'Design review link URL' })).toHaveCount(0);
-	await expect(
-		reopened.getByText('The secret is shown only when the link is created')
-	).toBeVisible();
+	await reopened.getByRole('button', { name: /^Can (view|edit): Design review/ }).click();
+	const reopenedUrl = reopened.getByRole('textbox', { name: 'Design review link URL' });
+	await expect(reopenedUrl).toHaveValue(/\/l#k=fake-secret-key-number-1-/);
+	await reopenedUrl.click();
+	expect(
+		await reopenedUrl.evaluate(
+			(input: HTMLInputElement) => input.selectionEnd! - input.selectionStart!
+		)
+	).toBe((await reopenedUrl.inputValue()).length);
+	const copy = reopened.getByRole('button', { name: 'Copy URL for Design review' });
+	await copy.click();
+	await expect(copy.locator('path[d^="M3 8.5"]')).toHaveCount(1);
+	await expect
+		.poll(() => page.evaluate(() => navigator.clipboard.readText()))
+		.toMatch(/\/l#k=fake-secret-key-number-1-/);
 });
 
 test('typing checks only the committed address and a limited lookup can be retried', async ({
@@ -497,7 +519,7 @@ test('opening sharing on an unpublished page saves nothing until the owner saves
 	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
 	await expect(editor).toBeVisible();
 	const blankDialog = await openShare(page);
-	await expect(blankDialog.getByRole('textbox', { name: 'Page URL' })).toBeEnabled();
+	await expect(blankDialog.locator('#page-link-slug')).toBeEnabled();
 	await page.waitForTimeout(1000);
 	const created = () => requests.some((request) => /^POST \/v1\/pages\/[^/]+\/doc$/.test(request));
 	expect(created()).toBe(false);
@@ -509,13 +531,10 @@ test('opening sharing on an unpublished page saves nothing until the owner saves
 	await editor.click();
 	await page.keyboard.type('Trip plans');
 	const dialog = await openShare(page);
-	const pageUrl = dialog.getByRole('textbox', { name: 'Page URL' });
-	await expect(pageUrl).toHaveValue('trip-plans');
+	await expect(dialog.locator('#page-link-slug')).toHaveValue('trip-plans');
 	await expect(dialog.getByText('Set a username in Profile', { exact: false })).toHaveCount(0);
-	await dialog.getByRole('button', { name: 'Save URL' }).click();
-	await expect(dialog.getByRole('status').filter({ hasText: 'Public URL saved' })).toContainText(
-		'/account/trip-plans'
-	);
+	await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect(dialog.getByText('Address saved')).toBeVisible();
 	const write = requests.findIndex((request) => /^POST \/v1\/pages\/[^/]+\/doc$/.test(request));
 	const save = requests.findIndex((request) => /^PUT \/v1\/pages\/[^/]+\/slug$/.test(request));
 	expect(write).toBeGreaterThanOrEqual(0);

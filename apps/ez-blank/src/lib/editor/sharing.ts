@@ -17,6 +17,8 @@ export interface PageLinkKeyRecord {
 	id: string;
 	role: PageShareRole;
 	label: string;
+	/** The link's secret. The owner reads it again whenever they reopen the dialog. */
+	key: string;
 	created_at: string;
 	last_used_at: string | null;
 }
@@ -24,13 +26,6 @@ export interface PageLinkKeyRecord {
 export interface PageLinkSettings {
 	public: PublicLevel;
 	keys: PageLinkKeyRecord[];
-}
-
-/** The one time an unlisted link's secret is available: it is not stored anywhere readable. */
-export interface CreatedPageLink extends PageLinkKeyRecord {
-	key: string;
-	username_slug: string;
-	page_slug: string;
 }
 
 export interface PageLinkSharingApi {
@@ -45,7 +40,13 @@ export interface PageLinkSharingApi {
 		role: PageShareRole,
 		label: string,
 		signal: AbortSignal
-	): Promise<CreatedPageLink>;
+	): Promise<PageLinkKeyRecord>;
+	setLinkRole(
+		pageId: string,
+		keyId: string,
+		role: PageShareRole,
+		signal: AbortSignal
+	): Promise<{ changed: boolean; role: PageShareRole }>;
 	revokeLink(pageId: string, keyId: string, signal: AbortSignal): Promise<{ removed: boolean }>;
 	getPageSlug(
 		pageId: string,
@@ -88,7 +89,9 @@ export function readLinkKey(hash: string) {
 	return key && /^[A-Za-z0-9_-]{22,86}$/.test(key) ? key : null;
 }
 
-/** A link a person can share: the page's route, plus its secret after the `#` when unlisted. */
-export function composeLinkUrl(origin: string, username: string, page: string, key?: string) {
-	return `${origin}/${username}/${page}${key ? `#k=${key}` : ''}`;
+/** The URL of an unlisted link. It names neither the account nor the page, so renaming either keeps it working. */
+export function composeLinkUrl(origin: string, key: string) {
+	return `${origin}${UNLISTED_LINK_PATH}#k=${key}`;
 }
+
+export const UNLISTED_LINK_PATH = '/l';

@@ -2,8 +2,10 @@
 --
 -- A page has one public setting (absent = private, 'view' or 'edit'): anyone who knows the
 -- vanity path gets that role. It also has any number of unlisted links, each a random key
--- held only by whoever the owner gave the URL to. Only the SHA-256 of a key is stored, so a
--- database leak cannot reveal a live link, and every key has its own role, label and revoke.
+-- held only by whoever the owner gave the URL to. A key alone grants its role: the link does
+-- not contain the account or page name, so renaming either never changes an unlisted link.
+-- The owner can read a link's URL again later, so the key is stored next to its SHA-256, which
+-- is what visitors are looked up by. Every key has its own role, label and revoke.
 --
 -- The previous model gave a page one view row and one edit row, both reachable by the vanity
 -- path alone. Existing active rows become the public setting (edit wins when both are active),
@@ -26,6 +28,7 @@ create table if not exists blank.page_link_keys (
   page_id uuid not null references blank.pages(id) on delete cascade,
   role text not null check (role in ('view', 'edit')),
   key_hash bytea not null unique check (octet_length(key_hash) = 32),
+  key text not null check (key ~ '^[A-Za-z0-9_-]{22,86}$' and key_hash = sha256(convert_to(key, 'UTF8'))),
   label text not null default '' check (char_length(label) <= 48),
   created_by uuid not null references auth.users(id) on delete cascade,
   created_at timestamptz not null default now(),
@@ -56,9 +59,10 @@ drop function if exists blank.resolve_page_link(text, text, text);
 drop function if exists blank.create_page_link(uuid, text);
 drop function if exists blank.revoke_page_link(uuid, text);
 
--- The one place that decides what a visitor may do. The vanity path must match the page, then
--- the role is the higher of the page's public level and the role of a live key. A wrong or
--- revoked key on a private page and a page that does not exist give the same answer: null.
+-- The one place that decides what a visitor may do: the higher of the page's public level
+-- (only when the vanity path matches the page) and the role of a live key (the key alone is
+-- enough). A wrong or revoked key on a private page and a page that does not exist give the
+-- same answer: null.
 create or replace function blank.page_link_grant(
   p_page_id uuid, p_username_slug text, p_page_slug text, p_key_hash text
 )
@@ -67,13 +71,17 @@ language plpgsql stable security definer set search_path = ''
 as $$
 declare v_public text; v_key text;
 begin
-  if not exists (
+  if not exists (select 1 from blank.pages p where p.id = p_page_id and p.deleted_at is null) then
+    return null;
+  end if;
+  if p_username_slug is not null and p_page_slug is not null and exists (
     select 1 from blank.pages p
       join blank.usernames u on u.user_id = p.user_id
       join blank.page_slugs s on s.page_id = p.id and s.user_id = p.user_id
-    where p.id = p_page_id and p.deleted_at is null and u.slug = p_username_slug and s.slug = p_page_slug
-  ) then return null; end if;
-  select a.level into v_public from blank.page_public_access a where a.page_id = p_page_id;
+    where p.id = p_page_id and u.slug = p_username_slug and s.slug = p_page_slug
+  ) then
+    select a.level into v_public from blank.page_public_access a where a.page_id = p_page_id;
+  end if;
   if p_key_hash is not null and p_key_hash ~ '^[0-9a-f]{64}$' then
     select k.role into v_key from blank.page_link_keys k
       where k.page_id = p_page_id and k.key_hash = decode(p_key_hash, 'hex') and k.revoked_at is null;
@@ -97,14 +105,14 @@ begin
   end if;
   select coalesce(a.level, 'private') into v_level
     from (select 1) x left join blank.page_public_access a on a.page_id = p_page_id;
-  select coalesce(jsonb_agg(jsonb_build_object('id', k.id, 'role', k.role, 'label', k.label,
+  select coalesce(jsonb_agg(jsonb_build_object('id', k.id, 'role', k.role, 'label', k.label, 'key', k.key,
       'created_at', k.created_at, 'last_used_at', k.last_used_at) order by k.created_at), '[]'::jsonb)
     into v_keys from blank.page_link_keys k where k.page_id = p_page_id and k.revoked_at is null;
   return jsonb_build_object('public', v_level, 'keys', v_keys);
 end;
 $$;
 
--- Sharing by path needs a synced page with a username and page URL, as before.
+-- Sharing needs a synced page. The vanity path is returned when set; only public access needs it.
 create or replace function blank.assert_page_linkable(p_page_id uuid, p_user uuid)
 returns jsonb
 language plpgsql security definer set search_path = ''
@@ -121,9 +129,6 @@ begin
   select u.slug, s.slug into v_username, v_slug
     from blank.usernames u join blank.page_slugs s on s.user_id = u.user_id
     where u.user_id = p_user and s.page_id = p_page_id;
-  if v_username is null or v_slug is null then
-    raise exception 'username and page URL must be set before sharing' using errcode = '22023';
-  end if;
   return jsonb_build_object('username', v_username, 'slug', v_slug);
 end;
 $$;
@@ -146,35 +151,37 @@ begin
     return jsonb_build_object('public', 'private');
   end if;
   v_target := blank.assert_page_linkable(p_page_id, v_user);
+  if v_target->>'username' is null or v_target->>'slug' is null then
+    raise exception 'username and page URL must be set before sharing' using errcode = '22023';
+  end if;
   insert into blank.page_public_access (page_id, level, set_by) values (p_page_id, p_level, v_user)
     on conflict (page_id) do update set level = excluded.level, set_by = excluded.set_by, updated_at = now();
   return jsonb_build_object('public', p_level, 'username_slug', v_target->>'username', 'page_slug', v_target->>'slug');
 end;
 $$;
 
--- The Worker makes the key and sends only its hash; the key itself is never stored.
+-- The Worker makes the key and sends it with its hash; the database checks they match.
 create or replace function blank.create_page_link_key(
-  p_page_id uuid, p_role text, p_label text, p_key_hash text
+  p_page_id uuid, p_role text, p_label text, p_key text
 )
 returns jsonb
 language plpgsql security definer set search_path = ''
 as $$
-declare v_user uuid := auth.uid(); v_target jsonb; v_id uuid; v_created timestamptz; v_label text := btrim(coalesce(p_label, ''));
+declare v_user uuid := auth.uid(); v_id uuid; v_created timestamptz; v_label text := btrim(coalesce(p_label, ''));
 begin
   if v_user is null then raise exception 'authentication required' using errcode = '42501'; end if;
   if p_role not in ('view', 'edit') or char_length(v_label) > 48
-    or p_key_hash is null or p_key_hash !~ '^[0-9a-f]{64}$' then
+    or p_key is null or p_key !~ '^[A-Za-z0-9_-]{22,86}$' then
     raise exception 'invalid link' using errcode = '22023';
   end if;
-  v_target := blank.assert_page_linkable(p_page_id, v_user);
+  perform blank.assert_page_linkable(p_page_id, v_user);
   if (select count(*) from blank.page_link_keys k where k.page_id = p_page_id and k.revoked_at is null) >= 20 then
     raise exception 'a page can have at most 20 unlisted links' using errcode = '53400';
   end if;
-  insert into blank.page_link_keys (page_id, role, key_hash, label, created_by)
-    values (p_page_id, p_role, decode(p_key_hash, 'hex'), v_label, v_user)
+  insert into blank.page_link_keys (page_id, role, key_hash, key, label, created_by)
+    values (p_page_id, p_role, sha256(convert_to(p_key, 'UTF8')), p_key, v_label, v_user)
     returning id, created_at into v_id, v_created;
-  return jsonb_build_object('id', v_id, 'role', p_role, 'label', v_label, 'created_at', v_created,
-    'username_slug', v_target->>'username', 'page_slug', v_target->>'slug');
+  return jsonb_build_object('id', v_id, 'role', p_role, 'label', v_label, 'key', p_key, 'created_at', v_created);
 end;
 $$;
 
@@ -194,19 +201,44 @@ begin
 end;
 $$;
 
-create or replace function blank.resolve_page_link(p_username_slug text, p_page_slug text, p_key_hash text default null)
+-- Switches a live link between view and edit; the URL does not change.
+create or replace function blank.set_page_link_key_role(p_page_id uuid, p_key_id uuid, p_role text)
 returns jsonb
 language plpgsql security definer set search_path = ''
 as $$
-declare v_page_id uuid; v_role text; v_result jsonb;
+declare v_user uuid := auth.uid(); v_changed boolean;
 begin
-  if p_username_slug is null or p_page_slug is null then
+  if v_user is null then raise exception 'authentication required' using errcode = '42501'; end if;
+  if p_role not in ('view', 'edit') then raise exception 'invalid link' using errcode = '22023'; end if;
+  perform 1 from blank.pages where id = p_page_id and user_id = v_user and deleted_at is null for update;
+  if not found then raise exception 'page not found' using errcode = 'PT404'; end if;
+  update blank.page_link_keys set role = p_role
+    where id = p_key_id and page_id = p_page_id and revoked_at is null;
+  v_changed := found;
+  return jsonb_build_object('changed', v_changed, 'role', p_role);
+end;
+$$;
+
+create or replace function blank.resolve_page_link(
+  p_username_slug text default null, p_page_slug text default null, p_key_hash text default null
+)
+returns jsonb
+language plpgsql security definer set search_path = ''
+as $$
+declare v_page_id uuid; v_role text; v_result jsonb; v_username text; v_slug text;
+begin
+  if (p_username_slug is null) <> (p_page_slug is null) then
     raise exception 'page link not found' using errcode = 'PT404';
   end if;
-  select p.id into v_page_id from blank.pages p
-    join blank.usernames u on u.user_id = p.user_id
-    join blank.page_slugs s on s.page_id = p.id and s.user_id = p.user_id
-    where u.slug = p_username_slug and s.slug = p_page_slug and p.deleted_at is null;
+  if p_username_slug is not null then
+    select p.id into v_page_id from blank.pages p
+      join blank.usernames u on u.user_id = p.user_id
+      join blank.page_slugs s on s.page_id = p.id and s.user_id = p.user_id
+      where u.slug = p_username_slug and s.slug = p_page_slug and p.deleted_at is null;
+  elsif p_key_hash ~ '^[0-9a-f]{64}$' then
+    select k.page_id into v_page_id from blank.page_link_keys k
+      where k.key_hash = decode(p_key_hash, 'hex') and k.revoked_at is null;
+  end if;
   v_role := case when v_page_id is null then null
     else blank.page_link_grant(v_page_id, p_username_slug, p_page_slug, p_key_hash) end;
   if v_role is null then raise exception 'page link not found' using errcode = 'PT404'; end if;
@@ -359,6 +391,7 @@ revoke all on function blank.list_page_links(uuid) from public, anon;
 revoke all on function blank.set_page_public_level(uuid, text) from public, anon;
 revoke all on function blank.create_page_link_key(uuid, text, text, text) from public, anon;
 revoke all on function blank.revoke_page_link_key(uuid, uuid) from public, anon;
+revoke all on function blank.set_page_link_key_role(uuid, uuid, text) from public, anon;
 revoke all on function blank.resolve_page_link(text, text, text) from public, authenticated;
 revoke all on function blank.get_page_link_doc(uuid, text, text, text, bigint, text) from public, authenticated;
 revoke all on function blank.append_page_link_update(uuid, text, text, text, text, bigint, text, text) from public, authenticated;
@@ -368,6 +401,7 @@ grant execute on function blank.list_page_links(uuid) to authenticated;
 grant execute on function blank.set_page_public_level(uuid, text) to authenticated;
 grant execute on function blank.create_page_link_key(uuid, text, text, text) to authenticated;
 grant execute on function blank.revoke_page_link_key(uuid, uuid) to authenticated;
+grant execute on function blank.set_page_link_key_role(uuid, uuid, text) to authenticated;
 grant execute on function blank.resolve_page_link(text, text, text) to anon, authenticated;
 grant execute on function blank.get_page_link_doc(uuid, text, text, text, bigint, text) to anon, authenticated;
 grant execute on function blank.append_page_link_update(uuid, text, text, text, text, bigint, text, text) to anon, authenticated;

@@ -17,12 +17,14 @@ begin
   if to_regprocedure('blank.is_current_page_link(uuid,text,text,text)') is not null
     or to_regprocedure('blank.create_page_link(uuid,text)') is not null
     or to_regprocedure('blank.revoke_page_link(uuid,text)') is not null
-    or to_regprocedure('blank.resolve_page_link(text,text,text)') is null then
+    or to_regprocedure('blank.resolve_page_link(text,text,text)') is null
+    or to_regprocedure('blank.set_page_link_key_role(uuid,uuid,text)') is null then
     raise exception 'old link functions survived or the new resolver is missing';
   end if;
   if has_function_privilege('anon', 'blank.page_link_grant(uuid,text,text,text)', 'EXECUTE')
     or has_function_privilege('authenticated', 'blank.page_link_grant(uuid,text,text,text)', 'EXECUTE')
     or has_function_privilege('anon', 'blank.create_page_link_key(uuid,text,text,text)', 'EXECUTE')
+    or has_function_privilege('anon', 'blank.set_page_link_key_role(uuid,uuid,text)', 'EXECUTE')
     or not has_function_privilege('anon', 'blank.append_page_link_update(uuid,text,text,text,text,bigint,text,text)', 'EXECUTE') then
     raise exception 'unexpected function privileges';
   end if;
@@ -32,27 +34,26 @@ begin;
 set local role authenticated;
 select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000030', true);
 do $$
-declare v jsonb; vk text := encode(sha256(convert_to('view-key','UTF8')),'hex'); ek text := encode(sha256(convert_to('edit-key','UTF8')),'hex'); i int;
+declare v jsonb; vk text := 'view-key-0123456789abcdef'; ek text := 'edit-key-0123456789abcdef'; i int;
 begin
   v := blank.create_page_link_key('00000000-0000-0000-0000-000000000304', 'view', '  Reviewers ', vk);
-  if v->>'role' <> 'view' or v->>'label' <> 'Reviewers' or v->>'username_slug' <> 'key-owner' or v->>'page_slug' <> 'p304' then
+  if v->>'role' <> 'view' or v->>'label' <> 'Reviewers' or v->>'key' <> vk then
     raise exception 'view key creation failed: %', v;
   end if;
   perform blank.create_page_link_key('00000000-0000-0000-0000-000000000304', 'edit', 'Team', ek);
   v := blank.list_page_links('00000000-0000-0000-0000-000000000304');
-  if v->>'public' <> 'private' or jsonb_array_length(v->'keys') <> 2 or v::text like '%' || vk || '%' or v::text ~* 'key_hash' then
-    raise exception 'listing is wrong or exposes a key hash: %', v;
+  if v->>'public' <> 'private' or jsonb_array_length(v->'keys') <> 2 or v::text !~ vk or v::text ~* 'key_hash' then
+    raise exception 'listing is wrong, lacks the key the owner shares, or exposes a hash: %', v;
   end if;
   begin perform blank.create_page_link_key('00000000-0000-0000-0000-000000000304', 'edit', 'dup', ek);
-    raise exception 'a duplicate key hash was accepted';
+    raise exception 'a duplicate key was accepted';
   exception when unique_violation then null; end;
   begin perform blank.create_page_link_key('00000000-0000-0000-0000-000000000304', 'edit', 'short', 'abc');
-    raise exception 'a short key hash was accepted';
+    raise exception 'a short key was accepted';
   exception when sqlstate '22023' then null; end;
-  begin perform blank.create_page_link_key('00000000-0000-0000-0000-000000000305', 'view', '', repeat('a', 64));
-    raise exception 'a link was created for a page without a URL';
-  exception when sqlstate '22023' then null; end;
-  begin perform blank.create_page_link_key('00000000-0000-0000-0000-000000000306', 'view', '', repeat('b', 64));
+  -- An unlisted link names neither account nor page, so a page without a URL can have one.
+  perform blank.create_page_link_key('00000000-0000-0000-0000-000000000305', 'view', '', repeat('a', 40));
+  begin perform blank.create_page_link_key('00000000-0000-0000-0000-000000000306', 'view', '', repeat('b', 40));
     raise exception 'a link was created for another owner''s page';
   exception when sqlstate 'PT404' then null; end;
   begin perform blank.set_page_public_level('00000000-0000-0000-0000-000000000304', 'everyone');
@@ -66,7 +67,7 @@ begin;
 set local role anon;
 select set_config('request.jwt.claim.sub', '', true);
 do $$
-declare v jsonb; vk text := encode(sha256(convert_to('view-key','UTF8')),'hex'); ek text := encode(sha256(convert_to('edit-key','UTF8')),'hex'); wk text := encode(sha256(convert_to('wrong-key','UTF8')),'hex'); w text := 'link-keys-worker-key';
+declare v jsonb; vk text := encode(sha256(convert_to('view-key-0123456789abcdef','UTF8')),'hex'); ek text := encode(sha256(convert_to('edit-key-0123456789abcdef','UTF8')),'hex'); wk text := encode(sha256(convert_to('wrong-key-0123456789abcdef','UTF8')),'hex'); w text := 'link-keys-worker-key';
   p uuid := '00000000-0000-0000-0000-000000000304';
 begin
   begin perform blank.resolve_page_link('key-owner', 'p304', null); raise exception 'vanity path alone opened an unlisted page';
@@ -102,11 +103,71 @@ begin
 end $$;
 reset role;
 do $$ begin
-  if (select last_used_at from blank.page_link_keys where key_hash = decode(encode(sha256(convert_to('edit-key','UTF8')),'hex'), 'hex')) is null then
+  if (select last_used_at from blank.page_link_keys where key_hash = decode(encode(sha256(convert_to('edit-key-0123456789abcdef','UTF8')),'hex'), 'hex')) is null then
     raise exception 'use of a key was not recorded';
   end if;
 end $$;
 commit;
+
+-- A key alone opens its page, and renaming the account or the page changes nothing about it.
+begin;
+set local role anon;
+do $$
+declare v jsonb; vk text := encode(sha256(convert_to('view-key-0123456789abcdef','UTF8')),'hex'); wk text := encode(sha256(convert_to('wrong-key-0123456789abcdef','UTF8')),'hex'); w text := 'link-keys-worker-key';
+  p uuid := '00000000-0000-0000-0000-000000000304';
+begin
+  v := blank.resolve_page_link(null, null, vk);
+  if v->>'role' <> 'view' or v->>'page_id' <> p::text then raise exception 'key-only resolve: %', v; end if;
+  begin perform blank.resolve_page_link(null, null, wk); raise exception 'a wrong key resolved alone';
+  exception when sqlstate 'PT404' then null; end;
+  begin perform blank.resolve_page_link(null, null, null); raise exception 'resolve with nothing succeeded';
+  exception when sqlstate 'PT404' then null; end;
+  begin perform blank.resolve_page_link('key-owner', null, vk); raise exception 'half a vanity path succeeded';
+  exception when sqlstate 'PT404' then null; end;
+  if (blank.get_page_link_doc(p, null, null, vk, 0, w))->>'role' <> 'view' then raise exception 'key-only read'; end if;
+  begin perform blank.get_page_link_doc('00000000-0000-0000-0000-000000000300', null, null, vk, 0, w);
+    raise exception 'a key read a different page';
+  exception when sqlstate 'PT404' then null; end;
+end $$;
+reset role;
+update blank.page_slugs set slug = 'renamed-page' where page_id = '00000000-0000-0000-0000-000000000304';
+update blank.usernames set slug = 'renamed-owner' where user_id = '00000000-0000-0000-0000-000000000030';
+set local role anon;
+do $$
+declare vk text := encode(sha256(convert_to('view-key-0123456789abcdef','UTF8')),'hex');
+begin
+  if (blank.resolve_page_link(null, null, vk))->>'role' <> 'view' then raise exception 'a rename broke an unlisted link'; end if;
+  if (blank.resolve_page_link('renamed-owner', 'p300', null))->>'role' <> 'view' then raise exception 'a rename broke a public page'; end if;
+end $$;
+reset role;
+rollback;
+
+-- The owner switches a link between view and edit without changing its URL.
+begin;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000030', true);
+do $$
+declare id uuid; v jsonb;
+begin
+  select (k->>'id')::uuid into id from jsonb_array_elements(blank.list_page_links('00000000-0000-0000-0000-000000000304')->'keys') k where k->>'role' = 'view';
+  perform blank.set_page_link_key_role('00000000-0000-0000-0000-000000000304', id, 'edit');
+  select k into v from jsonb_array_elements(blank.list_page_links('00000000-0000-0000-0000-000000000304')->'keys') k where (k->>'id')::uuid = id;
+  if v->>'role' <> 'edit' or v->>'key' <> 'view-key-0123456789abcdef' then raise exception 'role change: %', v; end if;
+  begin perform blank.set_page_link_key_role('00000000-0000-0000-0000-000000000304', id, 'owner'); raise exception 'invalid role accepted';
+  exception when sqlstate '22023' then null; end;
+end $$;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000031', true);
+do $$ begin
+  begin perform blank.set_page_link_key_role('00000000-0000-0000-0000-000000000304', gen_random_uuid(), 'edit'); raise exception 'a non-owner changed a link';
+  exception when sqlstate 'PT404' then null; end;
+end $$;
+set local role anon;
+do $$ begin
+  begin perform blank.set_page_link_key_role('00000000-0000-0000-0000-000000000304', gen_random_uuid(), 'edit'); raise exception 'anon changed a link';
+  exception when insufficient_privilege then null; end;
+end $$;
+reset role;
+rollback;
 
 -- Revoking one key stops it on the next read and write and leaves other keys working.
 begin;
@@ -131,7 +192,7 @@ commit;
 reset role;
 set local role anon;
 do $$
-declare ek text := encode(sha256(convert_to('edit-key','UTF8')),'hex'); vk text := encode(sha256(convert_to('view-key','UTF8')),'hex'); p uuid := '00000000-0000-0000-0000-000000000304'; w text := 'link-keys-worker-key';
+declare ek text := encode(sha256(convert_to('edit-key-0123456789abcdef','UTF8')),'hex'); vk text := encode(sha256(convert_to('view-key-0123456789abcdef','UTF8')),'hex'); p uuid := '00000000-0000-0000-0000-000000000304'; w text := 'link-keys-worker-key';
 begin
   begin perform blank.append_page_link_update(p, 'key-owner', 'p304', ek, 'AA==', 3, 'Mango', w); raise exception 'a revoked key appended';
   exception when sqlstate 'PT404' then null; end;
@@ -193,10 +254,10 @@ set local role authenticated;
 select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000030', true);
 do $$ declare i int; begin
   for i in 1..19 loop
-    perform blank.create_page_link_key('00000000-0000-0000-0000-000000000302', 'view', 'n' || i, lpad(to_hex(i), 64, '0'));
+    perform blank.create_page_link_key('00000000-0000-0000-0000-000000000302', 'view', 'n' || i, lpad(to_hex(i), 40, '0'));
   end loop;
-  perform blank.create_page_link_key('00000000-0000-0000-0000-000000000302', 'view', 'last', lpad(to_hex(20), 64, '0'));
-  begin perform blank.create_page_link_key('00000000-0000-0000-0000-000000000302', 'view', 'over', lpad(to_hex(21), 64, '0'));
+  perform blank.create_page_link_key('00000000-0000-0000-0000-000000000302', 'view', 'last', lpad(to_hex(20), 40, '0'));
+  begin perform blank.create_page_link_key('00000000-0000-0000-0000-000000000302', 'view', 'over', lpad(to_hex(21), 40, '0'));
     raise exception 'a 21st active link was accepted';
   exception when sqlstate '53400' then null; end;
 end $$;

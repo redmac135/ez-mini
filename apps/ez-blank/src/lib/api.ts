@@ -77,6 +77,14 @@ export const pageLinkSharingApi: PageLinkSharingApi = {
 	createLink(pageId, role, label, signal) {
 		return sharingRequest(pageLinksPath(pageId), 'POST', { role, label }, signal);
 	},
+	setLinkRole(pageId, keyId, role, signal) {
+		return sharingRequest(
+			`${pageLinksPath(pageId)}/${encodeURIComponent(keyId)}`,
+			'PATCH',
+			{ role },
+			signal
+		);
+	},
 	revokeLink(pageId, keyId, signal) {
 		return sharingRequest(
 			`${pageLinksPath(pageId)}/${encodeURIComponent(keyId)}`,
@@ -114,8 +122,14 @@ export interface ResolvedPageLink {
 }
 
 export const pageLinkApi = {
-	resolve(username: string, page: string, key: string | undefined, signal?: AbortSignal) {
-		const params = new URLSearchParams({ username, page });
+	/** An unlisted link names neither account nor page; a public URL names both. */
+	resolve(
+		username: string | undefined,
+		page: string | undefined,
+		key: string | undefined,
+		signal?: AbortSignal
+	) {
+		const params = new URLSearchParams(username && page ? { username, page } : {});
 		return linkRequest<ResolvedPageLink>(
 			`/links/resolve?${params}`,
 			'GET',
@@ -127,8 +141,8 @@ export const pageLinkApi = {
 	},
 	/** A page's document through its public URL, as the visitor named `authorLabel`. */
 	docs(link: PageLink, authorLabel: () => string): DocApi {
-		const [username = '', page = ''] = (link.path.split('?')[0] ?? '').split('/').filter(Boolean);
-		const target = { username, page };
+		const [username, page] = (link.path.split('?')[0] ?? '').split('/').filter(Boolean);
+		const target: Record<string, string> = username && page ? { username, page } : {};
 		return {
 			getDoc(pageId, sinceSeq, signal) {
 				const params = new URLSearchParams({ ...target, since_seq: sinceSeq });

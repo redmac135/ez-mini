@@ -6,10 +6,11 @@ set -eu
 workdir=$(mktemp -d)
 trap 'rm -rf "$workdir"' EXIT
 page=00000000-0000-0000-0000-000000000300
-key=$(printf 'race-key' | sha256sum | cut -d' ' -f1)
+secret=race-key-0123456789abcdefgh
+key=$(printf '%s' "$secret" | sha256sum | cut -d' ' -f1)
 PGOPTIONS= psql -Xq -v ON_ERROR_STOP=1 <<SQL
-insert into blank.page_link_keys (id, page_id, role, key_hash, created_by)
-values ('00000000-0000-0000-0000-0000000000a1', '$page', 'edit', decode('$key', 'hex'), '00000000-0000-0000-0000-000000000030');
+insert into blank.page_link_keys (id, page_id, role, key_hash, key, created_by)
+values ('00000000-0000-0000-0000-0000000000a1', '$page', 'edit', decode('$key', 'hex'), '$secret', '00000000-0000-0000-0000-000000000030');
 update blank.page_public_access set level = 'view' where page_id = '$page';
 SQL
 # Page 300 is public view, so the key is what grants edit. The owner revokes it and holds the

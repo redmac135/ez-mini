@@ -45,10 +45,12 @@
 		{ value: 'edit', label: 'Can edit' }
 	] as const;
 	const levels = [
-		{ value: 'private', label: 'Private', hint: 'Only you and people you share with by email.' },
-		{ value: 'view', label: 'Public view', hint: 'Anyone with the page URL reads it.' },
-		{ value: 'edit', label: 'Public edit', hint: 'Anyone with the page URL changes it.' }
+		{ value: 'private', label: 'Private' },
+		{ value: 'view', label: 'Public view' },
+		{ value: 'edit', label: 'Public edit' }
 	] as const;
+	const SLUG_CHECK_DELAY_MS = 300;
+	const COPIED_MS = 1500;
 	type Check = 'checking' | 'found' | 'missing' | 'failed' | 'limited';
 	let root: HTMLDivElement;
 	let online = $state(typeof navigator === 'undefined' || navigator.onLine);
@@ -84,8 +86,13 @@
 	let links = $state<PageLinkKeyRecord[]>([]);
 	let newLinkRole = $state<PageShareRole>('view');
 	let newLinkLabel = $state('');
-	/** Links created in this dialog, with their secret. It is never read back from the server. */
-	let createdKeys = $state<Record<string, string>>({});
+	let copiedLinkId = $state<string | null>(null);
+	let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+	/** Rows whose URL is open; a link just created starts open. */
+	let openLinkIds = $state<string[]>([]);
+	let linkMenuId = $state<string>();
+	let linkMenuButton: HTMLButtonElement | undefined;
+	let slugTimer: ReturnType<typeof setTimeout> | undefined;
 	let linksLoading = $state(false);
 	/** The link settings were read from the server; until then, saving a URL publishes first. */
 	let linksLoaded = $state(false);
@@ -116,6 +123,8 @@
 		return () => {
 			network.abort();
 			slugRequest?.abort();
+			clearTimeout(slugTimer);
+			clearTimeout(copiedTimer);
 		};
 	});
 
@@ -145,9 +154,11 @@
 		loading = false;
 		linksLoading = false;
 		slugRequest?.abort();
+		clearTimeout(slugTimer);
 		grantBusy = false;
 		pendingRow = undefined;
 		closeMenu();
+		closeLinkMenu();
 	}
 
 	function message(error: unknown, fallback: string) {
@@ -219,7 +230,7 @@
 	async function applyLevel(level: PublicLevel) {
 		if (!canRequest() || levelSaving || linksLoading) return;
 		if (level !== 'private' && !publicUrlReady) {
-			linkError = 'Save a page URL below before making this page public.';
+			linkError = 'Save a page URL first.';
 			return;
 		}
 		const { signal } = network;
@@ -233,12 +244,6 @@
 			if (!stillCurrent(signal)) return;
 			publicLevel = result.public;
 			confirmingPublicEdit = false;
-			linkNotice =
-				level === 'private'
-					? 'This page is no longer public.'
-					: level === 'view'
-						? 'Anyone who knows the page URL can now view this page.'
-						: 'Anyone who knows the page URL can now edit this page.';
 		} catch (error) {
 			if (stillCurrent(signal))
 				linkError = message(error, 'Could not change who can open this page. Try again.');
@@ -252,7 +257,7 @@
 	}
 
 	async function createLink() {
-		if (!canRequest() || linkBusy || linksLoading || !publicUrlReady) return;
+		if (!canRequest() || linkBusy || linksLoading) return;
 		const { signal } = network;
 		linkBusy = 'create';
 		linkError = '';
@@ -260,25 +265,14 @@
 		try {
 			await publish(signal);
 			if (!stillCurrent(signal)) return;
-			const result = await linkApi.createLink(pageId, newLinkRole, newLinkLabel.trim(), signal);
+			const record = await linkApi.createLink(pageId, newLinkRole, newLinkLabel.trim(), signal);
 			if (!stillCurrent(signal)) return;
-			const { key, username_slug, page_slug, ...record } = result;
 			links = [...links, record];
-			createdKeys = { ...createdKeys, [record.id]: key };
-			usernameSlug = username_slug;
-			savedSlug = page_slug;
-			slugDraft = page_slug;
+			openLinkIds = [...openLinkIds, record.id];
 			newLinkLabel = '';
-			try {
-				await navigator.clipboard.writeText(urlFor(record.id));
-				linkNotice = `Unlisted ${record.role} link copied. This is the only time it is shown; anyone who has it can ${record.role} this page.`;
-			} catch {
-				linkNotice =
-					'Unlisted link created. Copy it from the field below; it is not shown again once this dialog closes.';
-			}
+			await copyLink(record);
 		} catch (error) {
-			if (stillCurrent(signal))
-				linkError = message(error, 'Could not create the unlisted link. Try again.');
+			if (stillCurrent(signal)) linkError = message(error, 'Could not create the link. Try again.');
 		} finally {
 			if (stillCurrent(signal)) linkBusy = null;
 		}
@@ -286,6 +280,7 @@
 
 	async function revokeLink(id: string) {
 		if (!canRequest() || linkBusy) return;
+		closeLinkMenu();
 		const { signal } = network;
 		linkBusy = id;
 		linkError = '';
@@ -293,9 +288,7 @@
 			await linkApi.revokeLink(pageId, id, signal);
 			if (!stillCurrent(signal)) return;
 			links = links.filter((item) => item.id !== id);
-			delete createdKeys[id];
-			createdKeys = { ...createdKeys };
-			linkNotice = 'Link revoked. It stops working on its next request.';
+			openLinkIds = openLinkIds.filter((open) => open !== id);
 		} catch (error) {
 			if (stillCurrent(signal)) linkError = message(error, 'Could not revoke the link. Try again.');
 		} finally {
@@ -303,11 +296,68 @@
 		}
 	}
 
-	function urlFor(id: string) {
-		const key = createdKeys[id];
-		return key && usernameSlug && savedSlug
-			? composeLinkUrl(window.location.origin, usernameSlug, savedSlug, key)
-			: '';
+	/** View and edit swap at once: the owner can only mean the other one. */
+	async function toggleLinkRole(item: PageLinkKeyRecord) {
+		if (!canRequest() || linkBusy) return;
+		closeLinkMenu();
+		const role = item.role === 'view' ? 'edit' : 'view';
+		const { signal } = network;
+		linkBusy = item.id;
+		linkError = '';
+		try {
+			await linkApi.setLinkRole(pageId, item.id, role, signal);
+			if (!stillCurrent(signal)) return;
+			links = links.map((entry) => (entry.id === item.id ? { ...entry, role } : entry));
+		} catch (error) {
+			if (stillCurrent(signal)) linkError = message(error, 'Could not change access. Try again.');
+		} finally {
+			if (stillCurrent(signal)) linkBusy = null;
+		}
+	}
+
+	function urlFor(item: PageLinkKeyRecord) {
+		return composeLinkUrl(window.location.origin, item.key);
+	}
+
+	async function copyLink(item: PageLinkKeyRecord) {
+		try {
+			await navigator.clipboard.writeText(urlFor(item));
+			copiedLinkId = item.id;
+			clearTimeout(copiedTimer);
+			copiedTimer = setTimeout(() => (copiedLinkId = null), COPIED_MS);
+		} catch {
+			linkError = 'Could not copy the link. Select it and copy by hand.';
+			if (!openLinkIds.includes(item.id)) openLinkIds = [...openLinkIds, item.id];
+		}
+	}
+
+	function toggleLinkOpen(id: string) {
+		openLinkIds = openLinkIds.includes(id)
+			? openLinkIds.filter((open) => open !== id)
+			: [...openLinkIds, id];
+	}
+
+	function closeLinkMenu(restoreFocus = false) {
+		if (restoreFocus) linkMenuButton?.focus();
+		linkMenuId = undefined;
+		linkMenuButton = undefined;
+	}
+
+	async function toggleLinkMenu(id: string, button: HTMLButtonElement) {
+		if (linkMenuId === id) return closeLinkMenu();
+		linkMenuId = id;
+		linkMenuButton = button;
+		await tick();
+		button.parentElement?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+	}
+
+	/** The checks run after typing stops, so each keystroke does not cost a request. */
+	function scheduleSlugCheck(value: string) {
+		slugRequest?.abort();
+		clearTimeout(slugTimer);
+		slugStatus = 'idle';
+		if (!value.trim() || value === savedSlug) return;
+		slugTimer = setTimeout(() => void checkSlug(value), SLUG_CHECK_DELAY_MS);
 	}
 
 	async function checkSlug(value: string) {
@@ -361,7 +411,6 @@
 			if (!stillCurrent(signal)) return;
 			savedSlug = result.slug;
 			slugDraft = result.slug;
-			linkNotice = `Public URL saved: ${usernameSlug ? `/${usernameSlug}/${result.slug}` : `/${result.slug}`}. Previous URLs no longer resolve; unlisted links already shared need to be created again.`;
 		} catch (error) {
 			if (stillCurrent(signal))
 				slugError = message(error, 'That page link is unavailable. Choose another.');
@@ -387,7 +436,7 @@
 			const path = rawPath.split('?')[0] ?? rawPath;
 			const fragment = linkAccess.key ? `#k=${linkAccess.key}` : '';
 			await navigator.clipboard.writeText(`${window.location.origin}${path}${fragment}`);
-			linkNotice = 'Edit URL copied. Anyone who has it can edit this page and pass it on.';
+			linkNotice = 'Edit URL copied';
 		} catch {
 			linkError = 'Could not copy the link. Try again.';
 		} finally {
@@ -534,7 +583,8 @@
 		if (event.defaultPrevented) return;
 		if (event.key === 'Escape') {
 			event.preventDefault();
-			if (menuEmail) closeMenu(true);
+			if (linkMenuId) closeLinkMenu(true);
+			else if (menuEmail) closeMenu(true);
 			else onClose();
 			return;
 		}
@@ -578,10 +628,7 @@
 				{#if linkAccess}
 					<section aria-labelledby="link-recipient-heading">
 						<h3 id="link-recipient-heading">Shared link</h3>
-						<p>
-							This link provides {linkAccess.role === 'view' ? 'view-only access' : 'edit access'}.
-							{#if linkAccess.role === 'edit'}Anyone with it can edit and pass it on.{/if}
-						</p>
+						<p>{linkAccess.role === 'view' ? 'View access' : 'Edit access'}</p>
 						{#if linkAccess.role === 'edit'}
 							<Button size="sm" disabled={fruitCopyBusy} onclick={() => void copyRecipientLink()}>
 								{fruitCopyBusy ? 'Copying…' : 'Copy edit link'}
@@ -603,19 +650,10 @@
 					</div>
 				{/if}
 				<section aria-labelledby="share-links-heading" class="link-section">
-					<h3 id="share-links-heading">Share by link</h3>
-					<p>
-						Public pages open for anyone who knows the page URL, which is not secret. Unlisted links
-						add a secret to the URL, so only people you gave one to can open the page.
-					</p>
-					{#if linksLoading}<p role="status">Loading links…</p>{/if}
-					{#if !isPublished()}<p class="status">
-							Saving a page URL first saves this page to your account.
-						</p>{:else if !usernameSlug && !linksLoading}<p class="status">
-							Set a username in Profile before enabling a public page URL.
-						</p>{/if}
 					<div class="slug-field">
-						<label for="page-link-slug">Page URL</label>
+						<label for="page-link-slug" class="url-label">
+							<span class="url-prefix">{window.location.host}/{usernameSlug ?? '…'}/</span>
+						</label>
 						<div class="inline-message">
 							<input
 								id="page-link-slug"
@@ -626,7 +664,7 @@
 								oninput={(event) => {
 									slugDraft = event.currentTarget.value;
 									slugError = '';
-									void checkSlug(slugDraft);
+									scheduleSlugCheck(slugDraft);
 								}}
 							/>
 							<Button
@@ -637,23 +675,26 @@
 									(isPublished() && (slugStatus !== 'available' || slugDraft === savedSlug))}
 								onclick={() => void saveSlug()}
 							>
-								{slugSaving ? 'Saving…' : 'Save URL'}
+								{slugSaving ? 'Saving…' : 'Save'}
 							</Button>
 						</div>
-						{#if slugStatus === 'checking'}<p class="status" role="status">
-								Checking availability…
+						{#if isPublished() && !usernameSlug && !linksLoading}<p class="status">
+								Set a username in Profile first.
 							</p>{/if}
-						{#if slugStatus === 'available'}<p class="status" role="status">Available</p>{/if}
-						{#if slugStatus === 'taken'}<p class="error" role="alert">
-								That page URL is already in use for your username.
-							</p>{/if}
-						{#if slugStatus === 'failed'}<p class="error" role="alert">
-								Could not check this page URL. Retry when online.
-							</p>{/if}
-						{#if slugError}<p class="error" role="alert">{slugError}</p>{/if}
+						{#if slugError}<p class="error" role="alert">{slugError}</p>
+						{:else if slugStatus === 'taken'}<p class="error" role="alert">Address unavailable</p>
+						{:else if slugStatus === 'failed'}<p class="error" role="alert">
+								Could not check this address
+							</p>
+						{:else if savedSlug && slugDraft === savedSlug}<p class="saved" role="status">
+								Address saved
+							</p>
+						{:else if slugStatus === 'checking'}<p class="status" role="status">Checking…</p>
+						{:else if slugStatus === 'available'}<p class="status" role="status">Available</p>{/if}
 					</div>
+					<h3 id="share-links-heading">General access</h3>
 					<fieldset class="level-field" disabled={!online || levelSaving || linksLoading}>
-						<legend>Who can open this page by its URL</legend>
+						<legend class="visually-hidden">General access</legend>
 						{#each levels as option (option.value)}
 							<label class="level-option">
 								<input
@@ -665,19 +706,16 @@
 									onclick={option.value === 'edit' ? askPublicEdit : undefined}
 									onchange={() => void applyLevel(option.value)}
 								/>
-								<span><strong>{option.label}</strong> {option.hint}</span>
+								<span>{option.label}</span>
 							</label>
 						{/each}
 					</fieldset>
 					{#if confirmingPublicEdit}
 						<div class="confirm" role="alertdialog" aria-labelledby="confirm-public-edit">
-							<p id="confirm-public-edit">
-								Anyone who knows or guesses this page's URL will be able to change it. For editing
-								by only the people you choose, use an unlisted edit link instead.
-							</p>
+							<p id="confirm-public-edit">Anyone who knows this page's URL will be able to edit</p>
 							<div class="confirm-actions">
 								<Button size="sm" variant="danger" onclick={() => void applyLevel('edit')}>
-									Allow public editing
+									Allow public edit
 								</Button>
 								<Button
 									size="sm"
@@ -688,69 +726,128 @@
 							</div>
 						</div>
 					{/if}
-					<h4>Unlisted links</h4>
+					<h3>Unlisted links</h3>
 					<div class="new-link">
 						<label for="new-link-label">Label</label>
 						<input
 							id="new-link-label"
 							bind:value={newLinkLabel}
 							maxlength="48"
-							placeholder="For example, Design review"
-							disabled={!online || !publicUrlReady || !!linkBusy}
+							disabled={!online || !!linkBusy}
 						/>
 						<label for="new-link-role">Access</label>
-						<select
-							id="new-link-role"
-							bind:value={newLinkRole}
-							disabled={!online || !publicUrlReady || !!linkBusy}
-						>
+						<select id="new-link-role" bind:value={newLinkRole} disabled={!online || !!linkBusy}>
 							<option value="view">Can view</option>
 							<option value="edit">Can edit</option>
 						</select>
 						<Button
 							size="sm"
-							disabled={!online ||
-								!publicUrlReady ||
-								!!linkBusy ||
-								linksLoading ||
-								links.length >= 20}
+							disabled={!online || !!linkBusy || linksLoading || links.length >= 20}
 							onclick={() => void createLink()}
 						>
 							{linkBusy === 'create' ? 'Creating…' : 'Create & copy link'}
 						</Button>
 					</div>
-					{#if links.length >= 20}<p class="status">
-							A page can have 20 unlisted links. Revoke one to add another.
-						</p>{/if}
+					<h4>Active links ({links.length})</h4>
 					{#each links as item (item.id)}
 						<div class="link-row">
-							<span>
-								<strong>{item.label || 'Unlabeled link'}</strong>
-								· {item.role === 'view' ? 'Can view' : 'Can edit'}
-							</span>
-							<div>
-								<Button
-									size="sm"
-									variant="danger"
-									disabled={!online || !!linkBusy}
-									onclick={() => void revokeLink(item.id)}
+							<button
+								type="button"
+								class="link-name"
+								aria-expanded={openLinkIds.includes(item.id)}
+								onclick={() => toggleLinkOpen(item.id)}
+							>
+								<svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
+									{#if item.role === 'view'}
+										<path d="M1 8s2.5-4.5 7-4.5S15 8 15 8s-2.5 4.5-7 4.5S1 8 1 8z" />
+										<circle cx="8" cy="8" r="2" />
+									{:else}
+										<path d="M2 14l.8-3.2L11 2.6a1.4 1.4 0 012 2L4.8 13.2z" />
+									{/if}
+								</svg>
+								<span class="visually-hidden"
+									>{item.role === 'view' ? 'Can view' : 'Can edit'}:</span
 								>
-									{linkBusy === item.id ? 'Revoking…' : 'Revoke'}<span class="visually-hidden">
-										{item.label || 'unlabeled'} link</span
+								<span class="link-label">{item.label || 'Unlabeled'}</span>
+							</button>
+							<button
+								type="button"
+								class="icon-button"
+								aria-label={`Copy link ${item.label || 'Unlabeled'}`}
+								onclick={() => void copyLink(item)}
+							>
+								<svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
+									{#if copiedLinkId === item.id}
+										<path d="M3 8.5l3.2 3.2L13 4.8" />
+									{:else}
+										<rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
+										<path d="M10.5 5.5v-2a1 1 0 00-1-1h-6a1 1 0 00-1 1v6a1 1 0 001 1h2" />
+									{/if}
+								</svg>
+							</button>
+							<div class="access-menu">
+								<button
+									type="button"
+									class="icon-button"
+									aria-label={`Options for ${item.label || 'Unlabeled'}`}
+									aria-haspopup="menu"
+									aria-expanded={linkMenuId === item.id}
+									disabled={!online || !!linkBusy}
+									onclick={(event) => void toggleLinkMenu(item.id, event.currentTarget)}
+								>
+									<svg class="icon filled" viewBox="0 0 16 16" aria-hidden="true">
+										<circle cx="8" cy="3" r="1.3" />
+										<circle cx="8" cy="8" r="1.3" />
+										<circle cx="8" cy="13" r="1.3" />
+									</svg>
+								</button>
+								{#if linkMenuId === item.id}
+									<FloatingMenu
+										label={`Options for ${item.label || 'Unlabeled'}`}
+										onDismiss={() => closeLinkMenu()}
+										dismissOnEscape={false}
 									>
-								</Button>
+										<button type="button" role="menuitem" onclick={() => void toggleLinkRole(item)}
+											>Change access</button
+										>
+										<button
+											class="remove-access"
+											type="button"
+											role="menuitem"
+											onclick={() => void revokeLink(item.id)}>Revoke</button
+										>
+									</FloatingMenu>
+								{/if}
 							</div>
 						</div>
-						{#if createdKeys[item.id]}<input
-								class="generated-link"
-								aria-label={`${item.label || 'Unlabeled'} link URL`}
-								readonly
-								value={urlFor(item.id)}
-							/>{:else}<p class="status secret-note">
-								The secret is shown only when the link is created. To share it again, revoke it and
-								create a new one.
-							</p>{/if}
+						{#if openLinkIds.includes(item.id)}
+							<div class="url-field">
+								<input
+									aria-label={`${item.label || 'Unlabeled'} link URL`}
+									readonly
+									value={urlFor(item)}
+									onfocus={(event) => event.currentTarget.select()}
+									onclick={(event) => event.currentTarget.select()}
+								/>
+								<button
+									type="button"
+									class="icon-button"
+									aria-label={`Copy URL for ${item.label || 'Unlabeled'}`}
+									onclick={() => void copyLink(item)}
+								>
+									<svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
+										{#if copiedLinkId === item.id}
+											<path d="M3 8.5l3.2 3.2L13 4.8" />
+										{:else}
+											<rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
+											<path d="M10.5 5.5v-2a1 1 0 00-1-1h-6a1 1 0 00-1 1v6a1 1 0 001 1h2" />
+										{/if}
+									</svg>
+								</button>
+							</div>
+						{/if}
 					{/each}
+					{#if linksLoading}<p class="status" role="status">Loading…</p>{/if}
 					{#if linkError}<p class="error" role="alert">{linkError}</p>{/if}
 					{#if linkNotice}<p class="status" role="status">{linkNotice}</p>{/if}
 				</section>
@@ -910,7 +1007,7 @@
 		font-size: var(--font-size-sm);
 	}
 	.slug-field input,
-	.generated-link {
+	.url-field input {
 		min-width: 0;
 		width: 100%;
 		box-sizing: border-box;
@@ -921,17 +1018,88 @@
 		color: var(--color-fg);
 		font: inherit;
 	}
-	.generated-link {
-		margin: 0 0 var(--space-2);
-		font-size: var(--font-size-xs);
+	.url-prefix {
+		color: var(--color-muted);
+		font-size: var(--font-size-sm);
+		overflow-wrap: anywhere;
+	}
+	.saved {
+		margin: var(--space-1) 0;
+		color: #2e9e5b;
+		font-size: var(--font-size-sm);
 	}
 	.link-row {
 		display: flex;
 		align-items: center;
-		justify-content: space-between;
-		gap: var(--space-2);
-		padding: var(--space-2) 0;
+		gap: var(--space-1);
+		padding: var(--space-1) 0;
 		border-top: 1px solid var(--color-border);
+	}
+	.link-name {
+		display: flex;
+		flex: 1;
+		min-width: 0;
+		align-items: center;
+		gap: var(--space-2);
+		padding: var(--space-1) 0;
+		border: 0;
+		background: transparent;
+		color: var(--color-fg);
+		font: inherit;
+		text-align: left;
+		cursor: pointer;
+	}
+	.link-label {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.icon {
+		width: 1rem;
+		height: 1rem;
+		flex: none;
+		fill: none;
+		stroke: currentColor;
+		stroke-width: 1.4;
+		stroke-linecap: round;
+		stroke-linejoin: round;
+	}
+	.icon.filled {
+		fill: currentColor;
+		stroke: none;
+	}
+	.icon-button {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		padding: var(--space-1);
+		border: 0;
+		border-radius: var(--radius-2);
+		background: transparent;
+		color: var(--color-muted);
+		cursor: pointer;
+	}
+	.icon-button:hover:not(:disabled) {
+		background: var(--color-hover);
+		color: var(--color-fg);
+	}
+	.icon-button:disabled {
+		opacity: 0.55;
+		cursor: default;
+	}
+	.url-field {
+		position: relative;
+		margin: 0 0 var(--space-2);
+	}
+	.url-field input {
+		padding-right: 2.25rem;
+		font-size: var(--font-size-xs);
+	}
+	.url-field .icon-button {
+		position: absolute;
+		top: 50%;
+		right: var(--space-1);
+		transform: translateY(-50%);
 	}
 	.level-field {
 		margin: var(--space-2) 0;
@@ -986,12 +1154,6 @@
 	h4 {
 		margin: var(--space-3) 0 var(--space-1);
 		font-size: var(--font-size-sm);
-	}
-	.link-row > div {
-		display: flex;
-		gap: var(--space-1);
-		flex-wrap: wrap;
-		justify-content: flex-end;
 	}
 	.status {
 		color: var(--color-muted);

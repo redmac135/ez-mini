@@ -17,7 +17,7 @@ import * as Y from 'yjs';
 export type PageAccess = 'owner' | 'edit' | 'view';
 
 export interface PageLink {
-	/** Public, non-secret route for an intentionally published page, such as `/ann/notes`. */
+	/** Route of the page: a public URL such as `/ann/notes`, or `/l` for an unlisted link, which names nothing. */
 	path: string;
 	/** The access the server last granted; the server decides it again on every request. */
 	role: 'view' | 'edit';

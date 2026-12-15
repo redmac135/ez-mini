@@ -44,7 +44,7 @@ async function mockLinkVisitor(page: Page, publicLevel: 'view' | 'edit' | null) 
 			return route.fulfill({ json: { activeSession: null, sessions: [] } });
 		}
 		if (pathname === '/v1/links/resolve') {
-			resolvedPath = `${searchParams.get('username')}/${searchParams.get('page')}?${[...searchParams.keys()].filter((name) => name !== 'username' && name !== 'page').join('&')}`;
+			resolvedPath = searchParams.toString();
 			return route.fulfill({
 				json: {
 					page_id: pageId,
@@ -96,13 +96,13 @@ test('a public view URL opens read-only and sends no key', async ({ page }) => {
 	await expect(editor).toHaveText(content, { timeout: 20000 });
 	await expect(editor).toHaveAttribute('aria-readonly', 'true');
 	await expect(page).toHaveURL(/\/bob-marley\/trip-plans$/);
-	expect(visitor.getResolvedPath()).toBe('bob-marley/trip-plans?');
+	expect(visitor.getResolvedPath()).toBe('username=bob-marley&page=trip-plans');
 	expect(visitor.keyHeaders.every((value) => value === undefined)).toBe(true);
 
 	await page.mouse.move(20, 20);
 	await page.getByRole('button', { name: 'Share page' }).click();
 	const dialog = page.getByRole('dialog', { name: 'Share' });
-	await expect(dialog).toContainText('view-only access');
+	await expect(dialog).toContainText('View access');
 	await expect(dialog.getByRole('button', { name: 'Copy edit link' })).toHaveCount(0);
 	await expect(visitor.writeLabels).toEqual([]);
 });
@@ -112,14 +112,18 @@ test('an unlisted edit URL sends its key only in a header, edits as a fruit auth
 }) => {
 	const visitor = await mockLinkVisitor(page, null);
 	await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
-	await page.goto(`/bob-marley/trip-plans#k=${unlistedKey}`);
+	await page.goto(`/l#k=${unlistedKey}`);
 	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
 	await expect(editor).toHaveText(content, { timeout: 20000 });
 	await expect(editor).toHaveAttribute('aria-readonly', 'false');
 	await editor.fill('Edited from the shared page');
 	await expect.poll(() => visitor.writeLabels.length, { timeout: 10000 }).toBeGreaterThan(0);
 	expect(visitor.writeLabels[0]).toBe('Mango');
-	expect(visitor.getResolvedPath()).toBe('bob-marley/trip-plans?');
+	// An unlisted link names neither the account nor the page, so renaming either cannot break it.
+	expect(visitor.getResolvedPath()).toBe('');
+	expect(
+		visitor.requestUrls.filter((url) => url.includes('/doc') && /username|page=/.test(url))
+	).toEqual([]);
 	expect(visitor.keyHeaders.length).toBeGreaterThan(2);
 	expect(visitor.keyHeaders.every((value) => value === unlistedKey)).toBe(true);
 	expect(visitor.requestUrls.filter((url) => url.includes(unlistedKey))).toEqual([]);
@@ -127,11 +131,12 @@ test('an unlisted edit URL sends its key only in a header, edits as a fruit auth
 	await page.mouse.move(20, 20);
 	await page.getByRole('button', { name: 'Share page' }).click();
 	const dialog = page.getByRole('dialog', { name: 'Share' });
-	await expect(dialog).toContainText('Anyone with it can edit and pass it on.');
+	await expect(dialog).toContainText('Edit access');
 	await dialog.getByRole('button', { name: 'Copy edit link' }).click();
 	await expect
 		.poll(() => page.evaluate(() => navigator.clipboard.readText()))
-		.toMatch(new RegExp(`/bob-marley/trip-plans#k=${unlistedKey}$`));
+		.toMatch(new RegExp(`/l#k=${unlistedKey}$`));
+	await expect(dialog.getByRole('status')).toHaveText('Edit URL copied');
 });
 
 test('?access=edit no longer grants edit access', async ({ page }) => {
@@ -140,7 +145,7 @@ test('?access=edit no longer grants edit access', async ({ page }) => {
 	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
 	await expect(editor).toHaveText(content, { timeout: 20000 });
 	await expect(editor).toHaveAttribute('aria-readonly', 'true');
-	expect(visitor.getResolvedPath()).toBe('bob-marley/trip-plans?');
+	expect(visitor.getResolvedPath()).toBe('username=bob-marley&page=trip-plans');
 	expect(visitor.writeLabels).toEqual([]);
 });
 

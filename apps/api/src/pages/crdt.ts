@@ -3,7 +3,7 @@ import { ApiError } from '../http/errors.ts';
 import { readJson } from '../http/json.ts';
 import { requireActiveSession } from '../auth/session-store.ts';
 import { supabaseRest } from '../supabase/client.ts';
-import { getLinkVisitorSession, isPublicSlug, linkRest, readLinkKeyHash } from './links.ts';
+import { getLinkVisitorSession, linkRest, readLinkKeyHash, readVanityRoute } from './links.ts';
 import type { Env, RequestContext, StoredSession } from '../types.ts';
 import { notifyLiveRoom } from './live.ts';
 
@@ -113,16 +113,14 @@ export async function handlePageLinkDocs(
 	const match = /^\/links\/([^/]+)\/doc$/.exec(path);
 	if (!match) throw new ApiError(404, 'Not found.');
 	const params = new URL(request.url).searchParams;
-	const usernameSlug = params.get('username') ?? '';
-	const pageSlug = params.get('page') ?? '';
-	if (!isPublicSlug(usernameSlug, 32, 3) || !isPublicSlug(pageSlug, 64)) {
-		throw new ApiError(404, 'Page link not found.');
-	}
+	const route = readVanityRoute(params);
+	const keyHash = await readLinkKeyHash(request);
+	if (!route && !keyHash) throw new ApiError(404, 'Page link not found.');
 	const link: PageLinkTarget = {
 		pageId: decodePageId(match[1]!),
-		usernameSlug,
-		pageSlug,
-		keyHash: await readLinkKeyHash(request)
+		usernameSlug: route?.username ?? null,
+		pageSlug: route?.page ?? null,
+		keyHash
 	};
 	const active = await getLinkVisitorSession(env, context);
 	if (request.method === 'GET') {
@@ -251,8 +249,8 @@ async function maybeCompactPageLink(
 
 type PageLinkTarget = {
 	pageId: string;
-	usernameSlug: string;
-	pageSlug: string;
+	usernameSlug: string | null;
+	pageSlug: string | null;
 	keyHash: string | null;
 };
 

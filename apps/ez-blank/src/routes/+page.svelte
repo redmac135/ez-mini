@@ -62,7 +62,7 @@
 	import { listenForUpdate, safeToReload } from '$lib/pwa/update-listener';
 	import ShareModal from '$lib/ShareModal.svelte';
 	import { ANONYMOUS_SCOPE, BlankDevice } from '$lib/blank/device';
-	import { readLinkKey } from '$lib/editor/sharing';
+	import { readLinkKey, UNLISTED_LINK_PATH } from '$lib/editor/sharing';
 	import {
 		fromBase64,
 		newPageDoc,
@@ -161,7 +161,8 @@
 		accountKey: string;
 		mode: 'owner' | 'signed-out' | 'recipient';
 	};
-	type PublicLinkRoute = { usernameSlug: string; pageSlug: string; key?: string };
+	/** A public URL names the account and page; an unlisted link names neither and carries a key. */
+	type PublicLinkRoute = { usernameSlug?: string; pageSlug?: string; key?: string };
 	let pendingPublicLink: PublicLinkRoute | null = null;
 	let linkState: 'idle' | 'loading' | 'offline' | 'error' | 'ready' = 'idle';
 	let linkLoadError = '';
@@ -985,8 +986,10 @@
 	// ---------------------------------------------------------------------------------------
 	// Public URLs
 
-	function publicLinkPath(route: PublicLinkRoute) {
-		return `/${route.usernameSlug}/${route.pageSlug}`;
+	function publicLinkPath(route: PublicLinkRoute): `/${string}` {
+		return route.usernameSlug && route.pageSlug
+			? `/${route.usernameSlug}/${route.pageSlug}`
+			: UNLISTED_LINK_PATH;
 	}
 
 	function linkAuthorLabel() {
@@ -1426,9 +1429,7 @@
 	}
 
 	function appRouteFor(url: URL): `/${string}` {
-		const path: `/${string}` = pendingPublicLink
-			? `/${pendingPublicLink.usernameSlug}/${pendingPublicLink.pageSlug}`
-			: '/';
+		const path: `/${string}` = pendingPublicLink ? publicLinkPath(pendingPublicLink) : '/';
 		return `${path}${url.search}${url.hash}`;
 	}
 
@@ -1599,12 +1600,15 @@
 			pathSegments.length === 2 &&
 			pathSegments.every((part) => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(part))
 		) {
-			// An unlisted link's key is only in the fragment, which the browser never sends.
+			// A key is only in the fragment, which the browser never sends.
 			pendingPublicLink = {
 				usernameSlug: pathSegments[0]!,
 				pageSlug: pathSegments[1]!,
 				key: readLinkKey(currentUrl.hash) ?? undefined
 			};
+			linkAuthorName = getAnonymousFruitName(window.localStorage);
+		} else if (currentUrl.pathname === UNLISTED_LINK_PATH && readLinkKey(currentUrl.hash)) {
+			pendingPublicLink = { key: readLinkKey(currentUrl.hash)! };
 			linkAuthorName = getAnonymousFruitName(window.localStorage);
 		}
 		const invite = currentUrl.searchParams.get('invite');
