@@ -16,6 +16,7 @@ import { getUsername, updateUsername } from './auth/username.ts';
 import { beginEmailChange, completeEmailChange } from './auth/email-change.ts';
 import { getCorsHeaders, stripApiPrefix } from './http/cors.ts';
 import { ApiError } from './http/errors.ts';
+import { assertStateChangingRequestAllowed } from './http/guard.ts';
 import { json } from './http/json.ts';
 import {
 	VERSION_PATH,
@@ -74,6 +75,7 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
 			);
 		}
 
+		assertStateChangingRequestAllowed(request, env);
 		const context = await getRequestContext(request, env, responseHeaders);
 		if (request.method === 'GET' && path === '/auth/oauth/start') {
 			return await startOAuth(request, env, context, responseHeaders, 'sign-in');

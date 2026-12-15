@@ -913,7 +913,10 @@ test('revisionless legacy writes fail without touching the database', async () =
 	const response = await handleRequest(
 		new Request('https://mini.api.ethanzhao.ca/v1/pages', {
 			method: 'POST',
-			headers: { cookie: `ez_mini_device_id=${deviceId}; ez_mini_active_session_id=session-a` },
+			headers: {
+				cookie: `ez_mini_device_id=${deviceId}; ez_mini_active_session_id=session-a`,
+				'content-type': 'application/json'
+			},
 			body: '{}'
 		}),
 		env
