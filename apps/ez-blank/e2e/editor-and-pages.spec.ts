@@ -25,9 +25,11 @@ test.beforeEach(async ({ page }) => {
 for (const width of [375, 1024]) {
 	test(`the page list scrolls independently with many pages at ${width}px`, async ({ page }) => {
 		await page.setViewportSize({ width, height: 600 });
+		// A new page nobody typed in is not kept, so each gets a line.
 		for (let i = 0; i < 20; i++) {
 			await openPages(page);
 			await page.getByRole('button', { name: 'New page' }).click();
+			await page.getByRole('textbox', { name: 'Markdown editor' }).pressSequentially(`Page ${i}`);
 		}
 		await openPages(page);
 		const list = page.getByRole('navigation', { name: 'Page tabs' });
@@ -42,8 +44,8 @@ for (const width of [375, 1024]) {
 		expect(dimensions.scrollHeight).toBeGreaterThan(dimensions.height);
 		expect(dimensions.top).toBeGreaterThan(0);
 		await expect(page.getByRole('heading', { name: 'Pages' })).toBeVisible();
-		await list.getByRole('button', { name: 'Page menu for Untitled' }).last().click();
-		const menu = page.getByRole('menu', { name: 'Page menu for Untitled' });
+		await list.getByRole('button', { name: 'Page menu for Page 0', exact: true }).click();
+		const menu = page.getByRole('menu', { name: 'Page menu for Page 0', exact: true });
 		await expect(menu.getByRole('button', { name: 'Delete' })).toBeVisible();
 		const bounds = await menu.evaluate((element) => {
 			const menuRect = element.getBoundingClientRect();

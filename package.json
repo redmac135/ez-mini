@@ -12,6 +12,8 @@
 		"test:account-flow": "pnpm --filter @ez/auth test && pnpm --filter @ez/account test && pnpm --filter @ez/ui test && pnpm --filter @ez/apps-repeat test && pnpm --filter @ez/apps-api test",
 		"dev": "turbo run dev --filter='./apps/*'",
 		"dev:api": "pnpm --filter @ez/apps-api dev",
+		"dev:supabase": "node supabase/dev/stack.mjs up",
+		"dev:mailbox": "node apps/api/scripts/dev-mailbox.mjs",
 		"build": "turbo run build --filter='./apps/*'",
 		"deploy": "turbo run deploy --filter='./apps/*'",
 		"preview": "pnpm --filter @ez/apps-blank preview",

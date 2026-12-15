@@ -325,7 +325,7 @@ test('protected routes fail closed when a transient refresh fails', async () => 
 	});
 
 	const response = await handleRequest(
-		new Request('https://mini.api.ethanzhao.ca/v1/pages', {
+		new Request('https://mini.api.ethanzhao.ca/v1/pages/feed', {
 			headers: {
 				cookie: `ez_mini_device_id=${deviceId}; ez_mini_active_session_id=session-a`
 			}
@@ -820,52 +820,88 @@ test('legacy page pulls fail closed before contacting Supabase', async () => {
 	});
 });
 
-test('revisioned page writes scope payloads and carry the expected revision', async () => {
+test('the page feed and page deletes act as the signed-in account, without page text', async () => {
 	const deviceId = 'device-a';
 	await putStoredSession({ deviceId, sessionId: 'session-a', userId: 'user-a' });
+	const pageId = '57b177d2-4a84-42df-873d-dbb8e45def49';
+	const calls: Array<{ url: string; body: unknown; token: string | null }> = [];
 	mockFetch(async (request) => {
-		assert.equal(request.url, 'https://supabase.example.test/rest/v1/rpc/write_page');
-		assert.equal(request.method, 'POST');
-		assert.equal(request.headers.get('accept-profile'), 'blank');
 		assert.equal(request.headers.get('content-profile'), 'blank');
-		assert.deepEqual(await request.json(), {
-			p_expected_revision: 4,
-			p_page: {
-				id: 'page-a',
-				user_id: 'user-a',
-				title: 'Title',
-				content: 'Body',
-				created_at: '2026-01-01T00:00:00.000Z',
-				updated_at: '2026-01-02T00:00:00.000Z',
-				deleted_at: null
-			}
+		calls.push({
+			url: request.url,
+			body: await request.json(),
+			token: request.headers.get('authorization')
 		});
-		return Response.json({ conflict: false, page: { user_id: 'user-a' } });
+		return request.url.endsWith('/delete_page')
+			? Response.json({ deleted: true })
+			: Response.json({ pages: [], cursor: '9' });
 	});
-
-	const response = await handleRequest(
-		new Request('https://mini.api.ethanzhao.ca/v1/pages/sync', {
-			method: 'POST',
-			headers: {
-				cookie: `ez_mini_device_id=${deviceId}; ez_mini_active_session_id=session-a`,
-				'content-type': 'application/json'
-			},
-			body: JSON.stringify({
-				expected_revision: 4,
-				id: 'page-a',
-				user_id: 'malicious-user',
-				title: 'Title',
-				content: 'Body',
-				created_at: '2026-01-01T00:00:00.000Z',
-				updated_at: '2026-01-02T00:00:00.000Z'
-			})
+	const cookie = `ez_mini_device_id=${deviceId}; ez_mini_active_session_id=session-a`;
+	const feed = await handleRequest(
+		new Request('https://mini.api.ethanzhao.ca/v1/pages/feed?since=7', { headers: { cookie } }),
+		env
+	);
+	assert.equal(feed.status, 200);
+	assert.deepEqual(await feed.json(), { pages: [], cursor: '9' });
+	const removed = await handleRequest(
+		new Request(`https://mini.api.ethanzhao.ca/v1/pages/${pageId.toUpperCase()}`, {
+			method: 'DELETE',
+			headers: { cookie }
 		}),
 		env
 	);
-	const body = (await response.json()) as { page: { user_id: string } };
+	assert.equal(removed.status, 200);
+	assert.deepEqual(await removed.json(), { deleted: true });
+	assert.deepEqual(
+		calls.map(({ url, body }) => [url, body]),
+		[
+			['https://supabase.example.test/rest/v1/rpc/page_feed', { p_since: '7' }],
+			['https://supabase.example.test/rest/v1/rpc/delete_page', { p_page_id: pageId }]
+		]
+	);
+	assert.ok(calls.every((call) => call.token?.startsWith('Bearer ')));
 
-	assert.equal(response.status, 200);
-	assert.equal(body.page.user_id, 'user-a');
+	mockFetch(async () => {
+		throw new Error('Must not reach Supabase');
+	});
+	for (const bad of ['/pages/feed?since=-1', '/pages/feed?since=abc']) {
+		const response = await handleRequest(
+			new Request(`https://mini.api.ethanzhao.ca/v1${bad}`, { headers: { cookie } }),
+			env
+		);
+		assert.equal(response.status, 400, bad);
+	}
+	const wrongMethod = await handleRequest(
+		new Request(`https://mini.api.ethanzhao.ca/v1/pages/${pageId}`, {
+			method: 'PUT',
+			headers: { cookie }
+		}),
+		env
+	);
+	assert.equal(wrongMethod.status, 405);
+});
+
+test('whole-text page sync is retired and never reaches the database', async () => {
+	const deviceId = 'device-a';
+	await putStoredSession({ deviceId, sessionId: 'session-a', userId: 'user-a' });
+	mockFetch(async () => {
+		throw new Error('Must not reach Supabase');
+	});
+	for (const method of ['GET', 'POST']) {
+		const response = await handleRequest(
+			new Request('https://mini.api.ethanzhao.ca/v1/pages/sync', {
+				method,
+				headers: {
+					cookie: `ez_mini_device_id=${deviceId}; ez_mini_active_session_id=session-a`,
+					'content-type': 'application/json'
+				},
+				body:
+					method === 'POST' ? JSON.stringify({ id: 'page-a', title: 'T', content: 'C' }) : undefined
+			}),
+			env
+		);
+		assert.equal(response.status, 426, method);
+	}
 });
 
 test('revisionless legacy writes fail without touching the database', async () => {

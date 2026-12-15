@@ -1,5 +1,8 @@
-import type { PageShareRole } from './persistence/records';
-import type { EditorSession } from './core/session';
+import type { PageLink } from '$lib/blank/local-store';
+
+export type PageShareRole = 'view' | 'edit';
+/** A page opened through a public URL: its route and the access the URL gives. */
+export type PageLinkAccess = PageLink;
 
 export interface PageShare {
 	email: string;
@@ -54,33 +57,6 @@ export interface PageSharingApi {
 		signal: AbortSignal
 	): Promise<{ share: PageShare }>;
 	remove(pageId: string, email: string, signal: AbortSignal): Promise<{ removed: boolean }>;
-}
-
-export function mergeScopedLinkPages(
-	targetSession: EditorSession,
-	currentSession: EditorSession,
-	targetUserId: string
-): EditorSession {
-	const targetPages = targetSession.pages.filter(
-		(page) => !page.link || page.userId === targetUserId
-	);
-	const ownedPageIds = new Set(targetPages.filter((page) => !page.link).map((page) => page.id));
-	const currentLinks = currentSession.pages.filter(
-		(page) => page.link && page.userId === targetUserId && !ownedPageIds.has(page.id)
-	);
-	const currentLinksById = new Map(currentLinks.map((page) => [page.id, page]));
-	const pages = targetPages.map((page) =>
-		page.link ? (currentLinksById.get(page.id) ?? page) : page
-	);
-	const includedIds = new Set(pages.map((page) => page.id));
-	pages.push(...currentLinks.filter((page) => !includedIds.has(page.id)));
-	const isActive = (id: string) => pages.some((page) => page.id === id && page.deletedAt === null);
-	const activePageId = isActive(currentSession.activePageId)
-		? currentSession.activePageId
-		: isActive(targetSession.activePageId)
-			? targetSession.activePageId
-			: (pages.find((page) => page.deletedAt === null)?.id ?? targetSession.activePageId);
-	return { ...targetSession, pages, activePageId };
 }
 
 export function normalizeRecipient(value: string) {

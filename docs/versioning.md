@@ -42,6 +42,7 @@ The headers are claims from the client. They select compatible behavior only. Ev
 | 1        | Released before versioning (v0.0.1 and earlier). Send no version headers.                                                           |
 | 2        | v0.1.0 and later. Send version headers; Blank merges page text through CRDT documents.                                              |
 | 3        | Blank only. Sends the session a request is for in `x-ez-session` and keeps one CRDT document per tab. Repeat and Journey stay on 2. |
+| 4        | Blank only, and Blank's minimum. Pages are Yjs documents end to end; whole-text page sync is retired.                               |
 
 The whole-collection `/pages` endpoint of earlier Blank clients is already rejected with a 426, independent of the protocol header.
 

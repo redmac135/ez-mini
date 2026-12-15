@@ -30,15 +30,17 @@ The Vite config fails fast when `PUBLIC_EZ_API_URL` is missing, so production bu
 
 `PUBLIC_SUPABASE_URL` and `PUBLIC_SUPABASE_PUBLISHABLE_KEY` let the open page listen for content-free change notices on Supabase Realtime. The browser uses only the publishable key; page content always comes through the API.
 
-## Merging edits
+## Pages, tabs and sync
 
-Once a page has been open while signed in and online, its text syncs as a CRDT document. Edits made at the same time on your other devices, or by people you share the page with, merge into one text instead of creating conflict copies, including edits made offline. Edits are saved locally first and sent on the next sync. When the API has live notices turned on, other devices sync the open page as soon as it changes; otherwise they catch up on their usual sync triggers. When merged changes arrive in the open page, its undo history starts over, so undo never removes someone else's text. Deleting a page wins over edits made elsewhere; unsynced text from another device is kept as a conflict copy. A draft made on a device that never loaded the page's document merges if the server text has not changed since, and otherwise is kept as a one-time conflict copy.
+Every page is a CRDT document (Yjs) kept in this browser's IndexedDB, and typing is saved there before anything reaches the network, so Blank works fully offline. Open the same page in as many tabs as you like: the tabs merge each other's typing live and show each other's carets as named collaborators (`Tab Maple`, …), with or without a connection. Signed in, the pages sync with your account in the background on every device, for every account signed in on the device, not only the one on screen. Edits made at the same time on several devices, or by people you share a page with, merge into one text, including edits made offline. While a page is open online, collaborators' edits and carets arrive live. Undo only takes back your own typing. Deleting a page wins over edits made elsewhere. How it works is in [docs/local-first-sync.md](../../docs/local-first-sync.md).
+
+Signed out, pages stay in this browser only. Signing in offers to move them into the account.
 
 ## Sharing
 
 Open **Share page** in the toolbar, enter one or more email addresses, and choose **Can view** or **Can edit**. Select **Share** for existing ez accounts or **Invite** if the batch includes an amber **No ez account** chip. Existing accounts get access immediately. Other recipients get an email with a link to the page and use the invited email to sign up or log in. The link itself does not grant access. **People with access** shows **Invited** for pending recipients and lets the owner change their role or remove access, including canceling a pending invitation.
 
-Recipients find shared pages in **Pages**. View-only notes remain selectable but cannot be edited, renamed, deleted, or shared again. Shared edits merge with the owner's and other editors' edits. Unsynced edits that can no longer be saved, for example after losing edit access, are preserved as local conflict copies rather than replacing the owner's content. Changes to permissions appear on the next sync. Sharing needs a connection, but cached pages and local edits stay available offline.
+Recipients find shared pages in **Pages**. View-only notes remain selectable but cannot be edited, renamed, deleted, or shared again. Shared edits merge live with the owner's and other editors' edits. Changing who has access needs a connection and takes effect on the server at once. A device applies it on its next sync: a page whose access was removed is deleted from the device, with any edits it had not sent, and losing edit access drops edits the server can no longer take. Until a device syncs, a cached shared page stays readable on it offline.
 
 ### Public URLs
 

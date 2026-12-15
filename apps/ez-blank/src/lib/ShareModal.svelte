@@ -2,10 +2,11 @@
 	import { onMount, tick } from 'svelte';
 	import { SvelteMap } from 'svelte/reactivity';
 	import { Button, ChipInput, FloatingMenu, Modal, SegmentedControl } from '@ez/ui';
-	import type { PageLinkAccess, PageShareRole } from './editor/persistence/records';
 	import {
 		normalizeRecipient,
+		type PageLinkAccess,
 		type PageLinkRecord,
+		type PageShareRole,
 		type PageShare,
 		type PageLinkSharingApi,
 		type PageSharingApi
@@ -71,6 +72,8 @@
 	);
 	let links = $state<PageLinkRecord[]>([]);
 	let linksLoading = $state(false);
+	/** The link settings were read from the server; until then, saving a URL publishes first. */
+	let linksLoaded = $state(false);
 	let linkActionRole = $state<PageShareRole | null>(null);
 	let linkError = $state('');
 	let linkNotice = $state('');
@@ -173,6 +176,7 @@
 			savedSlug = typeof slugResult.slug === 'string' ? slugResult.slug : '';
 			usernameSlug = typeof slugResult.username_slug === 'string' ? slugResult.username_slug : null;
 			slugDraft = savedSlug || normalizeSlug(pageTitle);
+			linksLoaded = true;
 			if (slugDraft) void checkSlug(slugDraft);
 		} catch (error) {
 			if (stillCurrent(signal)) linkError = message(error, 'Could not load link settings.');
@@ -265,7 +269,8 @@
 	}
 
 	async function saveSlug() {
-		const published = isPublished();
+		// A page can reach the server while the dialog is open, before its settings were read.
+		const published = isPublished() && linksLoaded;
 		if (
 			!canRequest() ||
 			slugSaving ||

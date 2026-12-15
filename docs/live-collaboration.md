@@ -6,43 +6,33 @@ Owners and collaborators with edit access can edit the same shared Blank page at
 
 ```mermaid
 flowchart LR
-  subgraph local[One browser profile / IndexedDB]
-    input[Editor input and Markdown text + selection]
-    app[Blank in-memory page state]
-    idb[(IndexedDB page records)]
-    tx[Read-modify-write transaction]
-    input --> app
-    app -->|persist first| tx
-    tx <--> idb
-    idb -->|hydrate / reload| app
+  subgraph local[One browser profile]
+    input[Editor text + selection] -->|diff into| doc[(Y.Doc per page, per tab)]
+    doc -->|append update| idb[(IndexedDB update log)]
+    doc <-.->|BroadcastChannel| other[Other tabs]
   end
 
   subgraph server[Authenticated server path]
-    api[Page and document API]
+    api[Document API]
     validate[Authorization and CRDT validation]
-    db[(Stored page state and document log)]
+    db[(Page document log)]
     api --> validate --> db
   end
 
-  app -->|background sync; retry offline drafts| api
-  api -->|accepted document updates| app
-  db -->|pull missing updates| api
+  idb -->|sync: send own updates, fetch missing ones| api
+  api -->|stored updates| idb
 
-  subgraph live[Optional page-scoped live room]
-    room[Worker Durable Object room]
+  subgraph live[Page live room]
+    room[Worker Durable Object]
   end
-  api -.->|best-effort relay after storage| room
-  room -.->|stored updates and presence| app
-  input -.->|relative cursor presence| room
+  api -.->|relay after storage| room
+  room -.->|stored updates and carets| doc
+  doc -.->|relative caret positions| room
 ```
 
-**IndexedDB is the durable local source of truth.** The editor renders from the local session, persists edits before remote synchronization, and keeps unsent drafts when network requests fail. The server stores accepted shared-page updates and supplies remote changes during sync. A live room only relays server-accepted updates and ephemeral presence; clients fall back to the authenticated document API when a room is absent, a notice is missed, or a connection drops.
+**IndexedDB is the durable local source of truth.** Every edit is a Yjs update appended to the page's log on the device before anything reaches the network; tabs of one browser merge each other's updates live through `BroadcastChannel` and the log. The server stores accepted updates and is the authority on who may read or write a page. A live room only relays server-accepted updates and ephemeral carets; clients fetch through the authenticated document API when a room is absent, an update is missed or arrives out of order, or a connection drops. How tabs, devices and accounts converge is in [local-first-sync.md](local-first-sync.md).
 
-### Same-profile tabs and safe local writes
-
-Tabs in one browser profile share an IndexedDB database. Each tab keeps its own document per page and merges into the stored record in a read-write transaction; a notice or a read when the tab is shown again only brings the stored copy into the tab's document. Stored documents are never replaced by a tab's text, and a save that would mix documents built on different bases keeps the stored one and saves the other text as a conflict copy. How this works, what it cannot promise, and how accounts and sign-out fit in is in [local-first-sync.md](local-first-sync.md). A random per-tab `writerId` identifies the writer of a record; it is local storage metadata, **not** a Yjs client ID or an authorization identity.
-
-Separate devices and incognito/private contexts have separate IndexedDB databases and converge through the authenticated server sync after connectivity returns.
+Separate devices and private windows have separate IndexedDB databases and converge through the server.
 
 ### Server and live transport
 
@@ -54,24 +44,21 @@ Rooms run in the `PageLiveRoom` Durable Object, bound as `PAGE_LIVE` in `apps/ap
 
 ## Markdown AST and editing model
 
-The editor's source is a Markdown string plus numeric selection offsets—not the AST and not Yjs operations. `packages/editor/src/Editor.svelte` receives the string, calls `buildDocument`, renders the resulting blocks/lines, and emits updated text and selection to the Blank route. The route updates the page model and persists it locally. The parser derives a fresh AST/line view from the current string after an edit; source ranges are meaningful only for that text snapshot.
+The editor's source is a Markdown string plus numeric selection offsets. `packages/editor/src/Editor.svelte` receives the string, calls `buildDocument`, renders the resulting blocks and lines, and reports the new text and selection after each input. Blank applies that report to the page's Yjs document as one edit: the difference from the text the editor was last given (`lib/blank/doc.ts`), rebased first when text from elsewhere arrived in between. The document, not the string, is what is stored and synced; the string the editor shows is read back from it.
 
-| Representation                       | Role                                                                                                            |
-| ------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
-| Markdown `content` / `title` strings | Editable page data and local text snapshot                                                                      |
-| Numeric selection offsets            | Current browser selection, saved with the page                                                                  |
-| Markdown AST and line model          | Derived read model for rendering, formatting, line metadata, and source ranges                                  |
-| Yjs `Y.Text` state                   | Optional collaboration/sync representation stored with a page; local text is diffed into it during capture/sync |
-| IndexedDB page record                | Durable local record containing editable text, selection, sync metadata, and optional CRDT state                |
+| Representation              | Role                                                                      |
+| --------------------------- | ------------------------------------------------------------------------- |
+| Yjs document                | The page: `content` text and an optional custom `title`                   |
+| IndexedDB update log        | Durable local copy of the document, shared by tabs                        |
+| Markdown string + selection | What the editor shows and reports                                         |
+| Markdown AST and line model | Derived from the string for rendering, formatting and source ranges       |
+| Yjs relative positions      | Carets shared with other tabs and collaborators; selections kept in place |
 
-The parser normalizes line endings and builds source-ranged nodes for paragraphs, headings, lists, code blocks, and inline formatting. Rendering and selection helpers use those ranges, but edits still change the Markdown string; the parser then produces a new AST. Do not treat old AST ranges as stable positions after a text change.
-
-For documents, `TabDocs.capture` (`collab/tab-docs.ts`) translates a local string/title snapshot into Yjs text updates in the tab's own document, and document synchronization merges those updates with the server log. Local text is diffed into the tab's page document as each change is saved; this is still not a per-keystroke Yjs editor. Numeric selections remain the persisted representation; relative Yjs positions are used temporarily to keep a selection anchored while applying a concurrent merge. Making the AST or Yjs document the editor's primary mutation model would require a separate, explicit redesign of input, undo, IME, and selection behavior.
+The parser normalizes line endings and builds source-ranged nodes for paragraphs, headings, lists, code blocks, and inline formatting. Do not treat old AST ranges as stable positions after a text change. Undo is the editor's own and is cleared when text from elsewhere arrives, so undo never removes someone else's text. Making Yjs operations the editor's own mutation model, with collaborative undo, would be a separate redesign of input, IME and selection handling.
 
 ## Verification
 
-- `apps/api/tests/page-live.test.ts` covers handshake authorization, page-room isolation, cursor privacy/rate limiting, authorization expiry, share revocation, and validated-update delivery.
+- `apps/api/tests/page-live.test.ts` covers handshake authorization, page-room isolation, cursor privacy and rate limiting, authorization expiry, share revocation, page deletion, and validated-update delivery.
 - `apps/ez-blank/tests/live-room.test.ts` covers the browser transport protocol, cursor coalescing, reconnect, and terminal page removal.
-- `apps/ez-blank/tests/live-collab.test.ts` covers multi-client CRDT merge, missed/out-of-order delivery, and relative cursor positions.
-- `apps/ez-blank/tests/storage.test.ts` covers IndexedDB-state merge behavior for same-profile CRDT writes, stale session pages, and explicit removals.
-- `apps/ez-blank/e2e/crdt.spec.ts` covers offline same-profile tabs against shared IndexedDB with network and BroadcastChannel unavailable, and two independent browser contexts exchanging live edits and named cursors.
+- `apps/ez-blank/tests/blank-core.test.ts` covers live updates stored once by many tabs and gaps fetched in order.
+- `apps/ez-blank/e2e/collaboration.spec.ts` covers two people editing a shared page live in separate browser contexts with named carets, and tabs of one browser merging and showing each other's carets.

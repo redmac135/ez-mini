@@ -145,16 +145,17 @@ test('a client that names no known app is held to the default policy', () => {
 	assert.deepEqual(policyForClient(new Headers()), syncProtocolPolicyFor(null));
 });
 
-test('the version of Blank released before this one is still served', () => {
-	// Raising a minimum is a release decision; this fails when it is raised without updating it.
-	assert.equal(evaluateClientCompatibility(releasedBlank).status, 'compatible');
+test('Blank before protocol 4 is refused, because whole-text page sync is retired', () => {
+	// Raising a minimum is a release decision. Blank 4 made it: older Blank tabs keep their
+	// pages on the device but can no longer sync them.
+	assert.equal(evaluateClientCompatibility(releasedBlank).status, 'unsupported');
 	assert.equal(evaluateClientCompatibility(currentBlank).status, 'compatible');
 });
 
 test("raising one app's minimum refuses that app's older protocol and no other app", () => {
 	const table = {
 		...APP_SYNC_PROTOCOLS,
-		blank: { current: 3, minimum: 3 }
+		blank: { current: 4, minimum: 4 }
 	};
 	const blankPolicy = syncProtocolPolicyFor('blank', table);
 	assert.equal(evaluateClientCompatibility(releasedBlank, blankPolicy).status, 'unsupported');
@@ -180,7 +181,7 @@ test("an app cannot be served under another app's newer protocol", () => {
 });
 
 test('response headers carry the range of the app the request names', () => {
-	assert.equal(apiVersionHeaders(API_VERSION_INFO, 'blank')[API_PROTOCOL_HEADER], '3');
+	assert.equal(apiVersionHeaders(API_VERSION_INFO, 'blank')[API_PROTOCOL_HEADER], '4');
 	assert.equal(apiVersionHeaders(API_VERSION_INFO, 'repeat')[API_PROTOCOL_HEADER], '2');
 	for (const app of [undefined, null, 'unknown']) {
 		assert.deepEqual(apiVersionHeaders(API_VERSION_INFO, app), apiVersionHeaders());

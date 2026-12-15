@@ -113,7 +113,7 @@ test('CORS lets app origins send version headers and read the API version header
 test('current clients pass the version gate and still need a session', async (t) => {
 	failOnNetwork(t);
 	const response = await handleRequest(
-		new Request('https://mini.api.ethanzhao.ca/v1/pages/sync', {
+		new Request('https://mini.api.ethanzhao.ca/v1/pages/feed', {
 			headers: clientVersionHeaders('blank')
 		}),
 		createEnv()
@@ -124,7 +124,7 @@ test('current clients pass the version gate and still need a session', async (t)
 
 test('clients without version headers keep the legacy protocol and still need a session', async (t) => {
 	failOnNetwork(t);
-	for (const path of ['/v1/pages/sync', '/v1/repeat/habits', '/v1/journey/entries']) {
+	for (const path of ['/v1/pages/feed', '/v1/repeat/habits', '/v1/journey/entries']) {
 		const response = await handleRequest(
 			new Request(`https://mini.api.ethanzhao.ca${path}`),
 			createEnv()
@@ -203,17 +203,23 @@ test("responses to a Blank request carry Blank's protocol range, not the default
 	);
 });
 
-test("the released Blank and the current Blank both pass the gate, each under Blank's own row", async (t) => {
+test('the current Blank passes the gate; Blank before protocol 4 gets an update-required 426', async (t) => {
 	failOnNetwork(t);
-	for (const headers of [
-		clientVersionHeaders('blank'),
-		{ [CLIENT_HEADER]: 'blank@0.2.0', [CLIENT_PROTOCOL_HEADER]: '2' }
-	]) {
+	const current = await handleRequest(
+		new Request('https://mini.api.ethanzhao.ca/v1/pages/feed', {
+			headers: clientVersionHeaders('blank')
+		}),
+		createEnv()
+	);
+	assert.equal(current.status, 401);
+	for (const protocol of ['2', '3']) {
 		const response = await handleRequest(
-			new Request('https://mini.api.ethanzhao.ca/v1/pages/sync', { headers }),
+			new Request('https://mini.api.ethanzhao.ca/v1/pages/feed', {
+				headers: { [CLIENT_HEADER]: 'blank@0.2.0', [CLIENT_PROTOCOL_HEADER]: protocol }
+			}),
 			createEnv()
 		);
-		assert.equal(response.status, 401, JSON.stringify(headers));
+		assert.equal(response.status, 426, protocol);
 	}
 });
 

@@ -17,7 +17,7 @@ export const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const MIGRATION_FILE = /^(\d{14})_[a-z0-9_]+\.sql$/;
 
 export const LOCAL_SCHEMAS = [
-	{ app: 'Blank', file: 'apps/ez-blank/src/lib/editor/persistence/storage.ts' },
+	{ app: 'Blank', file: 'apps/ez-blank/src/lib/blank/local-store.ts' },
 	{ app: 'Repeat', file: 'apps/ez-repeat/src/lib/repeat/storage.ts' },
 	{ app: 'Journey', file: 'apps/ez-journey/src/lib/journey/storage.ts' }
 ];

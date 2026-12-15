@@ -1,0 +1,97 @@
+# A disposable Supabase stand-in for local development: PostgreSQL, Auth (GoTrue), the REST API
+# (PostgREST) and a mail catcher. Start it with `node supabase/dev/stack.mjs up`, which also
+# applies the migrations and runs the gateway that the Worker and app talk to on :54321.
+# Every port is bound to 127.0.0.1, every key below is a fixed development value that grants
+# nothing outside this machine, and no mail leaves it: Auth's sign-in codes go to Mailpit.
+name: ez-mini-dev
+services:
+  db:
+    image: public.ecr.aws/supabase/postgres:17.6.1.156
+    environment:
+      POSTGRES_PASSWORD: local-development-password
+      JWT_SECRET: local-development-jwt-secret-with-at-least-32-characters
+      JWT_EXP: '3600'
+    ports:
+      - 127.0.0.1:54322:5432
+    volumes:
+      - ./roles.sql:/docker-entrypoint-initdb.d/init-scripts/99-roles.sql:ro
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD', 'pg_isready', '-U', 'postgres', '-h', 'localhost']
+      interval: 2s
+      timeout: 5s
+      retries: 60
+
+  auth:
+    image: supabase/gotrue:v2.199.0
+    depends_on:
+      db:
+        condition: service_healthy
+      templates:
+        condition: service_started
+    environment:
+      GOTRUE_API_HOST: 0.0.0.0
+      GOTRUE_API_PORT: '9999'
+      API_EXTERNAL_URL: http://127.0.0.1:54321/auth/v1
+      GOTRUE_DB_DRIVER: postgres
+      GOTRUE_DB_DATABASE_URL: postgres://supabase_auth_admin:local-development-password@db:5432/postgres
+      GOTRUE_SITE_URL: http://localhost:1351
+      GOTRUE_URI_ALLOW_LIST: http://localhost:1350/**,http://localhost:1351/**,http://127.0.0.1:1351/**
+      GOTRUE_DISABLE_SIGNUP: 'false'
+      GOTRUE_JWT_ADMIN_ROLES: service_role
+      GOTRUE_JWT_AUD: authenticated
+      GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
+      GOTRUE_JWT_EXP: '3600'
+      GOTRUE_JWT_SECRET: local-development-jwt-secret-with-at-least-32-characters
+      GOTRUE_EXTERNAL_EMAIL_ENABLED: 'true'
+      GOTRUE_MAILER_AUTOCONFIRM: 'false'
+      GOTRUE_MAILER_OTP_LENGTH: '8'
+      GOTRUE_SMTP_HOST: mail
+      GOTRUE_SMTP_PORT: '1025'
+      GOTRUE_SMTP_ADMIN_EMAIL: auth@ez-mini.test
+      GOTRUE_SMTP_SENDER_NAME: ez-mini development
+      GOTRUE_MAILER_URLPATHS_INVITE: /auth/v1/verify
+      GOTRUE_MAILER_URLPATHS_CONFIRMATION: /auth/v1/verify
+      GOTRUE_MAILER_URLPATHS_RECOVERY: /auth/v1/verify
+      GOTRUE_MAILER_URLPATHS_EMAIL_CHANGE: /auth/v1/verify
+      GOTRUE_RATE_LIMIT_EMAIL_SENT: '1000'
+      GOTRUE_RATE_LIMIT_OTP: '1000'
+      GOTRUE_RATE_LIMIT_VERIFY: '1000'
+      GOTRUE_SMS_AUTOCONFIRM: 'false'
+      # The app signs in with a typed code, as production does, so mail carries the code.
+      GOTRUE_MAILER_TEMPLATES_CONFIRMATION: http://templates:8080/confirmation.html
+      GOTRUE_MAILER_TEMPLATES_MAGIC_LINK: http://templates:8080/magic_link.html
+      GOTRUE_MAILER_TEMPLATES_EMAIL_CHANGE: http://templates:8080/email_change.html
+      GOTRUE_MAILER_SUBJECTS_CONFIRMATION: Your ez-mini development code
+      GOTRUE_MAILER_SUBJECTS_MAGIC_LINK: Your ez-mini development code
+    ports:
+      - 127.0.0.1:54325:9999
+
+  rest:
+    image: postgrest/postgrest:v12.2.3
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGRST_DB_URI: postgres://authenticator:local-development-password@db:5432/postgres
+      PGRST_DB_SCHEMAS: public,blank,journey
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_JWT_SECRET: local-development-jwt-secret-with-at-least-32-characters
+      PGRST_DB_USE_LEGACY_GUCS: 'false'
+      PGRST_DB_CHANNEL_ENABLED: 'true'
+    ports:
+      - 127.0.0.1:54323:3000
+
+  templates:
+    image: busybox:1.36.1
+    command: ['httpd', '-f', '-p', '8080', '-h', '/templates']
+    volumes:
+      - ./templates:/templates:ro
+
+  mail:
+    image: axllent/mailpit:v1.35.1
+    ports:
+      - 127.0.0.1:54324:8025
+
+volumes:
+  db-data:

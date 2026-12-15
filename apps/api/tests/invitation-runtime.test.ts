@@ -37,7 +37,11 @@ function loadWorker() {
 	return bundle;
 }
 
-async function invite(provider: () => Response) {
+async function invite(
+	provider: () => Response,
+	development = false,
+	mailbox = 'http://127.0.0.1:1354/emails'
+) {
 	const outbound: string[] = [];
 	const mf = new Miniflare({
 		modules: true,
@@ -53,12 +57,13 @@ async function invite(provider: () => Response) {
 			SUPABASE_URL: 'https://supabase.example.test',
 			SUPABASE_PUBLISHABLE_KEY: 'publishable',
 			CORS_ORIGINS: 'https://blank.ethanzhao.ca',
-			RESEND_API_KEY: 'fake-send-only-key'
+			RESEND_API_KEY: 'fake-send-only-key',
+			...(development && { ENVIRONMENT: 'development', DEV_MAILBOX_URL: mailbox })
 		},
 		outboundService: (request: Request) => {
 			const { host, pathname } = new URL(request.url);
 			outbound.push(`${host}${pathname}`);
-			if (host === 'api.resend.com') return provider();
+			if (host === 'api.resend.com' || host === '127.0.0.1:1354') return provider();
 			if (pathname.endsWith('/reserve_page_invitation')) {
 				return Response.json({ delivery_id: 'delivery-1', lease_id: 'lease-1' });
 			}
@@ -119,4 +124,20 @@ test('workerd does not follow a provider redirect or record access for it', asyn
 	);
 	assert.deepEqual(result.outbound, [RESERVE, SEND]);
 	assert.equal(result.status, 502);
+});
+
+test('development invitations go only to the loopback mailbox', async () => {
+	const result = await invite(() => Response.json({ id: 'captured' }), true);
+	assert.deepEqual(result.outbound, [RESERVE, '127.0.0.1:1354/emails', FINISH]);
+	assert.equal(result.status, 200);
+});
+
+test('development rejects a non-loopback mailbox before reserving an invitation', async () => {
+	const result = await invite(
+		() => Response.json({ id: 'never' }),
+		true,
+		'https://api.resend.com/emails'
+	);
+	assert.deepEqual(result.outbound, []);
+	assert.equal(result.status, 503);
 });

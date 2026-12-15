@@ -165,3 +165,26 @@ begin;
 \ir ../migrations/20261211000000_blank_page_doc_read_guard.sql
 commit;
 \ir blank_page_doc_read_guard.sql
+
+-- Blank protocol 4: pages are created by their first document update, deleted by their owner,
+-- and listed without their text. Additive, so it runs while the previous Worker still serves.
+begin;
+\ir ../migrations/20261214000000_blank_local_first.sql
+commit;
+\ir blank_page_local_first.sql
+
+-- Whole-text sync is retired once the protocol 4 Worker is live.
+begin;
+\ir ../migrations/20261214000001_blank_retire_text_sync.sql
+commit;
+do $$
+begin
+  if to_regprocedure('blank.write_page(jsonb,bigint)') is not null
+    or to_regprocedure('blank.write_shared_page(jsonb,bigint)') is not null
+    or to_regprocedure('blank.sync_pages(text)') is not null
+    or to_regprocedure('blank.shared_pages()') is not null
+    or to_regprocedure('blank.seed_page_doc(uuid,bigint,text,text)') is not null then
+    raise exception 'a whole-text sync function survived its retirement';
+  end if;
+end $$;
+\ir blank_page_local_first.sql

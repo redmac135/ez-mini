@@ -1,4 +1,5 @@
 import { expect, type BrowserContext, type Page } from 'playwright/test';
+import { readStored as readDevicePages } from './fake-server';
 
 export const editorOf = (page: Page) => page.getByRole('textbox', { name: 'Markdown editor' });
 
@@ -21,54 +22,17 @@ export async function mockAnonymous(context: BrowserContext, requests: string[] 
 
 export interface StoredPage {
 	id: string;
-	userId: string;
+	scope: string;
+	access: string;
 	content: string;
-	title: string;
-	crdt: boolean;
-	lineage: string | null;
-	syncStatus: string;
+	pending: boolean;
 	deletedAt: string | null;
 }
 
-/** Reads the pages store directly, whatever the app has open. */
-export function readStored(page: Page): Promise<StoredPage[]> {
-	return page.evaluate(
-		() =>
-			new Promise<StoredPage[]>((resolve, reject) => {
-				const open = indexedDB.open('blank');
-				open.onerror = () => reject(open.error);
-				open.onsuccess = () => {
-					const db = open.result;
-					const read = db.transaction('pages').objectStore('pages').getAll();
-					read.onsuccess = () => {
-						db.close();
-						resolve(
-							(
-								read.result as Array<{
-									id: string;
-									userId: string;
-									content: string;
-									title: string;
-									crdt?: { lineage?: string };
-									syncStatus: string;
-									deletedAt?: string | null;
-								}>
-							).map((record) => ({
-								id: record.id,
-								userId: record.userId,
-								content: record.content,
-								title: record.title,
-								crdt: !!record.crdt,
-								lineage: record.crdt?.lineage ?? null,
-								syncStatus: record.syncStatus,
-								deletedAt: record.deletedAt ?? null
-							}))
-						);
-					};
-					read.onerror = () => reject(read.error);
-				};
-			})
-	);
+/** Reads the device's pages straight from IndexedDB, whatever the app has open. */
+export async function readStored(page: Page): Promise<StoredPage[]> {
+	const pages = await readDevicePages(page);
+	return pages.map(({ text, ...rest }) => ({ ...rest, content: text }));
 }
 
 /** Makes a tab miss every notice other tabs post, as a tab that was frozen or asleep would. */

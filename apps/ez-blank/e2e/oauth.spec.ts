@@ -1,4 +1,36 @@
 import { expect, test, type Page, type Route } from 'playwright/test';
+import { pageUpdate, seedDevicePage } from './support/fake-server';
+
+/**
+ * Makes reading an account's settings from IndexedDB slow, from the next load on, so loading
+ * that account's context on this device takes a while.
+ */
+async function slowAccountLoad(page: Page, userId: string, ms: number) {
+	await page.addInitScript(
+		({ userId, delay }) => {
+			const get = IDBObjectStore.prototype.get;
+			IDBObjectStore.prototype.get = function (query) {
+				const request = get.call(this, query);
+				if (
+					sessionStorage.getItem('slow-account-load') === '1' &&
+					this.name === 'settings' &&
+					Array.isArray(query) &&
+					query[0] === userId
+				) {
+					Object.defineProperty(request, 'onsuccess', {
+						set(handler: (event: Event) => void) {
+							request.addEventListener('success', (event) => {
+								setTimeout(() => handler.call(request, event), delay);
+							});
+						}
+					});
+				}
+				return request;
+			};
+		},
+		{ userId, delay: ms }
+	);
+}
 
 const activeSession = {
 	sessionId: 'session-a',
@@ -157,10 +189,10 @@ test('OAuth sign-in covers the anonymous context while the first account context
 		}
 		await route.fulfill({ json: {} });
 	});
-	await page.route('http://localhost:1350/v1/pages**', async (route) => {
-		await new Promise((resolve) => setTimeout(resolve, 2500));
-		await route.fulfill({ json: { pages: [], cursor: '0' } });
-	});
+	// The account's pages come from this device; a slow device makes the switch visible.
+	await slowAccountLoad(page, activeSession.userId, 3000);
+	await page.goto('/');
+	await page.evaluate(() => sessionStorage.setItem('slow-account-load', '1'));
 
 	await page.goto('/?oauth=success&oauth_reason=sign-in');
 
@@ -170,7 +202,7 @@ test('OAuth sign-in covers the anonymous context while the first account context
 	await expect(page.getByRole('status', { name: 'Loading account data' })).toBeVisible();
 	await expect(page.getByRole('button', { name: 'Cancel' })).toBeVisible();
 	await expect(page.getByRole('dialog', { name: 'Switching account' })).toHaveCount(0, {
-		timeout: 3000
+		timeout: 10000
 	});
 	await page.mouse.move(20, 20);
 	await page.getByRole('button', { name: 'Open editor settings' }).click();
@@ -182,40 +214,12 @@ test('OAuth sign-in switches to cached local account data without waiting for sy
 	page
 }) => {
 	const transitionSession = { ...activeSession, displayName: 'Taylor' };
-	await page.addInitScript(async () => {
-		await new Promise<void>((resolve, reject) => {
-			const request = indexedDB.open('blank', 1);
-			request.onupgradeneeded = () => {
-				const db = request.result;
-				const pages = db.createObjectStore('pages', { keyPath: ['userId', 'id'] });
-				pages.createIndex('userId', 'userId', { unique: false });
-				pages.createIndex('updatedAt', ['userId', 'updatedAt'], { unique: false });
-				const settings = db.createObjectStore('settings', { keyPath: ['userId', 'key'] });
-				settings.createIndex('userId', 'userId', { unique: false });
-			};
-			request.onerror = () => reject(request.error);
-			request.onsuccess = () => {
-				const transaction = request.result.transaction('pages', 'readwrite');
-				transaction.objectStore('pages').put({
-					id: 'cached-user-page',
-					userId: 'user-a',
-					title: 'Cached account',
-					content: 'Cached account content',
-					selectionStart: 0,
-					selectionEnd: 0,
-					createdAt: '2026-01-01T00:00:00.000Z',
-					updatedAt: '2026-01-01T00:00:00.000Z',
-					deletedAt: null,
-					lastSyncedAt: '2026-01-01T00:00:00.000Z',
-					lastKnownRemoteUpdatedAt: '2026-01-01T00:00:00.000Z',
-					lastKnownRemoteDeletedAt: null,
-					syncStatus: 'synced',
-					isEphemeral: false
-				});
-				transaction.oncomplete = () => resolve();
-				transaction.onerror = () => reject(transaction.error);
-			};
-		});
+	await seedDevicePage(page, {
+		scope: activeSession.userId,
+		id: 'cached-user-page',
+		content: 'Cached account content',
+		pending: false,
+		remote: true
 	});
 	await mockApi(page, async (route) => {
 		const pathname = new URL(route.request().url()).pathname;
@@ -264,10 +268,7 @@ test('canceling a slow OAuth context load returns to anonymous content', async (
 		}
 		await route.fulfill({ json: {} });
 	});
-	await page.route('http://localhost:1350/v1/pages**', async (route) => {
-		await new Promise((resolve) => setTimeout(resolve, 2500));
-		await route.fulfill({ json: { pages: [], cursor: '0' } }).catch(() => undefined);
-	});
+	await slowAccountLoad(page, activeSession.userId, 4000);
 
 	await page.goto('/');
 	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
@@ -275,6 +276,7 @@ test('canceling a slow OAuth context load returns to anonymous content', async (
 	await expect(editor).toHaveText('Anonymous local content');
 	await page.reload();
 	await expect(editor).toContainText('Anonymous local content');
+	await page.evaluate(() => sessionStorage.setItem('slow-account-load', '1'));
 	authenticated = true;
 	await page.goto('/?oauth=success&oauth_reason=sign-in');
 	await expect(page.getByRole('dialog', { name: 'Switching account' })).toBeVisible();
@@ -289,7 +291,7 @@ test('canceling a slow OAuth context load returns to anonymous content', async (
 	await expect(page.getByRole('button', { name: 'Login' })).toBeVisible();
 });
 
-test('a failed account context load restores anonymous content and shows a toast', async ({
+test('a failing sync after OAuth sign-in keeps the account and its pages, and says sync failed', async ({
 	page
 }) => {
 	const transitionSession = { ...activeSession, displayName: 'Taylor' };
@@ -301,23 +303,31 @@ test('a failed account context load restores anonymous content and shows a toast
 			});
 			return;
 		}
-		if (pathname.endsWith('/auth/anonymous')) {
-			await route.fulfill({ json: { activeSession: null, sessions: [] } });
-			return;
-		}
 		await route.fulfill({ json: {} });
 	});
 	await page.route('http://localhost:1350/v1/pages**', async (route) => {
-		await route.fulfill({ status: 503, json: { message: 'Sync unavailable.' } });
+		await route.fulfill({ status: 503, json: { error: 'Sync unavailable.' } });
 	});
 
 	await page.goto('/?oauth=success&oauth_reason=sign-in');
 
-	await expect(page.getByText('error loading context')).toBeVisible();
+	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
+	// Signed in: the tab now shows the account's own pages.
+	await expect
+		.poll(() => page.evaluate(() => localStorage.getItem('blank-last-auth-session')))
+		.toContain('user-a');
+	await editor.click();
+	await editor.pressSequentially('Kept on this device');
 	await expect(page.getByRole('dialog', { name: 'Switching account' })).toHaveCount(0);
-	await expect(page.getByRole('textbox', { name: 'Markdown editor' })).toBeVisible();
-	await page.getByRole('button', { name: 'Open editor settings' }).click();
-	await expect(page.getByRole('button', { name: 'Login' })).toBeVisible();
+	await expect(async () => {
+		await page.mouse.move(400, 20);
+		await page.mouse.move(380, 10);
+		await page.getByRole('button', { name: 'Open editor settings' }).click({ timeout: 1000 });
+		await expect(page.getByRole('button', { name: 'Sync error' })).toBeVisible({ timeout: 1000 });
+	}).toPass({ timeout: 20000 });
+	await expect(page.locator('.menu-stat').first()).toContainText('Taylor');
+	await expect(page.getByText('Sync unavailable.')).toBeVisible();
+	await expect(editor).toHaveText('Kept on this device');
 });
 
 test('cancelled OAuth linking keeps profile open and shows a retryable toast', async ({ page }) => {
@@ -468,31 +478,48 @@ test('profile exports current account pages as JSON', async ({ page }) => {
 				await route.fulfill({ json: { activeSession, sessions: [activeSession] } });
 			} else if (pathname.endsWith('/auth/identities')) {
 				await route.fulfill({ json: { identities } });
-			} else if (pathname.endsWith('/pages/sync')) {
-				await route.fulfill({
-					json: {
-						pages: [
-							{
-								id: 'remote',
-								user_id: 'user-a',
-								title: 'Remote note',
-								content: 'hello',
-								created_at: '2026-01-01',
-								updated_at: '2026-01-01',
-								deleted_at: null,
-								revision: 1,
-								secret: 'do-not-export'
-							}
-						],
-						cursor: '1'
-					}
-				});
 			} else {
 				await route.fulfill({ json: {} });
 			}
 		},
 		true
 	);
+	// The account's page reaches this device by sync, and export writes what the device holds.
+	await page.route('http://localhost:1350/v1/pages/**', async (route) => {
+		const pathname = new URL(route.request().url()).pathname;
+		if (pathname.endsWith('/pages/feed')) {
+			await route.fulfill({
+				json: {
+					pages: [
+						{
+							id: 'remote',
+							created_at: '2026-01-01T00:00:00.000Z',
+							updated_at: '2026-01-01T00:00:00.000Z',
+							deleted_at: null,
+							head_seq: '1',
+							secret: 'do-not-export'
+						}
+					],
+					cursor: '1'
+				}
+			});
+		} else if (pathname.endsWith('/pages/remote/doc')) {
+			await route.fulfill({
+				json: {
+					role: 'owner',
+					head_seq: '1',
+					snapshot: null,
+					updates: [
+						{ seq: '1', update: Buffer.from(pageUpdate('hello', 'Remote note')).toString('base64') }
+					]
+				}
+			});
+		} else if (pathname.endsWith('/pages/shared')) {
+			await route.fulfill({ json: { pages: [] } });
+		} else {
+			await route.fulfill({ status: 404, json: { error: 'Not found' } });
+		}
+	});
 	await page.goto('/');
 	await expect(page.getByRole('textbox', { name: 'Markdown editor' })).toBeVisible();
 	await page.getByRole('button', { name: 'Open editor settings' }).click();
@@ -890,6 +917,10 @@ async function mockApi(
 		}
 		if (new URL(route.request().url()).pathname.endsWith('/pages/shared')) {
 			await route.fulfill({ json: { pages: [] } });
+			return;
+		}
+		if (new URL(route.request().url()).pathname.endsWith('/pages/feed')) {
+			await route.fulfill({ json: { pages: [], cursor: '0' } });
 			return;
 		}
 		if (new URL(route.request().url()).pathname.endsWith('/mock-oauth')) {
