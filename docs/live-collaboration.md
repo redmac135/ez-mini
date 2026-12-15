@@ -1,6 +1,6 @@
 # Shared-page live editing and editor data model
 
-Owners and collaborators with edit access can edit the same shared Blank page at once. Viewers receive updates but cannot edit or publish a cursor. Local editing and drafts remain usable without the network; live transport is an enhancement, not a prerequisite for opening or saving a page.
+Owners and collaborators with edit access can edit the same shared Blank page at once. Viewers learn when the page changed and pull it, but cannot edit or publish a cursor. Local editing and drafts remain usable without the network; live transport is an enhancement, not a prerequisite for opening or saving a page.
 
 ## System design and source of truth
 
@@ -36,7 +36,7 @@ Separate devices and private windows have separate IndexedDB databases and conve
 
 ### Server and live transport
 
-The browser does not submit document text over the live socket. The authenticated document route validates authorization and the CRDT update, then stores it. Only after storage succeeds may the Worker relay that accepted update to the page room. Clients apply updates in sequence and pull through the document route if a notice is missed, out of order, or cannot safely be applied.
+The browser does not submit document text over the live socket. The authenticated document route validates authorization and the CRDT update, then stores it. Only after storage succeeds may the Worker relay that accepted update to the page room. Clients apply updates in sequence and pull through the document route if a notice is missed, out of order, or cannot safely be applied. View-only sockets receive only a `notice` with the new sequence number, never update bytes, and pull the update through the document route, which checks their access; editors and owners receive the update itself. An account holds at most 5 sockets per room: a sixth connection closes the oldest with close code 4429.
 
 Editable collaborators send Yjs relative cursor positions, not document text. Peers resolve those positions against their own document and render a colored caret/selection; the collaborator's name appears on hover. Names come from the server-side profile, are length-limited, and email-shaped values are reduced to their local part. Peer messages omit account IDs, email addresses, and page content. Viewers do not publish cursors. The room periodically rechecks access; sharing changes close sockets so clients reconnect and receive their current grant.
 

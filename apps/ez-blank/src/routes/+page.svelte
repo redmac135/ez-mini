@@ -217,6 +217,9 @@
 			workspace?.applyRemote(pageId, update);
 			void device?.sync(currentScope())?.storeLiveUpdate(pageId, seq, update);
 		},
+		onNotice(pageId) {
+			device?.sync(currentScope())?.requestPull(pageId);
+		},
 		onAccessChanged() {
 			device?.requestSync(currentScope(), 0);
 		},

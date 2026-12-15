@@ -13,6 +13,8 @@ import type { Env, RequestContext, StoredSession } from '../types.ts';
  * identity it needs. The room relays two things: collaborators' cursors, and document
  * updates the Worker has already validated and stored. Clients never send document bytes
  * through the room, so every edit still goes through the validated document routes.
+ * View-only sockets get only the new seq and pull the update through the document route,
+ * which checks their access again; editors get the bytes.
  */
 
 const LIVE_PATH = /^\/pages\/([^/]+)\/live$/;
@@ -20,6 +22,8 @@ const IDENTITY_HEADER = 'x-ez-live-identity';
 /** A connection is authorized for this long, then reconnects and is checked again. */
 export const LIVE_AUTH_TTL_MS = 5 * 60_000;
 export const MAX_ROOM_CONNECTIONS = 50;
+/** Sockets one account may hold in one room; a newer one closes the oldest beyond this. */
+export const MAX_ACCOUNT_CONNECTIONS = 5;
 const MAX_CLIENT_MESSAGE_LENGTH = 1024;
 const MAX_CURSOR_LENGTH = 256;
 const CURSOR_BURST = 40;
@@ -36,7 +40,7 @@ export const LIVE_CLOSE = {
 	accessChanged: 4403,
 	/** The page was deleted. */
 	gone: 4404,
-	/** The room is full. */
+	/** The room is full, or this account has too many sockets in it. */
 	full: 4429,
 	/** The client broke the protocol. */
 	invalid: 4400
@@ -223,6 +227,7 @@ export interface LiveRoomHost {
 
 interface Connection extends LiveIdentity {
 	id: string;
+	connectedAt: number;
 	cursor: LiveCursor | null;
 	tokens: number;
 	tokensAt: number;
@@ -240,7 +245,23 @@ export class LiveRoomCore {
 
 	async connect(socket: LiveSocket, identity: LiveIdentity) {
 		const now = this.host.now();
-		const others = this.sweep().filter((entry) => entry.socket !== socket);
+		let others = this.sweep().filter((entry) => entry.socket !== socket);
+		// Oldest first, so a tie on the clock still closes the socket that arrived first.
+		const mine = others
+			.filter((entry) => entry.connection.userId === identity.userId)
+			.sort((a, b) => a.connection.connectedAt - b.connection.connectedAt);
+		const evicted = new Set<Entry>();
+		for (const entry of mine.slice(0, Math.max(0, mine.length - (MAX_ACCOUNT_CONNECTIONS - 1)))) {
+			evicted.add(entry);
+		}
+		if (evicted.size > 0) {
+			others = others.filter((entry) => !evicted.has(entry));
+			for (const entry of evicted) {
+				closeQuietly(entry.socket, LIVE_CLOSE.full, 'Too many connections for this account.');
+				markClosed(entry.socket, entry.connection);
+				sendAll(others, { type: 'leave', id: entry.connection.id });
+			}
+		}
 		if (others.length >= MAX_ROOM_CONNECTIONS) {
 			closeQuietly(socket, LIVE_CLOSE.full, 'Room is full.');
 			return;
@@ -248,6 +269,7 @@ export class LiveRoomCore {
 		const connection: Connection = {
 			...identity,
 			id: crypto.randomUUID(),
+			connectedAt: now,
 			cursor: null,
 			tokens: CURSOR_BURST,
 			tokensAt: now
@@ -319,7 +341,11 @@ export class LiveRoomCore {
 		if (type === 'update') {
 			const { seq, update } = command as { seq?: unknown; update?: unknown };
 			if (typeof seq !== 'string' || !/^\d+$/.test(seq) || typeof update !== 'string') return;
-			this.broadcast({ type: 'update', seq, update });
+			const notice = JSON.stringify({ type: 'notice', seq });
+			const full = JSON.stringify({ type: 'update', seq, update });
+			for (const { socket, connection } of this.sweep()) {
+				sendQuietly(socket, connection.role === 'view' ? notice : full);
+			}
 			return;
 		}
 		if (type === 'reauthorize') {
