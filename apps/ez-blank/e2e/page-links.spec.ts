@@ -151,12 +151,24 @@ test('?access=edit no longer grants edit access', async ({ page }) => {
 
 test('a wrong or revoked key on a private page opens nothing', async ({ page }) => {
 	const visitor = await mockLinkVisitor(page, null);
-	await page.goto('/bob-marley/trip-plans#AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA');
+	const wrongKey = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+	await page.goto(`/share#${wrongKey}`);
 	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
 	await expect(editor).toBeVisible();
 	await expect(page.getByRole('alert')).toBeVisible();
 	await expect(editor).not.toContainText(content);
-	expect(visitor.keyHeaders.every((value) => value !== unlistedKey)).toBe(true);
+	expect(visitor.keyHeaders).toContain(wrongKey);
+	expect(visitor.keyHeaders).not.toContain(unlistedKey);
+});
+
+test('the fragment of a public URL is an anchor, never sent as a key', async ({ page }) => {
+	const visitor = await mockLinkVisitor(page, 'view');
+	await page.goto('/bob-marley/trip-plans#AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA');
+	await expect(page.getByRole('textbox', { name: 'Markdown editor' })).toHaveText(content, {
+		timeout: 20000
+	});
+	expect(visitor.keyHeaders.length).toBeGreaterThan(0);
+	expect(visitor.keyHeaders.every((value) => value === undefined)).toBe(true);
 });
 
 test('opening a public URL offline keeps the app local and offers retry', async ({ page }) => {

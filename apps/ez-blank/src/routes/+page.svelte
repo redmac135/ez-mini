@@ -1600,14 +1600,11 @@
 			pathSegments.length === 2 &&
 			pathSegments.every((part) => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(part))
 		) {
-			// A key is only in the fragment, which the browser never sends.
-			pendingPublicLink = {
-				usernameSlug: pathSegments[0]!,
-				pageSlug: pathSegments[1]!,
-				key: readLinkKey(currentUrl.hash) ?? undefined
-			};
+			// A public URL carries no key; its fragment is an ordinary anchor.
+			pendingPublicLink = { usernameSlug: pathSegments[0]!, pageSlug: pathSegments[1]! };
 			linkAuthorName = getAnonymousFruitName(window.localStorage);
 		} else if (currentUrl.pathname === UNLISTED_LINK_PATH && readLinkKey(currentUrl.hash)) {
+			// The key is only in the fragment, which the browser never sends.
 			pendingPublicLink = { key: readLinkKey(currentUrl.hash)! };
 			linkAuthorName = getAnonymousFruitName(window.localStorage);
 		}
