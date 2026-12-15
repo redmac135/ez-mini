@@ -88,7 +88,6 @@
 	let newLinkLabel = $state('');
 	let copiedLinkId = $state<string | null>(null);
 	let copiedTimer: ReturnType<typeof setTimeout> | undefined;
-	/** Rows whose URL is open; a link just created starts open. */
 	let linkMenuId = $state<string>();
 	let linkMenuButton: HTMLButtonElement | undefined;
 	let slugTimer: ReturnType<typeof setTimeout> | undefined;
