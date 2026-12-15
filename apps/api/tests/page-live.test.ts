@@ -7,6 +7,7 @@ import {
 	LIVE_AUTH_TTL_MS,
 	LIVE_CLOSE,
 	LiveRoomCore,
+	MAX_ACCOUNT_CONNECTIONS,
 	MAX_ROOM_CONNECTIONS,
 	liveColor,
 	liveDisplayName,
@@ -454,8 +455,38 @@ test('view-only collaborators follow along without placing a cursor', async () =
 	await core.message(viewer, JSON.stringify({ type: 'cursor', cursor }));
 	assert.deepEqual(owner.take(), []);
 	await core.command({ type: 'update', seq: '4', update: 'AAAA' });
-	assert.deepEqual(viewer.take(), [{ type: 'update', seq: '4', update: 'AAAA' }]);
+	assert.deepEqual(
+		viewer.take(),
+		[{ type: 'notice', seq: '4' }],
+		'view-only sockets learn the position and pull; no document bytes'
+	);
 	assert.deepEqual(owner.take(), [{ type: 'update', seq: '4', update: 'AAAA' }]);
+});
+
+test('an account holds at most five sockets in a room; a sixth closes the oldest', async () => {
+	const { state, join } = room();
+	const owner = await join();
+	const tabs = [];
+	for (let index = 0; index < MAX_ACCOUNT_CONNECTIONS; index += 1) {
+		state.now += 1000;
+		tabs.push(await join({ userId: 'editor', role: 'edit' }));
+	}
+	owner.take();
+	assert.deepEqual(tabs.map(closeCode), [null, null, null, null, null]);
+
+	state.now += 1000;
+	const sixth = await join({ userId: 'editor', role: 'edit' });
+	assert.equal(tabs[0]!.closed?.code, LIVE_CLOSE.full, 'the oldest socket is closed');
+	assert.deepEqual(tabs.slice(1).map(closeCode), [null, null, null, null]);
+	assert.equal(closeCode(sixth), null);
+	assert.equal(closeCode(owner), null, 'other accounts are not affected');
+	const [leave] = owner.take();
+	assert.equal(leave!.type, 'leave');
+	assert.equal(
+		(sixth.take()[0]!.peers as unknown[]).length,
+		5,
+		'the welcome lists the owner and the four sockets that stayed'
+	);
 });
 
 test('protocol abuse closes the connection and cursor floods are throttled', async () => {

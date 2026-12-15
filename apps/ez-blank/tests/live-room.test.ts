@@ -43,6 +43,7 @@ function harness() {
 	const joined: unknown[] = [];
 	const peerLists: unknown[][] = [];
 	const updates: Array<{ pageId: string; seq: string; bytes: number[] }> = [];
+	const notices: Array<{ pageId: string; seq: string }> = [];
 	const accessChanged: string[] = [];
 	const left: string[] = [];
 	const options: LiveRoomOptions = {
@@ -55,6 +56,7 @@ function harness() {
 		onJoined: (pageId, data) => joined.push({ pageId, ...data }),
 		onPeers: (pageId, peers) => peerLists.push([{ pageId }, ...peers]),
 		onUpdate: (pageId, seq, update) => updates.push({ pageId, seq, bytes: [...update] }),
+		onNotice: (pageId, seq) => notices.push({ pageId, seq }),
 		onAccessChanged: (pageId) => accessChanged.push(pageId),
 		onLeft: (pageId) => left.push(pageId),
 		setTimer: (callback, delay) => {
@@ -73,6 +75,7 @@ function harness() {
 		joined,
 		peerLists,
 		updates,
+		notices,
 		accessChanged,
 		left,
 		fireTimer(delay?: number) {
@@ -108,6 +111,18 @@ const PEER = {
 const flushTimers = (h: ReturnType<typeof harness>) => {
 	while (h.timers.size) h.fireTimer();
 };
+
+test('a seq notice asks the page to pull and carries no update', () => {
+	const h = harness();
+	h.room.watch(TARGET);
+	h.sockets[0]!.receive({ type: 'notice', seq: '9' });
+	assert.deepEqual(h.notices, [], 'ignored before the welcome');
+	h.sockets[0]!.receive(PEER);
+	h.sockets[0]!.receive({ type: 'notice', seq: '9' });
+	h.sockets[0]!.receive({ type: 'notice', seq: 'x' });
+	assert.deepEqual(h.notices, [{ pageId: 'page-a', seq: '9' }]);
+	assert.deepEqual(h.updates, []);
+});
 
 test('live transport validates welcomes, relays document updates, and sends only the latest cursor', () => {
 	const h = harness();

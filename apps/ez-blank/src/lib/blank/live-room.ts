@@ -47,6 +47,8 @@ export interface LiveRoomOptions {
 	onJoined(pageId: string, join: LiveJoin): void;
 	onPeers(pageId: string, peers: LivePeer[]): void;
 	onUpdate(pageId: string, seq: string, update: Uint8Array): void;
+	/** View-only connections get only the new position; pull the page to read it. */
+	onNotice(pageId: string, seq: string): void;
 	/** Sharing changed or the page went away; refresh the page's permissions. */
 	onAccessChanged(pageId: string): void;
 	onLeft(pageId: string): void;
@@ -258,6 +260,11 @@ export function createLiveRoom(options: LiveRoomOptions): LiveRoom {
 				if (!peer || next === undefined) return;
 				peers.set(peer.id, { ...peer, cursor: next });
 				emitPeers();
+				return;
+			}
+			case 'notice': {
+				if (!joined || typeof message.seq !== 'string' || !/^\d+$/.test(message.seq)) return;
+				options.onNotice(current.pageId, message.seq);
 				return;
 			}
 			case 'update': {
