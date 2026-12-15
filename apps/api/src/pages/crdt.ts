@@ -1,10 +1,9 @@
 import * as Y from 'yjs';
-import { getCorsHeaders } from '../http/cors.ts';
 import { ApiError } from '../http/errors.ts';
 import { readJson } from '../http/json.ts';
 import { requireActiveSession } from '../auth/session-store.ts';
 import { supabaseRest } from '../supabase/client.ts';
-import { assertLinkJsonRequest, getLinkVisitorSession, isPublicSlug, linkRest } from './links.ts';
+import { getLinkVisitorSession, isPublicSlug, linkRest } from './links.ts';
 import type { Env, RequestContext, StoredSession } from '../types.ts';
 import { notifyLiveRoom } from './live.ts';
 
@@ -58,8 +57,6 @@ export async function handlePageDocs(
 	const pageId = decodePageId(match[1]!);
 	const action = match[2];
 	const active = await requireActiveSession(env, context);
-	if (request.method === 'POST') assertAppJsonRequest(request, env);
-
 	if (action === 'topic') {
 		if (request.method !== 'GET') throw new ApiError(405, 'Method not allowed.');
 		if (!env.CRDT_TOPIC_SECRET) throw new ApiError(404, 'Live updates are not configured.');
@@ -128,7 +125,6 @@ export async function handlePageLinkDocs(
 	}
 	const link: PageLinkTarget = { pageId: decodePageId(match[1]!), role, usernameSlug, pageSlug };
 	const active = await getLinkVisitorSession(env, context);
-	if (request.method === 'POST') assertLinkJsonRequest(request, env);
 	if (request.method === 'GET') {
 		const since = params.get('since_seq') ?? '0';
 		if (!/^(0|[1-9]\d{0,17})$/.test(since)) throw new ApiError(400, 'Invalid document cursor.');
@@ -424,17 +420,6 @@ function requireWorkerKey(env: Env) {
 }
 
 /** Document writes come only from an allowed app origin, as JSON (so CORS preflights). */
-function assertAppJsonRequest(request: Request, env: Env) {
-	if (
-		request.headers.has('origin') &&
-		!getCorsHeaders(request, env).has('access-control-allow-origin')
-	) {
-		throw new ApiError(403, 'App origin is not allowed.');
-	}
-	const contentType = request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
-	if (contentType !== 'application/json') throw new ApiError(415, 'Expected a JSON request.');
-}
-
 async function loadPageDoc(env: Env, active: StoredSession, pageId: string, sinceSeq: string) {
 	return withDocument(
 		await supabaseRest<PageDocRecord>(env, active, '/rpc/get_page_doc', {

@@ -1,5 +1,4 @@
 import { requireActiveSession } from '../auth/session-store.ts';
-import { getCorsHeaders } from '../http/cors.ts';
 import { ApiError } from '../http/errors.ts';
 import { readJson } from '../http/json.ts';
 import { supabaseRest, supabaseRestPublic } from '../supabase/client.ts';
@@ -36,7 +35,6 @@ export async function handlePageLinks(
 			});
 		}
 		if (request.method === 'POST' && action === 'links') {
-			assertJsonRequest(request, env);
 			const body = await readJson<Record<string, unknown> | null>(request);
 			if (body?.role !== 'view' && body?.role !== 'edit')
 				throw new ApiError(400, 'Invalid link access level.');
@@ -70,7 +68,6 @@ export async function handlePageLinks(
 		);
 	}
 	if (request.method === 'PUT') {
-		assertJsonRequest(request, env);
 		const body = await readJson<Record<string, unknown> | null>(request);
 		if (typeof body?.slug !== 'string') throw new ApiError(400, 'A page link is required.');
 		return supabaseRest(env, active, '/rpc/set_page_slug', {
@@ -124,23 +121,6 @@ export function linkRest<T>(
 	return session
 		? supabaseRest<T>(env, session, path, options)
 		: supabaseRestPublic<T>(env, path, options);
-}
-
-export function assertLinkJsonRequest(request: Request, env: Env) {
-	assertJsonRequest(request, env);
-}
-
-function assertJsonRequest(request: Request, env: Env) {
-	if (
-		request.headers.has('origin') &&
-		!getCorsHeaders(request, env).has('access-control-allow-origin')
-	) {
-		throw new ApiError(403, 'App origin is not allowed.');
-	}
-	if (request.method !== 'GET' && request.method !== 'DELETE') {
-		const contentType = request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
-		if (contentType !== 'application/json') throw new ApiError(415, 'Expected a JSON request.');
-	}
 }
 
 export function isPublicSlug(value: string, maxLength: number, minLength = 1) {
