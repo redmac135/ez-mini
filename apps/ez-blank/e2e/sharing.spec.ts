@@ -392,6 +392,7 @@ test('owners save canonical page URLs, set the public level and manage revocable
 	const pageUrl = dialog.getByRole('textbox', { name: /\/account\// });
 	await expect(pageUrl).toHaveValue('trip-plans');
 	await expect(dialog.getByText('Available', { exact: true })).toBeVisible();
+	await expect(dialog.getByText('Address saved')).toHaveCount(0);
 	await pageUrl.fill('taken-name');
 	await expect(dialog.getByText('Address unavailable')).toBeVisible();
 	await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
@@ -399,6 +400,9 @@ test('owners save canonical page URLs, set the public level and manage revocable
 	await expect(dialog.getByText('Available', { exact: true })).toBeVisible();
 	await dialog.getByRole('button', { name: 'Save', exact: true }).click();
 	await expect(dialog.getByText('Address saved')).toBeVisible();
+	await pageUrl.fill('Trip Plans 2');
+	await expect(dialog.getByText('Address saved')).toHaveCount(0);
+	await pageUrl.fill('trip-plans');
 
 	// Public view applies at once; public edit asks first and can be cancelled.
 	const level = (name: string) => dialog.getByRole('radio', { name, exact: true });
@@ -460,6 +464,8 @@ test('owners save canonical page URLs, set the public level and manage revocable
 			(input: HTMLInputElement) => input.selectionEnd! - input.selectionStart!
 		)
 	).toBe((await reopenedUrl.inputValue()).length);
+	await expect(reopened.getByText('Address saved')).toHaveCount(0);
+	await expect(reopened.getByRole('button', { name: /^Copy link/ })).toHaveCount(0);
 	const copy = reopened.getByRole('button', { name: 'Copy URL for Design review' });
 	await copy.click();
 	await expect(copy.locator('path[d^="M3 8.5"]')).toHaveCount(1);

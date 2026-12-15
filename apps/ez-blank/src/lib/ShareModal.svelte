@@ -104,6 +104,7 @@
 	let usernameSlug = $state<string | null>(null);
 	let slugStatus = $state<'idle' | 'checking' | 'available' | 'taken' | 'failed'>('idle');
 	let slugSaving = $state(false);
+	let slugJustSaved = $state(false);
 	let slugError = $state('');
 	let slugRequest: AbortController | null = null;
 	let fruitCopyBusy = $state(false);
@@ -356,6 +357,7 @@
 		slugRequest?.abort();
 		clearTimeout(slugTimer);
 		slugStatus = 'idle';
+		slugJustSaved = false;
 		if (!value.trim() || value === savedSlug) return;
 		slugTimer = setTimeout(() => void checkSlug(value), SLUG_CHECK_DELAY_MS);
 	}
@@ -411,6 +413,7 @@
 			if (!stillCurrent(signal)) return;
 			savedSlug = result.slug;
 			slugDraft = result.slug;
+			slugJustSaved = true;
 		} catch (error) {
 			if (stillCurrent(signal))
 				slugError = message(error, 'That page link is unavailable. Choose another.');
@@ -686,7 +689,7 @@
 						{:else if slugStatus === 'failed'}<p class="error" role="alert">
 								Could not check this address
 							</p>
-						{:else if savedSlug && slugDraft === savedSlug}<p class="saved" role="status">
+						{:else if slugJustSaved && slugDraft === savedSlug}<p class="saved" role="status">
 								Address saved
 							</p>
 						{:else if slugStatus === 'checking'}<p class="status" role="status">Checking…</p>
@@ -769,21 +772,6 @@
 									>{item.role === 'view' ? 'Can view' : 'Can edit'}:</span
 								>
 								<span class="link-label">{item.label || 'Unlabeled'}</span>
-							</button>
-							<button
-								type="button"
-								class="icon-button"
-								aria-label={`Copy link ${item.label || 'Unlabeled'}`}
-								onclick={() => void copyLink(item)}
-							>
-								<svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
-									{#if copiedLinkId === item.id}
-										<path d="M3 8.5l3.2 3.2L13 4.8" />
-									{:else}
-										<rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
-										<path d="M10.5 5.5v-2a1 1 0 00-1-1h-6a1 1 0 00-1 1v6a1 1 0 001 1h2" />
-									{/if}
-								</svg>
 							</button>
 							<div class="access-menu">
 								<button
