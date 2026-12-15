@@ -422,12 +422,12 @@ test('owners save canonical page URLs, set the public level and manage revocable
 	await dialog.getByLabel('Access', { exact: true }).selectOption('edit');
 	await dialog.getByRole('button', { name: 'Create & copy link' }).click();
 	const editUrl = dialog.getByRole('textbox', { name: 'Design review link URL' });
-	await expect(editUrl).toHaveValue(/\/l#k=fake-secret-key-number-1-/);
+	await expect(editUrl).toHaveValue(/\/share#fake-secret-key-number-1-/);
 	await expect(editUrl).not.toHaveValue(/trip-plans|account|access=edit/);
 	await dialog.getByLabel('Label').fill('Reviewers');
 	await dialog.getByRole('button', { name: 'Create & copy link' }).click();
 	await expect(dialog.getByRole('textbox', { name: 'Reviewers link URL' })).toHaveValue(
-		/#k=fake-secret-key-number-2-/
+		/#fake-secret-key-number-2-/
 	);
 	await expect(dialog.getByRole('heading', { name: 'Active links (2)' })).toBeVisible();
 	const row = (label: string) => dialog.locator('.link-row').filter({ hasText: label });
@@ -453,7 +453,7 @@ test('owners save canonical page URLs, set the public level and manage revocable
 	await expect(reopened.locator('.link-row')).toHaveCount(1);
 	await reopened.getByRole('button', { name: /^Can (view|edit): Design review/ }).click();
 	const reopenedUrl = reopened.getByRole('textbox', { name: 'Design review link URL' });
-	await expect(reopenedUrl).toHaveValue(/\/l#k=fake-secret-key-number-1-/);
+	await expect(reopenedUrl).toHaveValue(/\/share#fake-secret-key-number-1-/);
 	await reopenedUrl.click();
 	expect(
 		await reopenedUrl.evaluate(
@@ -465,7 +465,7 @@ test('owners save canonical page URLs, set the public level and manage revocable
 	await expect(copy.locator('path[d^="M3 8.5"]')).toHaveCount(1);
 	await expect
 		.poll(() => page.evaluate(() => navigator.clipboard.readText()))
-		.toMatch(/\/l#k=fake-secret-key-number-1-/);
+		.toMatch(/\/share#fake-secret-key-number-1-/);
 });
 
 test('typing checks only the committed address and a limited lookup can be retried', async ({

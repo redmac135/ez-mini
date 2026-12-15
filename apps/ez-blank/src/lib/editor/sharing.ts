@@ -83,15 +83,15 @@ export function normalizeRecipient(value: string) {
 	return email.length <= 254 && /^[^@\s]+@[^@\s]+$/.test(email) ? email : null;
 }
 
-/** The `#k=` secret of an unlisted link URL, or null. A shorter key cannot be a real one. */
+/** The secret after the `#` of an unlisted link URL, or null. A shorter key cannot be a real one. */
 export function readLinkKey(hash: string) {
-	const key = new URLSearchParams(hash.replace(/^#/, '')).get('k');
-	return key && /^[A-Za-z0-9_-]{22,86}$/.test(key) ? key : null;
+	const key = hash.replace(/^#/, '');
+	return /^[A-Za-z0-9_-]{22,86}$/.test(key) ? key : null;
 }
 
 /** The URL of an unlisted link. It names neither the account nor the page, so renaming either keeps it working. */
 export function composeLinkUrl(origin: string, key: string) {
-	return `${origin}${UNLISTED_LINK_PATH}#k=${key}`;
+	return `${origin}${UNLISTED_LINK_PATH}#${key}`;
 }
 
-export const UNLISTED_LINK_PATH = '/l';
+export const UNLISTED_LINK_PATH = '/share';

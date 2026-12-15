@@ -56,6 +56,10 @@ begin
   begin perform blank.create_page_link_key('00000000-0000-0000-0000-000000000306', 'view', '', repeat('b', 40));
     raise exception 'a link was created for another owner''s page';
   exception when sqlstate 'PT404' then null; end;
+  -- /share#KEY is the unlisted link path, so no account may take that name.
+  if (blank.check_username('Share')->>'available')::boolean is not false then raise exception 'the username share is available'; end if;
+  begin perform blank.claim_username('share'); raise exception 'the username share was claimed';
+  exception when sqlstate '22023' then null; end;
   begin perform blank.set_page_public_level('00000000-0000-0000-0000-000000000304', 'everyone');
     raise exception 'an unknown public level was accepted';
   exception when sqlstate '22023' then null; end;

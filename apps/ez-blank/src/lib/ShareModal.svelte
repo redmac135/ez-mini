@@ -434,7 +434,7 @@
 		try {
 			const rawPath = linkAccess.path.startsWith('/') ? linkAccess.path : `/${linkAccess.path}`;
 			const path = rawPath.split('?')[0] ?? rawPath;
-			const fragment = linkAccess.key ? `#k=${linkAccess.key}` : '';
+			const fragment = linkAccess.key ? `#${linkAccess.key}` : '';
 			await navigator.clipboard.writeText(`${window.location.origin}${path}${fragment}`);
 			linkNotice = 'Edit URL copied';
 		} catch {

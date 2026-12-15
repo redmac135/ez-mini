@@ -112,7 +112,7 @@ test('an unlisted edit URL sends its key only in a header, edits as a fruit auth
 }) => {
 	const visitor = await mockLinkVisitor(page, null);
 	await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
-	await page.goto(`/l#k=${unlistedKey}`);
+	await page.goto(`/share#${unlistedKey}`);
 	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
 	await expect(editor).toHaveText(content, { timeout: 20000 });
 	await expect(editor).toHaveAttribute('aria-readonly', 'false');
@@ -135,7 +135,7 @@ test('an unlisted edit URL sends its key only in a header, edits as a fruit auth
 	await dialog.getByRole('button', { name: 'Copy edit link' }).click();
 	await expect
 		.poll(() => page.evaluate(() => navigator.clipboard.readText()))
-		.toMatch(new RegExp(`/l#k=${unlistedKey}$`));
+		.toMatch(new RegExp(`/share#${unlistedKey}$`));
 	await expect(dialog.getByRole('status')).toHaveText('Edit URL copied');
 });
 
@@ -151,7 +151,7 @@ test('?access=edit no longer grants edit access', async ({ page }) => {
 
 test('a wrong or revoked key on a private page opens nothing', async ({ page }) => {
 	const visitor = await mockLinkVisitor(page, null);
-	await page.goto('/bob-marley/trip-plans#k=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA');
+	await page.goto('/bob-marley/trip-plans#AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA');
 	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
 	await expect(editor).toBeVisible();
 	await expect(page.getByRole('alert')).toBeVisible();
