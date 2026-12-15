@@ -71,11 +71,19 @@ export const pageLinkSharingApi: PageLinkSharingApi = {
 	listLinks(pageId, signal) {
 		return sharingRequest(pageLinksPath(pageId), 'GET', undefined, signal);
 	},
-	createLink(pageId, role, signal) {
-		return sharingRequest(pageLinksPath(pageId), 'POST', { role }, signal);
+	setPublicLevel(pageId, level, signal) {
+		return sharingRequest(`${pageLinksPath(pageId)}/public`, 'PUT', { level }, signal);
 	},
-	revokeLink(pageId, role, signal) {
-		return sharingRequest(`${pageLinksPath(pageId)}/${role}`, 'DELETE', undefined, signal);
+	createLink(pageId, role, label, signal) {
+		return sharingRequest(pageLinksPath(pageId), 'POST', { role, label }, signal);
+	},
+	revokeLink(pageId, keyId, signal) {
+		return sharingRequest(
+			`${pageLinksPath(pageId)}/${encodeURIComponent(keyId)}`,
+			'DELETE',
+			undefined,
+			signal
+		);
 	},
 	getPageSlug(pageId, signal) {
 		return sharingRequest(pageSlugPath(pageId), 'GET', undefined, signal);
@@ -106,14 +114,21 @@ export interface ResolvedPageLink {
 }
 
 export const pageLinkApi = {
-	resolve(username: string, page: string, role: 'view' | 'edit', signal?: AbortSignal) {
-		const params = new URLSearchParams({ username, page, role });
-		return linkRequest<ResolvedPageLink>(`/links/resolve?${params}`, 'GET', undefined, signal);
+	resolve(username: string, page: string, key: string | undefined, signal?: AbortSignal) {
+		const params = new URLSearchParams({ username, page });
+		return linkRequest<ResolvedPageLink>(
+			`/links/resolve?${params}`,
+			'GET',
+			undefined,
+			signal,
+			undefined,
+			key
+		);
 	},
 	/** A page's document through its public URL, as the visitor named `authorLabel`. */
 	docs(link: PageLink, authorLabel: () => string): DocApi {
 		const [username = '', page = ''] = (link.path.split('?')[0] ?? '').split('/').filter(Boolean);
-		const target = { username, page, role: link.role };
+		const target = { username, page };
 		return {
 			getDoc(pageId, sinceSeq, signal) {
 				const params = new URLSearchParams({ ...target, since_seq: sinceSeq });
@@ -121,17 +136,20 @@ export const pageLinkApi = {
 					`/links/${encodeURIComponent(pageId)}/doc?${params}`,
 					'GET',
 					undefined,
-					signal
+					signal,
+					undefined,
+					link.key
 				);
 			},
 			pushDoc(pageId, body, signal) {
 				const { update, client_id } = body;
 				return linkRequest(
-					`/links/${encodeURIComponent(pageId)}/doc?${new URLSearchParams({ ...target, role: 'edit' })}`,
+					`/links/${encodeURIComponent(pageId)}/doc?${new URLSearchParams(target)}`,
 					'POST',
 					{ update, client_id },
 					signal,
-					authorLabel()
+					authorLabel(),
+					link.key
 				);
 			}
 		};
@@ -193,13 +211,15 @@ async function linkRequest<T>(
 	method: string,
 	data: unknown,
 	signal?: AbortSignal,
-	authorLabel?: string
+	authorLabel?: string,
+	linkKey?: string
 ): Promise<T> {
 	return readJson(
 		await auth.authFetch(path, {
 			method,
 			headers: {
 				...(authorLabel ? { 'x-ez-author-label': authorLabel } : {}),
+				...(linkKey ? { 'x-ez-link-key': linkKey } : {}),
 				...(data ? { 'content-type': 'application/json' } : {})
 			},
 			body: data ? JSON.stringify(data) : undefined,

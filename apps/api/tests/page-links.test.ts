@@ -44,6 +44,7 @@ function request(
 		method?: string;
 		body?: unknown;
 		author?: string;
+		linkKey?: string;
 		session?: boolean;
 	} = {}
 ) {
@@ -53,10 +54,13 @@ function request(
 			headers: {
 				...(options.body !== undefined ? { 'content-type': 'application/json' } : {}),
 				...(options.author ? { 'x-ez-author-label': options.author } : {}),
+				...(options.linkKey ? { 'x-ez-link-key': options.linkKey } : {}),
 				...(options.session
 					? { cookie: 'ez_mini_device_id=link-device; ez_mini_active_session_id=link-session' }
 					: {}),
-				...(options.method === 'POST' ? { origin: 'https://blank.ethanzhao.ca' } : {})
+				...(options.method && options.method !== 'GET'
+					? { origin: 'https://blank.ethanzhao.ca' }
+					: {})
 			},
 			body: options.body === undefined ? undefined : JSON.stringify(options.body)
 		}),
@@ -107,13 +111,13 @@ function editUpdate() {
 	return b64(Y.encodeStateAsUpdate(doc, vector));
 }
 
-test('owner link management requires an active session and uses the caller account token', async () => {
-	globalThis.fetch = (async () => {
-		throw new Error('unexpected Supabase request');
-	}) as typeof fetch;
-	const anonymous = await request(`/pages/${PAGE_ID}/links`);
-	assert.equal(anonymous.status, 401);
+const KEY = 'k7Zq3m9XcV2bN8wR5tY1uA4sD6fG0hJ_lPoIeWxQ'; // 40 base64url characters
+const sha256Hex = async (value: string) =>
+	[...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)))]
+		.map((byte) => byte.toString(16).padStart(2, '0'))
+		.join('');
 
+async function signInOwner() {
 	await env.SESSIONS.put(
 		legacySessionKey('link-device', 'link-session'),
 		JSON.stringify({
@@ -128,53 +132,128 @@ test('owner link management requires an active session and uses the caller accou
 			lastUsedAt: Date.now()
 		})
 	);
+}
+
+test('owner link management requires an active session', async () => {
+	globalThis.fetch = (async () => {
+		throw new Error('unexpected Supabase request');
+	}) as typeof fetch;
+	assert.equal((await request(`/pages/${PAGE_ID}/links`)).status, 401);
+	assert.equal(
+		(await request(`/pages/${PAGE_ID}/links/public`, { method: 'PUT', body: { level: 'view' } }))
+			.status,
+		401
+	);
+});
+
+test('creating an unlisted link returns a 128-bit-plus key once and stores only its hash', async () => {
+	await signInOwner();
 	const calls = mockSupabase(() => ({
+		id: 'b5e2d6f0-3c2a-4a43-9d8e-0c3f2a1b7e11',
 		role: 'edit',
+		label: 'Team',
+		created_at: '2026-12-15T00:00:00Z',
 		username_slug: 'bob-marley',
 		page_slug: 'trip-plans'
 	}));
 	const response = await request(`/pages/${PAGE_ID}/links`, {
 		method: 'POST',
-		body: { role: 'edit' },
+		body: { role: 'edit', label: 'Team' },
 		session: true
 	});
 	assert.equal(response.status, 200);
-	assert.deepEqual(await response.json(), {
-		role: 'edit',
-		username_slug: 'bob-marley',
-		page_slug: 'trip-plans'
-	});
-	assert.equal(calls[0]?.rpc, 'create_page_link');
+	const created = (await response.json()) as { key: string; role: string };
+	assert.match(created.key, /^[A-Za-z0-9_-]{32}$/); // 24 bytes = 192 bits
+	assert.equal(created.role, 'edit');
+	assert.equal(calls[0]?.rpc, 'create_page_link_key');
 	assert.equal(calls[0]?.authorization, 'Bearer owner-access');
-	assert.deepEqual(calls[0]?.body, { p_page_id: PAGE_ID, p_role: 'edit' });
+	assert.deepEqual(calls[0]?.body, {
+		p_page_id: PAGE_ID,
+		p_role: 'edit',
+		p_label: 'Team',
+		p_key_hash: await sha256Hex(created.key)
+	});
+	assert.equal(JSON.stringify(calls[0]?.body).includes(created.key), false);
+
+	const second = await request(`/pages/${PAGE_ID}/links`, {
+		method: 'POST',
+		body: { role: 'view' },
+		session: true
+	});
+	assert.notEqual(((await second.json()) as { key: string }).key, created.key);
+
+	for (const body of [
+		{ role: 'owner' },
+		{ role: 'view', label: 'x'.repeat(49) },
+		{ role: 'view', label: 4 }
+	]) {
+		const bad = await request(`/pages/${PAGE_ID}/links`, { method: 'POST', body, session: true });
+		assert.equal(bad.status, 400);
+	}
 });
 
-test('tokenless vanity resolution uses the requested role and anonymous Supabase access', async () => {
+test('public level and revoke go to the owner-only functions', async () => {
+	await signInOwner();
+	const calls = mockSupabase(() => ({ public: 'view', removed: true }));
+	const set = await request(`/pages/${PAGE_ID}/links/public`, {
+		method: 'PUT',
+		body: { level: 'edit' },
+		session: true
+	});
+	assert.equal(set.status, 200);
+	assert.equal(calls[0]?.rpc, 'set_page_public_level');
+	assert.deepEqual(calls[0]?.body, { p_page_id: PAGE_ID, p_level: 'edit' });
+	const invalid = await request(`/pages/${PAGE_ID}/links/public`, {
+		method: 'PUT',
+		body: { level: 'everyone' },
+		session: true
+	});
+	assert.equal(invalid.status, 400);
+	const keyId = 'b5e2d6f0-3c2a-4a43-9d8e-0c3f2a1b7e11';
+	const revoked = await request(`/pages/${PAGE_ID}/links/${keyId}`, {
+		method: 'DELETE',
+		session: true
+	});
+	assert.equal(revoked.status, 200);
+	assert.equal(calls[1]?.rpc, 'revoke_page_link_key');
+	assert.deepEqual(calls[1]?.body, { p_page_id: PAGE_ID, p_key_id: keyId });
+	assert.equal(calls[1]?.authorization, 'Bearer owner-access');
+});
+
+test('resolution sends the hash of the header key, ignores a role in the URL, and uses anonymous access', async () => {
 	const calls = mockSupabase(() => ({
 		page_id: PAGE_ID,
-		role: 'edit',
+		role: 'view',
 		crdt_enabled: true,
 		username_slug: 'bob-marley',
 		page_slug: 'trip-plans'
 	}));
-	const response = await request('/links/resolve?username=bob-marley&page=trip-plans&role=edit');
-	assert.equal(response.status, 200);
-	const resolved = await response.json();
-	assert.deepEqual(resolved, {
-		page_id: PAGE_ID,
-		role: 'edit',
-		crdt_enabled: true,
-		username_slug: 'bob-marley',
-		page_slug: 'trip-plans'
+	const response = await request('/links/resolve?username=bob-marley&page=trip-plans&role=edit', {
+		linkKey: KEY
 	});
-	assert.equal('owner_id' in (resolved as object), false);
+	assert.equal(response.status, 200);
+	const resolved = (await response.json()) as Record<string, unknown>;
+	assert.equal(resolved.role, 'view');
+	assert.equal('owner_id' in resolved, false);
 	assert.equal(calls[0]?.rpc, 'resolve_page_link');
 	assert.equal(calls[0]?.authorization, 'Bearer publishable');
 	assert.deepEqual(calls[0]?.body, {
 		p_username_slug: 'bob-marley',
 		p_page_slug: 'trip-plans',
-		p_role: 'edit'
+		p_key_hash: await sha256Hex(KEY)
 	});
+	assert.equal(JSON.stringify(calls[0]?.body).includes(KEY), false);
+
+	await request('/links/resolve?username=bob-marley&page=trip-plans');
+	assert.equal(calls[1]?.body.p_key_hash, null);
+	await request('/links/resolve?username=bob-marley&page=trip-plans', { linkKey: 'short' });
+	assert.equal(calls[2]?.body.p_key_hash, null, 'a malformed key counts as no key');
+});
+
+test('a query-string key is never read', async () => {
+	const calls = mockSupabase(() => ({ page_id: PAGE_ID, role: 'view' }));
+	await request(`/links/resolve?username=bob-marley&page=trip-plans&key=${KEY}&k=${KEY}`);
+	assert.equal(calls[0]?.body.p_key_hash, null);
 });
 
 test('malformed or incomplete vanity URLs fail before Supabase is contacted', async () => {
@@ -184,7 +263,6 @@ test('malformed or incomplete vanity URLs fail before Supabase is contacted', as
 	for (const path of [
 		'/links/resolve',
 		'/links/resolve?username=ab&page=trip-plans',
-		'/links/resolve?username=bob-marley&page=trip-plans&role=owner',
 		'/links/resolve?username=bob%2Fmarley&page=trip-plans'
 	]) {
 		const response = await request(path);
@@ -192,32 +270,35 @@ test('malformed or incomplete vanity URLs fail before Supabase is contacted', as
 	}
 });
 
-test('view URL reads its page but cannot append changes', async () => {
+test('a view grant reads its page but cannot append changes, whatever the URL asks for', async () => {
 	const calls = mockSupabase(() => documentRecord('view'));
-	const read = await request(`/links/${PAGE_ID}/doc?role=view&username=bob-marley&page=trip-plans`);
+	const read = await request(`/links/${PAGE_ID}/doc?username=bob-marley&page=trip-plans`, {
+		linkKey: KEY
+	});
 	assert.equal(read.status, 200);
+	assert.equal(((await read.json()) as { role: string }).role, 'view');
 	assert.deepEqual(
 		calls.map(({ rpc }) => rpc),
 		['get_page_link_doc']
 	);
 	assert.equal(calls[0]?.authorization, 'Bearer publishable');
 	assert.equal(calls[0]?.body.p_page_id, PAGE_ID);
-	assert.equal(calls[0]?.body.p_role, 'view');
-	assert.equal(calls[0]?.body.p_username_slug, 'bob-marley');
-	assert.equal(calls[0]?.body.p_page_slug, 'trip-plans');
+	assert.equal(calls[0]?.body.p_key_hash, await sha256Hex(KEY));
+	assert.equal('p_role' in (calls[0]?.body ?? {}), false);
 	const write = await request(
-		`/links/${PAGE_ID}/doc?role=view&username=bob-marley&page=trip-plans`,
+		`/links/${PAGE_ID}/doc?role=edit&username=bob-marley&page=trip-plans`,
 		{
 			method: 'POST',
 			author: 'Mango',
+			linkKey: KEY,
 			body: { update: 'AAAA', client_id: 1 }
 		}
 	);
 	assert.equal(write.status, 403);
-	assert.equal(calls.length, 1);
+	assert.equal(calls.length, 2);
 });
 
-test('edit URL is validated, appended and projected with the anonymous fruit label', async () => {
+test('an edit grant is validated, appended and projected with the key hash and fruit label', async () => {
 	const update = editUpdate();
 	const calls = mockSupabase(({ rpc }) => {
 		if (rpc === 'get_page_link_doc') return documentRecord('edit');
@@ -237,14 +318,12 @@ test('edit URL is validated, appended and projected with the anonymous fruit lab
 	} as unknown as DurableObjectNamespace;
 	let response: Response;
 	try {
-		response = await request(
-			`/links/${PAGE_ID}/doc?role=edit&username=bob-marley&page=trip-plans`,
-			{
-				method: 'POST',
-				author: 'Mango',
-				body: { update, client_id: 55 }
-			}
-		);
+		response = await request(`/links/${PAGE_ID}/doc?username=bob-marley&page=trip-plans`, {
+			method: 'POST',
+			author: 'Mango',
+			linkKey: KEY,
+			body: { update, client_id: 55 }
+		});
 	} finally {
 		delete env.PAGE_LIVE;
 	}
@@ -258,22 +337,40 @@ test('edit URL is validated, appended and projected with the anonymous fruit lab
 	assert.equal(calls[1]?.authorization, 'Bearer publishable');
 	assert.equal(calls[1]?.body.p_author_label, 'Mango');
 	assert.equal(calls[1]?.body.p_worker_key, 'worker-secret');
-	assert.equal(calls[1]?.body.p_role, 'edit');
 	assert.equal('p_token' in (calls[1]?.body ?? {}), false);
 	assert.equal(calls[2]?.body.p_worker_key, 'worker-secret');
+	const hash = await sha256Hex(KEY);
 	for (const call of calls) {
 		assert.equal(call.body.p_username_slug, 'bob-marley');
 		assert.equal(call.body.p_page_slug, 'trip-plans');
+		assert.equal(call.body.p_key_hash, hash);
 	}
+});
+
+test('a revoked or wrong key gets the database not-found answer, the same as no access', async () => {
+	mockSupabase(
+		() =>
+			new Response(JSON.stringify({ code: 'PT404', message: 'page link not found' }), {
+				status: 404,
+				headers: { 'content-type': 'application/json' }
+			})
+	);
+	const withKey = await request(`/links/${PAGE_ID}/doc?username=bob-marley&page=trip-plans`, {
+		linkKey: KEY
+	});
+	const without = await request(`/links/${PAGE_ID}/doc?username=bob-marley&page=trip-plans`);
+	assert.equal(withKey.status, 404);
+	assert.equal(without.status, 404);
+	assert.deepEqual(await withKey.json(), await without.json());
 });
 
 test('document access without the resolved public path is rejected before any database call', async () => {
 	const calls = mockSupabase(() => documentRecord('view'));
 	for (const query of [
-		'role=view',
-		'role=view&username=bob-marley',
-		'role=view&page=trip-plans',
-		'role=view&username=bob%2Fmarley&page=trip-plans'
+		'',
+		'username=bob-marley',
+		'page=trip-plans',
+		'username=bob%2Fmarley&page=trip-plans'
 	]) {
 		const response = await request(`/links/${PAGE_ID}/doc?${query}`);
 		assert.equal(response.status, 404);
@@ -281,13 +378,13 @@ test('document access without the resolved public path is rejected before any da
 	assert.equal(calls.length, 0);
 });
 
-test('CORS permits the anonymous author label but no longer accepts a capability header', async () => {
+test('CORS permits the link key header, and the retired capability header stays refused', async () => {
 	const response = await handleRequest(
 		new Request(`${API}/links/resolve`, {
 			method: 'OPTIONS',
 			headers: {
 				origin: 'https://blank.ethanzhao.ca',
-				'access-control-request-headers': 'x-ez-page-link,x-ez-author-label'
+				'access-control-request-headers': 'x-ez-page-link,x-ez-author-label,x-ez-link-key'
 			}
 		}),
 		env
@@ -296,4 +393,5 @@ test('CORS permits the anonymous author label but no longer accepts a capability
 	const allowed = response.headers.get('access-control-allow-headers')?.toLowerCase() ?? '';
 	assert.doesNotMatch(allowed, /x-ez-page-link/);
 	assert.match(allowed, /x-ez-author-label/);
+	assert.match(allowed, /x-ez-link-key/);
 });

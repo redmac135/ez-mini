@@ -536,7 +536,7 @@ test('signed-out pages move into an account and are sent from there', async () =
 test('a public edit link page syncs through the link and goes away when the link is revoked', async () => {
 	const server = new FakeBlankServer();
 	const { owner, ownerTab, id } = await sharedPage(server, 'view');
-	const link = { path: '/owner/plans?access=edit', role: 'edit' as const };
+	const link = { path: '/owner/plans', role: 'edit' as const };
 	server.links.set(id, link);
 	const visitor = device(server, 'anonymous');
 	const tab = visitor.tab('anonymous');

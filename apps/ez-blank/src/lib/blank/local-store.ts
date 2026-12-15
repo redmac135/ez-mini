@@ -19,7 +19,13 @@ export type PageAccess = 'owner' | 'edit' | 'view';
 export interface PageLink {
 	/** Public, non-secret route for an intentionally published page, such as `/ann/notes`. */
 	path: string;
+	/** The access the server last granted; the server decides it again on every request. */
 	role: 'view' | 'edit';
+	/**
+	 * The secret of an unlisted link, from the `#k=` part of its URL. It stays on this device
+	 * so reopening the page works, and goes to the server only in the x-ez-link-key header.
+	 */
+	key?: string;
 }
 
 export interface PageMeta {

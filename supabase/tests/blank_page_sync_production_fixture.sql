@@ -188,3 +188,10 @@ begin
   end if;
 end $$;
 \ir blank_page_local_first.sql
+
+-- Five access levels and revocable unlisted keys replace the two fixed link roles.
+\ir blank_page_link_keys_seed.sql
+begin;
+\ir ../migrations/20261215000000_blank_link_levels_and_keys.sql
+commit;
+\ir blank_page_link_keys.sql

@@ -3,7 +3,7 @@ import { ApiError } from '../http/errors.ts';
 import { readJson } from '../http/json.ts';
 import { requireActiveSession } from '../auth/session-store.ts';
 import { supabaseRest } from '../supabase/client.ts';
-import { getLinkVisitorSession, isPublicSlug, linkRest } from './links.ts';
+import { getLinkVisitorSession, isPublicSlug, linkRest, readLinkKeyHash } from './links.ts';
 import type { Env, RequestContext, StoredSession } from '../types.ts';
 import { notifyLiveRoom } from './live.ts';
 
@@ -113,17 +113,17 @@ export async function handlePageLinkDocs(
 	const match = /^\/links\/([^/]+)\/doc$/.exec(path);
 	if (!match) throw new ApiError(404, 'Not found.');
 	const params = new URL(request.url).searchParams;
-	const role = params.get('role') ?? 'view';
 	const usernameSlug = params.get('username') ?? '';
 	const pageSlug = params.get('page') ?? '';
-	if (
-		(role !== 'view' && role !== 'edit') ||
-		!isPublicSlug(usernameSlug, 32, 3) ||
-		!isPublicSlug(pageSlug, 64)
-	) {
+	if (!isPublicSlug(usernameSlug, 32, 3) || !isPublicSlug(pageSlug, 64)) {
 		throw new ApiError(404, 'Page link not found.');
 	}
-	const link: PageLinkTarget = { pageId: decodePageId(match[1]!), role, usernameSlug, pageSlug };
+	const link: PageLinkTarget = {
+		pageId: decodePageId(match[1]!),
+		usernameSlug,
+		pageSlug,
+		keyHash: await readLinkKeyHash(request)
+	};
 	const active = await getLinkVisitorSession(env, context);
 	if (request.method === 'GET') {
 		const since = params.get('since_seq') ?? '0';
@@ -134,7 +134,6 @@ export async function handlePageLinkDocs(
 		return toRecipientDoc(since === '0' ? record : await loadLinkPageDoc(env, active, link, '0'));
 	}
 	if (request.method !== 'POST') throw new ApiError(405, 'Method not allowed.');
-	if (role !== 'edit') throw new ApiError(403, 'This page link is view only.');
 	const workerKey = requireWorkerKey(env);
 	const body = await readJson<Record<string, unknown> | null>(request);
 	const update = normalizeUpdate(body?.update);
@@ -143,6 +142,8 @@ export async function handlePageLinkDocs(
 		throw new ApiError(400, 'Invalid document client id.');
 	}
 	const current = await loadLinkPageDoc(env, active, link, '0');
+	// The role comes from the database's answer for this key, never from the request.
+	if (current.role !== 'edit') throw new ApiError(403, 'This page link is view only.');
 	const label = request.headers.get('x-ez-author-label') ?? 'Anonymous';
 	if (label.length > 48 || !/^[A-Za-z][A-Za-z -]*$/.test(label))
 		throw new ApiError(400, 'Invalid anonymous author name.');
@@ -250,17 +251,17 @@ async function maybeCompactPageLink(
 
 type PageLinkTarget = {
 	pageId: string;
-	role: 'view' | 'edit';
 	usernameSlug: string;
 	pageSlug: string;
+	keyHash: string | null;
 };
 
 function linkTargetParams(link: PageLinkTarget) {
 	return {
 		p_page_id: link.pageId,
-		p_role: link.role,
 		p_username_slug: link.usernameSlug,
-		p_page_slug: link.pageSlug
+		p_page_slug: link.pageSlug,
+		p_key_hash: link.keyHash
 	};
 }
 
