@@ -6,6 +6,7 @@ import { supabaseRest } from '../supabase/client.ts';
 import { getLinkVisitorSession, linkRest, readLinkKeyHash, readVanityRoute } from './links.ts';
 import type { Env, RequestContext, StoredSession } from '../types.ts';
 import { notifyLiveRoom } from './live.ts';
+import { bindClientIds, clientIdAuthor, inspectUpdate } from './client-ids.ts';
 
 // A page document holds two Y.Text values. `content` is the page text. `title` is a
 // custom title, or empty while the title follows the first line of the text.
@@ -97,7 +98,7 @@ export async function handlePageDocs(
 				body: { p_page_id: pageId, p_created_at: createdAt, p_worker_key: workerKey }
 			});
 		}
-		return appendPageUpdate(env, active, pageId, update, clientId, workerKey);
+		return appendPageUpdate(env, active, context, pageId, update, clientId, workerKey);
 	}
 
 	throw new ApiError(405, 'Method not allowed.');
@@ -146,9 +147,17 @@ export async function handlePageLinkDocs(
 	if (label.length > 48 || !/^[A-Za-z][A-Za-z -]*$/.test(label))
 		throw new ApiError(400, 'Invalid anonymous author name.');
 	const doc = decodePageDoc(current);
+	const findings = inspectUpdate(doc, update);
 	applyUpdate(doc, update);
 	assertPageShape(doc);
 	assertPageSize(doc);
+	await bindClientIds(env, {
+		pageId: link.pageId,
+		author: await clientIdAuthor(active, context),
+		findings,
+		workerKey,
+		session: active
+	});
 	const appended = await linkRest<{ seq: string; revision: number }>(
 		env,
 		active,
@@ -285,6 +294,7 @@ async function loadLinkPageDoc(
 async function appendPageUpdate(
 	env: Env,
 	active: StoredSession,
+	context: RequestContext,
 	pageId: string,
 	update: Uint8Array,
 	clientId: number,
@@ -293,9 +303,17 @@ async function appendPageUpdate(
 	const current = await loadPageDoc(env, active, pageId, '0');
 	if (current.role === 'view') throw new ApiError(403, 'This page is shared view only.');
 	const doc = decodePageDoc(current);
+	const findings = inspectUpdate(doc, update);
 	applyUpdate(doc, update);
 	assertPageShape(doc);
 	assertPageSize(doc);
+	await bindClientIds(env, {
+		pageId,
+		author: await clientIdAuthor(active, context),
+		findings,
+		workerKey,
+		session: active
+	});
 
 	const topic = env.CRDT_TOPIC_SECRET ? await pageTopic(env.CRDT_TOPIC_SECRET, pageId) : null;
 	const appended = await supabaseRest<{ seq: string; revision: number }>(

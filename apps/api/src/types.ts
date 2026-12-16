@@ -14,6 +14,8 @@ export interface Env {
 	COOKIE_DOMAIN?: string;
 	CRDT_TOPIC_SECRET?: string;
 	CRDT_WORKER_KEY?: string;
+	/** `enforce` refuses updates that reuse another author's Yjs client ids; otherwise they are only logged. */
+	CLIENT_ID_BINDING?: string;
 	/** Per-page live editing rooms. Without it, pages sync on the usual triggers only. */
 	PAGE_LIVE?: DurableObjectNamespace;
 }

@@ -79,7 +79,7 @@ function mockSupabase(handler: (call: RpcCall) => unknown) {
 			body: (await request.json()) as Record<string, unknown>
 		};
 		calls.push(call);
-		const result = handler(call);
+		const result = call.rpc === 'claim_page_doc_client_ids' ? { conflicts: [] } : handler(call);
 		return result instanceof Response ? result : Response.json(result);
 	}) as typeof fetch;
 	return calls;
@@ -375,15 +375,20 @@ test('an edit grant is validated, appended and projected with the key hash and f
 	assert.deepEqual(roomCommands, [{ room: PAGE_ID, body: { type: 'update', seq: '1', update } }]);
 	assert.deepEqual(
 		calls.map(({ rpc }) => rpc),
-		['get_page_link_doc', 'append_page_link_update', 'project_page_link_doc']
+		[
+			'get_page_link_doc',
+			'claim_page_doc_client_ids',
+			'append_page_link_update',
+			'project_page_link_doc'
+		]
 	);
-	assert.equal(calls[1]?.authorization, 'Bearer publishable');
-	assert.equal(calls[1]?.body.p_author_label, 'Mango');
-	assert.equal(calls[1]?.body.p_worker_key, 'worker-secret');
-	assert.equal('p_token' in (calls[1]?.body ?? {}), false);
+	assert.equal(calls[2]?.authorization, 'Bearer publishable');
+	assert.equal(calls[2]?.body.p_author_label, 'Mango');
 	assert.equal(calls[2]?.body.p_worker_key, 'worker-secret');
+	assert.equal('p_token' in (calls[2]?.body ?? {}), false);
+	assert.equal(calls[3]?.body.p_worker_key, 'worker-secret');
 	const hash = await sha256Hex(KEY);
-	for (const call of calls) {
+	for (const call of calls.filter(({ rpc }) => rpc !== 'claim_page_doc_client_ids')) {
 		assert.equal(call.body.p_username_slug, 'bob-marley');
 		assert.equal(call.body.p_page_slug, 'trip-plans');
 		assert.equal(call.body.p_key_hash, hash);
