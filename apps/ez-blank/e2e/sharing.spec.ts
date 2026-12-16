@@ -79,7 +79,15 @@ async function mockOwner(
 	const grants: Share[] = [];
 	const invitations: Share[] = [];
 	let shares: Share[] = [];
-	let pageLinks: Array<{ role: 'view' | 'edit'; created_at: string }> = [];
+	let pageLinks: Array<{
+		id: string;
+		role: 'view' | 'edit';
+		label: string;
+		created_at: string;
+		last_used_at: string | null;
+	}> = [];
+	let publicLevel = 'private';
+	let keyCounter = 0;
 	const usernameSlug: string | null = 'account';
 	let pageSlug: string | null = null;
 	let remote: typeof note | null = published ? note : null;
@@ -143,28 +151,44 @@ async function mockOwner(
 		}
 		const linkPageId = /^\/v1\/pages\/([^/]+)\/(?:links|slug)/.exec(path)?.[1] ?? note.id;
 		if (path === `/v1/pages/${linkPageId}/links`) {
-			if (method === 'GET') return route.fulfill({ json: { links: pageLinks } });
+			if (method === 'GET') {
+				return route.fulfill({ json: { public: publicLevel, keys: pageLinks } });
+			}
 			if (remote?.id !== linkPageId) {
 				return route.fulfill({
 					status: 422,
 					json: { error: 'Page must be synced before creating a link.' }
 				});
 			}
-			const { role } = request.postDataJSON();
-			pageLinks = [
-				...pageLinks.filter((link) => link.role !== role),
-				{ role, created_at: timestamp }
-			];
+			const { role, label } = request.postDataJSON();
+			keyCounter += 1;
+			const created = {
+				id: `00000000-0000-4000-8000-00000000000${keyCounter}`,
+				role,
+				label,
+				key: `fake-secret-key-number-${keyCounter}-abcdefghijklmnop`,
+				created_at: timestamp,
+				last_used_at: null
+			};
+			pageLinks = [...pageLinks, created];
+			return route.fulfill({ json: created });
+		}
+		if (path === `/v1/pages/${linkPageId}/links/public`) {
+			publicLevel = request.postDataJSON().level;
 			return route.fulfill({
-				json: { role, username_slug: usernameSlug, page_slug: pageSlug }
+				json: { public: publicLevel, username_slug: usernameSlug, page_slug: pageSlug }
 			});
 		}
-		if (
-			path === `/v1/pages/${linkPageId}/links/view` ||
-			path === `/v1/pages/${linkPageId}/links/edit`
-		) {
-			const role = path.endsWith('/view') ? 'view' : 'edit';
-			if (method === 'DELETE') pageLinks = pageLinks.filter((link) => link.role !== role);
+		const revokeMatch = new RegExp(`^/v1/pages/${linkPageId}/links/([0-9a-f-]{36})$`).exec(path);
+		if (revokeMatch) {
+			if (method === 'PATCH') {
+				const { role } = request.postDataJSON();
+				pageLinks = pageLinks.map((link) =>
+					link.id === revokeMatch[1] ? { ...link, role } : link
+				);
+				return route.fulfill({ json: { changed: true, role } });
+			}
+			if (method === 'DELETE') pageLinks = pageLinks.filter((link) => link.id !== revokeMatch[1]);
 			return route.fulfill({ json: { removed: true } });
 		}
 		if (path === `/v1/pages/${linkPageId}/slug`) {
@@ -177,7 +201,7 @@ async function mockOwner(
 						.replace(/[^a-z0-9]+/g, '-')
 						.replace(/^-|-$/g, '');
 					return route.fulfill({
-						json: { available: true, slug: normalized }
+						json: { available: normalized !== 'taken-name', slug: normalized }
 					});
 				}
 				return route.fulfill({ json: { slug: pageSlug, username_slug: usernameSlug } });
@@ -355,7 +379,7 @@ test('mixed batch grants existing accounts and retries, updates, and cancels pen
 	await expect(page.getByRole('button', { name: 'Share page' })).toBeFocused();
 });
 
-test('owners save canonical page URLs and manage separate revocable view and edit links', async ({
+test('owners save canonical page URLs, set the public level and manage revocable unlisted links', async ({
 	page
 }) => {
 	await seedAccount(page, true);
@@ -365,32 +389,88 @@ test('owners save canonical page URLs and manage separate revocable view and edi
 		timeout: 20000
 	});
 	const dialog = await openShare(page);
-	const pageUrl = dialog.getByRole('textbox', { name: 'Page URL' });
+	const pageUrl = dialog.getByRole('textbox', { name: /\/account\// });
 	await expect(pageUrl).toHaveValue('trip-plans');
 	await expect(dialog.getByText('Available', { exact: true })).toBeVisible();
+	await expect(dialog.getByText('Address saved')).toHaveCount(0);
+	await pageUrl.fill('taken-name');
+	await expect(dialog.getByText('Address unavailable')).toBeVisible();
+	await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
 	await pageUrl.fill('Trip Plans');
 	await expect(dialog.getByText('Available', { exact: true })).toBeVisible();
-	await dialog.getByRole('button', { name: 'Save URL' }).click();
-	await expect(dialog.getByRole('status').filter({ hasText: 'Public URL saved' })).toContainText(
-		'/account/trip-plans'
-	);
+	await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect(dialog.getByText('Address saved')).toBeVisible();
+	await pageUrl.fill('Trip Plans 2');
+	await expect(dialog.getByText('Address saved')).toHaveCount(0);
+	await pageUrl.fill('trip-plans');
 
-	const viewRow = dialog.locator('.link-row').filter({ hasText: 'View link' });
-	const editRow = dialog.locator('.link-row').filter({ hasText: 'Edit link' });
-	await viewRow.getByRole('button', { name: 'Enable & copy' }).click();
-	const viewUrl = dialog.getByRole('textbox', { name: 'view link' });
-	await expect(viewUrl).toHaveValue(/\/account\/trip-plans$/);
-	const firstViewLink = await viewUrl.inputValue();
-	await editRow.getByRole('button', { name: 'Enable & copy' }).click();
-	const editUrl = dialog.getByRole('textbox', { name: 'edit link' });
-	await expect(editUrl).toHaveValue(/\/account\/trip-plans\?access=edit$/);
-	await expect(editUrl).not.toHaveValue(firstViewLink);
-	await viewRow.getByRole('button', { name: 'Copy URL' }).click();
-	await expect(viewUrl).toHaveValue(firstViewLink);
-	await expect(editUrl).toHaveValue(/\/account\/trip-plans\?access=edit$/);
-	await viewRow.getByRole('button', { name: 'Revoke' }).click();
-	await expect(viewUrl).toHaveCount(0);
-	await expect(viewRow.getByText('Active')).toHaveCount(0);
+	// Public view applies at once; public edit asks first and can be cancelled.
+	const level = (name: string) => dialog.getByRole('radio', { name, exact: true });
+	await expect(level('Private')).toBeChecked();
+	await level('Public view').check();
+	await expect(level('Public view')).toBeChecked();
+	await level('Public edit').click();
+	await expect(dialog.getByRole('alertdialog')).toHaveText(
+		/Anyone who knows this page's URL will be able to edit/
+	);
+	await dialog.getByRole('button', { name: 'Cancel' }).click();
+	await expect(level('Public view')).toBeChecked();
+	await level('Public edit').click();
+	await dialog.getByRole('button', { name: 'Allow public edit' }).click();
+	await expect(level('Public edit')).toBeChecked();
+	await level('Private').check();
+	await expect(level('Private')).toBeChecked();
+
+	// Each unlisted link has its own label and role. Its URL names no account or page.
+	await dialog.getByLabel('Label').fill('Design review');
+	await dialog.getByLabel('Access', { exact: true }).selectOption('edit');
+	await dialog.getByRole('button', { name: 'Create & copy link' }).click();
+	const editUrl = dialog.getByRole('textbox', { name: 'Design review link URL' });
+	await expect(editUrl).toHaveValue(/\/share#fake-secret-key-number-1-/);
+	await expect(editUrl).not.toHaveValue(/trip-plans|account|access=edit/);
+	await dialog.getByLabel('Label').fill('Reviewers');
+	await dialog.getByRole('button', { name: 'Create & copy link' }).click();
+	await expect(dialog.getByRole('textbox', { name: 'Reviewers link URL' })).toHaveValue(
+		/#fake-secret-key-number-2-/
+	);
+	await expect(dialog.getByRole('heading', { name: 'Active links (2)' })).toBeVisible();
+	const row = (label: string) => dialog.locator('.link-row').filter({ hasText: label });
+	await expect(row('Design review')).toContainText('Can edit');
+
+	// Change access swaps view and edit at once, with no chooser; revoke removes the row.
+	await row('Design review')
+		.getByRole('button', { name: /^Options for/ })
+		.click();
+	await dialog.getByRole('menuitem', { name: 'Change access' }).click();
+	await expect(row('Design review')).toContainText('Can view');
+	await row('Reviewers')
+		.getByRole('button', { name: /^Options for/ })
+		.click();
+	await dialog.getByRole('menuitem', { name: 'Revoke' }).click();
+	await expect(dialog.locator('.link-row')).toHaveCount(1);
+	await expect(dialog.getByRole('textbox', { name: 'Reviewers link URL' })).toHaveCount(0);
+
+	// Each link's URL is always shown, selects whole on click and is the only copy control.
+	await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+	await dialog.getByRole('button', { name: 'Done' }).click();
+	const reopened = await openShare(page);
+	await expect(reopened.locator('.link-row')).toHaveCount(1);
+	const reopenedUrl = reopened.getByRole('textbox', { name: 'Design review link URL' });
+	await expect(reopenedUrl).toHaveValue(/\/share#fake-secret-key-number-1-/);
+	await reopenedUrl.click();
+	expect(
+		await reopenedUrl.evaluate(
+			(input: HTMLInputElement) => input.selectionEnd! - input.selectionStart!
+		)
+	).toBe((await reopenedUrl.inputValue()).length);
+	await expect(reopened.locator('.slug-field > p')).toHaveCount(0);
+	await expect(reopened.getByRole('button', { name: /^Copy link/ })).toHaveCount(0);
+	const copy = reopened.getByRole('button', { name: 'Copy URL for Design review' });
+	await copy.click();
+	await expect(copy.locator('path[d^="M3 8.5"]')).toHaveCount(1);
+	await expect
+		.poll(() => page.evaluate(() => navigator.clipboard.readText()))
+		.toMatch(/\/share#fake-secret-key-number-1-/);
 });
 
 test('typing checks only the committed address and a limited lookup can be retried', async ({
@@ -444,7 +524,7 @@ test('opening sharing on an unpublished page saves nothing until the owner saves
 	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
 	await expect(editor).toBeVisible();
 	const blankDialog = await openShare(page);
-	await expect(blankDialog.getByRole('textbox', { name: 'Page URL' })).toBeEnabled();
+	await expect(blankDialog.locator('#page-link-slug')).toBeEnabled();
 	await page.waitForTimeout(1000);
 	const created = () => requests.some((request) => /^POST \/v1\/pages\/[^/]+\/doc$/.test(request));
 	expect(created()).toBe(false);
@@ -456,23 +536,15 @@ test('opening sharing on an unpublished page saves nothing until the owner saves
 	await editor.click();
 	await page.keyboard.type('Trip plans');
 	const dialog = await openShare(page);
-	const pageUrl = dialog.getByRole('textbox', { name: 'Page URL' });
-	await expect(pageUrl).toHaveValue('trip-plans');
+	await expect(dialog.locator('#page-link-slug')).toHaveValue('trip-plans');
 	await expect(dialog.getByText('Set a username in Profile', { exact: false })).toHaveCount(0);
-	await dialog.getByRole('button', { name: 'Save URL' }).click();
-	await expect(dialog.getByRole('status').filter({ hasText: 'Public URL saved' })).toContainText(
-		'/account/trip-plans'
-	);
+	await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect(dialog.getByText('Address saved')).toBeVisible();
 	const write = requests.findIndex((request) => /^POST \/v1\/pages\/[^/]+\/doc$/.test(request));
 	const save = requests.findIndex((request) => /^PUT \/v1\/pages\/[^/]+\/slug$/.test(request));
 	expect(write).toBeGreaterThanOrEqual(0);
 	expect(save).toBeGreaterThan(write);
-	await expect(
-		dialog
-			.locator('.link-row')
-			.filter({ hasText: 'View link' })
-			.getByRole('button', { name: 'Enable & copy' })
-	).toBeEnabled();
+	await expect(dialog.getByRole('button', { name: 'Create & copy link' })).toBeEnabled();
 });
 
 test('cached owner can open sharing offline, edit chips, and retry on reconnect', async ({

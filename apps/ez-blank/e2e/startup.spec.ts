@@ -207,7 +207,7 @@ test('after a failed read a shared link still opens read-only and nothing is wri
 	const editor = await savePage(page, 'Saved before reload');
 	const stored = await readStored(page);
 	await page.evaluate((key) => sessionStorage.setItem(key, 'fail'), IDB_MODE_KEY);
-	await page.goto('/bob-marley/trip-plans?access=edit');
+	await page.goto('/bob-marley/trip-plans');
 
 	await expect(page.getByText("Couldn't read your saved pages")).toBeVisible();
 	await expect(editor).toHaveText(sharedContent, { timeout: 20000 });

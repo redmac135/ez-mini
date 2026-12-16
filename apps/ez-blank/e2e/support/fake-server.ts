@@ -455,7 +455,9 @@ export class FakeServer {
 			return json({ share: { email, role, pending: true } });
 		}
 		if (/^\/pages\/[^/]+\/(links|slug)/.test(path)) {
-			return json(method === 'GET' ? { links: [], slug: null, username_slug: null } : {});
+			return json(
+				method === 'GET' ? { public: 'private', keys: [], slug: null, username_slug: null } : {}
+			);
 		}
 		return json({ error: 'Not found' }, 404);
 	}

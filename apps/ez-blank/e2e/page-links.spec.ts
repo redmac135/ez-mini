@@ -12,7 +12,17 @@ function pageSnapshot() {
 	return Buffer.from(Y.encodeStateAsUpdate(doc)).toString('base64');
 }
 
-async function mockLinkVisitor(page: Page, role: 'view' | 'edit') {
+const unlistedKey = 'k7Zq3m9XcV2bN8wR5tY1uA4sD6fG0hJ_lPoIeWxQ';
+
+/**
+ * A server that grants what the real one does: a page with a public level gives that level to
+ * everyone, and an unlisted key gives edit. publicLevel null is a private page with one key.
+ */
+async function mockLinkVisitor(page: Page, publicLevel: 'view' | 'edit' | null) {
+	const grant = (key: string | undefined) =>
+		key === unlistedKey ? ('edit' as const) : publicLevel;
+	const requestUrls: string[] = [];
+	const keyHeaders: Array<string | undefined> = [];
 	const snapshot = pageSnapshot();
 	let head = 0;
 	const updates: Array<{ seq: string; update: string }> = [];
@@ -24,11 +34,17 @@ async function mockLinkVisitor(page: Page, role: 'view' | 'edit') {
 	await page.route('http://localhost:1350/v1/**', async (route) => {
 		const request = route.request();
 		const { pathname, searchParams } = new URL(request.url());
+		requestUrls.push(request.url());
+		const role = grant(request.headers()['x-ez-link-key']);
+		if (pathname.startsWith('/v1/links/')) keyHeaders.push(request.headers()['x-ez-link-key']);
+		if (pathname.startsWith('/v1/links/') && !role) {
+			return route.fulfill({ status: 404, json: { error: 'Page link not found.' } });
+		}
 		if (pathname === '/v1/auth/session' || pathname === '/v1/auth/accounts') {
 			return route.fulfill({ json: { activeSession: null, sessions: [] } });
 		}
 		if (pathname === '/v1/links/resolve') {
-			resolvedPath = `${searchParams.get('username')}/${searchParams.get('page')}?role=${searchParams.get('role')}`;
+			resolvedPath = searchParams.toString();
 			return route.fulfill({
 				json: {
 					page_id: pageId,
@@ -70,44 +86,89 @@ async function mockLinkVisitor(page: Page, role: 'view' | 'edit') {
 		if (pathname === '/v1/pages/sync') return route.fulfill({ json: { cursor: '0', pages: [] } });
 		return route.fulfill({ json: {} });
 	});
-	return { writeLabels, getResolvedPath: () => resolvedPath };
+	return { writeLabels, requestUrls, keyHeaders, getResolvedPath: () => resolvedPath };
 }
 
-test('a view URL opens read-only without a capability fragment or edit forwarding', async ({
-	page
-}) => {
+test('a public view URL opens read-only and sends no key', async ({ page }) => {
 	const visitor = await mockLinkVisitor(page, 'view');
 	await page.goto('/bob-marley/trip-plans');
 	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
 	await expect(editor).toHaveText(content, { timeout: 20000 });
 	await expect(editor).toHaveAttribute('aria-readonly', 'true');
 	await expect(page).toHaveURL(/\/bob-marley\/trip-plans$/);
-	expect(visitor.getResolvedPath()).toBe('bob-marley/trip-plans?role=view');
+	expect(visitor.getResolvedPath()).toBe('username=bob-marley&page=trip-plans');
+	expect(visitor.keyHeaders.every((value) => value === undefined)).toBe(true);
 
 	await page.mouse.move(20, 20);
 	await page.getByRole('button', { name: 'Share page' }).click();
 	const dialog = page.getByRole('dialog', { name: 'Share' });
-	await expect(dialog).toContainText('view-only access');
+	await expect(dialog).toContainText('View access');
 	await expect(dialog.getByRole('button', { name: 'Copy edit link' })).toHaveCount(0);
 	await expect(visitor.writeLabels).toEqual([]);
 });
 
-test('an edit URL uses a stable random fruit author and can be passed on', async ({ page }) => {
-	const visitor = await mockLinkVisitor(page, 'edit');
-	await page.goto('/bob-marley/trip-plans?access=edit');
+test('an unlisted edit URL sends its key only in a header, edits as a fruit author and can be passed on', async ({
+	page
+}) => {
+	const visitor = await mockLinkVisitor(page, null);
+	await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+	await page.goto(`/share#${unlistedKey}`);
 	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
 	await expect(editor).toHaveText(content, { timeout: 20000 });
 	await expect(editor).toHaveAttribute('aria-readonly', 'false');
 	await editor.fill('Edited from the shared page');
 	await expect.poll(() => visitor.writeLabels.length, { timeout: 10000 }).toBeGreaterThan(0);
 	expect(visitor.writeLabels[0]).toBe('Mango');
-	expect(visitor.getResolvedPath()).toBe('bob-marley/trip-plans?role=edit');
+	// An unlisted link names neither the account nor the page, so renaming either cannot break it.
+	expect(visitor.getResolvedPath()).toBe('');
+	expect(
+		visitor.requestUrls.filter((url) => url.includes('/doc') && /username|page=/.test(url))
+	).toEqual([]);
+	expect(visitor.keyHeaders.length).toBeGreaterThan(2);
+	expect(visitor.keyHeaders.every((value) => value === unlistedKey)).toBe(true);
+	expect(visitor.requestUrls.filter((url) => url.includes(unlistedKey))).toEqual([]);
 
 	await page.mouse.move(20, 20);
 	await page.getByRole('button', { name: 'Share page' }).click();
 	const dialog = page.getByRole('dialog', { name: 'Share' });
-	await expect(dialog).toContainText('Anyone with this URL can edit and pass it on.');
-	await expect(dialog.getByRole('button', { name: 'Copy edit link' })).toBeVisible();
+	await expect(dialog).toContainText('Edit access');
+	await dialog.getByRole('button', { name: 'Copy edit link' }).click();
+	await expect
+		.poll(() => page.evaluate(() => navigator.clipboard.readText()))
+		.toMatch(new RegExp(`/share#${unlistedKey}$`));
+	await expect(dialog.getByRole('status')).toHaveText('Edit URL copied');
+});
+
+test('?access=edit no longer grants edit access', async ({ page }) => {
+	const visitor = await mockLinkVisitor(page, 'view');
+	await page.goto('/bob-marley/trip-plans?access=edit');
+	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
+	await expect(editor).toHaveText(content, { timeout: 20000 });
+	await expect(editor).toHaveAttribute('aria-readonly', 'true');
+	expect(visitor.getResolvedPath()).toBe('username=bob-marley&page=trip-plans');
+	expect(visitor.writeLabels).toEqual([]);
+});
+
+test('a wrong or revoked key on a private page opens nothing', async ({ page }) => {
+	const visitor = await mockLinkVisitor(page, null);
+	const wrongKey = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+	await page.goto(`/share#${wrongKey}`);
+	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
+	await expect(editor).toBeVisible();
+	await expect(page.getByRole('alert')).toBeVisible();
+	await expect(editor).not.toContainText(content);
+	expect(visitor.keyHeaders).toContain(wrongKey);
+	expect(visitor.keyHeaders).not.toContain(unlistedKey);
+});
+
+test('the fragment of a public URL is an anchor, never sent as a key', async ({ page }) => {
+	const visitor = await mockLinkVisitor(page, 'view');
+	await page.goto('/bob-marley/trip-plans#AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA');
+	await expect(page.getByRole('textbox', { name: 'Markdown editor' })).toHaveText(content, {
+		timeout: 20000
+	});
+	expect(visitor.keyHeaders.length).toBeGreaterThan(0);
+	expect(visitor.keyHeaders.every((value) => value === undefined)).toBe(true);
 });
 
 test('opening a public URL offline keeps the app local and offers retry', async ({ page }) => {

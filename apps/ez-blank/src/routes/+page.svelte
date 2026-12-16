@@ -62,6 +62,7 @@
 	import { listenForUpdate, safeToReload } from '$lib/pwa/update-listener';
 	import ShareModal from '$lib/ShareModal.svelte';
 	import { ANONYMOUS_SCOPE, BlankDevice } from '$lib/blank/device';
+	import { readLinkKey, UNLISTED_LINK_PATH } from '$lib/editor/sharing';
 	import {
 		fromBase64,
 		newPageDoc,
@@ -160,7 +161,8 @@
 		accountKey: string;
 		mode: 'owner' | 'signed-out' | 'recipient';
 	};
-	type PublicLinkRoute = { usernameSlug: string; pageSlug: string; role: 'view' | 'edit' };
+	/** A public URL names the account and page; an unlisted link names neither and carries a key. */
+	type PublicLinkRoute = { usernameSlug?: string; pageSlug?: string; key?: string };
 	let pendingPublicLink: PublicLinkRoute | null = null;
 	let linkState: 'idle' | 'loading' | 'offline' | 'error' | 'ready' = 'idle';
 	let linkLoadError = '';
@@ -984,8 +986,10 @@
 	// ---------------------------------------------------------------------------------------
 	// Public URLs
 
-	function publicLinkPath(route: PublicLinkRoute) {
-		return `/${route.usernameSlug}/${route.pageSlug}${route.role === 'edit' ? '?access=edit' : ''}`;
+	function publicLinkPath(route: PublicLinkRoute): `/${string}` {
+		return route.usernameSlug && route.pageSlug
+			? `/${route.usernameSlug}/${route.pageSlug}`
+			: UNLISTED_LINK_PATH;
 	}
 
 	function linkAuthorLabel() {
@@ -1003,12 +1007,10 @@
 		linkState = 'loading';
 		linkLoadError = '';
 		try {
-			const resolved = await pageLinkApi.resolve(route.usernameSlug, route.pageSlug, route.role);
-			if (resolved.role !== route.role)
-				throw new Error('This page link no longer has that access level.');
+			const resolved = await pageLinkApi.resolve(route.usernameSlug, route.pageSlug, route.key);
+			const link = { path: publicLinkPath(route), role: resolved.role, key: route.key };
 			if (!hydrated) {
 				// This device's pages cannot be read: show the shared page read-only, keeping nothing.
-				const link = { path: publicLinkPath(route), role: resolved.role };
 				const remote = await pageLinkApi.docs(link, linkAuthorLabel).getDoc(resolved.page_id, '0');
 				const doc = newPageDoc();
 				for (const update of [
@@ -1035,7 +1037,7 @@
 			const meta = await device.addLinkPage({
 				id: resolved.page_id,
 				access: resolved.role,
-				link: { path: publicLinkPath(route), role: resolved.role },
+				link,
 				createdAt: now,
 				updatedAt: resolved.updated_at || now
 			});
@@ -1427,9 +1429,7 @@
 	}
 
 	function appRouteFor(url: URL): `/${string}` {
-		const path: `/${string}` = pendingPublicLink
-			? `/${pendingPublicLink.usernameSlug}/${pendingPublicLink.pageSlug}`
-			: '/';
+		const path: `/${string}` = pendingPublicLink ? publicLinkPath(pendingPublicLink) : '/';
 		return `${path}${url.search}${url.hash}`;
 	}
 
@@ -1596,17 +1596,16 @@
 
 		const currentUrl = new URL(window.location.href);
 		const pathSegments = currentUrl.pathname.split('/').filter(Boolean);
-		const requestedRole = currentUrl.searchParams.get('access') ?? 'view';
 		if (
 			pathSegments.length === 2 &&
-			pathSegments.every((part) => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(part)) &&
-			(requestedRole === 'view' || requestedRole === 'edit')
+			pathSegments.every((part) => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(part))
 		) {
-			pendingPublicLink = {
-				usernameSlug: pathSegments[0]!,
-				pageSlug: pathSegments[1]!,
-				role: requestedRole
-			};
+			// A public URL carries no key; its fragment is an ordinary anchor.
+			pendingPublicLink = { usernameSlug: pathSegments[0]!, pageSlug: pathSegments[1]! };
+			linkAuthorName = getAnonymousFruitName(window.localStorage);
+		} else if (currentUrl.pathname === UNLISTED_LINK_PATH && readLinkKey(currentUrl.hash)) {
+			// The key is only in the fragment, which the browser never sends.
+			pendingPublicLink = { key: readLinkKey(currentUrl.hash)! };
 			linkAuthorName = getAnonymousFruitName(window.localStorage);
 		}
 		const invite = currentUrl.searchParams.get('invite');

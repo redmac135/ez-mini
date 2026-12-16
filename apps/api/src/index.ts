@@ -143,6 +143,10 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
 		if (isPageLivePath(path)) {
 			return await handlePageLive(request, env, context, path);
 		}
+		if (path === '/links/resolve' || isLinkVisitorPath(path)) {
+			// The answer depends on the x-ez-link-key header, which a shared cache would not key on.
+			responseHeaders.set('cache-control', 'no-store');
+		}
 		if (path === '/links/resolve') {
 			if (request.method !== 'GET') throw new ApiError(405, 'Method not allowed.');
 			return json(await resolvePageLink(request, env, context), { headers: responseHeaders });

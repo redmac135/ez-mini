@@ -10,25 +10,44 @@ export interface PageShare {
 	pending?: boolean;
 }
 
-export interface PageLinkRecord {
+/** private: only the owner and people the page is shared with by email. */
+export type PublicLevel = 'private' | PageShareRole;
+
+export interface PageLinkKeyRecord {
+	id: string;
 	role: PageShareRole;
+	label: string;
+	/** The link's secret. The owner reads it again whenever they reopen the dialog. */
+	key: string;
 	created_at: string;
+	last_used_at: string | null;
 }
 
-export interface CreatedPageLink {
-	role: PageShareRole;
-	username_slug: string;
-	page_slug: string;
+export interface PageLinkSettings {
+	public: PublicLevel;
+	keys: PageLinkKeyRecord[];
 }
 
 export interface PageLinkSharingApi {
-	listLinks(pageId: string, signal: AbortSignal): Promise<{ links: PageLinkRecord[] }>;
-	createLink(pageId: string, role: PageShareRole, signal: AbortSignal): Promise<CreatedPageLink>;
-	revokeLink(
+	listLinks(pageId: string, signal: AbortSignal): Promise<PageLinkSettings>;
+	setPublicLevel(
+		pageId: string,
+		level: PublicLevel,
+		signal: AbortSignal
+	): Promise<{ public: PublicLevel; username_slug?: string; page_slug?: string }>;
+	createLink(
 		pageId: string,
 		role: PageShareRole,
+		label: string,
 		signal: AbortSignal
-	): Promise<{ removed: boolean }>;
+	): Promise<PageLinkKeyRecord>;
+	setLinkRole(
+		pageId: string,
+		keyId: string,
+		role: PageShareRole,
+		signal: AbortSignal
+	): Promise<{ changed: boolean; role: PageShareRole }>;
+	revokeLink(pageId: string, keyId: string, signal: AbortSignal): Promise<{ removed: boolean }>;
 	getPageSlug(
 		pageId: string,
 		signal: AbortSignal
@@ -63,3 +82,16 @@ export function normalizeRecipient(value: string) {
 	const email = value.trim().toLowerCase();
 	return email.length <= 254 && /^[^@\s]+@[^@\s]+$/.test(email) ? email : null;
 }
+
+/** The secret after the `#` of an unlisted link URL, or null. A shorter key cannot be a real one. */
+export function readLinkKey(hash: string) {
+	const key = hash.replace(/^#/, '');
+	return /^[A-Za-z0-9_-]{22,86}$/.test(key) ? key : null;
+}
+
+/** The URL of an unlisted link. It names neither the account nor the page, so renaming either keeps it working. */
+export function composeLinkUrl(origin: string, key: string) {
+	return `${origin}${UNLISTED_LINK_PATH}#${key}`;
+}
+
+export const UNLISTED_LINK_PATH = '/share';
