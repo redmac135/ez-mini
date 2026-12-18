@@ -88,12 +88,13 @@ async function captureComposerWidthAnimation(page: import('playwright/test').Pag
 			keyframes: Keyframe[] | PropertyIndexedKeyframes | null,
 			options?: number | KeyframeAnimationOptions
 		) {
-			if (this.classList.contains('composer') && Array.isArray(keyframes)) {
-				for (const frame of keyframes) {
-					if (frame.width !== undefined) widths.push(parseFloat(String(frame.width)));
+			const animation = native.call(this, keyframes, options);
+			if (this.classList.contains('composer')) {
+				for (const frame of animation.effect?.getKeyframes() ?? []) {
+					if (typeof frame.width === 'string') widths.push(parseFloat(frame.width));
 				}
 			}
-			return native.call(this, keyframes, options);
+			return animation;
 		};
 	});
 }
@@ -195,8 +196,11 @@ test('expands at three line breaks, collapses below the threshold, and submits',
 	await editor.press('Enter');
 	await editor.press('Enter');
 	await expect(page.locator('.composer')).toHaveClass(/expanded/);
-	const widths = await page.evaluate(() => (window as unknown as BoundsCapture).__composerWidths);
-	expect(widths.length).toBeGreaterThanOrEqual(2);
+	// The animation is created in a later frame than the class change, so wait for the capture.
+	const readWidths = () =>
+		page.evaluate(() => (window as unknown as BoundsCapture).__composerWidths.slice());
+	await expect.poll(async () => (await readWidths()).length).toBeGreaterThanOrEqual(2);
+	const widths = await readWidths();
 	expect(widths.at(-1)!).toBeGreaterThan(widths[0]);
 	await editor.press('Backspace');
 	await expect(page.locator('.composer')).not.toHaveClass(/expanded/);
