@@ -195,3 +195,9 @@ begin;
 \ir ../migrations/20261215000000_blank_link_levels_and_keys.sql
 commit;
 \ir blank_page_link_keys.sql
+
+-- Which author first used each Yjs client id.
+begin;
+\ir ../migrations/20261216000000_blank_page_client_ids.sql
+commit;
+\ir blank_page_client_ids.sql

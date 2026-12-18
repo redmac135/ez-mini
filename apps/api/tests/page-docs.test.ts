@@ -93,7 +93,7 @@ function mockSupabase(respond: (call: RpcCall) => unknown): RpcCall[] {
 			body: (await request.json()) as Record<string, unknown>
 		};
 		calls.push(entry);
-		const result = respond(entry);
+		const result = entry.rpc === 'claim_page_doc_client_ids' ? { conflicts: [] } : respond(entry);
 		return result instanceof Response ? result : Response.json(result);
 	}) as typeof fetch;
 	return calls;
@@ -249,7 +249,13 @@ test('a first push creates the page as the session account, then appends its upd
 	assert.deepEqual(await response.json(), { seq: '1', revision: 3 });
 	assert.deepEqual(
 		calls.map((entry) => entry.rpc),
-		['create_page_doc', 'get_page_doc', 'append_page_update', 'project_page_doc']
+		[
+			'create_page_doc',
+			'get_page_doc',
+			'claim_page_doc_client_ids',
+			'append_page_update',
+			'project_page_doc'
+		]
 	);
 	assert.deepEqual(calls[0]!.body, {
 		p_page_id: PAGE_ID,
@@ -257,7 +263,7 @@ test('a first push creates the page as the session account, then appends its upd
 		p_worker_key: WORKER_KEY
 	});
 	assert.equal(calls[0]!.token, 'Bearer access-owner');
-	assert.equal(calls[3]!.body.p_content, 'new page');
+	assert.equal(calls[4]!.body.p_content, 'new page');
 });
 
 test('an update is validated, appended with the doorbell topic, and projected', async () => {
@@ -276,17 +282,17 @@ test('an update is validated, appended with the doorbell topic, and projected', 
 	assert.deepEqual(await response.json(), { seq: '8', revision: 5 });
 	assert.deepEqual(
 		calls.map((entry) => entry.rpc),
-		['get_page_doc', 'append_page_update', 'project_page_doc']
+		['get_page_doc', 'claim_page_doc_client_ids', 'append_page_update', 'project_page_doc']
 	);
-	assert.deepEqual(calls[1]!.body, {
+	assert.deepEqual(calls[2]!.body, {
 		p_page_id: PAGE_ID,
 		p_update_base64: b64(update),
 		p_client_id: 42,
 		p_topic: await pageTopic('test-secret', PAGE_ID),
 		p_worker_key: WORKER_KEY
 	});
-	assert.match(String(calls[1]!.body.p_topic), /^blank:p:[A-Za-z0-9_-]{16,64}$/);
-	assert.deepEqual(calls[2]!.body, {
+	assert.match(String(calls[2]!.body.p_topic), /^blank:p:[A-Za-z0-9_-]{16,64}$/);
+	assert.deepEqual(calls[3]!.body, {
 		p_page_id: PAGE_ID,
 		p_expected_head: '8',
 		p_content: 'hello world',
@@ -330,6 +336,7 @@ test('a projection that raced another append reloads and compacts a long log', a
 		calls.map((entry) => entry.rpc),
 		[
 			'get_page_doc',
+			'claim_page_doc_client_ids',
 			'append_page_update',
 			'project_page_doc',
 			'get_page_doc',
@@ -337,11 +344,11 @@ test('a projection that raced another append reloads and compacts a long log', a
 			'compact_page_doc'
 		]
 	);
-	assert.equal(calls[4]!.body.p_content, '>hello!');
-	assert.equal(calls[5]!.body.p_expected_head, '300');
+	assert.equal(calls[5]!.body.p_content, '>hello!');
+	assert.equal(calls[6]!.body.p_expected_head, '300');
 	for (const entry of calls) assert.equal(entry.body.p_worker_key, WORKER_KEY);
 	const compacted = new Y.Doc();
-	Y.applyUpdate(compacted, Buffer.from(String(calls[5]!.body.p_state_base64), 'base64'));
+	Y.applyUpdate(compacted, Buffer.from(String(calls[6]!.body.p_state_base64), 'base64'));
 	assert.equal(compacted.getText('content').toString(), '>hello!');
 });
 
@@ -478,7 +485,7 @@ test('one undecodable stored update is skipped instead of blocking every append'
 	} finally {
 		console.warn = warn;
 	}
-	assert.equal(calls[2]!.body.p_content, '>hello!');
+	assert.equal(calls.find((entry) => entry.rpc === 'project_page_doc')!.body.p_content, '>hello!');
 
 	mockSupabase(() => pageDoc({ snapshot: b64(new Uint8Array([255, 255, 255, 255])) }));
 	const broken = await call(`/pages/${PAGE_ID}/doc`, {
