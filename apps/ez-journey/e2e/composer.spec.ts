@@ -74,6 +74,30 @@ test.beforeEach(async ({ page }) => {
 	await expect(page.getByText('Your saved entries will appear here.')).toHaveCount(0);
 });
 
+type BoundsCapture = { __composerWidths: number[] };
+
+// Wraps the native animate method before expansion so the test sees the real keyframes
+// even when the 360 ms animation has finished before a poll of active animations runs.
+async function captureComposerWidthAnimation(page: import('playwright/test').Page) {
+	await page.evaluate(() => {
+		const widths: number[] = [];
+		(window as unknown as BoundsCapture).__composerWidths = widths;
+		const native = Element.prototype.animate;
+		Element.prototype.animate = function (
+			this: Element,
+			keyframes: Keyframe[] | PropertyIndexedKeyframes | null,
+			options?: number | KeyframeAnimationOptions
+		) {
+			if (this.classList.contains('composer') && Array.isArray(keyframes)) {
+				for (const frame of keyframes) {
+					if (frame.width !== undefined) widths.push(parseFloat(String(frame.width)));
+				}
+			}
+			return native.call(this, keyframes, options);
+		};
+	});
+}
+
 async function expectNoPageOverflow(page: import('playwright/test').Page) {
 	await expect
 		.poll(() => page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight))
@@ -163,23 +187,17 @@ test('expands at three line breaks, collapses below the threshold, and submits',
 	page
 }) => {
 	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
+	await page.emulateMedia({ reducedMotion: 'no-preference' });
+	await captureComposerWidthAnimation(page);
 	await editor.click();
 	await editor.pressSequentially('First line');
 	await editor.press('Enter');
 	await editor.press('Enter');
 	await editor.press('Enter');
 	await expect(page.locator('.composer')).toHaveClass(/expanded/);
-	await expect
-		.poll(() =>
-			page
-				.locator('.composer')
-				.evaluate((element) =>
-					element
-						.getAnimations()
-						.some((animation) => animation.effect?.getKeyframes().some((frame) => 'width' in frame))
-				)
-		)
-		.toBe(true);
+	const widths = await page.evaluate(() => (window as unknown as BoundsCapture).__composerWidths);
+	expect(widths.length).toBeGreaterThanOrEqual(2);
+	expect(widths.at(-1)!).toBeGreaterThan(widths[0]);
 	await editor.press('Backspace');
 	await expect(page.locator('.composer')).not.toHaveClass(/expanded/);
 	await editor.press('Enter');
