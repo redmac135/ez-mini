@@ -322,6 +322,10 @@ test('revoked access removes the page on the next sync, with unsent edits; a re-
 	await setOnline([page], false, server);
 	await typeAtEnd(page, ', edited offline');
 	server.unshare(pageId, accountB);
+	// Each keystroke is its own queued IndexedDB write; reloading before the last lands keeps only a prefix.
+	await expect
+		.poll(async () => (await readStored(page)).find((entry) => entry.id === pageId)?.content)
+		.toBe('Trip plans, edited offline');
 	await page.reload();
 	await expect(editorOf(page)).toHaveText('Trip plans, edited offline', { timeout: 10000 });
 
