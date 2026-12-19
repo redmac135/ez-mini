@@ -351,3 +351,82 @@ test('Ctrl+K search cancels a title draft and navigates to the selected page', a
 	await openPages(page);
 	await expect(page.getByRole('button', { name: 'Source page', exact: true })).toBeVisible();
 });
+
+// Issue #49: Ctrl+S syncs with a notice every time, Ctrl+P opens the PDF export dialog.
+const exportDialog = (page: Page) => page.getByRole('dialog', { name: 'Export PDF' });
+
+/** Dispatches a keydown at the window and says whether the page cancelled the browser default. */
+const defaultPrevented = (page: Page, key: string) =>
+	page.evaluate(
+		(key) =>
+			!window.dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey: true, cancelable: true })),
+		key
+	);
+
+test('Ctrl+P opens the PDF export dialog, replaces browser print and Escape closes it', async ({
+	page
+}) => {
+	await page.getByRole('textbox', { name: 'Markdown editor' }).click();
+	// Registered after the app's own listener, so it sees whether the real key press was cancelled.
+	await page.evaluate(() => {
+		(window as unknown as { __cancelled: boolean[] }).__cancelled = [];
+		window.addEventListener('keydown', (event) => {
+			if (event.key === 'p')
+				(window as unknown as { __cancelled: boolean[] }).__cancelled.push(event.defaultPrevented);
+		});
+	});
+	await page.keyboard.press('Control+p');
+	await expect(exportDialog(page)).toBeVisible();
+	expect(
+		await page.evaluate(() => (window as unknown as { __cancelled: boolean[] }).__cancelled)
+	).toEqual([true]);
+	expect(await defaultPrevented(page, 'p')).toBe(true);
+	await page.keyboard.press('Escape');
+	await expect(exportDialog(page)).toHaveCount(0);
+});
+
+test('Ctrl+P from page search closes search and leaves a usable export dialog', async ({
+	page
+}) => {
+	await page.keyboard.press('Control+k');
+	await expect(page.getByRole('dialog', { name: 'Search pages' })).toBeVisible();
+	await page.keyboard.press('Control+p');
+	await expect(exportDialog(page)).toBeVisible();
+	await expect(page.getByRole('dialog', { name: 'Search pages' })).toHaveCount(0);
+	await expect(exportDialog(page).getByRole('radio', { name: 'Formatted' })).toBeFocused();
+});
+
+test('Ctrl+S signed out says pages are not synced, and replaces browser save', async ({ page }) => {
+	await page.getByRole('textbox', { name: 'Markdown editor' }).click();
+	await page.keyboard.press('Control+s');
+	await expect(page.getByText('Sign in to sync pages across devices.')).toBeVisible();
+	expect(await defaultPrevented(page, 's')).toBe(true);
+});
+
+test('Ctrl+S still syncs and keeps the dialog open while Export is showing', async ({ page }) => {
+	await page.keyboard.press('Control+p');
+	await expect(exportDialog(page)).toBeVisible();
+	await page.keyboard.press('Control+s');
+	await expect(page.getByText('Sign in to sync pages across devices.')).toBeVisible();
+	await expect(exportDialog(page)).toBeVisible();
+});
+
+test('Ctrl+S from page search shows its notice above the search dialog', async ({ page }) => {
+	await page.keyboard.press('Control+k');
+	await expect(page.getByRole('dialog', { name: 'Search pages' })).toBeVisible();
+	await page.keyboard.press('Control+s');
+	const notice = page.getByText('Sign in to sync pages across devices.');
+	await expect(notice).toBeVisible();
+	const box = (await notice.boundingBox())!;
+	const top = await page.evaluate(
+		([x, y]) => document.elementFromPoint(x, y)?.closest('.toast-stack') !== null,
+		[box.x + box.width / 2, box.y + box.height / 2]
+	);
+	expect(top).toBe(true);
+});
+
+test('Ctrl+S offline and signed out does not promise a sync', async ({ page, context }) => {
+	await context.setOffline(true);
+	await page.keyboard.press('Control+s');
+	await expect(page.getByText('Offline. Sign in to sync pages across devices.')).toBeVisible();
+});

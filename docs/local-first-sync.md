@@ -57,7 +57,7 @@ Sending one page's edits and fetching one page take only that page's lock, so th
 
 Offline, nothing is sent and everything keeps working on the device, including other tabs merging live. A revoked page stays readable on a device until it syncs; that is accepted. Changing who has access is not queued offline: sharing calls the API directly and needs a connection.
 
-Passes run at start-up, every 30 seconds for the account on screen and every 2 minutes for other signed-in accounts (skipped when another tab just ran one), and when the device comes online, a tab is shown, a live room reports a change of access, or `Ctrl+Shift+S` asks.
+Passes run at start-up, every 30 seconds for the account on screen and every 2 minutes for other signed-in accounts (skipped when another tab just ran one), and when the device comes online, a tab is shown, a live room reports a change of access, or `Ctrl+S` (`Cmd+S`, or `Ctrl+Shift+S`) asks.
 
 ## Live editing
 
@@ -78,7 +78,7 @@ While online and signed in, the open page joins its live room ([live-collaborati
 
 The app warns only when it is true:
 
-- **Signed out** (a status, shown once pages have text): the pages reach no account and are kept only in this browser; clearing site data deletes them. It can be dismissed for the tab and offers sign-in.
+- Signed out shows no standing warning. Private pages stay in this browser while storage works, and the other cases below still warn; pages opened through a public or unlisted link can reach the server.
 - This device could not write to its own storage (the last save failed): the latest changes exist only in the tab. A retry button saves again.
 - The browser offers no IndexedDB at all: what is written is lost when the tab closes.
 - Saved pages are still being read, and text has been typed: it is in memory until that finishes.

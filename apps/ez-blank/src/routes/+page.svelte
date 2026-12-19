@@ -16,6 +16,7 @@
 		consumeQueuedAppUpdatedNotice
 	} from '$lib/pwa-update-notice';
 	import { downloadPdf } from '$lib/editor/pdf-download';
+	import { appShortcutFor } from '$lib/editor/shortcuts';
 	import {
 		clearCachedAuthSessionForUser as clearCachedAuthSessionForUserInStorage,
 		readCachedAuthSession as readCachedAuthSessionFromStorage,
@@ -611,18 +612,47 @@
 	}
 
 	function requestImmediateSync(options: { showSuccessNotice?: boolean } = {}) {
-		if (!device || !authUser) return;
+		const notify = !!options.showSuccessNotice;
+		if (!device) return;
+		// Signed out, only pages opened through a public link ever reach a server.
+		const syncable = !!authUser || !!shownPage.link;
 		if (!isBrowserOnline()) {
-			appSyncStatus = 'offline';
+			if (authUser) appSyncStatus = 'offline';
+			if (notify) {
+				showStatusNotice(
+					syncable
+						? 'Offline. Changes will sync when you reconnect.'
+						: 'Offline. Sign in to sync pages across devices.'
+				);
+			}
 			return;
 		}
+		if (!authUser && !notify) return;
 		const scope = currentScope();
-		void device.syncNow(scope).then((state) => {
-			if (!options.showSuccessNotice || scope !== currentScope()) return;
-			showStatusNotice(
-				state?.error ? getErrorMessage(state.error, 'Unable to sync pages.') : 'Sync complete'
-			);
-		});
+		const target = device;
+		// A stalled request or lock must not leave the shortcut silent.
+		if (notify) showStatusNotice('Syncing…');
+		void (async () => {
+			// Sync reads what is on the device, so edits still being written go first.
+			await workspace?.flush().catch(() => {});
+			const state = await target.syncNow(scope);
+			if (!notify || scope !== currentScope()) return;
+			if (state?.error) {
+				showStatusNotice(getErrorMessage(state.error, 'Unable to sync pages.'));
+			} else if (localSaveFailed || savingBlocked) {
+				showStatusNotice('Some edits are not saved on this device yet, so sync is incomplete.');
+			} else if ((await target.unsyncedPages(scope, { sharedOnly: !authUser })) > 0) {
+				showStatusNotice('Sync finished, but some changes are still pending.');
+			} else if (!authUser) {
+				showStatusNotice(
+					visiblePages.some((page) => page.link)
+						? 'Shared pages synced. Sign in to sync your other pages across devices.'
+						: 'Sign in to sync pages across devices.'
+				);
+			} else {
+				showStatusNotice('Sync complete');
+			}
+		})();
 	}
 
 	// Accounts that are signed in but not shown keep syncing, and say so when they cannot.
@@ -872,32 +902,6 @@
 		if (!device || scope === ANONYMOUS_SCOPE) return;
 		await device.store.putSetting(scope, PROMPTED_IMPORT_KEY, true).catch(() => {});
 		if (addToAccount && ids.length > 0) await device.importAnonymous(scope, ids);
-	}
-
-	// Signed out, nothing reaches an account: the pages live only in this browser, and a
-	// private window or cleared site data takes them. Said while that is true.
-	let anonymousNoticeDismissed = false;
-	if (browser) {
-		try {
-			anonymousNoticeDismissed = sessionStorage.getItem('blank-anonymous-notice') === 'dismissed';
-		} catch {
-			anonymousNoticeDismissed = false;
-		}
-	}
-	$: anonymousUnsaved =
-		hydrated &&
-		!authUser &&
-		!accountState.contextTransition &&
-		!anonymousNoticeDismissed &&
-		pages.some((page) => !page.draft && !page.link && page.content.trim() !== '');
-
-	function dismissAnonymousNotice() {
-		anonymousNoticeDismissed = true;
-		try {
-			sessionStorage.setItem('blank-anonymous-notice', 'dismissed');
-		} catch {
-			// The notice stays dismissed for this page load.
-		}
 	}
 
 	function retryLocalSave() {
@@ -1323,6 +1327,21 @@
 	}
 
 	function handleWindowKeydown(event: KeyboardEvent) {
+		// These work under every dialog and always replace the browser's own save and print.
+		const shortcut = appShortcutFor(event);
+		if (shortcut === 'sync') {
+			event.preventDefault();
+			requestImmediateSync({ showSuccessNotice: true });
+			return;
+		}
+		if (shortcut === 'export-pdf') {
+			event.preventDefault();
+			if (shareContext || exportOpen) return;
+			searchOpen = false;
+			searchQuery = '';
+			void openExport();
+			return;
+		}
 		if (shareContext) return;
 		if (exportOpen) {
 			if (event.key === 'Escape') {
@@ -1360,12 +1379,6 @@
 		if (isCtrlShiftShortcut && event.key.toLowerCase() === 'n') {
 			event.preventDefault();
 			addPage();
-			return;
-		}
-
-		if (isCtrlShiftShortcut && event.key.toLowerCase() === 's') {
-			event.preventDefault();
-			requestImmediateSync({ showSuccessNotice: true });
 			return;
 		}
 
@@ -1872,7 +1885,7 @@
 		</Navbar>
 	</div>
 
-	{#if localSaveFailed || savingBlocked || inactiveUnsynced.length > 0 || anonymousUnsaved || updateAvailable || !storeDurable}
+	{#if localSaveFailed || savingBlocked || inactiveUnsynced.length > 0 || updateAvailable || !storeDurable}
 		<div class="save-warnings">
 			{#if localSaveFailed}
 				<div class="save-warning" role="alert">
@@ -1897,15 +1910,6 @@
 					A new version of Blank is ready. This tab keeps running the version it loaded, and your
 					pages are saved on this device. Reload to update.
 					<Button size="sm" onclick={() => void reloadToUpdate()}>Reload</Button>
-				</div>
-			{/if}
-			{#if anonymousUnsaved}
-				<!-- A standing notice, not an interruption: a status, where the rest are alerts. -->
-				<div class="save-warning" role="status">
-					Not saved to an account. You are signed out, so these pages are kept only in this browser;
-					clearing site data or closing a private window deletes them.
-					<Button size="sm" onclick={() => void openLoginOrAccountList()}>Sign in</Button>
-					<Button size="sm" onclick={dismissAnonymousNotice}>Dismiss</Button>
 				</div>
 			{/if}
 			{#if inactiveUnsynced.length > 0}

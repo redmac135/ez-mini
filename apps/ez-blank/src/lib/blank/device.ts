@@ -165,13 +165,19 @@ export class BlankDevice {
 
 	/**
 	 * Pages of an account holding changes the server does not have: unsent edits, or a delete
-	 * not sent yet. Signing out removes them from the device.
+	 * not sent yet. `sharedOnly` counts just the pages with a public link. Signing out removes them from the device.
 	 */
-	async unsyncedPages(scope: string) {
+	async unsyncedPages(scope: string, options: { sharedOnly?: boolean } = {}) {
 		if (scope === this.scope) await this.workspace.flush();
 		const pending = new Set(await this.options.store.pendingPageIds(scope));
-		for (const meta of await this.options.store.listPages(scope)) {
+		const metas = await this.options.store.listPages(scope);
+		for (const meta of metas) {
 			if (meta.deletedAt !== null && meta.remote) pending.add(meta.id);
+		}
+		// Signed out, private pages stay pending for good: only pages opened through a public URL are sent.
+		if (options.sharedOnly) {
+			return metas.filter((meta) => meta.link && meta.deletedAt === null && pending.has(meta.id))
+				.length;
 		}
 		return pending.size;
 	}
