@@ -351,3 +351,18 @@ test('Ctrl+K search cancels a title draft and navigates to the selected page', a
 	await openPages(page);
 	await expect(page.getByRole('button', { name: 'Source page', exact: true })).toBeVisible();
 });
+
+// Issue #49: Ctrl+S syncs with a notice every time, Ctrl+P opens the PDF export dialog.
+test('Ctrl+P opens the PDF export dialog and Escape closes it', async ({ page }) => {
+	await page.getByRole('textbox', { name: 'Markdown editor' }).click();
+	await page.keyboard.press('Control+p');
+	await expect(page.getByRole('dialog', { name: 'Export PDF' })).toBeVisible();
+	await page.keyboard.press('Escape');
+	await expect(page.getByRole('dialog', { name: 'Export PDF' })).toHaveCount(0);
+});
+
+test('Ctrl+S tells a signed-out user that pages stay on this device', async ({ page }) => {
+	await page.getByRole('textbox', { name: 'Markdown editor' }).click();
+	await page.keyboard.press('Control+s');
+	await expect(page.getByText('Sign in to sync. Pages are saved on this device.')).toBeVisible();
+});

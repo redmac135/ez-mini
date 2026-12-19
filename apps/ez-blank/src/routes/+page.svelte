@@ -16,6 +16,7 @@
 		consumeQueuedAppUpdatedNotice
 	} from '$lib/pwa-update-notice';
 	import { downloadPdf } from '$lib/editor/pdf-download';
+	import { appShortcutFor } from '$lib/editor/shortcuts';
 	import {
 		clearCachedAuthSessionForUser as clearCachedAuthSessionForUserInStorage,
 		readCachedAuthSession as readCachedAuthSessionFromStorage,
@@ -611,9 +612,14 @@
 	}
 
 	function requestImmediateSync(options: { showSuccessNotice?: boolean } = {}) {
-		if (!device || !authUser) return;
+		const notify = !!options.showSuccessNotice;
+		if (!device || !authUser) {
+			if (notify) showStatusNotice('Sign in to sync. Pages are saved on this device.');
+			return;
+		}
 		if (!isBrowserOnline()) {
 			appSyncStatus = 'offline';
+			if (notify) showStatusNotice('Offline. Pages are saved on this device and will sync later.');
 			return;
 		}
 		const scope = currentScope();
@@ -1355,17 +1361,23 @@
 			return;
 		}
 
+		const shortcut = appShortcutFor(event);
+		if (shortcut === 'sync') {
+			event.preventDefault();
+			requestImmediateSync({ showSuccessNotice: true });
+			return;
+		}
+		if (shortcut === 'export-pdf') {
+			event.preventDefault();
+			void openExport();
+			return;
+		}
+
 		const isCtrlShiftShortcut = event.ctrlKey && event.shiftKey && !event.metaKey && !event.altKey;
 
 		if (isCtrlShiftShortcut && event.key.toLowerCase() === 'n') {
 			event.preventDefault();
 			addPage();
-			return;
-		}
-
-		if (isCtrlShiftShortcut && event.key.toLowerCase() === 's') {
-			event.preventDefault();
-			requestImmediateSync({ showSuccessNotice: true });
 			return;
 		}
 
