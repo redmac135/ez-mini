@@ -1,4 +1,5 @@
 import { expect, test } from 'playwright/test';
+import { waitForLocalPages } from './support/local-ready';
 
 test('issue 56 shows meaningful formatted content as the page title', async ({ page }) => {
 	await page.route('http://localhost:1350/v1/**', async (route) => {
@@ -11,6 +12,7 @@ test('issue 56 shows meaningful formatted content as the page title', async ({ p
 		});
 	});
 	await page.goto('/');
+	await waitForLocalPages(page);
 	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
 	const title = page.locator('.page-row.active .page-title');
 	for (const [content, expected] of [
