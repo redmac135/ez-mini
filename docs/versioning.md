@@ -110,10 +110,10 @@ When you add a migration, set `DATABASE_MIGRATION` in `@ez/version` to the newes
 A push to `prod` runs these jobs in `.github/workflows/ci.yml`:
 
 1. `plan` lists the migrations added since the last release tag in the run summary. It holds no secret. When there are none, `migrate-expand` and `migrate-contract` are skipped.
-2. `migrate-expand` (environment `production-database`) exports the database, stores the encrypted export in the private R2 bucket, then applies the `expand` migrations.
+2. `migrate-expand` (environment `production-database`) exports the database, checks the backup budget, stores the encrypted export in the private R2 bucket, then applies the `expand` migrations.
 3. `deploy` runs after `migrate-expand` succeeds or is skipped, never after a failure or a cancel.
 4. `verify-live` polls `GET /v1/version` for up to 10 minutes until `worker` equals the release version.
-5. `migrate-contract` (same environment) exports again, stores the export, then applies the `contract` migrations.
+5. `migrate-contract` (same environment) exports again, checks the budget, stores the export, then applies the `contract` migrations.
 
 `migrate-expand`, `deploy`, `verify-live` and `migrate-contract` share the concurrency group `production-release` with `cancel-in-progress: false`. A newer push to `prod` replaces a job still waiting in the group, so a run that waited for approval can be replaced by a newer run; re-run the newer one. Pull requests that change `supabase/migrations/` also run `migration-rehearsal`, which plans, applies, exports and restores on a disposable Postgres with verified TLS.
 
@@ -131,6 +131,23 @@ A push to `prod` runs these jobs in `.github/workflows/ci.yml`:
 4. To apply by hand instead, run `node scripts/db-export.mjs` and `node scripts/migrate.mjs apply` with `DATABASE_URL` set, as described above, then re-run the workflow; applied files are skipped.
 
 **Restore.** Download `<phase>.cms` and `<phase>.manifest.json` for the run from the R2 bucket (`migration-backups/<run id>-<attempt>/`). Decrypt and load them into an empty disposable database with `node scripts/db-restore.mjs --input <phase>.cms --key-file <private.key>`, then copy the rows needed back. The export is not a `pg_dump`; see the limits above.
+
+### Backup storage budget and expiry
+
+Cloudflare R2's free allowance is 10 GB-month of Standard storage, shared by everything on the account. These measures reduce the chance of paying for backups; they do not guarantee zero charges.
+
+**Budget (both phases).** Before each phase uploads, `scripts/r2-backup.mjs store` lists the whole backup bucket (every prefix, all pages) and adds the actual size of the new encrypted export and manifest. If the total is above 5,000,000,000 bytes (about 4.66 GiB, leaving headroom under the 10 GB allowance), or the bucket cannot be listed, the job stops before the upload and before `scripts/migrate.mjs apply`: the migration pauses and you must free space or raise the limit in the script. The check is best effort: it is not atomic (two runs at once can both pass), it counts completed objects only (not incomplete multipart upload parts or other buckets), and it cannot see other R2 usage on the account. After each upload the script reads the stored size back and fails on a mismatch, so a phase never migrates without both files stored.
+
+**Expiry (90 days).** Completed objects under `migration-backups/` should expire after 90 days; the bucket also keeps its rule that aborts incomplete multipart uploads after seven days. Expiry can remove the last recovery point, so a backup older than 90 days cannot be restored, and the earlier choice to keep backups until deleted no longer holds once the rule is applied. Lifecycle deletion can lag behind the rule's date, so storage may stay in use a little past 90 days. The rule is **not applied by the repository or CI**. To prepare it:
+
+1. Read the bucket's current rules (`aws s3api get-bucket-lifecycle-configuration`, with the R2 endpoint) into `current.json`, or use `none` if there are none.
+2. `node scripts/r2-backup.mjs lifecycle --current current.json --out lifecycle.json --days 90` writes the full configuration: every existing rule kept, plus one `expire-migration-backups` rule limited to the `migration-backups/` prefix. Applying a lifecycle configuration replaces the whole set, so review the file before applying it.
+3. `node scripts/r2-backup.mjs inspect --days 90` lists completed backups already older than 90 days. Applying the rule deletes those at once, so confirm none is still needed.
+4. Applying the file (`aws s3api put-bucket-lifecycle-configuration`) is a separate, deliberate change to the live bucket.
+
+**Monitoring.** Budget alerts only notify; they do not stop charges. In the Cloudflare dashboard check the account's R2 storage and the Class A and Class B operation allowances (separate from the 10 GB) and keep a usage notification enabled. Review the bucket size when a phase pauses.
+
+**Recovery limits.** A restore reads the export for the run (see Restore above), which carries the limits listed there, including no `auth` sign-in records. Restore is rehearsed on a disposable database by `migration-rehearsal` (`scripts/migrate-runner.test.mjs`).
 
 ## Cutting a release
 

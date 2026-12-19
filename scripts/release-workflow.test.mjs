@@ -237,10 +237,10 @@ test('each phase exports, stores the encrypted export, then applies with that ex
 		assertCommandOrder(
 			value,
 			'node scripts/db-export.mjs',
-			'aws s3 cp "$RUNNER_TEMP/backup/$FILE"',
+			'node scripts/r2-backup.mjs store --dir "$RUNNER_TEMP/backup"',
 			'node scripts/migrate.mjs apply --phase "$PHASE" --backup-manifest'
 		);
-		const storing = value.steps.find((step) => step.run?.includes('aws s3 cp'));
+		const storing = value.steps.find((step) => step.run?.includes('r2-backup.mjs store'));
 		assert.equal(storing.env.AWS_ACCESS_KEY_ID, '${{ secrets.R2_ACCESS_KEY_ID }}');
 		assert.equal(storing.env.DATABASE_URL, undefined);
 		assert.ok(!commands(value).some(({ line }) => /^(set -x|env\b|printenv)/.test(line)));
