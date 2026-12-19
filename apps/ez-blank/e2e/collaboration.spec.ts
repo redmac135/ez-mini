@@ -183,7 +183,7 @@ test('deleting a page removes it from every tab, and a stale tab cannot bring it
 	}
 });
 
-test('signed out, pages stay in this browser, never reach the API, and say so', async ({
+test('signed out, pages stay in this browser and never reach the API', async ({
 	browser
 }) => {
 	const requests: string[] = [];
@@ -191,9 +191,6 @@ test('signed out, pages stay in this browser, never reach the API, and say so', 
 	await signedOut(context, requests);
 	const page = await open(context);
 	await editorOf(page).pressSequentially('Only here');
-	await expect(
-		page.getByRole('status').filter({ hasText: 'Not saved to an account' })
-	).toBeVisible();
 	await expect
 		.poll(async () => (await readStored(page)).map((entry) => entry.content))
 		.toEqual(['Only here']);

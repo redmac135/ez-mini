@@ -904,32 +904,6 @@
 		if (addToAccount && ids.length > 0) await device.importAnonymous(scope, ids);
 	}
 
-	// Signed out, nothing reaches an account: the pages live only in this browser, and a
-	// private window or cleared site data takes them. Said while that is true.
-	let anonymousNoticeDismissed = false;
-	if (browser) {
-		try {
-			anonymousNoticeDismissed = sessionStorage.getItem('blank-anonymous-notice') === 'dismissed';
-		} catch {
-			anonymousNoticeDismissed = false;
-		}
-	}
-	$: anonymousUnsaved =
-		hydrated &&
-		!authUser &&
-		!accountState.contextTransition &&
-		!anonymousNoticeDismissed &&
-		pages.some((page) => !page.draft && !page.link && page.content.trim() !== '');
-
-	function dismissAnonymousNotice() {
-		anonymousNoticeDismissed = true;
-		try {
-			sessionStorage.setItem('blank-anonymous-notice', 'dismissed');
-		} catch {
-			// The notice stays dismissed for this page load.
-		}
-	}
-
 	function retryLocalSave() {
 		void workspace?.retrySaves();
 	}
@@ -1911,7 +1885,7 @@
 		</Navbar>
 	</div>
 
-	{#if localSaveFailed || savingBlocked || inactiveUnsynced.length > 0 || anonymousUnsaved || updateAvailable || !storeDurable}
+	{#if localSaveFailed || savingBlocked || inactiveUnsynced.length > 0 || updateAvailable || !storeDurable}
 		<div class="save-warnings">
 			{#if localSaveFailed}
 				<div class="save-warning" role="alert">
@@ -1936,15 +1910,6 @@
 					A new version of Blank is ready. This tab keeps running the version it loaded, and your
 					pages are saved on this device. Reload to update.
 					<Button size="sm" onclick={() => void reloadToUpdate()}>Reload</Button>
-				</div>
-			{/if}
-			{#if anonymousUnsaved}
-				<!-- A standing notice, not an interruption: a status, where the rest are alerts. -->
-				<div class="save-warning" role="status">
-					Not saved to an account. You are signed out, so these pages are kept only in this browser;
-					clearing site data or closing a private window deletes them.
-					<Button size="sm" onclick={() => void openLoginOrAccountList()}>Sign in</Button>
-					<Button size="sm" onclick={dismissAnonymousNotice}>Dismiss</Button>
 				</div>
 			{/if}
 			{#if inactiveUnsynced.length > 0}
