@@ -224,6 +224,15 @@ export function buildLifecycle(current, days = DEFAULT_RETENTION_DAYS) {
 			Rules: [...rules, { ID: EXPIRY_RULE_ID, Filter: { Prefix: BACKUP_PREFIX }, ...expiry }]
 		};
 	}
+	// Enabling the rule would also switch on any other action it holds while disabled.
+	const hasOtherActions = Object.keys(existing).some(
+		(key) => !['ID', 'Status', 'Filter', 'Expiration'].includes(key)
+	);
+	if (hasOtherActions && existing.Status !== 'Enabled') {
+		throw new Error(
+			`the existing ${EXPIRY_RULE_ID} rule is disabled and holds other actions; enabling it would activate them`
+		);
+	}
 	return { Rules: rules.map((rule) => (rule === existing ? { ...rule, ...expiry } : rule)) };
 }
 
