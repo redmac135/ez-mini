@@ -386,3 +386,16 @@ test('a backup stored by the storage path decrypts to the rows that were exporte
 	rmSync(keyDir, { recursive: true, force: true });
 	f.done();
 });
+
+test('an existing backup expiry keeps its other actions and only takes the new age', () => {
+	const existing = {
+		ID: 'expire-migration-backups',
+		Status: 'Disabled',
+		Filter: { Prefix: 'migration-backups/' },
+		Expiration: { Days: 30 },
+		AbortIncompleteMultipartUpload: { DaysAfterInitiation: 7 }
+	};
+	assert.deepEqual(buildLifecycle({ Rules: [existing] }, 90).Rules, [
+		{ ...existing, Status: 'Enabled', Expiration: { Days: 90 } }
+	]);
+});

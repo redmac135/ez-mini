@@ -215,13 +215,16 @@ export function buildLifecycle(current, days = DEFAULT_RETENTION_DAYS) {
 		throw new Error(
 			`an existing rule named ${EXPIRY_RULE_ID} is not the backup expiry; rename or remove it first`
 		);
-	const expiry = {
-		ID: EXPIRY_RULE_ID,
-		Status: 'Enabled',
-		Filter: { Prefix: BACKUP_PREFIX },
-		Expiration: { Days: days }
-	};
-	return { Rules: [...rules.filter((rule) => rule?.ID !== EXPIRY_RULE_ID), expiry] };
+	// Update the existing backup expiry in place so any other action it carries (such as an
+	// incomplete-upload abort) survives; add a fresh rule only when none exists.
+	const expiry = { Status: 'Enabled', Expiration: { Days: days } };
+	const existing = rules.find((rule) => rule?.ID === EXPIRY_RULE_ID);
+	if (!existing) {
+		return {
+			Rules: [...rules, { ID: EXPIRY_RULE_ID, Filter: { Prefix: BACKUP_PREFIX }, ...expiry }]
+		};
+	}
+	return { Rules: rules.map((rule) => (rule === existing ? { ...rule, ...expiry } : rule)) };
 }
 
 function parseArgs(argv) {
