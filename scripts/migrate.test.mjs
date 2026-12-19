@@ -16,9 +16,7 @@ const realParsed = parseMigrations(realEntries);
 const v010Versions = readTagMigrationVersions('v0.1.0');
 const v020Versions = readTagMigrationVersions('v0.2.0');
 
-test(
-	'real repository migrations parse cleanly and plan v0.2.0 expand/contract order from v0.1.0',
-	() => {
+test('real repository migrations parse cleanly and plan v0.2.0 expand/contract order from v0.1.0', () => {
 	assert.deepEqual(realParsed.errors, []);
 
 	const plan = planMigrations({
@@ -48,9 +46,7 @@ test(
 	assert.deepEqual(sinceV020.contract, []);
 });
 
-test(
-	'real v0.2.0 out-of-order ledger plans contract 20261214000001 then 20261215000000 despite newer applied 20261216000000',
-	() => {
+test('real v0.2.0 out-of-order ledger plans contract 20261214000001 then 20261215000000 despite newer applied 20261216000000', () => {
 	// Ledger holds all v0.1.0 migrations (ending at 20261209000000) plus v0.2.0's four expand migrations.
 	const ledgerAfterExpand = [
 		...v010Versions,
@@ -87,9 +83,7 @@ test(
 	assert.deepEqual(afterContract.contract, []);
 });
 
-test(
-	'ledger is treated as a set so a hand-applied migration is skipped without skipping siblings',
-	() => {
+test('ledger is treated as a set so a hand-applied migration is skipped without skipping siblings', () => {
 	const plan = planMigrations({
 		migrations: realParsed.migrations,
 		releasedVersions: v010Versions,
@@ -120,9 +114,7 @@ test('planner refuses a ledger version with no matching migration file', () => {
 	assert.match(plan.errors.join('\n'), /20261299000000.*no matching file/);
 });
 
-test(
-	'planner refuses an unapplied file older than newest applied that this release did not add',
-	() => {
+test('planner refuses an unapplied file older than newest applied that this release did not add', () => {
 	// Drop 20261208000000 (which was already released in v0.1.0) while 20261209000000+ are applied.
 	const driftedLedger = v010Versions
 		.filter((version) => version !== '20261208000000')
@@ -142,15 +134,13 @@ test(
 	);
 });
 
-test(
-	'migrations after 20261216000000 require an explicit expand or contract header and order by timestamp per phase',
-	() => {
-		assert.equal(PHASE_REQUIRED_AFTER, '20261216000000');
+test('migrations after 20261216000000 require an explicit expand or contract header and order by timestamp per phase', () => {
+	assert.equal(PHASE_REQUIRED_AFTER, '20261216000000');
 
-		assert.equal(
-			parseMigrationPhase('20261217000000', '-- ez-phase: expand\nselect 1;').phase,
-			'expand'
-		);
+	assert.equal(
+		parseMigrationPhase('20261217000000', '-- ez-phase: expand\nselect 1;').phase,
+		'expand'
+	);
 	assert.equal(
 		parseMigrationPhase('20261217000000', '-- ez-phase: contract\r\nselect 1;').phase,
 		'contract'
@@ -189,9 +179,7 @@ test(
 	);
 });
 
-test(
-	'CLI node scripts/migrate.mjs plan outputs JSON for the real v0.2.0 case and exits non-zero on ledger drift',
-	() => {
+test('CLI node scripts/migrate.mjs plan outputs JSON for the real v0.2.0 case and exits non-zero on ledger drift', () => {
 	const ledgerArg = [
 		...v010Versions,
 		'20261210000000',

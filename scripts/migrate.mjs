@@ -132,9 +132,7 @@ export function planMigrations({
 
 	for (const migration of sorted) {
 		if (!VALID_PHASES.has(migration.phase)) {
-			errors.push(
-				`supabase/migrations/${migration.file} has invalid phase "${migration.phase}".`
-			);
+			errors.push(`supabase/migrations/${migration.file} has invalid phase "${migration.phase}".`);
 			continue;
 		}
 		if (byVersion.has(migration.version)) {
