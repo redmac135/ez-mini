@@ -641,9 +641,7 @@
 				showStatusNotice(getErrorMessage(state.error, 'Unable to sync pages.'));
 			} else if (localSaveFailed || savingBlocked) {
 				showStatusNotice('Some edits are not saved on this device yet, so sync is incomplete.');
-			} else if (
-				(authUser ? await target.unsyncedPages(scope) : await target.unsyncedSharedPages(scope)) > 0
-			) {
+			} else if ((await target.unsyncedPages(scope, { sharedOnly: !authUser })) > 0) {
 				showStatusNotice('Sync finished, but some changes are still pending.');
 			} else if (!authUser) {
 				showStatusNotice(
