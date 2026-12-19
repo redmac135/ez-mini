@@ -754,8 +754,10 @@
 	async function updatePageAddress(pageId: string) {
 		pageAddressRequest?.abort();
 		if (browser && managedPageAddress && window.location.pathname === managedPageAddress) {
-			const url = new URL(window.location.href);
-			url.pathname = '/';
+			const url = new URL(
+				`/${window.location.search}${window.location.hash}`,
+				window.location.href
+			);
 			replaceState(resolve(appRouteFor(url)), appPage.state);
 		}
 		managedPageAddress = '';
