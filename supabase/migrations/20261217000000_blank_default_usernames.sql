@@ -1,3 +1,4 @@
+-- ez-phase: expand
 -- Reserve application routes while reporting them as unavailable rather than malformed.
 create or replace function blank.normalized_username(p_username text)
 returns text language plpgsql immutable set search_path = '' as $$
