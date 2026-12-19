@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createDoorbell, type DoorbellTransport } from '../src/lib/editor/collab/doorbell.ts';
+import { createDoorbell, type DoorbellTransport } from '../src/lib/blank/doorbell.ts';
 
 function fakeTransport() {
 	const joined = new Map<string, (payload: unknown) => void>();

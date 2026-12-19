@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as Y from 'yjs';
 import { handleRequest, type Env } from '../src/index.ts';
-import { sessionKey } from '../src/auth/session-store.ts';
-import { customTitleFor, derivePageTitle, pageTopic, projectedTitle } from '../src/pages/crdt.ts';
+import { legacySessionKey } from '../src/auth/device-sessions.ts';
+import { derivePageTitle, pageTopic, projectedTitle } from '../src/pages/crdt.ts';
+import { deviceSessionsNamespace } from './device-sessions-fake.ts';
 
 class MemoryKv {
 	private values = new Map<string, string>();
@@ -19,6 +20,14 @@ class MemoryKv {
 
 	async delete(key: string) {
 		this.values.delete(key);
+	}
+
+	async list({ prefix }: { prefix: string }) {
+		return {
+			keys: [...this.values.keys()]
+				.filter((key) => key.startsWith(prefix))
+				.map((name) => ({ name }))
+		};
 	}
 }
 
@@ -37,10 +46,11 @@ const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64');
 
 test.beforeEach(async () => {
 	env.SESSIONS = new MemoryKv() as unknown as KVNamespace;
+	env.DEVICE_SESSIONS = deviceSessionsNamespace(env);
 	delete env.CRDT_TOPIC_SECRET;
 	env.CRDT_WORKER_KEY = WORKER_KEY;
 	await env.SESSIONS.put(
-		sessionKey('device-a', 'owner-session'),
+		legacySessionKey('device-a', 'owner-session'),
 		JSON.stringify({
 			sessionId: 'owner-session',
 			deviceId: 'device-a',
@@ -83,7 +93,7 @@ function mockSupabase(respond: (call: RpcCall) => unknown): RpcCall[] {
 			body: (await request.json()) as Record<string, unknown>
 		};
 		calls.push(entry);
-		const result = respond(entry);
+		const result = entry.rpc === 'claim_page_doc_client_ids' ? { conflicts: [] } : respond(entry);
 		return result instanceof Response ? result : Response.json(result);
 	}) as typeof fetch;
 	return calls;
@@ -135,7 +145,7 @@ test('reading a document returns its bytes as the session account, never the pro
 		{
 			rpc: 'get_page_doc',
 			token: 'Bearer access-owner',
-			body: { p_page_id: PAGE_ID, p_since_seq: '2' }
+			body: { p_page_id: PAGE_ID, p_since_seq: '2', p_worker_key: WORKER_KEY }
 		}
 	]);
 });
@@ -149,12 +159,17 @@ test('document routes reject bad input or a missing session before contacting Su
 		[`/pages/not-a-uuid/doc`, {}, 400],
 		[`/pages/${PAGE_ID}/doc?since_seq=-1`, {}, 400],
 		[`/pages/${PAGE_ID}/doc?since_seq=01`, {}, 400],
-		[`/pages/${PAGE_ID}/doc/seed`, { method: 'POST', body: { expected_revision: 0 } }, 400],
+		[`/pages/${PAGE_ID}/doc/seed`, { method: 'POST', body: { expected_revision: 3 } }, 404],
+		[
+			`/pages/${PAGE_ID}/doc`,
+			{ method: 'POST', body: { update: 'AAAA', client_id: 1, create: true } },
+			400
+		],
 		[`/pages/${PAGE_ID}/doc`, { method: 'POST', body: { update: '***', client_id: 1 } }, 400],
 		[`/pages/${PAGE_ID}/doc`, { method: 'POST', body: { update: 'AAAA', client_id: -1 } }, 400],
 		[
 			`/pages/${PAGE_ID}/doc`,
-			{ method: 'POST', body: { update: 'A'.repeat(400_000), client_id: 1 } },
+			{ method: 'POST', body: { update: 'A'.repeat(5_600_000), client_id: 1 } },
 			413
 		],
 		[`/pages/${PAGE_ID}/doc`, { method: 'DELETE' }, 405]
@@ -172,7 +187,7 @@ test('document writes require an allowed app origin and a JSON body', async () =
 		[{ origin: 'https://evil.ethanzhao.ca', 'content-type': 'application/json' }, 403],
 		[{ origin: 'https://blank.ethanzhao.ca', 'content-type': 'text/plain' }, 415]
 	] as const) {
-		for (const path of [`/pages/${PAGE_ID}/doc`, `/pages/${PAGE_ID}/doc/seed`]) {
+		for (const path of [`/pages/${PAGE_ID}/doc`]) {
 			const response = await handleRequest(
 				new Request(`${API}${path}`, {
 					method: 'POST',
@@ -195,49 +210,60 @@ test('a cursor ahead of the server fails closed', async () => {
 	assert.equal(response.status, 409);
 });
 
-test('seeding builds the deterministic base from server text at the expected revision', async () => {
-	const calls = mockSupabase(({ rpc }) =>
-		rpc === 'get_page_doc'
-			? pageDoc({ enabled: false, snapshot: null, title: 'Pinned', content: 'body' })
-			: { conflict: false, enabled: true, revision: 3 }
-	);
-	const response = await call(`/pages/${PAGE_ID}/doc/seed`, {
-		method: 'POST',
-		body: { expected_revision: 3 }
-	});
-	assert.deepEqual(await response.json(), { conflict: false, enabled: true, revision: 3 });
-	assert.equal(calls[1]!.rpc, 'seed_page_doc');
-	assert.equal(calls[1]!.body.p_expected_revision, 3);
-	assert.equal(calls[1]!.body.p_state_base64, b64(seedState('body', 'Pinned')));
-	assert.equal(calls[1]!.body.p_worker_key, WORKER_KEY);
-	assert.equal(calls[0]!.body.p_worker_key, undefined, 'reads never carry the key');
-
-	// Automatic titles stay empty in the document so they follow the merged text.
-	const seeded = mockSupabase(({ rpc }) =>
-		rpc === 'get_page_doc'
-			? pageDoc({ enabled: false, snapshot: null, title: 'body', content: 'body' })
-			: { conflict: false, enabled: true, revision: 3 }
-	);
-	await call(`/pages/${PAGE_ID}/doc/seed`, { method: 'POST', body: { expected_revision: 3 } });
-	assert.equal(seeded[1]!.body.p_state_base64, b64(seedState('body')));
-});
-
-test('seeding a moved or already seeded page does not write a seed', async () => {
-	for (const [doc, expected] of [
-		[pageDoc({ enabled: false, revision: 4 }), { conflict: true, enabled: false, revision: 4 }],
-		[pageDoc({ enabled: true, revision: 9 }), { conflict: false, enabled: true, revision: 9 }]
-	] as const) {
-		const calls = mockSupabase(() => doc);
-		const response = await call(`/pages/${PAGE_ID}/doc/seed`, {
+test('a page without a document, written before documents existed, is missing', async () => {
+	for (const role of ['owner', 'edit', 'view']) {
+		const calls = mockSupabase(() =>
+			pageDoc({ role, enabled: false, snapshot: null, title: 'Pinned', content: 'body' })
+		);
+		const update = b64(editOf(seedState('hello'), (doc) => doc.getText('content').insert(0, 'x')));
+		assert.equal((await call(`/pages/${PAGE_ID}/doc`)).status, 404, role);
+		const response = await call(`/pages/${PAGE_ID}/doc`, {
 			method: 'POST',
-			body: { expected_revision: 3 }
+			body: { update, client_id: 1 }
 		});
-		assert.deepEqual(await response.json(), expected);
+		assert.equal(response.status, 404, role);
 		assert.deepEqual(
 			calls.map((entry) => entry.rpc),
-			['get_page_doc']
+			['get_page_doc', 'get_page_doc']
 		);
 	}
+});
+
+test('a first push creates the page as the session account, then appends its update', async () => {
+	const update = b64(
+		editOf(new Uint8Array([0, 0]), (doc) => doc.getText('content').insert(0, 'new page'))
+	);
+	const calls = mockSupabase(({ rpc }) => {
+		if (rpc === 'create_page_doc') return { created: true, enabled: true };
+		if (rpc === 'get_page_doc') {
+			return pageDoc({ snapshot: null, head_seq: '0', title: 'Untitled', content: '' });
+		}
+		if (rpc === 'append_page_update') return { seq: '1', revision: 2 };
+		return { retry: false, head_seq: '1', revision: 3 };
+	});
+	const response = await call(`/pages/${PAGE_ID}/doc`, {
+		method: 'POST',
+		body: { update, client_id: 5, create: true, created_at: '2030-01-01T00:00:00.000Z' }
+	});
+	assert.equal(response.status, 200);
+	assert.deepEqual(await response.json(), { seq: '1', revision: 3 });
+	assert.deepEqual(
+		calls.map((entry) => entry.rpc),
+		[
+			'create_page_doc',
+			'get_page_doc',
+			'claim_page_doc_client_ids',
+			'append_page_update',
+			'project_page_doc'
+		]
+	);
+	assert.deepEqual(calls[0]!.body, {
+		p_page_id: PAGE_ID,
+		p_created_at: '2030-01-01T00:00:00.000Z',
+		p_worker_key: WORKER_KEY
+	});
+	assert.equal(calls[0]!.token, 'Bearer access-owner');
+	assert.equal(calls[4]!.body.p_content, 'new page');
 });
 
 test('an update is validated, appended with the doorbell topic, and projected', async () => {
@@ -256,24 +282,24 @@ test('an update is validated, appended with the doorbell topic, and projected', 
 	assert.deepEqual(await response.json(), { seq: '8', revision: 5 });
 	assert.deepEqual(
 		calls.map((entry) => entry.rpc),
-		['get_page_doc', 'append_page_update', 'project_page_doc']
+		['get_page_doc', 'claim_page_doc_client_ids', 'append_page_update', 'project_page_doc']
 	);
-	assert.deepEqual(calls[1]!.body, {
+	assert.deepEqual(calls[2]!.body, {
 		p_page_id: PAGE_ID,
 		p_update_base64: b64(update),
 		p_client_id: 42,
 		p_topic: await pageTopic('test-secret', PAGE_ID),
 		p_worker_key: WORKER_KEY
 	});
-	assert.match(String(calls[1]!.body.p_topic), /^blank:p:[A-Za-z0-9_-]{16,64}$/);
-	assert.deepEqual(calls[2]!.body, {
+	assert.match(String(calls[2]!.body.p_topic), /^blank:p:[A-Za-z0-9_-]{16,64}$/);
+	assert.deepEqual(calls[3]!.body, {
 		p_page_id: PAGE_ID,
 		p_expected_head: '8',
 		p_content: 'hello world',
 		p_title: 'hello world',
 		p_worker_key: WORKER_KEY
 	});
-	assert.ok(!JSON.stringify(calls[0]!.body).includes(WORKER_KEY));
+	assert.equal(calls[0]!.body.p_worker_key, WORKER_KEY);
 });
 
 test('a projection that raced another append reloads and compacts a long log', async () => {
@@ -310,6 +336,7 @@ test('a projection that raced another append reloads and compacts a long log', a
 		calls.map((entry) => entry.rpc),
 		[
 			'get_page_doc',
+			'claim_page_doc_client_ids',
 			'append_page_update',
 			'project_page_doc',
 			'get_page_doc',
@@ -317,12 +344,11 @@ test('a projection that raced another append reloads and compacts a long log', a
 			'compact_page_doc'
 		]
 	);
-	assert.equal(calls[4]!.body.p_content, '>hello!');
-	assert.equal(calls[5]!.body.p_expected_head, '300');
-	for (const index of [1, 2, 4, 5]) assert.equal(calls[index]!.body.p_worker_key, WORKER_KEY);
-	for (const index of [0, 3]) assert.equal(calls[index]!.body.p_worker_key, undefined);
+	assert.equal(calls[5]!.body.p_content, '>hello!');
+	assert.equal(calls[6]!.body.p_expected_head, '300');
+	for (const entry of calls) assert.equal(entry.body.p_worker_key, WORKER_KEY);
 	const compacted = new Y.Doc();
-	Y.applyUpdate(compacted, Buffer.from(String(calls[5]!.body.p_state_base64), 'base64'));
+	Y.applyUpdate(compacted, Buffer.from(String(calls[6]!.body.p_state_base64), 'base64'));
 	assert.equal(compacted.getText('content').toString(), '>hello!');
 });
 
@@ -330,7 +356,7 @@ test('view-only access, unseeded pages and malformed updates never append', asyn
 	const update = b64(editOf(seedState('hello'), (doc) => doc.getText('content').insert(0, 'x')));
 	for (const [doc, status, body] of [
 		[pageDoc({ role: 'view' }), 403, { update, client_id: 1 }],
-		[pageDoc({ enabled: false, snapshot: null }), 409, { update, client_id: 1 }],
+		[pageDoc({ role: 'view', enabled: false, snapshot: null }), 404, { update, client_id: 1 }],
 		[pageDoc(), 400, { update: b64(new Uint8Array([255, 255, 255, 255])), client_id: 1 }]
 	] as const) {
 		const calls = mockSupabase(() => doc);
@@ -347,8 +373,11 @@ test('without CRDT_WORKER_KEY, document writes fail closed and reads still work'
 	}) as typeof fetch;
 	const update = b64(editOf(seedState('hello'), (doc) => doc.getText('content').insert(0, 'x')));
 	for (const [path, body] of [
-		[`/pages/${PAGE_ID}/doc/seed`, { expected_revision: 3 }],
-		[`/pages/${PAGE_ID}/doc`, { update, client_id: 1 }]
+		[`/pages/${PAGE_ID}/doc`, { update, client_id: 1 }],
+		[
+			`/pages/${PAGE_ID}/doc`,
+			{ update, client_id: 1, create: true, created_at: '2030-01-01T00:00:00.000Z' }
+		]
 	] as const) {
 		const response = await call(path, { method: 'POST', body });
 		assert.equal(response.status, 503, path);
@@ -371,22 +400,26 @@ test('the worker key never appears in a response, even when Supabase refuses it'
 		{ code: '42501', message: 'page documents are written only through the API' },
 		{ code: '42501', message: 'page is shared view only' }
 	]) {
-		for (const [path, body, doc] of [
-			[`/pages/${PAGE_ID}/doc`, { update, client_id: 1 }, pageDoc()],
+		for (const [label, options, doc, keyCall] of [
+			['append', { method: 'POST', body: { update, client_id: 1 } }, pageDoc(), 1],
 			[
-				`/pages/${PAGE_ID}/doc/seed`,
-				{ expected_revision: 3 },
-				pageDoc({ enabled: false, snapshot: null })
+				'create',
+				{
+					method: 'POST',
+					body: { update, client_id: 1, create: true, created_at: '2030-01-01T00:00:00.000Z' }
+				},
+				pageDoc(),
+				0
 			]
 		] as const) {
 			const calls = mockSupabase(({ rpc }) =>
 				rpc === 'get_page_doc' ? doc : Response.json(refusal, { status: 403 })
 			);
-			const response = await call(path, { method: 'POST', body });
-			assert.equal(response.status, 403, path);
-			assert.equal(calls[1]!.body.p_worker_key, WORKER_KEY);
+			const response = await call(`/pages/${PAGE_ID}/doc`, options);
+			assert.equal(response.status, 403, label);
+			assert.equal(calls[keyCall]!.body.p_worker_key, WORKER_KEY);
 			const text = await response.text();
-			assert.ok(!text.includes(WORKER_KEY), `${path} leaked the key`);
+			assert.ok(!text.includes(WORKER_KEY), `${label} leaked the key`);
 		}
 	}
 	mockSupabase(({ rpc }) =>
@@ -452,7 +485,7 @@ test('one undecodable stored update is skipped instead of blocking every append'
 	} finally {
 		console.warn = warn;
 	}
-	assert.equal(calls[2]!.body.p_content, '>hello!');
+	assert.equal(calls.find((entry) => entry.rpc === 'project_page_doc')!.body.p_content, '>hello!');
 
 	mockSupabase(() => pageDoc({ snapshot: b64(new Uint8Array([255, 255, 255, 255])) }));
 	const broken = await call(`/pages/${PAGE_ID}/doc`, {
@@ -499,38 +532,9 @@ test('the doorbell topic needs a configured secret and read access', async () =>
 	assert.equal((await call(`/pages/${PAGE_ID}/doc/topic`)).status, 404);
 });
 
-test('metadata-only page writes never carry title or content', async () => {
-	const calls = mockSupabase(() => ({ conflict: false, page: null }));
-	await call('/pages/sync', {
-		method: 'POST',
-		body: {
-			id: PAGE_ID,
-			title: 'ignored',
-			content: 'ignored',
-			created_at: '2026-01-01T00:00:00.000Z',
-			updated_at: '2026-01-02T00:00:00.000Z',
-			deleted_at: '2026-01-02T00:00:00.000Z',
-			metadata_only: true,
-			expected_revision: 4
-		}
-	});
-	assert.deepEqual(calls[0]!.body, {
-		p_page: {
-			id: PAGE_ID,
-			user_id: 'owner',
-			created_at: '2026-01-01T00:00:00.000Z',
-			updated_at: '2026-01-02T00:00:00.000Z',
-			deleted_at: '2026-01-02T00:00:00.000Z'
-		},
-		p_expected_revision: 4
-	});
-});
-
 test('server and client agree on automatic and custom titles', () => {
 	assert.equal(derivePageTitle('\n  # Hello   there \nbody'), '# Hello there');
 	assert.equal(derivePageTitle(''), 'Untitled');
-	assert.equal(customTitleFor('# Hello there', '# Hello there\n'), '');
-	assert.equal(customTitleFor('Pinned', 'body'), 'Pinned');
 	assert.equal(projectedTitle('', 'first\nsecond'), 'first');
 	assert.equal(projectedTitle(' Pinned ', 'first'), 'Pinned');
 });

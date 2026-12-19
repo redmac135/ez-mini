@@ -36,6 +36,38 @@ export function restoreTextOffset(
 	selection.addRange(range);
 }
 
+/** A DOM range over text offsets in the editor, or null when the text is not rendered. */
+export function createTextRange(
+	editor: HTMLDivElement,
+	documentModel: EditorDocument,
+	start: number,
+	end: number
+): Range | null {
+	const startPosition = resolvePosition(editor, documentModel, start);
+	const endPosition = resolvePosition(editor, documentModel, end);
+	if (!startPosition || !endPosition) return null;
+	try {
+		const range = document.createRange();
+		range.setStart(startPosition.node, startPosition.offset);
+		range.setEnd(endPosition.node, endPosition.offset);
+		return range;
+	} catch {
+		return null;
+	}
+}
+
+/** The rendered line holding a text offset. */
+export function getLineElementAt(
+	editor: HTMLDivElement,
+	documentModel: EditorDocument,
+	offset: number
+): HTMLElement | null {
+	if (documentModel.lines.length === 0) return null;
+	const clampedOffset = Math.max(0, Math.min(offset, documentModel.text.length));
+	const lineIndex = findLineIndex(documentModel.lines, clampedOffset);
+	return editor.querySelector<HTMLElement>(`.line[data-line-index="${lineIndex}"]`);
+}
+
 export function extractText(editor: HTMLDivElement): string {
 	const lines = Array.from(editor.querySelectorAll<HTMLElement>('.line'));
 	return lines.map((line) => line.textContent ?? '').join('\n');

@@ -1,0 +1,64 @@
+# Shared-page live editing and editor data model
+
+Owners and collaborators with edit access can edit the same shared Blank page at once. Viewers learn when the page changed and pull it, but cannot edit or publish a cursor. Local editing and drafts remain usable without the network; live transport is an enhancement, not a prerequisite for opening or saving a page.
+
+## System design and source of truth
+
+```mermaid
+flowchart LR
+  subgraph local[One browser profile]
+    input[Editor text + selection] -->|diff into| doc[(Y.Doc per page, per tab)]
+    doc -->|append update| idb[(IndexedDB update log)]
+    doc <-.->|BroadcastChannel| other[Other tabs]
+  end
+
+  subgraph server[Authenticated server path]
+    api[Document API]
+    validate[Authorization and CRDT validation]
+    db[(Page document log)]
+    api --> validate --> db
+  end
+
+  idb -->|sync: send own updates, fetch missing ones| api
+  api -->|stored updates| idb
+
+  subgraph live[Page live room]
+    room[Worker Durable Object]
+  end
+  api -.->|relay after storage| room
+  room -.->|stored updates and carets| doc
+  doc -.->|relative caret positions| room
+```
+
+**IndexedDB is the durable local source of truth.** Every edit is a Yjs update appended to the page's log on the device before anything reaches the network; tabs of one browser merge each other's updates live through `BroadcastChannel` and the log. The server stores accepted updates and is the authority on who may read or write a page. A live room only relays server-accepted updates and ephemeral carets; clients fetch through the authenticated document API when a room is absent, an update is missed or arrives out of order, or a connection drops. How tabs, devices and accounts converge is in [local-first-sync.md](local-first-sync.md).
+
+Separate devices and private windows have separate IndexedDB databases and converge through the server.
+
+### Server and live transport
+
+The browser does not submit document text over the live socket. The authenticated document route validates authorization and the CRDT update, then stores it. Only after storage succeeds may the Worker relay that accepted update to the page room. Clients apply updates in sequence and pull through the document route if a notice is missed, out of order, or cannot safely be applied. View-only sockets receive only a `notice` with the new sequence number, never update bytes, and pull the update through the document route, which checks their access; editors and owners receive the update itself. An account holds at most 5 sockets per room: a sixth connection closes the oldest with close code 4429.
+
+Editable collaborators send Yjs relative cursor positions, not document text. Peers resolve those positions against their own document and render a colored caret/selection; the collaborator's name appears on hover. Names come from the server-side profile, are length-limited, and email-shaped values are reduced to their local part. Peer messages omit account IDs, email addresses, and page content. Viewers do not publish cursors. The room periodically rechecks access; sharing changes close sockets so clients reconnect and receive their current grant.
+
+Rooms run in the `PageLiveRoom` Durable Object, bound as `PAGE_LIVE` in `apps/api/wrangler.toml` (production and development) with the `v2` SQLite-class migration. Public Supabase Realtime is not used. If the binding is absent, shared pages continue using their existing authorized storage and sync paths. Public `/username/page` link visitors do not join the room; they keep using the link document route, and edits accepted through an edit link are relayed to the room like any other accepted update.
+
+## Markdown AST and editing model
+
+The editor's source is a Markdown string plus numeric selection offsets. `packages/editor/src/Editor.svelte` receives the string, calls `buildDocument`, renders the resulting blocks and lines, and reports the new text and selection after each input. Blank applies that report to the page's Yjs document as one edit: the difference from the text the editor was last given (`lib/blank/doc.ts`), rebased first when text from elsewhere arrived in between. The document, not the string, is what is stored and synced; the string the editor shows is read back from it.
+
+| Representation              | Role                                                                      |
+| --------------------------- | ------------------------------------------------------------------------- |
+| Yjs document                | The page: `content` text and an optional custom `title`                   |
+| IndexedDB update log        | Durable local copy of the document, shared by tabs                        |
+| Markdown string + selection | What the editor shows and reports                                         |
+| Markdown AST and line model | Derived from the string for rendering, formatting and source ranges       |
+| Yjs relative positions      | Carets shared with other tabs and collaborators; selections kept in place |
+
+The parser normalizes line endings and builds source-ranged nodes for paragraphs, headings, lists, code blocks, and inline formatting. Do not treat old AST ranges as stable positions after a text change. Undo is the editor's own and is cleared when text from elsewhere arrives, so undo never removes someone else's text. Making Yjs operations the editor's own mutation model, with collaborative undo, would be a separate redesign of input, IME and selection handling.
+
+## Verification
+
+- `apps/api/tests/page-live.test.ts` covers handshake authorization, page-room isolation, cursor privacy and rate limiting, authorization expiry, share revocation, page deletion, and validated-update delivery.
+- `apps/ez-blank/tests/live-room.test.ts` covers the browser transport protocol, cursor coalescing, reconnect, and terminal page removal.
+- `apps/ez-blank/tests/blank-core.test.ts` covers live updates stored once by many tabs and gaps fetched in order.
+- `apps/ez-blank/e2e/collaboration.spec.ts` covers two people editing a shared page live in separate browser contexts with named carets, and tabs of one browser merging and showing each other's carets.

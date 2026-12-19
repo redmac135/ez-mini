@@ -2,18 +2,25 @@ import {
 	API_OUTDATED_CODE,
 	API_VERSION_INFO,
 	CLIENT_UNSUPPORTED_CODE,
-	SYNC_PROTOCOL_POLICY,
 	apiVersionHeaders,
+	claimedApp,
 	evaluateClientCompatibility,
+	policyForClient,
 	type SyncProtocolPolicy
 } from '@ez/version';
 import { ApiError } from './errors.ts';
 
 export const VERSION_PATH = '/version';
 
-/** Adds the Worker's release version, protocol range, and latest client version. */
-export function setApiVersionHeaders(headers: Headers) {
-	for (const [name, value] of Object.entries(apiVersionHeaders())) headers.set(name, value);
+/**
+ * Adds the Worker's release version, the protocol range, and the latest client version. The
+ * range is that of the app the request names, when it names a known one.
+ */
+export function setApiVersionHeaders(headers: Headers, request?: Request) {
+	const app = request ? claimedApp(request.headers) : null;
+	for (const [name, value] of Object.entries(apiVersionHeaders(API_VERSION_INFO, app))) {
+		headers.set(name, value);
+	}
 }
 
 /** Public, non-sensitive description of the deployed Worker. */
@@ -28,7 +35,7 @@ export function getVersionInfo() {
  */
 export function assertCompatibleClient(
 	request: Request,
-	policy: SyncProtocolPolicy = SYNC_PROTOCOL_POLICY
+	policy: SyncProtocolPolicy = policyForClient(request.headers)
 ) {
 	const compatibility = evaluateClientCompatibility(request.headers, policy);
 	switch (compatibility.status) {

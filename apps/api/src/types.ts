@@ -1,14 +1,23 @@
 export interface Env {
 	SESSIONS: KVNamespace;
 	IDENTITY_UNLINKER: DurableObjectNamespace;
+	/** Each device's sign-in sessions; see auth/device-sessions.ts. */
+	DEVICE_SESSIONS: DurableObjectNamespace;
 	SUPABASE_URL: string;
 	SUPABASE_PUBLISHABLE_KEY: string;
 	RESEND_API_KEY?: string;
+	/** Local development only; invitation mail is sent to this loopback sink. */
+	DEV_MAILBOX_URL?: string;
+	ENVIRONMENT?: string;
 	API_PUBLIC_URL?: string;
 	CORS_ORIGINS?: string;
 	COOKIE_DOMAIN?: string;
 	CRDT_TOPIC_SECRET?: string;
 	CRDT_WORKER_KEY?: string;
+	/** `enforce` refuses updates that reuse another author's Yjs client ids; otherwise they are only logged. */
+	CLIENT_ID_BINDING?: string;
+	/** Per-page live editing rooms. Without it, pages sync on the usual triggers only. */
+	PAGE_LIVE?: DurableObjectNamespace;
 }
 
 export interface StoredSession {
@@ -39,6 +48,8 @@ export interface PublicSession {
 export interface RequestContext {
 	deviceId: string;
 	activeSessionId: string | null;
+	/** A signed-in session of this device that the request names for itself. See SESSION_HEADER. */
+	requestedSessionId?: string | null;
 	headers: Headers;
 }
 
@@ -78,16 +89,6 @@ export interface OAuthFlow {
 	returnTo: string;
 	sessionId: string | null;
 	createdAt: number;
-}
-
-export interface RemotePageRow {
-	id: string;
-	user_id: string;
-	title: string;
-	content: string;
-	created_at: string;
-	updated_at: string;
-	deleted_at: string | null;
 }
 
 export interface RemoteRepeatHabitRow {

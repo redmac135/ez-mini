@@ -11,8 +11,15 @@ import type {
 
 export const DEVICE_COOKIE = 'ez_mini_device_id';
 export const ACTIVE_SESSION_COOKIE = 'ez_mini_active_session_id';
-
-const SESSION_TTL_SECONDS = 60 * 60 * 24 * 90;
+/**
+ * Names which of the device's signed-in sessions a data request acts as. The active-session
+ * cookie is shared by every tab, so a tab that is showing another account, or a background
+ * sync of an account that is not the active one, could not otherwise talk to its own account.
+ * The session must still belong to this device (its cookie), so this gives no access to any
+ * session the cookie holder could not already switch to.
+ */
+export const SESSION_HEADER = 'x-ez-session';
+const SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
 export async function getRequestContext(
 	request: Request,
@@ -28,16 +35,33 @@ export async function getRequestContext(
 	return {
 		deviceId,
 		activeSessionId: cookies.get(ACTIVE_SESSION_COOKIE) ?? null,
+		requestedSessionId: readRequestedSessionId(request),
 		headers
 	};
 }
 
-export async function requireActiveSession(env: Env, context: RequestContext) {
-	if (!context.activeSessionId) {
+function readRequestedSessionId(request: Request) {
+	const value = request.headers.get(SESSION_HEADER)?.trim();
+	return value && SESSION_ID.test(value) ? value : null;
+}
+
+/**
+ * The session a data request acts as: the one it names, or else the active one. Routes that
+ * change the account itself pass `cookieOnly` and always act as the active session.
+ */
+export async function requireActiveSession(
+	env: Env,
+	context: RequestContext,
+	options: { cookieOnly?: boolean } = {}
+) {
+	const sessionId = options.cookieOnly
+		? context.activeSessionId
+		: (context.requestedSessionId ?? context.activeSessionId);
+	if (!sessionId) {
 		throw new ApiError(401, 'No active session.');
 	}
 
-	const session = await getOwnedSession(env, context.deviceId, context.activeSessionId);
+	const session = await getOwnedSession(env, context.deviceId, sessionId);
 	return refreshStoredSession(env, session, false);
 }
 
@@ -86,7 +110,6 @@ export async function getSessionResponse(env: Env, context: RequestContext) {
 			);
 		} catch (error) {
 			if (!handleConfirmedInvalidActiveSession(context, error, env)) throw error;
-			activeSession = null;
 		}
 	}
 
@@ -157,13 +180,26 @@ async function refreshDisplayName(env: Env, session: StoredSession) {
 }
 
 export async function listDeviceSessions(env: Env, deviceId: string) {
-	const list = await env.SESSIONS.list<StoredSession>({ prefix: sessionKeyPrefix(deviceId) });
-	const sessions = await Promise.all(
-		list.keys.map((entry) => env.SESSIONS.get(entry.name, 'json'))
-	);
+	const sessions = await callDeviceSessions<unknown[]>(env, { op: 'list', deviceId });
 	return sessions
 		.filter((session): session is StoredSession => isStoredSession(session))
 		.sort((left, right) => right.lastUsedAt - left.lastUsedAt);
+}
+
+async function callDeviceSessions<T>(
+	env: Env,
+	body: { op: string; deviceId: string; [field: string]: unknown }
+) {
+	const namespace = env.DEVICE_SESSIONS;
+	const response = await namespace.get(namespace.idFromName(body.deviceId)).fetch(
+		new Request('https://device-sessions/', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify(body)
+		})
+	);
+	if (!response.ok) throw new ApiError(503, 'Session storage is unavailable.');
+	return (await response.json()) as T;
 }
 
 export async function getOwnedSession(env: Env, deviceId: string, sessionId: string) {
@@ -171,7 +207,7 @@ export async function getOwnedSession(env: Env, deviceId: string, sessionId: str
 		throw new ApiError(401, 'No active session.');
 	}
 
-	const session = await env.SESSIONS.get(sessionKey(deviceId, sessionId), 'json');
+	const session = await callDeviceSessions<unknown>(env, { op: 'get', deviceId, sessionId });
 	if (!isStoredSession(session)) {
 		throw new ApiError(401, 'Session not found.');
 	}
@@ -180,8 +216,11 @@ export async function getOwnedSession(env: Env, deviceId: string, sessionId: str
 }
 
 export async function putSession(env: Env, session: StoredSession) {
-	await env.SESSIONS.put(sessionKey(session.deviceId, session.sessionId), JSON.stringify(session), {
-		expirationTtl: SESSION_TTL_SECONDS
+	await callDeviceSessions(env, {
+		op: 'put',
+		deviceId: session.deviceId,
+		sessionId: session.sessionId,
+		value: session
 	});
 }
 
@@ -197,7 +236,11 @@ export async function getDeviceUserSessionId(deviceId: string, userId: string) {
 }
 
 export async function deleteSession(env: Env, session: StoredSession) {
-	await env.SESSIONS.delete(sessionKey(session.deviceId, session.sessionId));
+	await callDeviceSessions(env, {
+		op: 'delete',
+		deviceId: session.deviceId,
+		sessionId: session.sessionId
+	});
 }
 
 export function isConfirmedInvalidSessionError(error: unknown) {
@@ -227,14 +270,6 @@ export function activateSession(headers: Headers, sessionId: string, env: Env) {
 
 export function clearActiveSession(headers: Headers, env: Env) {
 	clearCookie(headers, ACTIVE_SESSION_COOKIE, env);
-}
-
-export function sessionKey(deviceId: string, sessionId: string) {
-	return `${sessionKeyPrefix(deviceId)}${sessionId}`;
-}
-
-function sessionKeyPrefix(deviceId: string) {
-	return `device:${deviceId}:session:`;
 }
 
 function moveActiveSessionFirst(sessions: StoredSession[], activeSessionId: string | null) {

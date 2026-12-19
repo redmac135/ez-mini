@@ -16,6 +16,8 @@ docker run --rm --network none --user 100:101 \
     sh /fixture/tests/blank_page_invitation_concurrent.sh
     sh /fixture/tests/blank_share_lookup_concurrent.sh
     sh /fixture/tests/blank_page_crdt_concurrent.sh
+    sh /fixture/tests/blank_username_concurrent.sh
+    sh /fixture/tests/blank_page_link_keys_concurrent.sh
   '
 ```
 
@@ -42,4 +44,20 @@ projection and compaction guards, and content-free doorbell payloads. It reruns 
 sharing suites against the new functions. The CRDT concurrency check has an owner and an editor
 append from separate sessions and requires gap-free sequences, while a concurrent append without
 the Worker key is refused.
+The link-sharing migration and `blank_page_links.sql` then verify that usernames use canonical collision-resistant slugs (`Bob Marley` and `BOB-MARLEY` cannot both be claimed), page slugs conflict only within one username, only explicitly shared vanity URLs resolve, view URLs cannot append, anonymous edit URLs retain fruit labels, slug changes and revocation stop old URLs from resolving, and link-control tables are not directly readable. `blank_username_concurrent.sh` races two normalized claims and requires exactly one winner.
+Last, the fixture applies the document read guard and runs `blank_page_doc_read_guard.sql`: direct reads by
+anyone but the owner are refused without the Worker key, for share recipients and link visitors alike, while
+owner reads and pages without a document are unaffected.
+
+Then it applies the Blank protocol 4 migration and runs `blank_page_local_first.sql`: pages are created only by the
+Worker from a first update (a wrong key is refused, a retried create changes nothing, a future creation time is not
+stored, and another account or an editor cannot create over an existing page), a 1,000,000-character update fits in one
+append, the owner feed and the shared feed carry no page text and honour their cursor, a revoked share and a deleted page
+leave every recipient's list, and a deleted page refuses further updates and cannot be created again. Last, it applies
+the migration that retires whole-text sync, checks that `write_page`, `write_shared_page`, `sync_pages` and
+`shared_pages` and `seed_page_doc` are gone, and runs `blank_page_local_first.sql` again.
+
 For production rollout requirements and the sync contract, see the [API README](../../apps/api/README.md#api-shape).
+Finally the fixture seeds old-model link rows, applies `20261215000000_blank_link_levels_and_keys.sql` and runs `blank_page_link_keys.sql`: active view and edit rows become public view and public edit (edit winning when both exist, revoked rows staying private), a vanity path alone never opens an unlisted page, a key alone opens its page and keeps working after the account and page are renamed, wrong, other-page and revoked keys all get the same not-found answer, a view key cannot append, the owner can switch a key's role and read its key back, a page holds at most 20 active keys, and the old link functions are gone. `blank_page_link_keys_concurrent.sh` revokes a key while a write using it waits on the page lock and requires the write to be refused.
+
+Last, the fixture applies `20261216000000_blank_page_client_ids.sql` and runs `blank_page_client_ids.sql`: with the Worker's key, the first author of a page's Yjs client id keeps it, a repeat claim is no conflict, another author gets back exactly the ids someone else holds and claims the free ones, and a wrong or missing key, a malformed author, negative or over-32-bit ids and direct table access are all refused.

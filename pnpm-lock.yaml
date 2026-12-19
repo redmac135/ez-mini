@@ -201,6 +201,12 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 22.19.17
+      esbuild:
+        specifier: 'catalog:'
+        version: 0.28.0
+      miniflare:
+        specifier: 4.20260430.0
+        version: 4.20260430.0
       typescript:
         specifier: 'catalog:'
         version: 5.9.3

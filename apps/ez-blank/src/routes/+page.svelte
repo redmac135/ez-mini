@@ -5,16 +5,16 @@
 	import { resolve } from '$app/paths';
 	import { page as appPage } from '$app/state';
 	import type { AuthSessionSummary } from '@ez/auth';
-	import { createAccountDataController } from '@ez/account';
+	import { createAccountDataController, type SignOutRequest } from '@ez/account';
+	import { createOfflineAuthStore } from '$lib/auth/offline-auth-store';
 	import { onDestroy, onMount, tick } from 'svelte';
 	import { fade } from 'svelte/transition';
-	import { Editor, type EditorDocument } from '@ez/editor';
+	import { Editor, rebaseText, type EditorDocument } from '@ez/editor';
 	import {
 		APP_UPDATED_NOTICE,
 		APP_UPDATED_NOTICE_EVENT,
 		consumeQueuedAppUpdatedNotice
 	} from '$lib/pwa-update-notice';
-	import { loadEditorAuthState, type LoadedEditorAuthState } from '$lib/auth/editor-auth-state';
 	import { downloadPdf } from '$lib/editor/pdf-download';
 	import {
 		clearCachedAuthSessionForUser as clearCachedAuthSessionForUserInStorage,
@@ -36,30 +36,7 @@
 		Workspace,
 		createToastController
 	} from '@ez/ui';
-	import {
-		getSettledAppSyncStatus as deriveSettledAppSyncStatus,
-		type AppSyncStatus
-	} from '$lib/editor/app-sync-status';
-	import { createActivePageController } from '$lib/editor/active-page-controller';
-	import {
-		applyEditorStateUpdate,
-		applyHydratedSession,
-		applySessionUpdate,
-		type PageEditorUpdate
-	} from '$lib/editor/core/app-state';
-	import { createSyncController, getFailedSyncStatus, getSyncStatusLabel } from '@ez/sync';
-	import {
-		areEditorSessionsEquivalent,
-		getChangedPageEvents,
-		type ChangedPageEvent,
-		type LocalPageEventType
-	} from '$lib/editor/persistence/session-events';
-	import {
-		createPageBroadcastMessage,
-		PAGES_CHANNEL_NAME,
-		readPageBroadcastMessage
-	} from '$lib/editor/persistence/page-broadcast';
-	import { mergeEditorSelections } from '$lib/editor/persistence/session-selection';
+	import { getSyncStatusLabel, type AppSyncStatus } from '@ez/sync';
 	import { exportPages } from '$lib/editor/core/data-export';
 	import { buildCountOptions, type CountDisplayMode } from '$lib/editor/core/metrics';
 	import {
@@ -70,38 +47,85 @@
 		type EditorPreferences,
 		type ThemeMode
 	} from '$lib/editor/core/preferences';
-	import { EditorStorage } from '$lib/editor/persistence/storage';
-	import { ANONYMOUS_USERID } from '$lib/editor/persistence/records';
+	import { getAnonymousFruitName } from '$lib/editor/anonymous-name';
 	import {
-		applyCrdtMerges,
-		captureSessionCrdtEdits,
-		pushRemoteActivePageId,
-		reconcileSyncResult,
-		syncUserPages
-	} from '$lib/editor/sync';
-	import { auth, getPageDocTopic, pagesApi, pageSharingApi } from '$lib/api';
+		accountApi,
+		auth,
+		getPageDocTopic,
+		pageLinkApi,
+		pageLinkSharingApi,
+		pageLiveUrl,
+		pageSharingApi,
+		setActiveSession
+	} from '$lib/api';
 	import { PUBLIC_SUPABASE_PUBLISHABLE_KEY, PUBLIC_SUPABASE_URL } from '$env/static/public';
-	import { connectSupabaseRealtime, createDoorbell } from '$lib/editor/collab/doorbell';
+	import { listenForUpdate, safeToReload } from '$lib/pwa/update-listener';
 	import ShareModal from '$lib/ShareModal.svelte';
+	import { ANONYMOUS_SCOPE, BlankDevice } from '$lib/blank/device';
+	import { readLinkKey, UNLISTED_LINK_PATH } from '$lib/editor/sharing';
 	import {
-		clonePageForUser,
-		createPage,
-		markPageDeleted,
-		ensureValidActivePage,
-		getRemoteActivePageUpdateTarget,
-		sortPagesByRecency,
-		materializePage,
-		type EditorPage,
-		type EditorSession,
-		updatePageTitle
-	} from '$lib/editor/core/session';
+		fromBase64,
+		newPageDoc,
+		readPageText,
+		type CursorPeer,
+		type ResolvedCursor
+	} from '$lib/blank/doc';
+	import { applyUpdate } from 'yjs';
+	import { connectSupabaseRealtime, createDoorbell } from '$lib/blank/doorbell';
+	import { createLiveRoom, type LiveJoin, type LivePeer } from '$lib/blank/live-room';
+	import { deferredStore, openLocalStore } from '$lib/blank/local-store';
+	import { importLegacyOnce } from '$lib/blank/legacy-import';
+	import { browserLocks } from '$lib/blank/locks';
+	import {
+		forgetScope,
+		readActivePage,
+		readSnapshot,
+		writeActivePage,
+		writeSnapshot,
+		type PageSnapshot
+	} from '$lib/blank/snapshot';
+	import { createBroadcastBus } from '$lib/blank/tab-bus';
+	import {
+		createTabCursors,
+		type TabChannel,
+		type TabCursors,
+		type TabCursorSource
+	} from '$lib/blank/tab-cursors';
+	import type { PageView, Workspace as PageWorkspace } from '$lib/blank/workspace';
 
-	let session: EditorSession = { pages: [], activePageId: '' };
+	// ---------------------------------------------------------------------------------------
+	// The device: pages in IndexedDB, shared by every tab, and a sync per signed-in account.
+
+	const tabId = browser ? crypto.randomUUID() : 'prerender';
+	let device: BlankDevice | null = null;
+	let workspace: PageWorkspace | null = null;
+	let unsubscribeWorkspace: (() => void) | null = null;
+	let storeDurable = true;
+
+	/** Pages of the account on screen, most recently changed first. */
+	let pages: PageView[] = [];
+	let activePageId = '';
+	/** A fresh ID for the page shown when there is none yet, so it keeps its editor once stored. */
+	let placeholderId = '';
+	let hydrated = false;
+	let loadFailed = false;
+	let localSaveFailed = false;
+	let pendingCount = 0;
+	/** What the first render shows until IndexedDB answers. */
+	let snapshot: PageSnapshot | null = null;
+	/** Text typed before IndexedDB answered, applied to the page once it has. */
+	let preHydration: {
+		pageId: string;
+		base: string;
+		text: string;
+		start: number;
+		end: number;
+	} | null = null;
+
 	let drawerOpen = false;
 	let searchOpen = false;
 	let searchQuery = '';
 	let searchInput: HTMLInputElement | null = null;
-	let loaded = false;
 	let menuPageId: string | null = null;
 	let editingPageId: string | null = null;
 	let deletePageId: string | null = null;
@@ -112,16 +136,15 @@
 	let previousActiveText = '';
 
 	let importPromptOpen = false;
+	let importPageIds: string[] = [];
 	let authUser: AuthSessionSummary | null = null;
 	let authBusy = false;
 	let authMessage = '';
-	let pendingAnonymousImportSession: EditorSession | null = null;
 	let invitedPageId: string | null = null;
 	let inviteStatus: 'waiting' | 'unavailable' | 'error' = 'waiting';
-	let syncBusy = false;
-	let activeSync: Promise<void> | null = null;
-	let syncAbort: AbortController | null = null;
 	let appSyncStatus: AppSyncStatus = 'synced';
+	let syncBusy = false;
+	let networkOnline = true;
 
 	let titleInput: HTMLInputElement | null = null;
 	let countButton: HTMLButtonElement | null = null;
@@ -138,6 +161,12 @@
 		accountKey: string;
 		mode: 'owner' | 'signed-out' | 'recipient';
 	};
+	/** A public URL names the account and page; an unlisted link names neither and carries a key. */
+	type PublicLinkRoute = { usernameSlug?: string; pageSlug?: string; key?: string };
+	let pendingPublicLink: PublicLinkRoute | null = null;
+	let linkState: 'idle' | 'loading' | 'offline' | 'error' | 'ready' = 'idle';
+	let linkLoadError = '';
+	let linkAuthorName = '';
 	let shareContext: ShareContext | null = null;
 	let exportOpen = false;
 	const exportFormats = ['Formatted', 'Markdown'] as const;
@@ -149,33 +178,13 @@
 	let editorDocumentPageId = '';
 	let hideChromeTimeout: ReturnType<typeof setTimeout> | null = null;
 	let preferences: EditorPreferences = DEFAULT_PREFERENCES;
-
-	let toastNotices: Array<{ id: number; message: string }> = [];
-	const toastController = createToastController((notices) => (toastNotices = notices));
-	let workspacePersistQueue: Promise<void> = Promise.resolve();
-	let networkOnline = true;
-	// Live notices for the open CRDT page. Joined only after load, while online and signed
-	// in; a ring just starts a normal sync, so nothing ever waits on this socket.
-	const doorbell = createDoorbell({
-		getTopic: (pageId, signal) => getPageDocTopic(pageId, signal),
-		connect: () => connectSupabaseRealtime(PUBLIC_SUPABASE_URL, PUBLIC_SUPABASE_PUBLISHABLE_KEY),
-		onRing(pageId, headSeq) {
-			const page = session.pages.find((entry) => entry.id === pageId);
-			if (page?.crdt && BigInt(headSeq) <= BigInt(page.crdt.serverSeq)) return;
-			requestImmediateSync();
-		}
-	});
-	let pagesChannel: BroadcastChannel | null = null;
-	let editorIdleTimeout: ReturnType<typeof setTimeout> | null = null;
+	let updateAvailable = false;
+	let suppressEditorFocus = false;
 	let sidebarSwipeStart: { x: number; y: number } | null = null;
 	let sidebarSwipeTracking = false;
 
-	const LOCAL_PAGE_EVENT_TYPES: Set<LocalPageEventType> = new Set([
-		'page-updated',
-		'title-updated',
-		'new-page',
-		'deleted-page'
-	]);
+	let toastNotices: Array<{ id: number; message: string }> = [];
+	const toastController = createToastController((notices) => (toastNotices = notices));
 
 	const TOP_REVEAL_HEIGHT = 112;
 	const CHROME_HIDE_DELAY = 1400;
@@ -183,91 +192,287 @@
 	const SIDEBAR_SWIPE_EDGE_PX = 28;
 	const SIDEBAR_SWIPE_MIN_X = 72;
 	const SIDEBAR_SWIPE_MAX_Y = 42;
-	const EDIT_SYNC_DEBOUNCE_MS = 3000;
-	const ACTIVE_PAGE_PUSH_DEBOUNCE_MS = 300;
-	const syncController = createSyncController({
-		delayMs: EDIT_SYNC_DEBOUNCE_MS,
-		runSync: executeSync
-	});
-	const activePageController = createActivePageController({
-		delayMs: ACTIVE_PAGE_PUSH_DEBOUNCE_MS,
-		runPush: async (pageId: string) => {
-			if (!authUser || !loaded) {
-				return;
-			}
+	const PREFERENCES_KEY = 'preferences';
+	const PROMPTED_IMPORT_KEY = 'promptedAnonymousImport';
 
-			try {
-				await pushRemoteActivePageId(pagesApi, pageId);
-			} catch (error) {
-				await account.handleAuthFailure(error);
-			}
+	// ---------------------------------------------------------------------------------------
+	// Collaborators: other tabs of this browser, and people in the page's live room.
+
+	let tabCursors: TabCursors | null = null;
+	let tabPeerVersion = 0;
+	let liveJoin: (LiveJoin & { pageId: string }) | null = null;
+	let livePeers: LivePeer[] = [];
+	const liveRoom = createLiveRoom({
+		url: pageLiveUrl,
+		onJoined(pageId, join) {
+			liveJoin = { ...join, pageId };
+			const page = workspace?.page(pageId);
+			// The room checked access just now; refresh permissions if they moved.
+			if (page && page.access !== join.role) device?.requestSync(currentScope(), 0);
+			device?.sync(currentScope())?.requestPull(pageId);
+			publishCursor();
+		},
+		onPeers(pageId, peers) {
+			livePeers = liveJoin?.pageId === pageId || peers.length === 0 ? peers : livePeers;
+		},
+		onUpdate(pageId, seq, update) {
+			workspace?.applyRemote(pageId, update);
+			void device?.sync(currentScope())?.storeLiveUpdate(pageId, seq, update);
+		},
+		onNotice(pageId) {
+			device?.sync(currentScope())?.requestPull(pageId);
+		},
+		onAccessChanged() {
+			device?.requestSync(currentScope(), 0);
+		},
+		onLeft(pageId) {
+			if (liveJoin?.pageId === pageId) liveJoin = null;
+			livePeers = [];
+			publishCursor();
 		}
 	});
-	const account = createAccountDataController<LoadedEditorAuthState>({
+	// Change notices for the open page while its live room is not connected.
+	const doorbell = createDoorbell({
+		getTopic: (pageId, signal) => getPageDocTopic(pageId, signal),
+		connect: () => connectSupabaseRealtime(PUBLIC_SUPABASE_URL, PUBLIC_SUPABASE_PUBLISHABLE_KEY),
+		onRing(pageId) {
+			device?.sync(currentScope())?.requestPull(pageId);
+		}
+	});
+
+	// ---------------------------------------------------------------------------------------
+	// Accounts
+
+	const account = createAccountDataController<LoadedScope>({
 		authClient: auth,
+		appName: 'blank',
+		offlineStore: browser ? createOfflineAuthStore(window.localStorage) : undefined,
 		adapter: {
-			loadAnonymous: () => loadBlankAccountData(null),
-			loadAccount: (user, options) => loadBlankAccountData(user, options),
+			beforeSignOut: confirmSignOut,
+			loadAnonymous: () => loadScope(null),
+			loadAccount: (user) => loadScope(user),
 			async restoreLocalContext(user) {
-				applyLoadedBlankAccountData(await loadBlankAccountData(user));
+				applyLoadedScope(await loadScope(user));
 			},
 			deleteAccountData: (userId) => deleteLocalUserData(userId),
-			onLoaded({ user, data }) {
-				const previousSession = session;
-				applyLoadedBlankAccountData(data);
-				if (!user) return;
-				if (data.initialSyncCompleted) {
-					void persistWorkspaceState(previousSession, session, user.userId);
-				}
-				queueMicrotask(requestImmediateSync);
+			onLoaded({ data }) {
+				applyLoadedScope(data);
 			}
 		},
 		getErrorMessage,
 		replaceOAuthUrl: (url) => {
-			const nextUrl = new URL(url);
-			// This URL comes from the current app page after removing OAuth callback parameters.
-			const route: '/' | `/?${string}` | `/#${string}` = nextUrl.search
-				? `/?${nextUrl.search.slice(1)}${nextUrl.hash}`
-				: nextUrl.hash
-					? `/#${nextUrl.hash.slice(1)}`
-					: '/';
-			replaceState(resolve(route), appPage.state);
+			replaceState(resolve(appRouteFor(new URL(url))), appPage.state);
 		},
 		onNotice(message) {
 			showStatusNotice(message);
 		},
 		onAuthChanged(nextUser) {
 			writeCachedAuthSession(nextUser);
+			setActiveSession(nextUser?.sessionId ?? null);
 		}
 	});
 	let accountState = account.getState();
 
-	$: activePage = getActivePage(session);
-	$: visiblePages = session.pages.filter((page) => page.deletedAt === null);
-	$: activeText = activePage.content;
-	$: hasDocumentContent = activeText.length > 0;
-	$: countOptions = buildCountOptions(activeText);
-	$: currentCountLabel =
-		countOptions.find((option) => option.id === countDisplayMode)?.label ?? countOptions[0].label;
-	$: countVisibleInChrome = preferences.countVisibility !== 'hidden';
-	$: countPinnedVisible = preferences.countVisibility === 'pinned';
-	$: countVisible =
-		countVisibleInChrome &&
-		!drawerOpen &&
-		(isMobileViewport || chromeVisible || countPinnedVisible || countMenuOpen);
-	$: countDockedRight = countPinnedVisible && !chromeVisible && !settingsMenuOpen;
-	$: pageTheme = preferences.themeMode;
-	$: deletePage = deletePageId
-		? (session.pages.find((page) => page.id === deletePageId) ?? null)
-		: null;
-	$: syncStatusLabel = getSyncStatusLabel(appSyncStatus);
+	interface LoadedScope {
+		user: AuthSessionSummary | null;
+		scope: string;
+		preferences: EditorPreferences;
+		importIds: string[];
+	}
+
+	async function loadScope(user: AuthSessionSummary | null): Promise<LoadedScope> {
+		const scope = user?.userId ?? ANONYMOUS_SCOPE;
+		const store = requireDevice().store;
+		const [stored, prompted]: [unknown, boolean | undefined] = await Promise.all([
+			store.getSetting(scope, PREFERENCES_KEY).catch(() => undefined),
+			user ? store.getSetting<boolean>(scope, PROMPTED_IMPORT_KEY).catch(() => true) : true
+		]);
+		const importIds = prompted
+			? []
+			: await requireDevice()
+					.anonymousPagesToImport()
+					.catch(() => []);
+		return { user, scope, preferences: normalizePreferences(stored), importIds };
+	}
+
+	function applyLoadedScope(data: LoadedScope) {
+		showScope(data.scope);
+		// A failed first read gets another try once the account is known.
+		if (workspace?.loadFailed) void workspace.refresh();
+		preferences = data.preferences;
+		applyTheme(preferences.themeMode);
+		importPageIds = data.importIds;
+		importPromptOpen = data.importIds.length > 0;
+	}
+
 	$: accountState = $account;
 	$: authUser = accountState.user;
 	$: authBusy = accountState.authBusy;
 	$: authMessage = accountState.authMessage;
-	$: if (shareContext && !matchesShareContext(shareContext, activePage.id, accountState))
+	$: device?.setAccounts(
+		(accountState.sessions ?? []).map((entry) => ({
+			userId: entry.userId,
+			sessionId: entry.sessionId
+		}))
+	);
+	$: if (shareContext && !matchesShareContext(shareContext, activePageId, accountState)) {
 		closeShare();
-	$: if (accountState.authBusy || accountState.contextTransition) syncAbort?.abort();
+	}
+
+	function currentScope() {
+		return device?.scope ?? ANONYMOUS_SCOPE;
+	}
+
+	function requireDevice() {
+		if (!device) throw new Error('Blank is still starting.');
+		return device;
+	}
+
+	/** Shows an account's pages, or the signed-out ones, from this device. */
+	function showScope(scope: string) {
+		if (!device) return;
+		if (workspace && device.scope === scope) return;
+		unsubscribeWorkspace?.();
+		const next = device.show(scope);
+		workspace = next;
+		hydrated = next.hydrated;
+		snapshot = next.hydrated ? null : readSnapshot(scope);
+		placeholderId = crypto.randomUUID();
+		activePageId = readActivePage(scope) ?? snapshot?.pageId ?? placeholderId;
+		preHydration = null;
+		liveJoin = null;
+		livePeers = [];
+		unsubscribeWorkspace = next.subscribe(() => readWorkspace(next));
+		readWorkspace(next);
+	}
+
+	/** Takes the workspace's current state into the view. */
+	function readWorkspace(source: PageWorkspace) {
+		if (source !== workspace) return;
+		const firstHydration = !hydrated && source.hydrated;
+		hydrated = source.hydrated;
+		loadFailed = source.loadFailed;
+		localSaveFailed = source.saveFailed;
+		pendingCount = source.pendingCount();
+		if (firstHydration) applyPreHydration(source);
+		pages = source.pages();
+		if (hydrated) ensureActivePage(source);
+		tabPeerVersion += 1;
+		updateSyncStatus();
+		rememberSnapshot();
+		checkInvite();
+		openPendingLink();
+	}
+
+	function applyPreHydration(source: PageWorkspace) {
+		const typed = preHydration;
+		preHydration = null;
+		snapshot = null;
+		if (!typed) return;
+		let pageId = typed.pageId;
+		if (!source.has(pageId)) {
+			// The pictured page is gone; what was typed becomes a new page.
+			pageId = source.createDraft(pageId === placeholderId ? pageId : undefined);
+			typed.base = '';
+		}
+		activePageId = pageId;
+		const stored = source.page(pageId)!;
+		// The stored page may have changed since the picture was taken; keep both.
+		const rebased =
+			stored.content === typed.base
+				? { text: typed.text, mapOffset: (offset: number) => offset }
+				: rebaseText(typed.base, typed.text, stored.content);
+		source.edit(pageId, {
+			text: rebased.text,
+			selectionStart: rebased.mapOffset(typed.start),
+			selectionEnd: rebased.mapOffset(typed.end)
+		});
+	}
+
+	/** Keeps a page on screen: the chosen one, else the latest, else a new empty one. */
+	function ensureActivePage(source: PageWorkspace) {
+		const shown = activePageId ? source.page(activePageId) : null;
+		// The empty page a start-up made gives way to pages that arrive from sync.
+		if (
+			shown?.draft &&
+			activePageId === placeholderId &&
+			shown.content === '' &&
+			source.pages().some((page) => !page.draft)
+		) {
+			selectPage(source.pages().find((page) => !page.draft)!.id, { quiet: true });
+			return;
+		}
+		if (shown) return;
+		const next =
+			source.pages()[0]?.id ??
+			source.createDraft(activePageId === placeholderId ? placeholderId : undefined);
+		selectPage(next, { quiet: true });
+	}
+
+	$: activePage =
+		workspace && hydrated ? (pages.find((page) => page.id === activePageId) ?? null) : null;
+	/** What the editor shows: the page, or before IndexedDB answers, its picture. */
+	$: shownPage = activePage ?? placeholderPage(snapshot, preHydration);
+	$: visiblePages = pages;
+	$: activeText = shownPage.content;
+	$: hasDocumentContent = activeText.length > 0;
+	$: countOptions = buildCountOptions(activeText);
+	$: currentCountLabel =
+		countOptions.find((option) => option.id === countDisplayMode)?.label ?? countOptions[0]!.label;
+	$: countVisibleInChrome = preferences.countVisibility !== 'hidden';
+	$: countPinnedVisible = preferences.countVisibility === 'pinned';
+	$: countVisible =
+		countVisibleInChrome &&
+		(countPinnedVisible || chromeVisible || countMenuOpen || isMobileViewport);
+	$: countDockedRight = countPinnedVisible && !chromeVisible && !settingsMenuOpen;
+	$: pageTheme = preferences.themeMode;
+	$: deletePage = deletePageId ? (pages.find((page) => page.id === deletePageId) ?? null) : null;
+	$: syncStatusLabel = getSyncStatusLabel(appSyncStatus);
+	$: savingBlocked = !hydrated && preHydration !== null;
+	$: editingBlocked = loadFailed && !hydrated;
+	$: readOnly = editingBlocked || shownPage.access === 'view';
+
+	function placeholderPage(picture: PageSnapshot | null, typed: typeof preHydration): PageView {
+		const content = typed?.text ?? picture?.content ?? '';
+		const pageId = typed?.pageId ?? picture?.pageId ?? activePageId;
+		return {
+			id: pageId,
+			title: picture?.title ?? 'Untitled',
+			content,
+			access: picture?.readOnly ? 'view' : 'owner',
+			createdAt: '',
+			updatedAt: '',
+			remote: false,
+			pending: false,
+			draft: !picture,
+			selectionStart: typed?.start ?? content.length,
+			selectionEnd: typed?.end ?? content.length
+		};
+	}
+
+	let snapshotTimer: ReturnType<typeof setTimeout> | null = null;
+	function rememberSnapshot() {
+		if (!hydrated || snapshotTimer) return;
+		snapshotTimer = setTimeout(() => {
+			snapshotTimer = null;
+			writeShownSnapshot();
+		}, 400);
+	}
+
+	/** Keeps a picture of the page on screen for the next start-up to show at once. */
+	function writeShownSnapshot() {
+		const page = activePage;
+		if (!hydrated || !page || page.draft) return;
+		writeSnapshot(currentScope(), {
+			pageId: page.id,
+			title: page.title,
+			content: page.content,
+			readOnly: page.access === 'view'
+		});
+	}
+
+	// ---------------------------------------------------------------------------------------
+	// Chrome
 
 	$: if (!hasDocumentContent || drawerOpen || countMenuOpen || settingsMenuOpen || shareContext) {
 		chromeVisible = true;
@@ -292,136 +497,221 @@
 		}
 	}
 
-	$: if (loaded) {
-		applyTheme(pageTheme);
-	}
+	$: if (hydrated) applyTheme(pageTheme);
 
+	// The live room for the open page while online and signed in; nothing ever waits on it.
+	$: liveRoom.watch(
+		hydrated &&
+			authUser &&
+			networkOnline &&
+			!accountState.contextTransition &&
+			activePage &&
+			activePage.remote &&
+			!activePage.draft &&
+			!activePage.link
+			? { key: `${authUser.sessionId}:${activePage.id}`, pageId: activePage.id }
+			: null
+	);
+	// The live room already delivers each change; the doorbell covers the page without it.
 	$: doorbell.watch(
-		loaded && authUser && networkOnline && activePage.crdt && activePage.deletedAt === null
+		hydrated &&
+			authUser &&
+			networkOnline &&
+			activePage &&
+			activePage.remote &&
+			!activePage.link &&
+			liveJoin?.pageId !== activePage.id
 			? activePage.id
 			: null
 	);
+	$: liveOnActivePage =
+		liveJoin !== null && activePage !== null && liveJoin.pageId === activePage.id;
+	$: tabPeers = readTabPeers(tabPeerVersion, activePage);
+	$: cursorSources = mergeCursorSources(tabPeers, liveOnActivePage ? livePeers : []);
+	$: remoteCursors = resolveRemoteCursors(activePage, cursorSources);
 
-	function getActivePage(currentSession: EditorSession): EditorPage {
-		const visiblePage =
-			currentSession.pages.find(
-				(page) => page.id === currentSession.activePageId && page.deletedAt === null
-			) ?? currentSession.pages.find((page) => page.deletedAt === null);
-
-		if (visiblePage) {
-			return visiblePage;
-		}
-
-		return currentSession.pages[0] ?? createPage('', { userId: getScopedUserId() });
+	function resolveRemoteCursors(page: PageView | null, peers: CursorPeer[]): ResolvedCursor[] {
+		if (!page || !workspace || !peers.some((peer) => peer.cursor)) return [];
+		return workspace.resolveCursors(page.id, peers);
 	}
 
-	function getSettledAppSyncStatus(currentSession: EditorSession): AppSyncStatus {
-		return deriveSettledAppSyncStatus(currentSession, isBrowserOnline());
+	function mergeCursorSources(tabs: TabCursorSource[], room: LivePeer[]): CursorPeer[] {
+		// A tab that is in the live room shows once, under its tab name.
+		const fromTabs = new Set(tabs.map((peer) => peer.roomPeerId).filter(Boolean));
+		return [...tabs, ...room.filter((peer) => !fromTabs.has(peer.id))];
 	}
 
-	function queueRemoteActivePageUpdate(previousSession: EditorSession, nextSession: EditorSession) {
-		const pageId = getRemoteActivePageUpdateTarget(previousSession, nextSession);
-		if (!pageId || !authUser || !loaded) {
-			return;
-		}
-
-		activePageController.schedule(pageId);
+	function readTabPeers(_version: number, page: PageView | null): TabCursorSource[] {
+		if (!tabCursors || !page) return [];
+		return tabCursors.peers(currentScope(), page.id);
 	}
 
-	function persistSession(nextSession: EditorSession) {
-		const normalizedSession = ensureValidActivePage(nextSession);
-		const previousSession = session;
-		const transition = applySessionUpdate({ session, loaded }, normalizedSession);
-		session = transition.state.session;
-		queueRemoteActivePageUpdate(previousSession, transition.state.session);
-		if (transition.persistedSession) {
-			void persistWorkspaceState(previousSession, transition.persistedSession);
+	function setupTabCursors() {
+		let channel: TabChannel | null = null;
+		try {
+			channel =
+				typeof BroadcastChannel === 'function'
+					? (new BroadcastChannel('blank-cursors') as unknown as TabChannel)
+					: null;
+		} catch {
+			channel = null;
 		}
-	}
-
-	function replaceLocalSession(
-		nextSession: EditorSession,
-		options: {
-			persist?: boolean;
-			source?: string;
-			details?: Record<string, unknown>;
-		} = {}
-	) {
-		const previousSession = session;
-		session = ensureValidActivePage(nextSession);
-		queueRemoteActivePageUpdate(previousSession, session);
-		if (loaded && options.persist) {
-			void persistWorkspaceState(previousSession, session);
-		}
-	}
-
-	function updateActivePage(update: PageEditorUpdate) {
-		if (!session.pages.some((page) => page.id === update.pageId && page.sharedRole !== 'view')) {
-			return;
-		}
-
-		const previousSession = session;
-		const transition = applyEditorStateUpdate({ session, loaded }, update);
-		session = {
-			...transition.state.session,
-			pages: sortPagesByRecency(transition.state.session.pages)
-		};
-		queueRemoteActivePageUpdate(previousSession, transition.state.session);
-		if (transition.persistedSession) {
-			const previousPage = previousSession.pages.find(
-				(page) => page.id === previousSession.activePageId
-			);
-			const nextPage = transition.state.session.pages.find(
-				(page) => page.id === transition.state.session.activePageId
-			);
-			const changedNoteData =
-				!!previousPage &&
-				!!nextPage &&
-				(previousPage.title !== nextPage.title ||
-					previousPage.content !== nextPage.content ||
-					previousPage.deletedAt !== nextPage.deletedAt);
-			if (changedNoteData) {
-				markSavedLocally();
-				scheduleEditorIdleFlush();
-				scheduleDebouncedSync();
+		tabCursors = createTabCursors({
+			tabId,
+			channel,
+			onChange() {
+				tabPeerVersion += 1;
 			}
-			void persistWorkspaceState(previousSession, transition.persistedSession);
+		});
+	}
+
+	let cursorTimer: ReturnType<typeof setTimeout> | null = null;
+	/** Tells other tabs and the live room where this tab's caret is. */
+	function publishCursor() {
+		if (cursorTimer) return;
+		cursorTimer = setTimeout(() => {
+			cursorTimer = null;
+			const page = activePage;
+			const cursor = page && workspace ? workspace.cursorFor(page.id) : null;
+			tabCursors?.setCursor(
+				currentScope(),
+				page?.id ?? '',
+				document.hasFocus() || document.visibilityState === 'visible' ? cursor : null,
+				liveJoin?.pageId === page?.id ? (liveJoin?.self ?? null) : null
+			);
+			liveRoom.sendCursor(page && liveJoin?.pageId === page.id ? cursor : null);
+		}, 60);
+	}
+
+	// ---------------------------------------------------------------------------------------
+	// Sync status
+
+	function updateSyncStatus() {
+		if (!device) return;
+		const state = device.syncState(currentScope());
+		syncBusy = !!state?.running;
+		if (!authUser) {
+			appSyncStatus = networkOnline ? 'saved_locally' : 'offline';
+			return;
+		}
+		if (!networkOnline) appSyncStatus = 'offline';
+		else if (state?.updateRequired) appSyncStatus = 'update_required';
+		else if (state?.running) appSyncStatus = 'syncing';
+		else if (state?.error) appSyncStatus = 'error';
+		else appSyncStatus = pendingCount > 0 ? 'saved_locally' : 'synced';
+		authMessage =
+			state?.error && networkOnline ? getErrorMessage(state.error, 'Unable to sync pages.') : '';
+		void refreshInactiveUnsynced();
+	}
+
+	function requestImmediateSync(options: { showSuccessNotice?: boolean } = {}) {
+		if (!device || !authUser) return;
+		if (!isBrowserOnline()) {
+			appSyncStatus = 'offline';
+			return;
+		}
+		const scope = currentScope();
+		void device.syncNow(scope).then((state) => {
+			if (!options.showSuccessNotice || scope !== currentScope()) return;
+			showStatusNotice(
+				state?.error ? getErrorMessage(state.error, 'Unable to sync pages.') : 'Sync complete'
+			);
+		});
+	}
+
+	// Accounts that are signed in but not shown keep syncing, and say so when they cannot.
+	let inactiveUnsynced: Array<{ userId: string; label: string; pages: number }> = [];
+	let inactiveCheck: Promise<void> | null = null;
+	function refreshInactiveUnsynced() {
+		if (!device || inactiveCheck) return inactiveCheck;
+		const target = device;
+		inactiveCheck = (async () => {
+			const remaining: typeof inactiveUnsynced = [];
+			for (const other of (accountState.sessions ?? []).filter(
+				(entry) => entry.userId !== authUser?.userId
+			)) {
+				const state = target.syncState(other.userId);
+				if (!state?.error && networkOnline) continue;
+				const unsent = await target.unsyncedPages(other.userId).catch(() => 0);
+				if (unsent > 0) {
+					remaining.push({
+						userId: other.userId,
+						label: other.displayName || other.email || 'Another account',
+						pages: unsent
+					});
+				}
+			}
+			inactiveUnsynced = remaining;
+		})().finally(() => {
+			inactiveCheck = null;
+		});
+		return inactiveCheck;
+	}
+
+	function retryInactiveSync() {
+		for (const other of accountState.sessions ?? []) {
+			if (other.userId !== authUser?.userId) device?.requestSync(other.userId, 0);
 		}
 	}
 
-	function handleEditorFocusChange(focused: boolean) {
-		void focused;
-	}
-
-	function scheduleEditorIdleFlush() {
-		clearEditorIdleFlush();
-		editorIdleTimeout = setTimeout(() => {
-			editorIdleTimeout = null;
-		}, 900);
-	}
-
-	function clearEditorIdleFlush() {
-		if (editorIdleTimeout) {
-			clearTimeout(editorIdleTimeout);
-			editorIdleTimeout = null;
-		}
-	}
+	// ---------------------------------------------------------------------------------------
+	// Pages
 
 	$: searchResults = (() => {
 		const query = searchQuery.trim().toLocaleLowerCase();
-		if (!query) return sortPagesByRecency(visiblePages);
-		return sortPagesByRecency(
-			visiblePages.filter(
+		if (!query) return visiblePages;
+		return visiblePages
+			.filter(
 				(page) =>
 					page.title.toLocaleLowerCase().includes(query) ||
 					page.content.toLocaleLowerCase().includes(query)
 			)
-		).sort((a, b) => {
-			const aTitle = a.title.toLocaleLowerCase().includes(query);
-			const bTitle = b.title.toLocaleLowerCase().includes(query);
-			return Number(bTitle) - Number(aTitle);
-		});
+			.sort((a, b) => {
+				const aTitle = a.title.toLocaleLowerCase().includes(query);
+				const bTitle = b.title.toLocaleLowerCase().includes(query);
+				return Number(bTitle) - Number(aTitle);
+			});
 	})();
+
+	/** The text the editor was last given, which its next change is made on. */
+	$: editorBase = { pageId: shownPage.id, content: shownPage.content };
+
+	function handleEditorChange(
+		pageId: string,
+		state: { text: string; selectionStart: number; selectionEnd: number }
+	) {
+		// A departing editor reports its selection as it goes; only the shown page is edited.
+		if (pageId !== shownPage.id) return;
+		if (!hydrated || !workspace) {
+			// Typed before IndexedDB answered: kept here and applied to the page once it does.
+			preHydration = {
+				pageId,
+				base: preHydration?.base ?? snapshot?.content ?? '',
+				text: state.text,
+				start: state.selectionStart,
+				end: state.selectionEnd
+			};
+			return;
+		}
+		const page = workspace.page(pageId);
+		if (!page) return;
+		const base = editorBase.pageId === pageId ? editorBase.content : page.content;
+		if (page.access === 'view' || state.text === base) {
+			// Only the caret moved. Text that arrived meanwhile reaches the editor next.
+			workspace.select(pageId, state);
+		} else if (page.content === base) {
+			workspace.edit(pageId, state);
+		} else {
+			// Text from another tab or person arrived after the editor's last update: keep both.
+			const rebased = rebaseText(base, state.text, page.content);
+			workspace.edit(pageId, {
+				text: rebased.text,
+				selectionStart: rebased.mapOffset(state.selectionStart),
+				selectionEnd: rebased.mapOffset(state.selectionEnd)
+			});
+		}
+		publishCursor();
+	}
 
 	async function openSearch() {
 		searchOpen = true;
@@ -437,72 +727,34 @@
 		searchQuery = '';
 	}
 
-	function selectPage(pageId: string) {
-		if (editingPageId) return;
-		const targetPage = session.pages.find((page) => page.id === pageId && page.deletedAt === null);
-		if (!targetPage) return;
-		persistSession({
-			...session,
-			activePageId: pageId
-		});
+	function selectPage(pageId: string, options: { quiet?: boolean } = {}) {
+		if (editingPageId && !options.quiet) return;
+		if (!workspace?.has(pageId)) return;
+		suppressEditorFocus = options.quiet === true;
+		activePageId = pageId;
+		writeActivePage(currentScope(), pageId);
+		workspace.discardEmptyDrafts(pageId);
 		menuPageId = null;
-		drawerOpen = false;
+		if (!options.quiet) drawerOpen = false;
+		publishCursor();
 	}
 
 	function addPage() {
-		const currentActivePageId = session.activePageId;
-		const page = createPage('', { userId: getScopedUserId(), isEphemeral: true });
-		persistSession({
-			...session,
-			pages: [
-				...session.pages.map((existingPage) =>
-					existingPage.id === currentActivePageId ? materializePage(existingPage) : existingPage
-				),
-				page
-			],
-			activePageId: page.id
-		});
-		markSavedLocally();
+		if (editingBlocked || !workspace || !hydrated) return;
+		const id = workspace.createDraft();
+		selectPage(id);
 		menuPageId = null;
 		drawerOpen = false;
 	}
 
-	function closePage(pageId: string) {
-		const deletedPage = session.pages.find((page) => page.id === pageId);
-		if (!deletedPage || deletedPage.sharedRole) {
-			menuPageId = null;
-			deletePageId = null;
-			return;
-		}
-
-		const nextPages = session.pages.map((page) =>
-			page.id === pageId ? markPageDeleted(page) : page
-		);
-		const nextVisiblePages = nextPages.filter((page) => page.deletedAt === null);
-		if (nextVisiblePages.length === 0) {
-			const replacementPage = createPage('', { userId: getScopedUserId(), isEphemeral: true });
-			nextPages.push(replacementPage);
-			persistSession({
-				...session,
-				pages: nextPages,
-				activePageId: replacementPage.id
-			});
-		} else {
-			const nextActivePageId =
-				session.activePageId === pageId
-					? (nextVisiblePages[0]?.id ?? session.activePageId)
-					: session.activePageId;
-
-			persistSession({
-				...session,
-				pages: nextPages,
-				activePageId: nextActivePageId
-			});
-		}
+	async function closePage(pageId: string) {
 		menuPageId = null;
 		deletePageId = null;
-		markSavedLocally();
-		requestImmediateSync();
+		if (!workspace) return;
+		const page = workspace.page(pageId);
+		if (!page || (page.access !== 'owner' && !page.link)) return;
+		await workspace.delete(pageId);
+		if (activePageId === pageId) ensureActivePage(workspace);
 	}
 
 	async function toggleMenu(pageId: string, button: HTMLButtonElement) {
@@ -515,8 +767,8 @@
 	}
 
 	async function startEditingTitle(pageId: string) {
-		const page = session.pages.find((entry) => entry.id === pageId);
-		if (!page || page.sharedRole === 'view') return;
+		const page = workspace?.page(pageId);
+		if (!page || page.access === 'view') return;
 		menuPageId = null;
 		editingPageId = pageId;
 		titleDraft = page.title;
@@ -527,30 +779,14 @@
 
 	function confirmTitleEdit() {
 		if (!editingPageId) return;
-
 		const pageId = editingPageId;
 		editingPageId = null;
-		persistSession({
-			...session,
-			pages: session.pages.map((entry) =>
-				entry.id === pageId ? updatePageTitle(entry, titleDraft) : entry
-			)
-		});
-		markSavedLocally();
-		requestImmediateSync();
+		workspace?.setTitle(pageId, titleDraft);
 	}
 
 	function cancelTitleEdit() {
 		editingPageId = null;
 		titleDraft = '';
-	}
-
-	function queueWorkspacePersist(task: () => Promise<void>) {
-		workspacePersistQueue = workspacePersistQueue.then(task).catch((error) => {
-			console.error('Failed to persist editor workspace:', error);
-		});
-
-		return workspacePersistQueue;
 	}
 
 	function openDeleteModal(pageId: string) {
@@ -562,6 +798,9 @@
 		deletePageId = null;
 	}
 
+	// ---------------------------------------------------------------------------------------
+	// Signing in and out
+
 	async function openLoginOrAccountList() {
 		await account.openLoginOrAccountList();
 	}
@@ -571,8 +810,7 @@
 	}
 
 	async function logoutCurrentAccount() {
-		if (!authUser || authBusy || syncBusy) return;
-
+		if (!authUser || authBusy) return;
 		await account.logoutCurrentAccount();
 		settingsMenuOpen = false;
 	}
@@ -582,30 +820,88 @@
 		await account.logoutAccountSession(sessionId, userId);
 	}
 
-	async function resolveAnonymousImport(addAnonymousToAccount: boolean) {
-		if (authUser && pendingAnonymousImportSession) {
-			await EditorStorage.markPromptedForAnonymousImport(authUser.userId);
+	// Signing out removes the account's pages from this device, so changes not sent yet are sent
+	// first. Only when that cannot be done is the person asked.
+	let signOutPrompt: {
+		offline: boolean;
+		pages: number;
+		resolve: (proceed: boolean) => void;
+	} | null = null;
+
+	async function confirmSignOut(request: SignOutRequest): Promise<boolean> {
+		if (!device) return true;
+		let unsynced = await device.unsyncedPages(request.userId);
+		if (unsynced === 0) return true;
+		if (request.online) {
+			await device.syncNow(request.userId);
+			unsynced = await device.unsyncedPages(request.userId);
+			if (unsynced === 0) return true;
 		}
-
-		if (addAnonymousToAccount && pendingAnonymousImportSession) {
-			const targetUserId = getScopedUserId(authUser?.userId);
-			const nextSession: EditorSession = {
-				...session,
-				pages: [
-					...session.pages,
-					...pendingAnonymousImportSession.pages.map((page) => clonePageForUser(page, targetUserId))
-				],
-				activePageId: session.activePageId
-			};
-
-			replaceLocalSession(nextSession, {
-				persist: true
-			});
-		}
-
-		pendingAnonymousImportSession = null;
-		importPromptOpen = false;
+		return new Promise<boolean>((resolvePrompt) => {
+			signOutPrompt = { offline: !request.online, pages: unsynced, resolve: resolvePrompt };
+		});
 	}
+
+	function answerSignOutPrompt(proceed: boolean) {
+		const prompt = signOutPrompt;
+		signOutPrompt = null;
+		prompt?.resolve(proceed);
+	}
+
+	function describeUnsynced(count: number) {
+		return `${count} ${count === 1 ? 'page' : 'pages'}`;
+	}
+
+	async function deleteLocalUserData(userId: string) {
+		await device?.removeScope(userId);
+		forgetScope(userId);
+		clearCachedAuthSessionForUser(userId);
+	}
+
+	async function resolveAnonymousImport(addToAccount: boolean) {
+		const scope = currentScope();
+		const ids = importPageIds;
+		importPromptOpen = false;
+		importPageIds = [];
+		if (!device || scope === ANONYMOUS_SCOPE) return;
+		await device.store.putSetting(scope, PROMPTED_IMPORT_KEY, true).catch(() => {});
+		if (addToAccount && ids.length > 0) await device.importAnonymous(scope, ids);
+	}
+
+	// Signed out, nothing reaches an account: the pages live only in this browser, and a
+	// private window or cleared site data takes them. Said while that is true.
+	let anonymousNoticeDismissed = false;
+	if (browser) {
+		try {
+			anonymousNoticeDismissed = sessionStorage.getItem('blank-anonymous-notice') === 'dismissed';
+		} catch {
+			anonymousNoticeDismissed = false;
+		}
+	}
+	$: anonymousUnsaved =
+		hydrated &&
+		!authUser &&
+		!accountState.contextTransition &&
+		!anonymousNoticeDismissed &&
+		pages.some((page) => !page.draft && !page.link && page.content.trim() !== '');
+
+	function dismissAnonymousNotice() {
+		anonymousNoticeDismissed = true;
+		try {
+			sessionStorage.setItem('blank-anonymous-notice', 'dismissed');
+		} catch {
+			// The notice stays dismissed for this page load.
+		}
+	}
+
+	function retryLocalSave() {
+		void workspace?.retrySaves();
+	}
+
+	let cachedAuthSession: AuthSessionSummary | null = null;
+
+	// ---------------------------------------------------------------------------------------
+	// Chrome visibility, menus and preferences
 
 	function clearHideChromeTimeout() {
 		if (hideChromeTimeout) {
@@ -661,22 +957,17 @@
 	}
 
 	async function downloadAccountPages() {
-		if (!authUser || !loaded || accountState.contextTransition) return;
-		const accountId = authUser.userId;
-		const activeSessionId = authUser.sessionId;
+		if (!authUser || !hydrated || !device || accountState.contextTransition) return;
+		const scope = currentScope();
+		const offline = !isBrowserOnline();
 		try {
-			const offline = !isBrowserOnline();
-			const remote = offline ? undefined : await pagesApi.listPages({ since: null });
-			if (
-				authUser?.userId !== accountId ||
-				authUser.sessionId !== activeSessionId ||
-				accountState.contextTransition
-			) {
+			// Everything the account has reaches this device by syncing; export what it holds.
+			if (!offline) await device.syncNow(scope);
+			if (scope !== currentScope() || !workspace) {
 				showStatusNotice('Account changed. Please retry the export.');
 				return;
 			}
-			if (remote && !Array.isArray(remote.pages)) throw new Error('Invalid page export response.');
-			const data = exportPages(session.pages, accountId, remote?.pages);
+			const data = exportPages(workspace.pages());
 			const url = URL.createObjectURL(
 				new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
 			);
@@ -686,32 +977,113 @@
 			link.click();
 			setTimeout(() => URL.revokeObjectURL(url), 1000);
 			if (offline)
-				showStatusNotice('Exported locally available pages. Reconnect to include remote changes.');
+				showStatusNotice('Exported the pages on this device. Reconnect to include remote changes.');
 		} catch (error) {
 			showStatusNotice(getErrorMessage(error, 'Unable to export pages. Please retry.'));
 		}
 	}
 
+	// ---------------------------------------------------------------------------------------
+	// Public URLs
+
+	function publicLinkPath(route: PublicLinkRoute): `/${string}` {
+		return route.usernameSlug && route.pageSlug
+			? `/${route.usernameSlug}/${route.pageSlug}`
+			: UNLISTED_LINK_PATH;
+	}
+
+	function linkAuthorLabel() {
+		if (authUser) return 'Account user';
+		return linkAuthorName || getAnonymousFruitName(window.localStorage);
+	}
+
+	async function openPageLink(route: PublicLinkRoute) {
+		if (!browser || !device || !workspace || linkState === 'loading') return;
+		if (!isBrowserOnline()) {
+			linkState = 'offline';
+			linkLoadError = 'You are offline. Reconnect and retry to open this shared page.';
+			return;
+		}
+		linkState = 'loading';
+		linkLoadError = '';
+		try {
+			const resolved = await pageLinkApi.resolve(route.usernameSlug, route.pageSlug, route.key);
+			const link = { path: publicLinkPath(route), role: resolved.role, key: route.key };
+			if (!hydrated) {
+				// This device's pages cannot be read: show the shared page read-only, keeping nothing.
+				const remote = await pageLinkApi.docs(link, linkAuthorLabel).getDoc(resolved.page_id, '0');
+				const doc = newPageDoc();
+				for (const update of [
+					...(remote.snapshot ? [remote.snapshot] : []),
+					...remote.updates.map((entry) => entry.update)
+				]) {
+					applyUpdate(doc, fromBase64(update));
+				}
+				const text = readPageText(doc);
+				doc.destroy();
+				snapshot = { pageId: resolved.page_id, ...text, readOnly: true };
+				activePageId = resolved.page_id;
+				linkState = 'ready';
+				return;
+			}
+			const existing = workspace.page(resolved.page_id);
+			if (existing && !existing.link) {
+				// Never replace an owned or account-shared page with a public-link copy.
+				selectPage(existing.id);
+				linkState = 'ready';
+				return;
+			}
+			const now = new Date().toISOString();
+			const meta = await device.addLinkPage({
+				id: resolved.page_id,
+				access: resolved.role,
+				link,
+				createdAt: now,
+				updatedAt: resolved.updated_at || now
+			});
+			if (!meta) throw new Error('This page is unavailable. Ask the owner to try again.');
+			await workspace.refresh();
+			selectPage(resolved.page_id);
+			linkState = 'ready';
+		} catch (error) {
+			linkState = isBrowserOnline() ? 'error' : 'offline';
+			linkLoadError = getErrorMessage(error, 'Could not open this page link. Retry when online.');
+		}
+	}
+
+	function retryPageLink() {
+		if (pendingPublicLink) {
+			linkState = 'idle';
+			linkLoadError = '';
+			void openPageLink(pendingPublicLink);
+		}
+	}
+
+	/** Opens the public URL this tab was loaded with, once the device has been read. */
+	function openPendingLink() {
+		if ((hydrated || loadFailed) && pendingPublicLink && linkState === 'idle') {
+			void openPageLink(pendingPublicLink);
+		}
+	}
+
+	// ---------------------------------------------------------------------------------------
+	// Sharing. Changing who has access needs a connection and goes straight to the API.
+
 	function sharingAccountKey(user: AuthSessionSummary | null) {
 		return user ? JSON.stringify([user.userId, user.sessionId, user.email]) : '';
 	}
 
-	function matchesShareContext(
-		context: ShareContext,
-		pageId: string,
-		account: typeof accountState
-	) {
+	function matchesShareContext(context: ShareContext, pageId: string, state: typeof accountState) {
 		return (
-			!account.contextTransition &&
+			!state.contextTransition &&
 			(context.mode === 'signed-out' || context.pageId === pageId) &&
-			context.accountKey === sharingAccountKey(account.user)
+			context.accountKey === sharingAccountKey(state.user)
 		);
 	}
 
 	function isShareCurrent(context: ShareContext) {
 		return (
-			shareContext === context &&
-			matchesShareContext(context, getActivePage(session).id, account.getState())
+			shareContext === context && matchesShareContext(context, activePageId, account.getState())
 		);
 	}
 
@@ -720,9 +1092,15 @@
 		countMenuOpen = false;
 		revealChrome(true);
 		shareContext = {
-			pageId: activePage.id,
+			pageId: shownPage.id,
 			accountKey: sharingAccountKey(authUser),
-			mode: !authUser ? 'signed-out' : activePage.sharedRole ? 'recipient' : 'owner'
+			mode: shownPage.link
+				? 'recipient'
+				: !authUser
+					? 'signed-out'
+					: shownPage.access !== 'owner'
+						? 'recipient'
+						: 'owner'
 		};
 	}
 
@@ -738,56 +1116,34 @@
 	}
 
 	function isSharePagePublished(pageId: string) {
-		return session.pages.some(
-			(page) =>
-				page.id === pageId &&
-				page.deletedAt === null &&
-				!page.sharedRole &&
-				page.serverRevision != null
-		);
+		const page = workspace?.page(pageId);
+		return !!page && page.access === 'owner' && !page.link && page.remote;
 	}
 
+	/** Puts the page on the server, so it can be shared. */
 	async function publishSharePage(context: ShareContext, signal: AbortSignal) {
-		function currentPage() {
-			const page = session.pages.find((entry) => entry.id === context.pageId);
-			if (
-				!page ||
-				!isShareCurrent(context) ||
-				page.deletedAt !== null ||
-				page.sharedRole ||
-				page.userId !== authUser?.userId
-			) {
+		const current = () => {
+			const page = workspace?.page(context.pageId);
+			if (!page || !isShareCurrent(context) || page.access !== 'owner' || page.link) {
 				throw new Error('This page is no longer available to share.');
 			}
 			signal.throwIfAborted();
 			if (!isBrowserOnline()) throw new Error("You're offline. Sharing needs a connection.");
 			return page;
-		}
-		let page = currentPage();
-		const { title, content } = page;
-		if (page.serverRevision != null && page.syncStatus === 'synced') return;
-		if (page.isEphemeral) {
-			const saved = materializePage(page);
-			persistSession({
-				...session,
-				pages: session.pages.map((entry) => (entry.id === saved.id ? saved : entry))
-			});
-		}
-		if (activeSync) await activeSync;
-		page = currentPage();
-		if (page.serverRevision == null || page.syncStatus !== 'synced') {
-			await executeSync({ showSuccessNotice: false });
-			page = currentPage();
-		}
-		if (
-			page.serverRevision == null ||
-			page.syncStatus !== 'synced' ||
-			page.title !== title ||
-			page.content !== content
-		) {
-			throw new Error('Could not save this version for sharing. Review the page and try again.');
-		}
+		};
+		const page = current();
+		if (page.remote && !page.pending) return;
+		await workspace!.materialize(page.id);
+		current();
+		await device!.sync(currentScope())?.pushPage(page.id);
+		const stored = await device!.store.getMeta(currentScope(), page.id);
+		if (!stored?.remote) throw new Error('Could not save this page for sharing. Try again.');
+		// The dialog asks right after this whether the page is published; answer from storage.
+		await workspace!.refresh();
 	}
+
+	// ---------------------------------------------------------------------------------------
+	// Export
 
 	async function openExport() {
 		settingsMenuOpen = false;
@@ -810,7 +1166,7 @@
 	async function saveExportPdf() {
 		if (
 			!editorDocument ||
-			editorDocumentPageId !== activePage.id ||
+			editorDocumentPageId !== shownPage.id ||
 			editorDocument.text !== activeText
 		) {
 			exportError = 'The page is still updating. Please try again.';
@@ -819,7 +1175,7 @@
 		exportBusy = true;
 		exportError = '';
 		try {
-			await downloadPdf(editorDocument, activePage.title, exportFormat === 'Formatted');
+			await downloadPdf(editorDocument, shownPage.title, exportFormat === 'Formatted');
 		} catch (error) {
 			exportError =
 				error instanceof Error ? error.message : 'Could not create the PDF. Please try again.';
@@ -844,7 +1200,7 @@
 	function updatePreferences(nextPreferences: EditorPreferences) {
 		preferences = nextPreferences;
 		applyTheme(nextPreferences.themeMode);
-		void savePreferences(nextPreferences);
+		void device?.store.putSetting(currentScope(), PREFERENCES_KEY, nextPreferences).catch(() => {});
 	}
 
 	function toggleThemeMode() {
@@ -1062,15 +1418,105 @@
 		return true;
 	}
 
-	function handleDocumentVisibilityChange() {
-		if (browser && document.visibilityState === 'hidden') {
-			requestImmediateSync();
+	// ---------------------------------------------------------------------------------------
+	// Invitations
+
+	function dismissInvite() {
+		invitedPageId = null;
+		const url = new URL(window.location.href);
+		url.searchParams.delete('invite');
+		replaceState(resolve(appRouteFor(url)), appPage.state);
+	}
+
+	function appRouteFor(url: URL): `/${string}` {
+		const path: `/${string}` = pendingPublicLink ? publicLinkPath(pendingPublicLink) : '/';
+		return `${path}${url.search}${url.hash}`;
+	}
+
+	/** Opens the invited page once a sync of this account has brought it. */
+	function checkInvite() {
+		if (!invitedPageId || !hydrated || !authUser || !workspace) return;
+		const page = workspace.page(invitedPageId);
+		if (page && page.access !== 'owner') {
+			selectPage(page.id);
+			dismissInvite();
+			return;
 		}
+		const state = device?.syncState(currentScope());
+		if (state?.error) inviteStatus = 'error';
+		else if (state?.lastSyncedAt && !state.running) inviteStatus = 'unavailable';
+		else inviteStatus = 'waiting';
+	}
+
+	// ---------------------------------------------------------------------------------------
+	// Window events and lifecycle
+
+	function handleDocumentVisibilityChange() {
+		if (!browser) return;
+		if (document.visibilityState === 'visible') {
+			void workspace?.refresh();
+			device?.requestSync(currentScope(), 300);
+		} else {
+			void workspace?.flush();
+		}
+		publishCursor();
+	}
+
+	/** Saves everything this tab holds, then says whether reloading now would lose any of it. */
+	async function readyToReload() {
+		await workspace?.flush();
+		return safeToReload({
+			loaded: hydrated,
+			localSaveFailed,
+			savingBlocked,
+			promptOpen: signOutPrompt !== null
+		});
+	}
+
+	function markUpdateAvailable() {
+		updateAvailable = true;
+	}
+
+	async function reloadToUpdate() {
+		if (!(await readyToReload())) {
+			showStatusNotice('Blank has changes it could not save yet. Fix that before reloading.');
+			return;
+		}
+		location.reload();
 	}
 
 	function handleWindowOffline() {
 		networkOnline = false;
-		appSyncStatus = 'offline';
+		updateSyncStatus();
+	}
+
+	function handleWindowOnline() {
+		networkOnline = true;
+		void account.connectionReturned();
+		void workspace?.refresh();
+		device?.requestSync(undefined, 0);
+		liveRoom.retry();
+		if (linkState === 'offline') retryPageLink();
+		updateSyncStatus();
+	}
+
+	function handleWindowFocus() {
+		void workspace?.refresh();
+		device?.requestSync(currentScope(), 300);
+		publishCursor();
+	}
+
+	function handleWindowPageHide() {
+		writeShownSnapshot();
+	}
+
+	function handleWindowPageShow() {
+		void workspace?.refresh();
+	}
+
+	function handleWindowBlur() {
+		void workspace?.flush();
+		publishCursor();
 	}
 
 	onMount(() => {
@@ -1084,109 +1530,125 @@
 		};
 		syncMobileViewport();
 		mobileViewportMedia.addEventListener('change', syncMobileViewport);
-
 		document.addEventListener('visibilitychange', handleDocumentVisibilityChange);
 		networkOnline = isBrowserOnline();
 
-		const cachedAuthSession = readCachedAuthSession();
-		const invite = new URL(window.location.href).searchParams.get('invite');
+		// Synchronous, in the same task as the first render: the editor shows at once, from the
+		// last picture of the page, while IndexedDB opens and the account is checked.
+		const store = deferredStore(async () => {
+			const opened = await openLocalStore();
+			// Pages saved by Blank before version 4 come across before any page list is read.
+			await importLegacyOnce(opened, browserLocks()).catch((error) =>
+				console.error('Importing pages from the earlier Blank database failed', error)
+			);
+			return opened;
+		});
+		void store.ready().then(
+			(opened) => (storeDurable = opened.durable),
+			() => {}
+		);
+		cachedAuthSession = readCachedAuthSession();
+		device = new BlankDevice(
+			{
+				tabId,
+				store,
+				bus: createBroadcastBus(),
+				locks: browserLocks(),
+				accountApi,
+				linkApi: (link) => pageLinkApi.docs(link, linkAuthorLabel),
+				isOnline: isBrowserOnline,
+				lastPass: (scope) => ({
+					read() {
+						try {
+							const value = Number(localStorage.getItem(`blank:last-sync:${scope}`));
+							return Number.isFinite(value) && value > 0 ? value : null;
+						} catch {
+							return null;
+						}
+					},
+					write(at) {
+						try {
+							localStorage.setItem(`blank:last-sync:${scope}`, String(at));
+						} catch {
+							// Another tab may sync again a little sooner.
+						}
+					}
+				}),
+				onUnauthorized(scope, error) {
+					if (scope === authUser?.userId) void account.handleAuthFailure(error);
+				},
+				onGone(scope, pageId) {
+					if (scope === currentScope() && pageId === activePageId && workspace) {
+						activePageId = '';
+						ensureActivePage(workspace);
+					}
+				},
+				onSyncChange() {
+					updateSyncStatus();
+					checkInvite();
+				}
+			},
+			cachedAuthSession?.userId ?? ANONYMOUS_SCOPE
+		);
+		setActiveSession(cachedAuthSession?.sessionId ?? null);
+		workspace = null;
+		showScope(cachedAuthSession?.userId ?? ANONYMOUS_SCOPE);
+
+		const currentUrl = new URL(window.location.href);
+		const pathSegments = currentUrl.pathname.split('/').filter(Boolean);
+		if (
+			pathSegments.length === 2 &&
+			pathSegments.every((part) => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(part))
+		) {
+			// A public URL carries no key; its fragment is an ordinary anchor.
+			pendingPublicLink = { usernameSlug: pathSegments[0]!, pageSlug: pathSegments[1]! };
+			linkAuthorName = getAnonymousFruitName(window.localStorage);
+		} else if (currentUrl.pathname === UNLISTED_LINK_PATH && readLinkKey(currentUrl.hash)) {
+			// The key is only in the fragment, which the browser never sends.
+			pendingPublicLink = { key: readLinkKey(currentUrl.hash)! };
+			linkAuthorName = getAnonymousFruitName(window.localStorage);
+		}
+		const invite = currentUrl.searchParams.get('invite');
 		if (invite && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(invite)) {
 			invitedPageId = invite.toLowerCase();
-			if (!isBrowserOnline()) appSyncStatus = 'offline';
 		}
 		showQueuedAppUpdatedNotice();
-		setupNotesChannel();
+		const stopListeningForUpdate = navigator.serviceWorker
+			? listenForUpdate(navigator.serviceWorker, {
+					readyToReload,
+					updateReady: markUpdateAvailable
+				})
+			: () => {};
+		setupTabCursors();
 		setTimeout(() => void account.initialize({ initialUser: cachedAuthSession }), 0);
-
 		window.addEventListener(APP_UPDATED_NOTICE_EVENT, handleAppUpdatedNotice);
 
 		return () => {
+			stopListeningForUpdate();
 			mobileViewportMedia.removeEventListener('change', syncMobileViewport);
 		};
 	});
 
 	onDestroy(() => {
 		clearHideChromeTimeout();
-		clearEditorIdleFlush();
-		syncController.cancel();
-		syncAbort?.abort();
-		activePageController.cancel();
 		clearAllToasts();
+		if (snapshotTimer) clearTimeout(snapshotTimer);
+		if (cursorTimer) clearTimeout(cursorTimer);
 		if (browser) {
 			document.removeEventListener('visibilitychange', handleDocumentVisibilityChange);
 			window.removeEventListener(APP_UPDATED_NOTICE_EVENT, handleAppUpdatedNotice);
 		}
-		pagesChannel?.close();
-		pagesChannel = null;
+		tabCursors?.close();
+		tabCursors = null;
 		doorbell.close();
+		liveRoom.close();
+		unsubscribeWorkspace?.();
+		device?.destroy();
 		account.destroy();
 	});
 
-	async function loadBlankAccountData(
-		user: AuthSessionSummary | null,
-		options: { signal?: AbortSignal } = {}
-	) {
-		if (user) {
-			appSyncStatus = isBrowserOnline() ? 'syncing' : 'offline';
-		}
-
-		return loadEditorAuthState({
-			user,
-			loader: {
-				loadUserState: (userId) => EditorStorage.loadUserState(userId),
-				loadAnonymousState: () => EditorStorage.loadAnonymousState(),
-				hasPromptedForAnonymousImport: (userId) =>
-					EditorStorage.hasPromptedForAnonymousImport(userId),
-				loadPreferences
-			},
-			pagesApi,
-			isOnline: isBrowserOnline(),
-			signal: options.signal,
-			onLocalStateLoaded({
-				session: localSession,
-				preferences: localPreferences,
-				appSyncStatus: localSyncStatus
-			}) {
-				const hydrated = applyHydratedSession(localSession);
-				session = mergeEditorSelections(hydrated.session, session);
-				loaded = hydrated.loaded;
-				preferences = localPreferences;
-				appSyncStatus = localSyncStatus;
-				applyTheme(localPreferences.themeMode);
-			}
-		});
-	}
-
-	function applyLoadedBlankAccountData(loadedAuthState: LoadedEditorAuthState) {
-		appSyncStatus = loadedAuthState.appSyncStatus;
-		preferences = loadedAuthState.preferences;
-		applyTheme(preferences.themeMode);
-
-		if (!areEditorSessionsEquivalent(loadedAuthState.session, session)) {
-			replaceLocalSession(mergeEditorSelections(loadedAuthState.session, session), {
-				source: loadedAuthState.user
-					? 'accountController:authenticated-session'
-					: 'accountController:anonymous-session'
-			});
-		}
-		pendingAnonymousImportSession = loadedAuthState.pendingAnonymousImportSession;
-		importPromptOpen = loadedAuthState.importPromptOpen;
-	}
-
-	async function loadPreferences(userId = getScopedUserId()) {
-		const loadedPreferences = await EditorStorage.loadPreferences(userId);
-		return normalizePreferences(loadedPreferences);
-	}
-
-	async function savePreferences(nextPreferences: EditorPreferences) {
-		await EditorStorage.savePreferences(getScopedUserId(), nextPreferences);
-	}
-
 	function applyTheme(themeMode: ThemeMode) {
-		if (!browser) {
-			return;
-		}
-
+		if (!browser) return;
 		document.body.dataset.theme = themeMode;
 	}
 
@@ -1195,159 +1657,30 @@
 	}
 
 	function showQueuedAppUpdatedNotice() {
-		if (!browser) {
-			return;
-		}
-
+		if (!browser) return;
 		try {
 			const message = consumeQueuedAppUpdatedNotice();
-			if (message) {
-				showStatusNotice(message);
-			}
-		} catch (error) {
-			void error;
+			if (message) showStatusNotice(message);
+		} catch {
+			// No notice to show.
 		}
 	}
 
 	function readCachedAuthSession(): AuthSessionSummary | null {
-		if (!browser) {
-			return null;
-		}
-
-		return readCachedAuthSessionFromStorage(window.localStorage);
+		return browser ? readCachedAuthSessionFromStorage(window.localStorage) : null;
 	}
 
 	function writeCachedAuthSession(nextUser: AuthSessionSummary | null) {
-		if (!browser) {
-			return;
-		}
-
-		writeCachedAuthSessionToStorage(window.localStorage, nextUser);
+		if (browser) writeCachedAuthSessionToStorage(window.localStorage, nextUser);
 	}
 
 	function clearCachedAuthSessionForUser(userId: string) {
-		if (!browser) {
-			return;
-		}
-
-		clearCachedAuthSessionForUserInStorage(window.localStorage, userId);
+		if (browser) clearCachedAuthSessionForUserInStorage(window.localStorage, userId);
 	}
 
 	function handleAppUpdatedNotice() {
 		showQueuedAppUpdatedNotice();
-		if (toastNotices.length === 0) {
-			showStatusNotice(APP_UPDATED_NOTICE);
-		}
-	}
-
-	async function deleteLocalUserData(userId: string) {
-		await EditorStorage.deleteUserData(userId);
-		clearCachedAuthSessionForUser(userId);
-	}
-
-	async function persistWorkspaceState(
-		previousSession: EditorSession,
-		nextSession: EditorSession,
-		targetUserId = getScopedUserId()
-	): Promise<ChangedPageEvent[]> {
-		const sessionSnapshot: EditorSession = {
-			activePageId: nextSession.activePageId,
-			syncCursor: nextSession.syncCursor,
-			pages: nextSession.pages.map((page) => ({ ...page, userId: targetUserId }))
-		};
-		const changedEvents = getChangedPageEvents(previousSession, sessionSnapshot);
-
-		await queueWorkspacePersist(async () => {
-			if (targetUserId === ANONYMOUS_USERID) {
-				await EditorStorage.saveAnonymousState(sessionSnapshot);
-			} else {
-				await EditorStorage.saveUserState(targetUserId, sessionSnapshot);
-			}
-
-			broadcastPageUpdates(changedEvents, targetUserId);
-		});
-
-		return changedEvents;
-	}
-
-	function setupNotesChannel() {
-		if (!browser || typeof BroadcastChannel === 'undefined') {
-			return;
-		}
-
-		pagesChannel?.close();
-		pagesChannel = new BroadcastChannel(PAGES_CHANNEL_NAME);
-		pagesChannel.onmessage = (event) => {
-			const message = readPageBroadcastMessage(
-				event.data,
-				LOCAL_PAGE_EVENT_TYPES,
-				getScopedUserId()
-			);
-			if (!message) {
-				return;
-			}
-
-			void refreshPageFromIndexedDb(message.type, message.id);
-		};
-	}
-
-	function broadcastPageUpdates(events: ChangedPageEvent[], userId: string) {
-		if (!pagesChannel || events.length === 0) {
-			return;
-		}
-
-		for (const event of events) {
-			pagesChannel.postMessage(createPageBroadcastMessage(event, userId));
-		}
-	}
-
-	async function refreshPageFromIndexedDb(eventType: LocalPageEventType, noteId: string) {
-		const { user } = account.getState();
-		const key = sharingAccountKey(user);
-		const page = await EditorStorage.loadUserPage(getScopedUserId(user?.userId ?? null), noteId);
-		if (key !== sharingAccountKey(account.getState().user) || account.getState().contextTransition)
-			return;
-		if (!page) {
-			if (eventType !== 'deleted-page') {
-				return;
-			}
-
-			const nextSession = {
-				...session,
-				pages: session.pages.filter((entry) => entry.id !== noteId)
-			};
-			if (areEditorSessionsEquivalent(nextSession, session)) {
-				return;
-			}
-
-			replaceLocalSession(nextSession, {
-				persist: false,
-				source: 'refreshPageFromIndexedDb:deleted-page',
-				details: { eventType, noteId }
-			});
-			return;
-		}
-
-		const existingPage = session.pages.find((entry) => entry.id === noteId) ?? null;
-		const nextSession: EditorSession = existingPage
-			? {
-					...session,
-					pages: session.pages.map((entry) => (entry.id === noteId ? { ...page } : entry))
-				}
-			: {
-					...session,
-					pages: [...session.pages, { ...page }]
-				};
-
-		if (areEditorSessionsEquivalent(nextSession, session)) {
-			return;
-		}
-
-		replaceLocalSession(mergeEditorSelections(nextSession, session), {
-			persist: false,
-			source: 'refreshPageFromIndexedDb:page-load',
-			details: { eventType, noteId }
-		});
+		if (toastNotices.length === 0) showStatusNotice(APP_UPDATED_NOTICE);
 	}
 
 	function showStatusNotice(message: string) {
@@ -1363,10 +1696,7 @@
 	}
 
 	function getErrorMessage(error: unknown, fallback: string) {
-		if (error instanceof Error && error.message) {
-			return error.message;
-		}
-
+		if (error instanceof Error && error.message) return error.message;
 		if (
 			typeof error === 'object' &&
 			error &&
@@ -1375,205 +1705,13 @@
 		) {
 			return error.message;
 		}
-
 		return fallback;
-	}
-
-	function getScopedUserId(userId: string | null = authUser?.userId ?? null) {
-		return userId ?? ANONYMOUS_USERID;
-	}
-
-	function markSavedLocally() {
-		if (!authUser) {
-			return;
-		}
-
-		appSyncStatus = getSettledAppSyncStatus(session);
-	}
-
-	function scheduleDebouncedSync() {
-		if (!authUser || !loaded) {
-			return;
-		}
-		if (!isBrowserOnline()) {
-			appSyncStatus = 'offline';
-			return;
-		}
-
-		syncController.scheduleDebounced();
-	}
-
-	function requestImmediateSync(options: { showSuccessNotice?: boolean } = {}) {
-		if (!authUser || !loaded || authBusy) {
-			return;
-		}
-		if (!isBrowserOnline()) {
-			appSyncStatus = 'offline';
-			return;
-		}
-
-		syncController.requestImmediate({ showSuccessNotice: options.showSuccessNotice ?? false });
-	}
-
-	function executeSync(options: { showSuccessNotice: boolean }): Promise<void> {
-		if (!activeSync)
-			activeSync = performSync(options).finally(() => {
-				activeSync = null;
-			});
-		return activeSync;
-	}
-
-	function dismissInvite() {
-		invitedPageId = null;
-		const url = new URL(window.location.href);
-		url.searchParams.delete('invite');
-		const route: '/' | `/?${string}` | `/#${string}` = url.search
-			? `/?${url.search.slice(1)}${url.hash}`
-			: url.hash
-				? `/#${url.hash.slice(1)}`
-				: '/';
-		replaceState(resolve(route), appPage.state);
-	}
-
-	function openInvitedPage(fresh: EditorSession, sharedSyncFailed: boolean) {
-		if (!invitedPageId) return;
-		if (sharedSyncFailed) {
-			inviteStatus = 'error';
-			return;
-		}
-		// Only open from a fresh, authorized shared-page pull, not a cached page
-		// or a matching UUID in the account's own workspace.
-		if (
-			!fresh.pages.some((page) => page.id === invitedPageId && page.sharedRole && !page.deletedAt)
-		) {
-			inviteStatus = 'unavailable';
-			return;
-		}
-		selectPage(invitedPageId);
-		if (session.activePageId === invitedPageId) dismissInvite();
-	}
-
-	async function performSync(options: { showSuccessNotice: boolean }) {
-		if (!authUser || !loaded || authBusy) {
-			return;
-		}
-		if (!isBrowserOnline()) {
-			appSyncStatus = 'offline';
-			return;
-		}
-
-		// Record local edits in their CRDT documents and save that before any push, so a
-		// retry re-sends the same document changes rather than duplicating text.
-		for (let attempt = 0; attempt < 3; attempt += 1) {
-			const captured = captureSessionCrdtEdits(session);
-			if (captured === session) break;
-			const previousSession = session;
-			session = captured;
-			await persistWorkspaceState(previousSession, captured);
-			if (!authUser || !loaded || authBusy) return;
-		}
-		const syncSourceSession = session;
-		const user = authUser;
-		const accountKey = sharingAccountKey(user);
-		const controller = new AbortController();
-		syncAbort = controller;
-		const current = () =>
-			!controller.signal.aborted && accountKey === sharingAccountKey(account.getState().user);
-		syncBusy = true;
-		appSyncStatus = isBrowserOnline() ? 'syncing' : 'offline';
-		authMessage = '';
-
-		try {
-			const result = await syncUserPages(
-				pagesApi,
-				user.userId,
-				syncSourceSession,
-				new Date(),
-				controller.signal
-			);
-			if (!current()) return;
-
-			if (!areEditorSessionsEquivalent(session, syncSourceSession)) {
-				const merged = applyCrdtMerges(
-					reconcileSyncResult(session, syncSourceSession, result.session),
-					session,
-					syncSourceSession,
-					result.crdtMerges
-				);
-				replaceLocalSession(mergeEditorSelections(merged.session, session, merged.mappedIds), {
-					persist: true,
-					source: 'executeSync:reconciled-result'
-				});
-				openInvitedPage(result.session, !!result.sharedSyncFailed);
-				// Let the in-flight promise settle before the controller starts the next pass.
-				void activeSync?.then(() => syncController.queueFollowUp(options));
-				return;
-			}
-
-			const merged = applyCrdtMerges(result.session, session, syncSourceSession, result.crdtMerges);
-			replaceLocalSession(mergeEditorSelections(merged.session, session, merged.mappedIds), {
-				persist: true,
-				source: 'executeSync:result'
-			});
-
-			openInvitedPage(result.session, !!result.sharedSyncFailed);
-			if (result.sharedSyncFailed) {
-				appSyncStatus = isBrowserOnline() ? 'error' : 'offline';
-				authMessage = 'Could not sync shared pages. Try syncing again.';
-				return;
-			}
-			if (options.showSuccessNotice) {
-				if (result.conflictCount > 0) {
-					showStatusNotice(
-						result.conflictCount === 1
-							? 'Sync complete with 1 conflict fork'
-							: `Sync complete with ${result.conflictCount} conflict forks`
-					);
-				} else if (result.pushedCount === 0 && result.pulledCount === 0) {
-					showStatusNotice('Sync complete (no changes)');
-				} else {
-					showStatusNotice('Sync complete');
-				}
-			}
-			appSyncStatus = getSettledAppSyncStatus(session);
-		} catch (error) {
-			if (!current()) return;
-			if (await account.handleAuthFailure(error)) {
-				appSyncStatus = getSettledAppSyncStatus(session);
-				return;
-			}
-			appSyncStatus = getFailedSyncStatus(error, isBrowserOnline());
-			if (invitedPageId) inviteStatus = 'error';
-			authMessage = getErrorMessage(error, 'Unable to sync pages.');
-		} finally {
-			syncAbort = null;
-			syncBusy = false;
-		}
-	}
-
-	function handleWindowBlur() {
-		requestImmediateSync();
-	}
-
-	function handleWindowFocus() {
-		// Grants can change while this account is away; refresh in the background.
-		if (session.pages.some((page) => page.sharedRole)) requestImmediateSync();
-	}
-
-	function handleWindowOnline() {
-		networkOnline = true;
-		appSyncStatus = getSettledAppSyncStatus(session);
-		requestImmediateSync();
-	}
-
-	function handleWindowBeforeUnload() {
-		void persistWorkspaceState(session, session);
-		requestImmediateSync();
 	}
 </script>
 
 <svelte:window
-	on:beforeunload={handleWindowBeforeUnload}
+	on:pageshow={handleWindowPageShow}
+	on:pagehide={handleWindowPageHide}
 	on:blur={handleWindowBlur}
 	on:focus={handleWindowFocus}
 	on:online={handleWindowOnline}
@@ -1589,7 +1727,7 @@
 
 <AppShell>
 	<div class="top-chrome">
-		{#if loaded && (chromeVisible || drawerOpen)}
+		{#if chromeVisible || drawerOpen}
 			<button
 				bind:this={drawerToggleButton}
 				class="drawer-toggle"
@@ -1674,14 +1812,15 @@
 				</button>
 				{#if settingsMenuOpen}
 					<FloatingMenu label="Editor settings" verticalOffset="var(--space-2)">
-						<button type="button" on:click={toggleThemeMode}>
+						<button type="button" disabled={!hydrated} on:click={toggleThemeMode}>
 							{preferences.themeMode === 'dark' ? 'Light mode' : 'Dark mode'}
 						</button>
-						<button type="button" on:click={toggleSpellcheck}>
+						<button type="button" disabled={!hydrated} on:click={toggleSpellcheck}>
 							{preferences.spellcheckEnabled ? 'Spellcheck on' : 'Spellcheck off'}
 						</button>
 						<button
 							type="button"
+							disabled={!hydrated}
 							aria-label={`Cycle word count visibility, currently ${getCountVisibilityLabel(preferences.countVisibility).toLowerCase()}`}
 							on:click={cycleWordCountVisibility}
 						>
@@ -1699,17 +1838,17 @@
 							>
 								{syncStatusLabel}
 							</button>
-							<button type="button" disabled={authBusy || syncBusy} on:click={switchAccount}>
+							<button type="button" disabled={authBusy} on:click={switchAccount}>
 								Switch Account
 							</button>
 							<button
 								type="button"
-								disabled={authBusy || syncBusy}
+								disabled={authBusy}
 								on:click={() => void account.openConnectedAccounts()}
 							>
 								Profile
 							</button>
-							<button type="button" disabled={authBusy || syncBusy} on:click={logoutCurrentAccount}>
+							<button type="button" disabled={authBusy} on:click={logoutCurrentAccount}>
 								Logout
 							</button>
 							<div class="menu-stat">{accountState.displayName}</div>
@@ -1726,6 +1865,95 @@
 			</div>
 		</Navbar>
 	</div>
+
+	{#if localSaveFailed || savingBlocked || inactiveUnsynced.length > 0 || anonymousUnsaved || updateAvailable || !storeDurable}
+		<div class="save-warnings">
+			{#if localSaveFailed}
+				<div class="save-warning" role="alert">
+					This device could not save your latest changes, so they exist only in this tab. Keep it
+					open and copy anything important.
+					<Button size="sm" onclick={retryLocalSave}>Retry saving</Button>
+				</div>
+			{:else if savingBlocked}
+				<div class="save-warning" role="alert">
+					Your saved pages are still loading. What you type now is not saved yet.
+				</div>
+			{/if}
+			{#if !storeDurable}
+				<div class="save-warning" role="alert">
+					This browser is not letting Blank keep pages on this device, so what you write is lost
+					when this tab closes.
+				</div>
+			{/if}
+			{#if updateAvailable}
+				<!-- A status, not an alert: nothing is wrong, and nothing is lost by waiting. -->
+				<div class="save-warning" role="status">
+					A new version of Blank is ready. This tab keeps running the version it loaded, and your
+					pages are saved on this device. Reload to update.
+					<Button size="sm" onclick={() => void reloadToUpdate()}>Reload</Button>
+				</div>
+			{/if}
+			{#if anonymousUnsaved}
+				<!-- A standing notice, not an interruption: a status, where the rest are alerts. -->
+				<div class="save-warning" role="status">
+					Not saved to an account. You are signed out, so these pages are kept only in this browser;
+					clearing site data or closing a private window deletes them.
+					<Button size="sm" onclick={() => void openLoginOrAccountList()}>Sign in</Button>
+					<Button size="sm" onclick={dismissAnonymousNotice}>Dismiss</Button>
+				</div>
+			{/if}
+			{#if inactiveUnsynced.length > 0}
+				<div class="save-warning" role="alert">
+					{inactiveUnsynced
+						.map((entry) => `${entry.label} (${describeUnsynced(entry.pages)})`)
+						.join(', ')}
+					{inactiveUnsynced.length === 1 ? 'has' : 'have'} changes that are not saved to
+					{inactiveUnsynced.length === 1 ? 'that account' : 'those accounts'} yet. They are kept on this
+					device and nothing is being sent while
+					{networkOnline ? 'the server cannot be reached' : "you're offline"}; they sync as soon as
+					that changes.
+					{#if networkOnline}
+						<Button size="sm" onclick={retryInactiveSync}>Try now</Button>
+					{/if}
+				</div>
+			{/if}
+		</div>
+	{/if}
+
+	{#if signOutPrompt}
+		<ConfirmModal
+			title="Sign out without saving?"
+			message={signOutPrompt.offline
+				? `You're offline, so changes to ${describeUnsynced(signOutPrompt.pages)} in this account cannot be saved to it first. Signing out now removes the account from this device, and those changes will be lost.`
+				: `Changes to ${describeUnsynced(signOutPrompt.pages)} in this account could not be saved to it just now. Signing out now removes the account from this device, and those changes will be lost.`}
+			actionLabel="Sign out anyway"
+			danger
+			onCancel={() => answerSignOutPrompt(false)}
+			onConfirm={() => answerSignOutPrompt(true)}
+		/>
+	{/if}
+
+	{#if pendingPublicLink && (linkState === 'loading' || linkState === 'offline' || linkState === 'error' || linkState === 'ready')}
+		<div
+			class="page-link-status"
+			role={linkState === 'error' || linkState === 'offline' ? 'alert' : 'status'}
+		>
+			{#if linkState === 'loading'}Opening shared page…
+			{:else if linkState === 'offline'}{linkLoadError}<Button size="sm" onclick={retryPageLink}
+					>Retry</Button
+				>
+			{:else if linkState === 'error'}{linkLoadError}<Button size="sm" onclick={retryPageLink}
+					>Retry</Button
+				>
+			{:else if shownPage.link}
+				{shownPage.access === 'edit' ? `Editing as ${linkAuthorLabel()}` : 'Viewing shared page'}
+				{#if authMessage && networkOnline}<span role="alert">{authMessage}</span><Button
+						size="sm"
+						onclick={() => device?.requestSync(currentScope(), 0)}>Retry sync</Button
+					>{/if}
+			{:else}This page is already in your workspace.{/if}
+		</div>
+	{/if}
 
 	{#if drawerOpen}
 		<button
@@ -1745,6 +1973,9 @@
 			pageId={context.pageId}
 			mode={context.mode}
 			api={pageSharingApi}
+			linkApi={pageLinkSharingApi}
+			pageTitle={workspace?.page(context.pageId)?.title ?? shownPage.title}
+			linkAccess={workspace?.page(context.pageId)?.link ?? null}
 			isPublished={() => isSharePagePublished(context.pageId)}
 			publish={(signal) => publishSharePage(context, signal)}
 			isCurrent={() => isShareCurrent(context)}
@@ -1782,21 +2013,24 @@
 	{/if}
 
 	{#if deletePage}
+		{@const target = deletePage}
 		<ConfirmModal
-			title="Delete page?"
-			message={deletePage.title}
-			actionLabel="Delete"
+			title={target.link ? 'Remove shared page?' : 'Delete page?'}
+			message={target.link && target.pending
+				? `${target.title}: edits not yet synced to the shared page will be removed from this device.`
+				: target.title}
+			actionLabel={target.link ? 'Remove' : 'Delete'}
 			danger
 			onCancel={closeDeleteModal}
-			onConfirm={() => closePage(deletePage.id)}
+			onConfirm={() => void closePage(target.id)}
 		/>
 	{/if}
 
 	<AccountDialogs
 		controller={account}
 		onExportData={downloadAccountPages}
-		exportDataDisabled={!loaded || !authUser || Boolean(accountState.contextTransition)}
-		{syncBusy}
+		exportDataDisabled={!hydrated || !authUser || Boolean(accountState.contextTransition)}
+		syncBusy={false}
 		onLogoutAccount={(sessionId, userId) => void logoutAccountSession(sessionId, userId)}
 	/>
 
@@ -1809,7 +2043,7 @@
 		/>
 	{/if}
 
-	{#if importPromptOpen && pendingAnonymousImportSession}
+	{#if importPromptOpen}
 		<Modal title="Add local data to this account?" dismissible={false}>
 			<p>
 				Do you want the notes already stored on this device added to this account's local workspace?
@@ -1840,13 +2074,19 @@
 						aria-label="Search pages"
 						on:click={() => void openSearch()}><Icon name="magnifying-glass" /></button
 					>
-					<button type="button" class="add-page" aria-label="New page" on:click={addPage}>+</button>
+					<button
+						type="button"
+						class="add-page"
+						aria-label="New page"
+						disabled={editingBlocked}
+						on:click={addPage}>+</button
+					>
 				</div>
 			</div>
 
 			<nav class="page-list" aria-label="Page tabs">
 				{#each visiblePages as page (page.id)}
-					<div class:active={page.id === session.activePageId} class="page-row">
+					<div class:active={page.id === activePageId} class="page-row">
 						{#if editingPageId === page.id}
 							<div class="page-tab page-tab-editing">
 								<input
@@ -1880,12 +2120,12 @@
 						{:else}
 							<button type="button" class="page-tab" on:click={() => selectPage(page.id)}>
 								<span class="page-title">{page.title}</span>
-								{#if page.sharedRole}<span class="shared-label"
-										>{page.sharedRole === 'view' ? 'View only' : 'Shared'}</span
+								{#if page.access !== 'owner'}<span class="shared-label"
+										>{page.access === 'view' ? 'View only' : 'Shared'}</span
 									>{/if}
 							</button>
 						{/if}
-						{#if page.sharedRole !== 'view'}
+						{#if !editingBlocked && (page.access !== 'view' || page.link)}
 							<div class="page-actions">
 								<button
 									type="button"
@@ -1898,12 +2138,14 @@
 								</button>
 								{#if menuPageId === page.id}
 									<FloatingMenu label={`Page menu for ${page.title}`}>
-										<button type="button" on:click={() => startEditingTitle(page.id)}
-											>Edit title</button
-										>
-										{#if !page.sharedRole}<button
+										{#if page.access !== 'view'}<button
 												type="button"
-												on:click={() => openDeleteModal(page.id)}>Delete</button
+												on:click={() => startEditingTitle(page.id)}>Edit title</button
+											>{/if}
+										{#if page.access === 'owner' || page.link}<button
+												type="button"
+												on:click={() => openDeleteModal(page.id)}
+												>{page.link ? 'Remove' : 'Delete'}</button
 											>{/if}
 									</FloatingMenu>
 								{/if}
@@ -1917,30 +2159,36 @@
 
 	<section class="workspace" bind:this={workspaceSection} tabindex="-1">
 		<Workspace maxWidth="calc(680px + var(--space-5) + var(--space-5))" topPadding="none">
-			{#if loaded}
-				<!-- Keep a departing editor's blur/selection events tied to its own page ID. -->
-				{#each [activePage] as page (page.id)}
-					{#if page.sharedRole === 'view'}
-						<p class="view-only" role="status">View only</p>
-					{/if}
-					<Editor
-						readOnly={page.sharedRole === 'view'}
-						resetHistoryOnExternalText
-						initialState={{
-							text: page.content,
-							selectionStart: page.selectionStart,
-							selectionEnd: page.selectionEnd
-						}}
-						spellcheckEnabled={preferences.spellcheckEnabled}
-						onFocusChange={handleEditorFocusChange}
-						onChange={(state) => updateActivePage({ pageId: page.id, state })}
-						onDocumentChange={(document) => {
-							editorDocument = document;
-							editorDocumentPageId = page.id;
-						}}
-					/>
-				{/each}
+			{#if editingBlocked}
+				<p class="local-read-status" role="alert">
+					Couldn't read your saved pages. They haven't been changed, and editing is off. Reload to
+					try again.
+				</p>
 			{/if}
+			<!-- Keep a departing editor's blur/selection events tied to its own page ID. -->
+			{#each workspace ? [shownPage] : [] as page (page.id)}
+				{#if page.access === 'view'}
+					<p class="view-only" role="status">View only</p>
+				{/if}
+				<Editor
+					autofocus={!suppressEditorFocus}
+					{readOnly}
+					resetHistoryOnExternalText
+					remoteCursors={page.id === activePage?.id ? remoteCursors : []}
+					initialState={{
+						text: page.content,
+						selectionStart: page.selectionStart,
+						selectionEnd: page.selectionEnd
+					}}
+					spellcheckEnabled={preferences.spellcheckEnabled}
+					onFocusChange={() => publishCursor()}
+					onChange={(state) => handleEditorChange(page.id, state)}
+					onDocumentChange={(document) => {
+						editorDocument = document;
+						editorDocumentPageId = page.id;
+					}}
+				/>
+			{/each}
 		</Workspace>
 	</section>
 
@@ -2032,6 +2280,44 @@
 </AppShell>
 
 <style>
+	.save-warnings {
+		position: fixed;
+		z-index: 29;
+		inset-inline: var(--space-3);
+		bottom: var(--space-3);
+		max-width: 36rem;
+		margin-inline: auto;
+		display: grid;
+		gap: var(--space-2);
+	}
+
+	.save-warning {
+		padding: var(--space-2) var(--space-3);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-2);
+		background: var(--color-bg);
+		box-shadow: var(--shadow-2);
+		font-size: var(--font-size-sm);
+	}
+
+	.page-link-status {
+		position: fixed;
+		z-index: 28;
+		inset-inline: var(--space-3);
+		bottom: var(--space-3);
+		max-width: 36rem;
+		margin-inline: auto;
+		padding: var(--space-2) var(--space-3);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-2);
+		background: var(--color-bg);
+		box-shadow: var(--shadow-2);
+		font-size: var(--font-size-sm);
+	}
+	.save-warning :global(button),
+	.page-link-status :global(button) {
+		margin-inline-start: var(--space-2);
+	}
 	.invite-notice {
 		position: fixed;
 		z-index: 29;
@@ -2372,6 +2658,7 @@
 	}
 
 	.shared-label,
+	.local-read-status,
 	.view-only {
 		color: var(--color-muted);
 		font-size: var(--font-size-xs);

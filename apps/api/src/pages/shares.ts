@@ -5,6 +5,7 @@ import { readJson } from '../http/json.ts';
 import { requireActiveSession } from '../auth/session-store.ts';
 import { supabaseRest } from '../supabase/client.ts';
 import type { Env, RequestContext } from '../types.ts';
+import { notifyLiveRoom } from './live.ts';
 
 export type PageShareRole = 'view' | 'edit';
 
@@ -45,30 +46,14 @@ export async function handlePageShares(
 	}
 
 	if (path === '/pages/shared') {
-		if (request.method === 'GET') {
-			return supabaseRest(env, active, '/rpc/shared_pages', {
-				method: 'POST',
-				schema: 'blank',
-				body: {}
-			});
-		}
-		if (request.method === 'POST') {
-			const body = await readJson<Record<string, unknown>>(request);
-			const expectedRevision = body.expected_revision;
-			if (
-				typeof expectedRevision !== 'number' ||
-				!Number.isSafeInteger(expectedRevision) ||
-				expectedRevision < 1
-			) {
-				throw new ApiError(400, 'Expected revision is required. Refresh the page and try again.');
-			}
-			return supabaseRest(env, active, '/rpc/write_shared_page', {
-				method: 'POST',
-				schema: 'blank',
-				body: { p_page: normalizeSharedPageEdit(body), p_expected_revision: expectedRevision }
-			});
-		}
-		throw new ApiError(405, 'Method not allowed.');
+		// The pages shared with this account, without their text. Their documents come
+		// through `/pages/:id/doc`, which checks access again on every read and write.
+		if (request.method !== 'GET') throw new ApiError(405, 'Method not allowed.');
+		return supabaseRest(env, active, '/rpc/shared_page_feed', {
+			method: 'POST',
+			schema: 'blank',
+			body: {}
+		});
 	}
 
 	const invitation = INVITATIONS_PATH.exec(path);
@@ -84,13 +69,15 @@ export async function handlePageShares(
 		if (contentType !== 'application/json') throw new ApiError(415, 'Expected a JSON request.');
 		const pageId = normalizePageId(decodePathSegment(invitation[1]));
 		const body = await readJson<Record<string, unknown> | null>(request);
-		return inviteToPage(
+		const result = await inviteToPage(
 			env,
 			active,
 			pageId,
 			normalizeShareEmail(body?.email),
 			normalizeShareRole(body?.role)
 		);
+		await reauthorizeLiveRoom(env, pageId);
+		return result;
 	}
 
 	const match = SHARES_PATH.exec(path)!;
@@ -122,19 +109,30 @@ export async function handlePageShares(
 				}
 			);
 			if (result?.no_account === true) throw new ApiError(422, 'No ez account');
+			await reauthorizeLiveRoom(env, pageId);
 			return result;
 		}
 		throw new ApiError(405, 'Method not allowed.');
 	}
 
 	if (request.method === 'DELETE') {
-		return supabaseRest(env, active, '/rpc/unshare_page', {
+		const result = await supabaseRest(env, active, '/rpc/unshare_page', {
 			method: 'POST',
 			schema: 'blank',
 			body: { p_page_id: pageId, p_email: normalizeShareEmail(decodePathSegment(emailSegment)) }
 		});
+		await reauthorizeLiveRoom(env, pageId);
+		return result;
 	}
 	throw new ApiError(405, 'Method not allowed.');
+}
+
+/**
+ * Collaborators connected to the page's live room reconnect, so a changed or removed share
+ * takes effect at once instead of when their connection's authorization runs out.
+ */
+function reauthorizeLiveRoom(env: Env, pageId: string) {
+	return notifyLiveRoom(env, pageId, { type: 'reauthorize', scope: 'shared' });
 }
 
 export function normalizeShareEmail(value: unknown) {
@@ -150,19 +148,6 @@ export function normalizeShareRole(value: unknown): PageShareRole {
 		throw new ApiError(400, 'Share role must be view or edit.');
 	}
 	return value;
-}
-
-/** Editors may change only the title and content; ownership and deletion stay with the owner. */
-export function normalizeSharedPageEdit(body: Record<string, unknown>) {
-	const id = normalizePageId(body.id);
-	if (typeof body.title !== 'string' || typeof body.content !== 'string') {
-		throw new ApiError(400, 'Page title and content are required.');
-	}
-	const updatedAt = body.updated_at;
-	if (typeof updatedAt !== 'string' || Number.isNaN(Date.parse(updatedAt))) {
-		throw new ApiError(400, 'Page updated_at is required.');
-	}
-	return { id, title: body.title, content: body.content, updated_at: updatedAt };
 }
 
 function normalizePageId(value: unknown) {

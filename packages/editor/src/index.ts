@@ -3,3 +3,5 @@ export { buildDocument, type EditorDocument } from './basic/parser';
 export type { BlockNode, InlineNode } from './basic/ast';
 export { renderExportContent, type ExportMode } from './basic/export';
 export type { EditorState } from './basic/history';
+export type { RemoteCursor } from './basic/remote-cursors';
+export { rebaseText } from './basic/rebase';

@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { AuthClient, AuthSessionResponse, AuthSessionSummary } from '@ez/auth';
-import { createAccountDataController, type AccountDataAdapter } from '../src/index.ts';
+import {
+	createAccountDataController,
+	type AccountDataAdapter,
+	type OfflineAuthStore,
+	type PendingAuthActions
+} from '../src/index.ts';
 
 const userA = createSession('session-a', 'user-a', true);
 const userB = createSession('session-b', 'user-b', false);
@@ -432,6 +437,158 @@ test('display name loads from cached session and saves without changing auth use
 	assert.equal(account.getState().connectedAccountsOpen, false);
 	assert.deepEqual(notices, ['Profile saved']);
 	account.destroy();
+});
+
+test('profiles without the public username opt-in never show or load a username', async () => {
+	const auth = createAuthClient({ activeSession: userA, sessions: [userA] });
+	auth.getIdentities = async () => ({ identities: [] });
+	delete auth.getUsername;
+	delete auth.updateUsername;
+	const account = createAccountDataController({ authClient: auth, adapter: createDataAdapter() });
+	try {
+		await account.initialize();
+		await account.openConnectedAccounts();
+		assert.equal(account.getState().usernameEnabled, false);
+		assert.equal(account.getState().username, null);
+		await account.saveUsername();
+		assert.equal(account.getState().usernameSaving, false);
+	} finally {
+		account.destroy();
+	}
+});
+
+test('public username claims remain separate from display names and surface global conflicts', async () => {
+	const auth = createAuthClient({ activeSession: userA, sessions: [userA] });
+	auth.getIdentities = async () => ({ identities: [] });
+	auth.getUsername = async () => ({ username: null, usernameSlug: null });
+	let submitted = '';
+	auth.updateUsername = async (username) => {
+		submitted = username;
+		return { username, usernameSlug: 'bob-marley' };
+	};
+	const account = createAccountDataController({ authClient: auth, adapter: createDataAdapter() });
+	assert.equal(account.getState().usernameEnabled, true);
+	await account.initialize();
+	await account.openConnectedAccounts();
+	assert.equal(account.getState().username, null);
+	account.setUsernameDraft('Bob Marley');
+	await account.saveUsername();
+	assert.equal(submitted, 'Bob Marley');
+	assert.equal(account.getState().username, 'Bob Marley');
+	assert.equal(account.getState().usernameSlug, 'bob-marley');
+	assert.equal(account.getState().displayName, userA.displayName);
+	assert.equal(account.getState().connectedAccountsOpen, true);
+
+	auth.updateUsername = async () => {
+		throw new Error('That username is already taken. Choose another.');
+	};
+	account.setUsernameDraft('Bob Marley');
+	await account.saveUsername();
+	assert.equal(account.getState().usernameError, 'That username is already taken. Choose another.');
+	assert.equal(account.getState().username, 'Bob Marley');
+	account.destroy();
+});
+
+test('a failed username read keeps the claimed username and blocks new claims until retried', async () => {
+	const auth = createAuthClient({ activeSession: userA, sessions: [userA] });
+	auth.getIdentities = async () => ({ identities: [] });
+	let failRead = false;
+	auth.getUsername = async () => {
+		if (failRead) throw new Error('Service unavailable');
+		return { username: 'Bob Marley', usernameSlug: 'bob-marley' };
+	};
+	let claims = 0;
+	auth.updateUsername = async (username) => {
+		claims += 1;
+		return { username, usernameSlug: 'other' };
+	};
+	const account = createAccountDataController({ authClient: auth, adapter: createDataAdapter() });
+	try {
+		await account.initialize();
+		await account.openConnectedAccounts();
+		assert.equal(account.getState().usernameSlug, 'bob-marley');
+
+		failRead = true;
+		await account.openConnectedAccounts();
+		assert.equal(account.getState().username, 'Bob Marley');
+		assert.equal(account.getState().usernameSlug, 'bob-marley');
+		assert.equal(account.getState().usernameLoadFailed, true);
+		assert.notEqual(account.getState().usernameError, '');
+		account.setUsernameDraft('Someone Else');
+		await account.saveUsername();
+		assert.equal(claims, 0);
+		assert.equal(account.getState().usernameDraft, 'Bob Marley');
+
+		failRead = false;
+		await account.openConnectedAccounts();
+		assert.equal(account.getState().usernameLoadFailed, false);
+		assert.equal(account.getState().usernameError, '');
+	} finally {
+		account.destroy();
+	}
+});
+
+test('a username read that fails on first open does not invite a claim', async () => {
+	const auth = createAuthClient({ activeSession: userA, sessions: [userA] });
+	auth.getIdentities = async () => ({ identities: [] });
+	auth.getUsername = async () => {
+		throw new Error('Service unavailable');
+	};
+	let claims = 0;
+	auth.updateUsername = async (username) => {
+		claims += 1;
+		return { username, usernameSlug: 'claimed' };
+	};
+	const account = createAccountDataController({ authClient: auth, adapter: createDataAdapter() });
+	try {
+		await account.initialize();
+		await account.openConnectedAccounts();
+		assert.equal(account.getState().usernameLoadFailed, true);
+		account.setUsernameDraft('New Name');
+		await account.saveUsername();
+		assert.equal(claims, 0);
+	} finally {
+		account.destroy();
+	}
+});
+
+test('switching accounts clears the cached public username until the new profile is loaded', async () => {
+	const inactiveB = { ...userB, active: false };
+	const activeB = { ...userB, active: true };
+	const auth = createAuthClient({
+		activeSession: userA,
+		sessions: [userA, inactiveB],
+		switchResponse: { activeSession: activeB, sessions: [userA, activeB] }
+	});
+	auth.getIdentities = async () => ({ identities: [] });
+	auth.getUsername = async () => ({ username: 'Alice', usernameSlug: 'alice' });
+	let switchCalls = 0;
+	auth.switchSession = async () => {
+		switchCalls += 1;
+		return { activeSession: activeB, sessions: [userA, activeB] };
+	};
+	const account = createAccountDataController({ authClient: auth, adapter: createDataAdapter() });
+
+	try {
+		await account.initialize();
+		await account.openConnectedAccounts();
+		assert.equal(account.getState().username, 'Alice');
+		assert.equal(account.getState().authBusy, false);
+		assert.equal(
+			account.getState().sessions.find((session) => session.sessionId === activeB.sessionId)
+				?.active,
+			false
+		);
+		await account.selectAccountSession(activeB.sessionId);
+
+		assert.equal(switchCalls, 1);
+		assert.equal(account.getState().user?.userId, activeB.userId);
+		assert.equal(account.getState().username, null);
+		assert.equal(account.getState().usernameSlug, null);
+		assert.equal(account.getState().usernameDraft, '');
+	} finally {
+		account.destroy();
+	}
 });
 
 test('signing in with the current account reuses the account list as a confirmation popup', async () => {
@@ -1083,3 +1240,728 @@ async function waitFor(predicate: () => boolean, timeoutMs = 1000) {
 		await new Promise((resolve) => setTimeout(resolve, 0));
 	}
 }
+
+function memoryOfflineStore(initial?: AuthSessionSummary[]): OfflineAuthStore & {
+	pending: PendingAuthActions;
+	sessions: AuthSessionSummary[] | null;
+} {
+	const store = {
+		sessions: initial ?? null,
+		pending: { switchTo: null, signOuts: [] } as PendingAuthActions,
+		readSessions: () => store.sessions,
+		writeSessions: (sessions: AuthSessionSummary[]) => {
+			store.sessions = sessions;
+		},
+		readPending: () => store.pending,
+		writePending: (pending: PendingAuthActions) => {
+			store.pending = pending;
+		}
+	};
+	return store;
+}
+
+function recordingClient(sessions: AuthSessionSummary[]) {
+	const calls: string[] = [];
+	const base = createAuthClient({
+		activeSession: sessions.find((s) => s.active) ?? null,
+		sessions
+	});
+	const client: AuthClient = {
+		...base,
+		async logout(options) {
+			calls.push(`logout:${options?.sessionId}`);
+			return base.logout(options);
+		},
+		async switchSession(sessionId) {
+			calls.push(`switch:${sessionId}`);
+			return base.switchSession(sessionId);
+		},
+		async useAnonymous() {
+			calls.push('anonymous');
+			return base.useAnonymous();
+		}
+	};
+	return { client, calls };
+}
+
+test('signing out asks the app first, and keeps the account when it says no', async () => {
+	const requests: unknown[] = [];
+	const { client, calls } = recordingClient([userA]);
+	const adapter = {
+		...createDataAdapter(),
+		async beforeSignOut(request: unknown) {
+			requests.push(request);
+			return false;
+		}
+	};
+	const account = createAccountDataController({ authClient: client, adapter });
+	await account.initialize();
+	await account.logoutCurrentAccount();
+
+	assert.deepEqual(requests, [
+		{ userId: 'user-a', sessionId: userA.sessionId, active: true, online: true }
+	]);
+	assert.deepEqual(calls, [], 'the server was not asked to sign out');
+	assert.deepEqual(adapter.deletedUserIds, [], 'nothing was removed from this device');
+	assert.equal(account.getState().user?.userId, 'user-a');
+	account.destroy();
+});
+
+test('switching accounts never asks about signing out, online or offline', async () => {
+	let asked = 0;
+	const { client } = recordingClient([userA, userB]);
+	let online = true;
+	const adapter = {
+		...createDataAdapter(),
+		async beforeSignOut() {
+			asked += 1;
+			return true;
+		}
+	};
+	const account = createAccountDataController({
+		authClient: client,
+		adapter,
+		isOnline: () => online,
+		offlineStore: memoryOfflineStore()
+	});
+	await account.initialize({ initialUser: userA });
+	online = false;
+	await account.selectAccountSession('session-b');
+	assert.equal(asked, 0);
+	assert.equal(account.getState().user?.userId, 'user-b');
+	account.destroy();
+});
+
+test('an account can be switched to while offline, and the server learns of it on reconnect', async () => {
+	const userB = createSession('session-b', 'user-b', false);
+	const sessions = [{ ...userA, active: true }, userB];
+	const { client, calls } = recordingClient(sessions);
+	let online = true;
+	const store = memoryOfflineStore();
+	const adapter = createDataAdapter();
+	const account = createAccountDataController({
+		authClient: client,
+		adapter,
+		isOnline: () => online,
+		offlineStore: store
+	});
+	await account.initialize({ initialUser: sessions[0] });
+	calls.length = 0;
+
+	online = false;
+	await account.selectAccountSession('session-b');
+
+	assert.equal(account.getState().user?.userId, 'user-b');
+	assert.equal(account.getState().data, 'account:user-b', 'its saved pages loaded locally');
+	assert.deepEqual(calls, [], 'nothing was sent while offline');
+	assert.equal(store.pending.switchTo, 'session-b');
+	assert.equal(account.getState().sessions.find((entry) => entry.active)?.userId, 'user-b');
+
+	online = true;
+	await account.connectionReturned();
+	assert.ok(calls.includes('switch:session-b'));
+	assert.equal(store.pending.switchTo, null);
+	account.destroy();
+});
+
+test('a tab that starts offline lists the accounts this device already knows', async () => {
+	const userB = createSession('session-b', 'user-b', false);
+	const store = memoryOfflineStore([{ ...userA, active: true }, userB]);
+	const { client } = recordingClient([userA, userB]);
+	const account = createAccountDataController({
+		authClient: client,
+		adapter: createDataAdapter(),
+		isOnline: () => false,
+		offlineStore: store
+	});
+	await account.initialize({ initialUser: { ...userA, active: true } });
+	assert.deepEqual(
+		account.getState().sessions.map((entry) => [entry.userId, entry.active]),
+		[
+			['user-a', true],
+			['user-b', false]
+		]
+	);
+	account.destroy();
+});
+
+test('signing out offline removes the account here now and ends its session when back online', async () => {
+	const userB = createSession('session-b', 'user-b', false);
+	const sessions = [{ ...userA, active: true }, userB];
+	const { client, calls } = recordingClient(sessions);
+	let online = true;
+	const store = memoryOfflineStore();
+	const adapter = createDataAdapter();
+	const account = createAccountDataController({
+		authClient: client,
+		adapter,
+		isOnline: () => online,
+		offlineStore: store
+	});
+	await account.initialize({ initialUser: sessions[0] });
+	calls.length = 0;
+
+	online = false;
+	await account.logoutCurrentAccount();
+
+	assert.deepEqual(adapter.deletedUserIds, ['user-a']);
+	assert.deepEqual(calls, []);
+	assert.equal(account.getState().user?.userId, 'user-b', 'the next account is shown');
+	assert.deepEqual(store.pending.signOuts, [{ sessionId: userA.sessionId, userId: 'user-a' }]);
+
+	online = true;
+	await account.connectionReturned();
+	assert.ok(calls.includes(`logout:${userA.sessionId}`));
+	assert.equal(store.pending.signOuts.length, 0);
+	account.destroy();
+});
+
+test('without an offline store, signing out offline is refused as before', async () => {
+	const { client, calls } = recordingClient([userA]);
+	const adapter = createDataAdapter();
+	const account = createAccountDataController({
+		authClient: client,
+		adapter,
+		isOnline: () => false
+	});
+	await account.initialize({ initialUser: { ...userA, active: true } });
+	await account.logoutCurrentAccount();
+	assert.deepEqual(calls, []);
+	assert.deepEqual(adapter.deletedUserIds, []);
+	assert.match(account.getState().authMessage, /offline/i);
+	account.destroy();
+});
+
+test('offline, the account list opens from the accounts this device already knows', async () => {
+	const { client } = recordingClient([userA, userB]);
+	const store = memoryOfflineStore([{ ...userA, active: true }, userB]);
+	const account = createAccountDataController({
+		authClient: client,
+		adapter: createDataAdapter(),
+		isOnline: () => false,
+		offlineStore: store
+	});
+	await account.initialize({ initialUser: { ...userA, active: true } });
+	await account.openLoginOrAccountList();
+	assert.equal(account.getState().accountModalOpen, true);
+	assert.equal(account.getState().loginModalOpen, false);
+	assert.equal(account.getState().sessions.length, 2);
+	account.destroy();
+});
+
+test('offline with no known accounts, opening the list still shows the offline login message', async () => {
+	const { client } = recordingClient([]);
+	const account = createAccountDataController({
+		authClient: client,
+		adapter: createDataAdapter(),
+		isOnline: () => false,
+		offlineStore: memoryOfflineStore()
+	});
+	await account.initialize();
+	await account.openLoginOrAccountList();
+	assert.equal(account.getState().loginModalOpen, true);
+	assert.match(account.getState().authMessage, /offline/i);
+	account.destroy();
+});
+
+/** A server that remembers which session is active and can fail the next call of a kind. */
+function statefulClient(initial: AuthSessionSummary[]) {
+	let sessions = initial.map((entry) => ({ ...entry }));
+	const calls: string[] = [];
+	const failNext = new Map<string, Error>();
+	const down = new Set<string>();
+	const respond = (): AuthSessionResponse => ({
+		activeSession: sessions.find((entry) => entry.active) ?? null,
+		sessions: sessions.map((entry) => ({ ...entry }))
+	});
+	const activate = (sessionId: string | null) => {
+		sessions = sessions.map((entry) => ({ ...entry, active: entry.sessionId === sessionId }));
+	};
+	const fail = (kind: string) => {
+		if (down.has(kind)) throw new TypeError('Failed to fetch');
+		const error = failNext.get(kind);
+		if (error) {
+			failNext.delete(kind);
+			throw error;
+		}
+	};
+	const base = createAuthClient({ activeSession: null, sessions: [] });
+	const client: AuthClient = {
+		...base,
+		async getSession() {
+			calls.push('session');
+			fail('session');
+			return respond();
+		},
+		async getAccounts() {
+			return respond();
+		},
+		async verify() {
+			calls.push('verify');
+			fail('verify');
+			const signedIn = initial.find((entry) => entry.userId === 'user-a')!;
+			if (!sessions.some((entry) => entry.sessionId === signedIn.sessionId))
+				sessions.push({ ...signedIn });
+			activate(signedIn.sessionId);
+			return respond();
+		},
+		async switchSession(sessionId) {
+			calls.push(`switch:${sessionId}`);
+			fail('switch');
+			activate(sessionId);
+			return respond();
+		},
+		async useAnonymous() {
+			calls.push('anonymous');
+			fail('anonymous');
+			activate(null);
+			return respond();
+		},
+		async logout(options) {
+			calls.push(`logout:${options?.sessionId}`);
+			fail('logout');
+			sessions = sessions.filter((entry) => entry.sessionId !== options?.sessionId);
+			return respond();
+		}
+	};
+	return { client, calls, failNext, down, sessions: () => sessions };
+}
+
+test('signing an account back in online cancels its sign-out queued offline', async () => {
+	const userC = createSession('session-c', 'user-c', false);
+	const server = statefulClient([{ ...userA, active: true }, userB, userC]);
+	let online = true;
+	const store = memoryOfflineStore();
+	const account = createAccountDataController({
+		authClient: server.client,
+		adapter: createDataAdapter(),
+		isOnline: () => online,
+		offlineStore: store
+	});
+	await account.initialize({ initialUser: { ...userA, active: true } });
+
+	online = false;
+	await account.logoutCurrentAccount();
+	assert.equal(account.getState().user?.userId, 'user-b');
+
+	online = true;
+	server.failNext.set('logout', new TypeError('Failed to fetch'));
+	await account.connectionReturned();
+	assert.deepEqual(store.pending.signOuts, [{ sessionId: userA.sessionId, userId: 'user-a' }]);
+
+	account.openLoginFlow();
+	await account.submitLogin('user-a@example.com');
+	await account.verifyOtpCode('12345678');
+	assert.equal(account.getState().user?.userId, 'user-a');
+	server.calls.length = 0;
+
+	await account.connectionReturned();
+	assert.deepEqual(server.calls, [], 'nothing queued earlier is replayed');
+	assert.ok(server.sessions().some((entry) => entry.sessionId === userA.sessionId && entry.active));
+	assert.equal(account.getState().user?.userId, 'user-a');
+	assert.deepEqual(store.pending, { switchTo: null, signOuts: [] });
+	account.destroy();
+});
+
+test('switching accounts online cancels a switch queued offline', async () => {
+	const userC = createSession('session-c', 'user-c', false);
+	const server = statefulClient([{ ...userA, active: true }, userB, userC]);
+	let online = true;
+	const store = memoryOfflineStore();
+	const account = createAccountDataController({
+		authClient: server.client,
+		adapter: createDataAdapter(),
+		isOnline: () => online,
+		offlineStore: store
+	});
+	await account.initialize({ initialUser: { ...userA, active: true } });
+
+	online = false;
+	await account.selectAccountSession('session-b');
+	online = true;
+	server.failNext.set('switch', new TypeError('Failed to fetch'));
+	await account.connectionReturned();
+	assert.equal(store.pending.switchTo, 'session-b');
+
+	await account.selectAccountSession('session-c');
+	assert.equal(account.getState().user?.userId, 'user-c');
+	server.calls.length = 0;
+
+	await account.connectionReturned();
+	assert.deepEqual(server.calls, []);
+	assert.equal(server.sessions().find((entry) => entry.active)?.sessionId, 'session-c');
+	assert.equal(account.getState().user?.userId, 'user-c');
+	account.destroy();
+});
+
+test('an online switch that fails keeps what was queued offline', async () => {
+	const userC = createSession('session-c', 'user-c', false);
+	const server = statefulClient([{ ...userA, active: true }, userB, userC]);
+	let online = true;
+	const store = memoryOfflineStore();
+	const account = createAccountDataController({
+		authClient: server.client,
+		adapter: createDataAdapter(),
+		isOnline: () => online,
+		offlineStore: store
+	});
+	await account.initialize({ initialUser: { ...userA, active: true } });
+
+	online = false;
+	await account.logoutCurrentAccount();
+	online = true;
+	server.failNext.set('logout', new TypeError('Failed to fetch'));
+	await account.connectionReturned();
+	const queued = structuredClone(store.pending);
+
+	server.failNext.set('switch', Object.assign(new Error('Server error'), { status: 500 }));
+	await account.selectAccountSession('session-c');
+	assert.deepEqual(store.pending, queued);
+
+	server.calls.length = 0;
+	await account.connectionReturned();
+	assert.ok(server.calls.includes(`logout:${userA.sessionId}`));
+	assert.ok(!server.sessions().some((entry) => entry.sessionId === userA.sessionId));
+	assert.deepEqual(store.pending, { switchTo: null, signOuts: [] });
+	account.destroy();
+});
+
+test('signing out another account online keeps a switch queued offline', async () => {
+	const userC = createSession('session-c', 'user-c', false);
+	const server = statefulClient([{ ...userA, active: true }, userB, userC]);
+	let online = true;
+	const store = memoryOfflineStore();
+	const account = createAccountDataController({
+		authClient: server.client,
+		adapter: createDataAdapter(),
+		isOnline: () => online,
+		offlineStore: store
+	});
+	await account.initialize({ initialUser: { ...userA, active: true } });
+
+	online = false;
+	await account.selectAccountSession('session-b');
+	assert.equal(account.getState().user?.userId, 'user-b');
+	online = true;
+	server.failNext.set('switch', new TypeError('Failed to fetch'));
+	await account.connectionReturned();
+	assert.equal(store.pending.switchTo, 'session-b');
+
+	await account.logoutAccountSession('session-c', 'user-c');
+	assert.ok(!server.sessions().some((entry) => entry.sessionId === 'session-c'));
+	assert.equal(account.getState().user?.userId, 'user-b', 'the tab stays on the chosen account');
+	assert.ok(!account.getState().sessions.some((entry) => entry.sessionId === 'session-c'));
+
+	await account.connectionReturned();
+	assert.equal(server.sessions().find((entry) => entry.active)?.sessionId, 'session-b');
+	await waitFor(() => account.getState().user?.userId === 'user-b');
+	assert.deepEqual(store.pending, { switchTo: null, signOuts: [] });
+	account.destroy();
+});
+
+async function switchedOfflineWhileSwitchesFail() {
+	const userC = createSession('session-c', 'user-c', false);
+	const server = statefulClient([{ ...userA, active: true }, userB, userC]);
+	let online = true;
+	const store = memoryOfflineStore();
+	const account = createAccountDataController({
+		authClient: server.client,
+		adapter: createDataAdapter(),
+		isOnline: () => online,
+		offlineStore: store
+	});
+	await account.initialize({ initialUser: { ...userA, active: true } });
+	online = false;
+	await account.selectAccountSession('session-b');
+	online = true;
+	server.down.add('switch');
+	await account.connectionReturned();
+	assert.equal(store.pending.switchTo, 'session-b');
+	assert.equal(server.sessions().find((entry) => entry.active)?.sessionId, userA.sessionId);
+	return { server, store, account };
+}
+
+test('signing out the account the server still has active keeps the tab on the account chosen offline', async () => {
+	const { server, store, account } = await switchedOfflineWhileSwitchesFail();
+
+	await account.logoutAccountSession(userA.sessionId, 'user-a');
+	assert.ok(!server.sessions().some((entry) => entry.sessionId === userA.sessionId));
+	assert.equal(account.getState().user?.userId, 'user-b');
+	assert.equal(store.pending.switchTo, 'session-b');
+
+	server.down.clear();
+	await account.connectionReturned();
+	assert.equal(server.sessions().find((entry) => entry.active)?.sessionId, 'session-b');
+	assert.equal(account.getState().user?.userId, 'user-b');
+	account.destroy();
+});
+
+test('a session refresh keeps the account chosen offline while the switch cannot be sent', async () => {
+	const { store, account } = await switchedOfflineWhileSwitchesFail();
+
+	await account.handleAuthFailure(new Error('No active session'));
+	assert.equal(account.getState().user?.userId, 'user-b');
+	assert.equal(store.pending.switchTo, 'session-b');
+	account.destroy();
+});
+
+test('a tab that starts while an offline switch cannot be sent shows the account chosen offline', async () => {
+	const { server, store, account } = await switchedOfflineWhileSwitchesFail();
+	account.destroy();
+
+	const restarted = createAccountDataController({
+		authClient: server.client,
+		adapter: createDataAdapter(),
+		isOnline: () => true,
+		offlineStore: store
+	});
+	await restarted.initialize({ initialUser: { ...userB, active: true } });
+	assert.equal(restarted.getState().user?.userId, 'user-b');
+	assert.equal(restarted.getState().data, 'account:user-b');
+	assert.equal(store.pending.switchTo, 'session-b');
+	restarted.destroy();
+});
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+
+/** Blank with a switch to B queued offline that cannot reach the server, and its channel. */
+async function blankWithQueuedSwitch() {
+	const userC = createSession('session-c', 'user-c', false);
+	const server = statefulClient([{ ...userA, active: true }, userB, userC]);
+	const channelName = `cross-app-${Math.random()}`;
+	let online = true;
+	const store = memoryOfflineStore();
+	const blank = createAccountDataController({
+		authClient: server.client,
+		adapter: createDataAdapter(),
+		isOnline: () => online,
+		offlineStore: store,
+		appName: 'blank',
+		channelName
+	});
+	await blank.initialize({ initialUser: { ...userA, active: true } });
+	online = false;
+	await blank.selectAccountSession('session-b');
+	online = true;
+	server.down.add('switch');
+	await blank.connectionReturned();
+	assert.equal(store.pending.switchTo, 'session-b');
+	assert.equal(typeof store.pending.switchQueuedAt, 'number');
+	server.down.clear();
+	return {
+		server,
+		store,
+		blank,
+		channelName,
+		setOnline: (value: boolean) => {
+			online = value;
+		}
+	};
+}
+
+test('a sign-in or switch made later in another app replaces a switch queued offline', async () => {
+	const { server, store, blank, channelName } = await blankWithQueuedSwitch();
+	const journey = createAccountDataController({
+		authClient: server.client,
+		adapter: createDataAdapter(),
+		appName: 'journey',
+		channelName
+	});
+	await journey.initialize({ initialUser: { ...userA, active: true } });
+	await settle();
+	await journey.selectAccountSession('session-c');
+	server.calls.length = 0;
+
+	await waitFor(() => blank.getState().user?.userId === 'user-c');
+	assert.equal(store.pending.switchTo, null);
+	await blank.connectionReturned();
+	assert.ok(!server.calls.includes('switch:session-b'), 'the stale switch is never sent');
+	assert.equal(server.sessions().find((entry) => entry.active)?.sessionId, 'session-c');
+
+	// What was dropped stays dropped after a restart.
+	blank.destroy();
+	const restarted = createAccountDataController({
+		authClient: server.client,
+		adapter: createDataAdapter(),
+		offlineStore: store,
+		appName: 'blank',
+		channelName
+	});
+	await restarted.initialize({
+		initialUser: { ...createSession('session-c', 'user-c', true) }
+	});
+	assert.ok(!server.calls.includes('switch:session-b'));
+	assert.equal(server.sessions().find((entry) => entry.active)?.sessionId, 'session-c');
+	assert.equal(restarted.getState().user?.userId, 'user-c');
+	restarted.destroy();
+	journey.destroy();
+});
+
+test('a broadcast names its app and when the switch behind it succeeded', async () => {
+	const server = statefulClient([{ ...userA, active: true }, userB]);
+	const channelName = `cross-app-${Math.random()}`;
+	const received: unknown[] = [];
+	const listener = new BroadcastChannel(channelName);
+	listener.onmessage = (event) => received.push(event.data);
+	const journey = createAccountDataController({
+		authClient: server.client,
+		adapter: createDataAdapter(),
+		appName: 'journey',
+		channelName
+	});
+	await journey.initialize({ initialUser: { ...userA, active: true } });
+	const before = Date.now();
+	await journey.selectAccountSession('session-b');
+	const after = Date.now();
+	await waitFor(() => received.length > 0);
+	const message = received.at(-1) as Record<string, unknown>;
+	assert.equal(message.type, 'auth-session-updated');
+	assert.equal(message.sessionId, 'session-b');
+	assert.equal(message.app, 'journey');
+	assert.ok(typeof message.chosenAt === 'number');
+	assert.ok((message.chosenAt as number) >= before && (message.chosenAt as number) <= after);
+	listener.close();
+	journey.destroy();
+});
+
+for (const [label, extra] of [
+	['from the same app', { app: 'blank', chosenAt: Number.MAX_SAFE_INTEGER }],
+	['without an app name', { chosenAt: Number.MAX_SAFE_INTEGER }],
+	['without a time', { app: 'journey' }],
+	['from before the switch was queued', { app: 'journey', chosenAt: 1 }]
+] as const) {
+	test(`a broadcast ${label} keeps a switch queued offline`, async () => {
+		const { server, store, blank, channelName } = await blankWithQueuedSwitch();
+		await server.client.switchSession('session-c');
+		server.down.add('switch');
+		const channel = new BroadcastChannel(channelName);
+		channel.postMessage({
+			type: 'auth-session-updated',
+			sourceTabId: 'other-tab',
+			userId: 'user-c',
+			sessionId: 'session-c',
+			...extra
+		});
+		await settle();
+		await waitFor(() => !blank.getState().authBusy);
+		assert.equal(store.pending.switchTo, 'session-b');
+		assert.equal(blank.getState().user?.userId, 'user-b');
+		channel.close();
+		blank.destroy();
+	});
+}
+
+test("another app's switch leaves a sign-out of a different session queued", async () => {
+	const { server, store, blank, channelName, setOnline } = await blankWithQueuedSwitch();
+	setOnline(false);
+	await blank.logoutAccountSession('session-c', 'user-c');
+	assert.deepEqual(store.pending.signOuts, [{ sessionId: 'session-c', userId: 'user-c' }]);
+	setOnline(true);
+	server.down.add('logout');
+	server.down.add('switch');
+
+	const channel = new BroadcastChannel(channelName);
+	channel.postMessage({
+		type: 'auth-session-updated',
+		sourceTabId: 'other-tab',
+		userId: 'user-a',
+		sessionId: userA.sessionId,
+		app: 'journey',
+		chosenAt: store.pending.switchQueuedAt! + 1
+	});
+	await waitFor(() => store.pending.switchTo === null);
+	assert.deepEqual(store.pending.signOuts, [{ sessionId: 'session-c', userId: 'user-c' }]);
+	await waitFor(() => blank.getState().user?.userId === 'user-a');
+	assert.ok(!blank.getState().sessions.some((entry) => entry.sessionId === 'session-c'));
+	assert.ok(server.sessions().some((entry) => entry.sessionId === 'session-c'));
+	channel.close();
+	blank.destroy();
+});
+
+test("offline, another app's later switch drops the queued one without a request", async () => {
+	const { server, store, blank, channelName, setOnline } = await blankWithQueuedSwitch();
+	setOnline(false);
+	await server.client.switchSession('session-c');
+	server.calls.length = 0;
+
+	const channel = new BroadcastChannel(channelName);
+	channel.postMessage({
+		type: 'auth-session-updated',
+		sourceTabId: 'other-tab',
+		userId: 'user-c',
+		sessionId: 'session-c',
+		app: 'journey',
+		chosenAt: store.pending.switchQueuedAt! + 1
+	});
+	await waitFor(() => store.pending.switchTo === null);
+	await settle();
+	assert.deepEqual(server.calls, [], 'nothing was sent while offline');
+
+	setOnline(true);
+	await blank.connectionReturned();
+	assert.equal(blank.getState().user?.userId, 'user-c', 'back online it follows the server');
+	assert.ok(!server.calls.includes('switch:session-b'));
+
+	setOnline(false);
+	await blank.selectAccountSession('session-b');
+	assert.equal(store.pending.switchTo, 'session-b', 'switching offline still queues');
+	setOnline(true);
+	await blank.connectionReturned();
+	assert.equal(server.sessions().find((entry) => entry.active)?.sessionId, 'session-b');
+	channel.close();
+	blank.destroy();
+});
+
+test("two offline Blank tabs both follow another app's later switch once back online", async () => {
+	const userC = createSession('session-c', 'user-c', false);
+	const server = statefulClient([{ ...userA, active: true }, userB, userC]);
+	const channelName = `cross-app-${Math.random()}`;
+	let online = true;
+	const store = memoryOfflineStore();
+	const blankTab = () =>
+		createAccountDataController({
+			authClient: server.client,
+			adapter: createDataAdapter(),
+			isOnline: () => online,
+			offlineStore: store,
+			appName: 'blank',
+			channelName
+		});
+	const first = blankTab();
+	const second = blankTab();
+	await first.initialize({ initialUser: { ...userA, active: true } });
+	await second.initialize({ initialUser: { ...userA, active: true } });
+
+	online = false;
+	await first.selectAccountSession('session-b');
+	await waitFor(() => second.getState().user?.userId === 'user-b');
+	assert.equal(store.pending.switchTo, 'session-b');
+
+	await settle();
+	await server.client.switchSession('session-c');
+	server.calls.length = 0;
+	const journey = new BroadcastChannel(channelName);
+	journey.postMessage({
+		type: 'auth-session-updated',
+		sourceTabId: 'journey-tab',
+		userId: 'user-c',
+		sessionId: 'session-c',
+		app: 'journey',
+		chosenAt: Date.now()
+	});
+	await waitFor(() => store.pending.switchTo === null);
+	await settle();
+	assert.deepEqual(server.calls, [], 'nothing was sent while offline');
+
+	online = true;
+	await first.connectionReturned();
+	await second.connectionReturned();
+	await waitFor(
+		() => first.getState().user?.userId === 'user-c' && second.getState().user?.userId === 'user-c'
+	);
+	assert.ok(!server.calls.includes('switch:session-b'));
+	assert.equal(server.sessions().find((entry) => entry.active)?.sessionId, 'session-c');
+	journey.close();
+	first.destroy();
+	second.destroy();
+});

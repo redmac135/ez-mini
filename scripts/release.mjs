@@ -17,7 +17,7 @@ export const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const MIGRATION_FILE = /^(\d{14})_[a-z0-9_]+\.sql$/;
 
 export const LOCAL_SCHEMAS = [
-	{ app: 'Blank', file: 'apps/ez-blank/src/lib/editor/persistence/storage.ts' },
+	{ app: 'Blank', file: 'apps/ez-blank/src/lib/blank/local-store.ts' },
 	{ app: 'Repeat', file: 'apps/ez-repeat/src/lib/repeat/storage.ts' },
 	{ app: 'Journey', file: 'apps/ez-journey/src/lib/journey/storage.ts' }
 ];
@@ -95,6 +95,13 @@ export function validateRelease(input) {
 	}
 	if (versionModule.MIN_SYNC_PROTOCOL_VERSION > versionModule.SYNC_PROTOCOL_VERSION) {
 		errors.push('MIN_SYNC_PROTOCOL_VERSION cannot be newer than SYNC_PROTOCOL_VERSION.');
+	}
+	for (const [app, row] of Object.entries(versionModule.APP_SYNC_PROTOCOLS ?? {})) {
+		if (row.minimum > row.current) {
+			errors.push(
+				`APP_SYNC_PROTOCOLS ${app} minimum (${row.minimum}) cannot be newer than its current protocol (${row.current}).`
+			);
+		}
 	}
 
 	const migrations = validateMigrations(migrationFiles);

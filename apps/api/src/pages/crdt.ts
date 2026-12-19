@@ -1,10 +1,12 @@
 import * as Y from 'yjs';
-import { getCorsHeaders } from '../http/cors.ts';
 import { ApiError } from '../http/errors.ts';
 import { readJson } from '../http/json.ts';
 import { requireActiveSession } from '../auth/session-store.ts';
 import { supabaseRest } from '../supabase/client.ts';
+import { getLinkVisitorSession, linkRest, readLinkKeyHash, readVanityRoute } from './links.ts';
 import type { Env, RequestContext, StoredSession } from '../types.ts';
+import { notifyLiveRoom } from './live.ts';
+import { bindClientIds, clientIdAuthor, inspectUpdate } from './client-ids.ts';
 
 // A page document holds two Y.Text values. `content` is the page text. `title` is a
 // custom title, or empty while the title follows the first line of the text.
@@ -12,8 +14,9 @@ export const DOC_CONTENT = 'content';
 export const DOC_TITLE = 'title';
 export const UNTITLED_PAGE = 'Untitled';
 
-const PAGE_DOC_PATH = /^\/pages\/([^/]+)\/doc(?:\/(seed|topic))?$/;
-const MAX_UPDATE_BYTES = 256 * 1024;
+const PAGE_DOC_PATH = /^\/pages\/([^/]+)\/doc(?:\/(topic))?$/;
+// Large enough for a whole page in any script, so a page can be created in one update.
+const MAX_UPDATE_BYTES = 4 * 1024 * 1024;
 const MAX_UPDATE_BASE64 = Math.ceil(MAX_UPDATE_BYTES / 3) * 4;
 const MAX_PAGE_TEXT_LENGTH = 1_000_000;
 const MAX_TITLE_LENGTH = 48;
@@ -24,7 +27,7 @@ const PROJECTION_ATTEMPTS = 4;
 type PageDocUpdate = { seq: string; update: string };
 type PageDocRecord = {
 	page_id: string;
-	owner_id: string;
+	owner_id?: string;
 	role: 'owner' | 'edit' | 'view';
 	enabled: boolean;
 	revision: number;
@@ -55,8 +58,6 @@ export async function handlePageDocs(
 	const pageId = decodePageId(match[1]!);
 	const action = match[2];
 	const active = await requireActiveSession(env, context);
-	if (request.method === 'POST') assertAppJsonRequest(request, env);
-
 	if (action === 'topic') {
 		if (request.method !== 'GET') throw new ApiError(405, 'Method not allowed.');
 		if (!env.CRDT_TOPIC_SECRET) throw new ApiError(404, 'Live updates are not configured.');
@@ -66,20 +67,6 @@ export async function handlePageDocs(
 		return { topic: await pageTopic(env.CRDT_TOPIC_SECRET, pageId) };
 	}
 
-	if (action === 'seed') {
-		if (request.method !== 'POST') throw new ApiError(405, 'Method not allowed.');
-		const body = await readJson<Record<string, unknown> | null>(request);
-		const expectedRevision = body?.expected_revision;
-		if (
-			typeof expectedRevision !== 'number' ||
-			!Number.isSafeInteger(expectedRevision) ||
-			expectedRevision < 1
-		) {
-			throw new ApiError(400, 'Expected revision is required. Refresh the app and try again.');
-		}
-		return seedPageDoc(env, active, pageId, expectedRevision, requireWorkerKey(env));
-	}
-
 	if (request.method === 'GET') {
 		const since = new URL(request.url).searchParams.get('since_seq') ?? '0';
 		if (!/^(0|[1-9]\d{0,17})$/.test(since)) throw new ApiError(400, 'Invalid document cursor.');
@@ -87,7 +74,8 @@ export async function handlePageDocs(
 		if (BigInt(since) > BigInt(record.head_seq)) {
 			throw new ApiError(409, 'Document cursor is ahead of the server.');
 		}
-		return toClientDoc(record);
+		if (record.role === 'owner') return toClientDoc(record);
+		return toRecipientDoc(since === '0' ? record : await loadPageDoc(env, active, pageId, '0'));
 	}
 
 	if (request.method === 'POST') {
@@ -97,65 +85,235 @@ export async function handlePageDocs(
 		if (typeof clientId !== 'number' || !Number.isSafeInteger(clientId) || clientId < 0) {
 			throw new ApiError(400, 'Invalid document client id.');
 		}
-		return appendPageUpdate(env, active, pageId, update, clientId, requireWorkerKey(env));
+		const workerKey = requireWorkerKey(env);
+		// A page this device created is created on the server by its first update.
+		if (body?.create === true) {
+			const createdAt = body.created_at;
+			if (typeof createdAt !== 'string' || Number.isNaN(Date.parse(createdAt))) {
+				throw new ApiError(400, 'Page created_at is required.');
+			}
+			await supabaseRest(env, active, '/rpc/create_page_doc', {
+				method: 'POST',
+				schema: 'blank',
+				body: { p_page_id: pageId, p_created_at: createdAt, p_worker_key: workerKey }
+			});
+		}
+		return appendPageUpdate(env, active, context, pageId, update, clientId, workerKey);
 	}
 
 	throw new ApiError(405, 'Method not allowed.');
 }
 
-async function seedPageDoc(
+/** CRDT document access for an explicitly published vanity URL, including anonymous visitors. */
+export async function handlePageLinkDocs(
+	request: Request,
 	env: Env,
-	active: StoredSession,
-	pageId: string,
-	expectedRevision: number,
-	workerKey: string
+	context: RequestContext,
+	path: string
 ) {
-	const server = await loadPageDoc(env, active, pageId, '0');
-	if (server.enabled) return { conflict: false, enabled: true, revision: server.revision };
-	if (server.revision !== expectedRevision) {
-		return { conflict: true, enabled: false, revision: server.revision };
+	const match = /^\/links\/([^/]+)\/doc$/.exec(path);
+	if (!match) throw new ApiError(404, 'Not found.');
+	const params = new URL(request.url).searchParams;
+	const route = readVanityRoute(params);
+	const keyHash = await readLinkKeyHash(request);
+	if (!route && !keyHash) throw new ApiError(404, 'Page link not found.');
+	const link: PageLinkTarget = {
+		pageId: decodePageId(match[1]!),
+		usernameSlug: route?.username ?? null,
+		pageSlug: route?.page ?? null,
+		keyHash
+	};
+	const active = await getLinkVisitorSession(env, context);
+	if (request.method === 'GET') {
+		const since = params.get('since_seq') ?? '0';
+		if (!/^(0|[1-9]\d{0,17})$/.test(since)) throw new ApiError(400, 'Invalid document cursor.');
+		const record = await loadLinkPageDoc(env, active, link, since);
+		if (BigInt(since) > BigInt(record.head_seq))
+			throw new ApiError(409, 'Document cursor is ahead of the server.');
+		return toRecipientDoc(since === '0' ? record : await loadLinkPageDoc(env, active, link, '0'));
 	}
-	// Every client must merge onto this exact base, so it is built only here, from the
-	// server's text, with the reserved client ID 0. The RPC re-checks the revision.
-	const seed = new Y.Doc({ gc: true });
-	seed.clientID = 0;
-	seed.transact(() => {
-		if (server.content) seed.getText(DOC_CONTENT).insert(0, server.content);
-		const customTitle = customTitleFor(server.title, server.content);
-		if (customTitle) seed.getText(DOC_TITLE).insert(0, customTitle);
+	if (request.method !== 'POST') throw new ApiError(405, 'Method not allowed.');
+	const workerKey = requireWorkerKey(env);
+	const body = await readJson<Record<string, unknown> | null>(request);
+	const update = normalizeUpdate(body?.update);
+	const clientId = body?.client_id;
+	if (typeof clientId !== 'number' || !Number.isSafeInteger(clientId) || clientId < 0) {
+		throw new ApiError(400, 'Invalid document client id.');
+	}
+	const current = await loadLinkPageDoc(env, active, link, '0');
+	// The role comes from the database's answer for this key, never from the request.
+	if (current.role !== 'edit') throw new ApiError(403, 'This page link is view only.');
+	const label = request.headers.get('x-ez-author-label') ?? 'Anonymous';
+	if (label.length > 48 || !/^[A-Za-z][A-Za-z -]*$/.test(label))
+		throw new ApiError(400, 'Invalid anonymous author name.');
+	const doc = decodePageDoc(current);
+	const findings = inspectUpdate(doc, update);
+	applyUpdate(doc, update);
+	assertPageShape(doc);
+	assertPageSize(doc);
+	await bindClientIds(env, {
+		pageId: link.pageId,
+		author: await clientIdAuthor(active, context),
+		findings,
+		workerKey,
+		session: active
 	});
-	return supabaseRest<{ conflict: boolean; enabled: boolean; revision: number }>(
+	const appended = await linkRest<{ seq: string; revision: number }>(
 		env,
 		active,
-		'/rpc/seed_page_doc',
+		'/rpc/append_page_link_update',
 		{
 			method: 'POST',
 			schema: 'blank',
 			body: {
-				p_page_id: pageId,
-				p_expected_revision: expectedRevision,
-				p_state_base64: encodeBase64(Y.encodeStateAsUpdate(seed)),
+				...linkTargetParams(link),
+				p_update_base64: encodeBase64(update),
+				p_client_id: clientId,
+				p_author_label: label,
 				p_worker_key: workerKey
 			}
 		}
+	);
+	await notifyLiveRoom(env, link.pageId, {
+		type: 'update',
+		seq: appended.seq,
+		update: encodeBase64(update)
+	});
+	let revision = appended.revision;
+	try {
+		revision = (await projectPageLinkDoc(env, active, link, appended.seq, doc, current, workerKey))
+			.revision;
+	} catch (error) {
+		if (!(error instanceof ApiError) || error.status === 401) throw error;
+	}
+	return { seq: appended.seq, revision };
+}
+
+async function projectPageLinkDoc(
+	env: Env,
+	active: StoredSession | null,
+	link: PageLinkTarget,
+	appendedSeq: string,
+	appendedDoc: Y.Doc,
+	beforeAppend: PageDocRecord,
+	workerKey: string
+) {
+	let head = appendedSeq;
+	let doc = BigInt(appendedSeq) === BigInt(beforeAppend.head_seq) + 1n ? appendedDoc : null;
+	let record = beforeAppend;
+	for (let attempt = 0; attempt < PROJECTION_ATTEMPTS; attempt += 1) {
+		if (!doc) {
+			record = await loadLinkPageDoc(env, active, link, '0');
+			head = record.head_seq;
+			doc = decodePageDoc(record);
+		}
+		const content = doc.getText(DOC_CONTENT).toString();
+		const projection = await linkRest<{
+			retry: boolean;
+			head_seq: string;
+			revision: number;
+		}>(env, active, '/rpc/project_page_link_doc', {
+			method: 'POST',
+			schema: 'blank',
+			body: {
+				...linkTargetParams(link),
+				p_expected_head: head,
+				p_content: content,
+				p_title: projectedTitle(doc.getText(DOC_TITLE).toString(), content),
+				p_worker_key: workerKey
+			}
+		});
+		if (!projection.retry) {
+			await maybeCompactPageLink(env, active, link, head, doc, record, workerKey);
+			return projection;
+		}
+		doc = null;
+	}
+	throw new ApiError(503, 'Page is changing too quickly to save. Please retry.');
+}
+
+async function maybeCompactPageLink(
+	env: Env,
+	active: StoredSession | null,
+	link: PageLinkTarget,
+	head: string,
+	doc: Y.Doc,
+	record: PageDocRecord,
+	workerKey: string
+) {
+	const pending = BigInt(head) - BigInt(record.compacted_seq);
+	const logBytes = record.updates.reduce((total, item) => total + (item.update.length * 3) / 4, 0);
+	if (pending <= BigInt(COMPACT_UPDATE_COUNT) && logBytes < COMPACT_LOG_BYTES) return;
+	await linkRest(env, active, '/rpc/compact_page_link_doc', {
+		method: 'POST',
+		schema: 'blank',
+		body: {
+			...linkTargetParams(link),
+			p_expected_head: head,
+			p_state_base64: encodeBase64(Y.encodeStateAsUpdate(doc)),
+			p_worker_key: workerKey
+		}
+	});
+}
+
+type PageLinkTarget = {
+	pageId: string;
+	usernameSlug: string | null;
+	pageSlug: string | null;
+	keyHash: string | null;
+};
+
+function linkTargetParams(link: PageLinkTarget) {
+	return {
+		p_page_id: link.pageId,
+		p_username_slug: link.usernameSlug,
+		p_page_slug: link.pageSlug,
+		p_key_hash: link.keyHash
+	};
+}
+
+async function loadLinkPageDoc(
+	env: Env,
+	active: StoredSession | null,
+	link: PageLinkTarget,
+	sinceSeq: string
+) {
+	return withDocument(
+		await linkRest<PageDocRecord>(env, active, '/rpc/get_page_link_doc', {
+			method: 'POST',
+			schema: 'blank',
+			body: {
+				...linkTargetParams(link),
+				p_since_seq: sinceSeq,
+				p_worker_key: env.CRDT_WORKER_KEY
+			}
+		})
 	);
 }
 
 async function appendPageUpdate(
 	env: Env,
 	active: StoredSession,
+	context: RequestContext,
 	pageId: string,
 	update: Uint8Array,
 	clientId: number,
 	workerKey: string
 ) {
 	const current = await loadPageDoc(env, active, pageId, '0');
-	if (!current.enabled) throw new ApiError(409, 'Page document is not seeded yet.');
 	if (current.role === 'view') throw new ApiError(403, 'This page is shared view only.');
 	const doc = decodePageDoc(current);
+	const findings = inspectUpdate(doc, update);
 	applyUpdate(doc, update);
 	assertPageShape(doc);
 	assertPageSize(doc);
+	await bindClientIds(env, {
+		pageId,
+		author: await clientIdAuthor(active, context),
+		findings,
+		workerKey,
+		session: active
+	});
 
 	const topic = env.CRDT_TOPIC_SECRET ? await pageTopic(env.CRDT_TOPIC_SECRET, pageId) : null;
 	const appended = await supabaseRest<{ seq: string; revision: number }>(
@@ -174,6 +332,14 @@ async function appendPageUpdate(
 			}
 		}
 	);
+
+	// Collaborators on the page get the validated update right away. It is already
+	// durable; a client that misses this notice pulls it on its next sync.
+	await notifyLiveRoom(env, pageId, {
+		type: 'update',
+		seq: appended.seq,
+		update: encodeBase64(update)
+	});
 
 	// The projection is best effort: the update is already durable, and the next
 	// append or projection repairs the plain-text copy.
@@ -270,31 +436,38 @@ function requireWorkerKey(env: Env) {
 	return env.CRDT_WORKER_KEY;
 }
 
-/** Document writes come only from an allowed app origin, as JSON (so CORS preflights). */
-function assertAppJsonRequest(request: Request, env: Env) {
-	if (
-		request.headers.has('origin') &&
-		!getCorsHeaders(request, env).has('access-control-allow-origin')
-	) {
-		throw new ApiError(403, 'App origin is not allowed.');
-	}
-	const contentType = request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
-	if (contentType !== 'application/json') throw new ApiError(415, 'Expected a JSON request.');
+async function loadPageDoc(env: Env, active: StoredSession, pageId: string, sinceSeq: string) {
+	return withDocument(
+		await supabaseRest<PageDocRecord>(env, active, '/rpc/get_page_doc', {
+			method: 'POST',
+			schema: 'blank',
+			// The database gives anyone but the owner a stored document only with the Worker key.
+			body: { p_page_id: pageId, p_since_seq: sinceSeq, p_worker_key: env.CRDT_WORKER_KEY }
+		})
+	);
 }
 
-function loadPageDoc(env: Env, active: StoredSession, pageId: string, sinceSeq: string) {
-	return supabaseRest<PageDocRecord>(env, active, '/rpc/get_page_doc', {
-		method: 'POST',
-		schema: 'blank',
-		body: { p_page_id: pageId, p_since_seq: sinceSeq }
-	});
+/** A page written before documents existed has no document and is treated as missing. */
+function withDocument(record: PageDocRecord) {
+	if (!record.enabled) throw new ApiError(404, 'Page not found.');
+	return record;
+}
+
+/**
+ * Share recipients and link visitors get the page's current state only. The stored update
+ * log still holds text that was typed and then deleted; re-encoding the decoded document
+ * leaves it out. `record` must be read from the start of the log.
+ */
+function toRecipientDoc(record: PageDocRecord) {
+	const state = encodeBase64(Y.encodeStateAsUpdate(decodePageDoc(record)));
+	return toClientDoc({ ...record, snapshot: state, updates: [] });
 }
 
 /** The browser gets document bytes, never the projection it could derive itself. */
 function toClientDoc(record: PageDocRecord) {
 	return {
 		page_id: record.page_id,
-		owner_id: record.owner_id,
+		...(record.owner_id ? { owner_id: record.owner_id } : {}),
 		role: record.role,
 		enabled: record.enabled,
 		revision: record.revision,
@@ -380,10 +553,6 @@ export function derivePageTitle(content: string) {
 		.map((line) => line.trim())
 		.find((line) => line.length > 0);
 	return firstLine ? firstLine.replace(/\s+/g, ' ').slice(0, MAX_TITLE_LENGTH) : UNTITLED_PAGE;
-}
-
-export function customTitleFor(title: string, content: string) {
-	return !title || title === derivePageTitle(content) ? '' : title.slice(0, MAX_TITLE_LENGTH);
 }
 
 export function projectedTitle(customTitle: string, content: string) {

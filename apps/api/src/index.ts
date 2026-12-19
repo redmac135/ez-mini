@@ -12,9 +12,11 @@ import {
 	unlinkOAuthIdentity
 } from './auth/oauth.ts';
 import { getProfile, updateProfile } from './auth/profile.ts';
+import { getUsername, updateUsername } from './auth/username.ts';
 import { beginEmailChange, completeEmailChange } from './auth/email-change.ts';
 import { getCorsHeaders, stripApiPrefix } from './http/cors.ts';
 import { ApiError } from './http/errors.ts';
+import { assertStateChangingRequestAllowed } from './http/guard.ts';
 import { json } from './http/json.ts';
 import {
 	VERSION_PATH,
@@ -22,14 +24,23 @@ import {
 	getVersionInfo,
 	setApiVersionHeaders
 } from './http/versioning.ts';
-import { handlePages } from './pages/routes.ts';
-import { handlePageDocs, isPageDocPath } from './pages/crdt.ts';
+import { handlePages, isPagesPath } from './pages/routes.ts';
+import { handlePageDocs, handlePageLinkDocs, isPageDocPath } from './pages/crdt.ts';
+import {
+	handlePageLinks,
+	isLinkVisitorPath,
+	isPageLinkPath,
+	resolvePageLink
+} from './pages/links.ts';
 import { handlePageShares, isPageSharePath } from './pages/shares.ts';
+import { handlePageLive, isPageLivePath, liveVersionHeaders } from './pages/live.ts';
 import { handleJourney } from './journey/routes.ts';
 import { handleRepeat } from './repeat/routes.ts';
 import { handleSettings } from './settings/routes.ts';
 import type { Env } from './types.ts';
+export { DeviceSessions } from './auth/device-sessions.ts';
 export { IdentityUnlinkCoordinator } from './auth/identity-unlink-coordinator.ts';
+export { PageLiveRoom } from './pages/live.ts';
 
 export type { Env } from './types.ts';
 
@@ -47,7 +58,7 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
 
 	const responseHeaders = new Headers(corsHeaders);
 	responseHeaders.set('content-type', 'application/json');
-	setApiVersionHeaders(responseHeaders);
+	setApiVersionHeaders(responseHeaders, request);
 
 	try {
 		const url = new URL(request.url);
@@ -59,9 +70,12 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
 			return json(getVersionInfo(), { headers: responseHeaders });
 		}
 		if (isSyncPath(path)) {
-			assertCompatibleClient(request);
+			assertCompatibleClient(
+				isPageLivePath(path) ? new Request(url, { headers: liveVersionHeaders(url) }) : request
+			);
 		}
 
+		assertStateChangingRequestAllowed(request, env);
 		const context = await getRequestContext(request, env, responseHeaders);
 		if (request.method === 'GET' && path === '/auth/oauth/start') {
 			return await startOAuth(request, env, context, responseHeaders, 'sign-in');
@@ -114,16 +128,41 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
 		if (request.method === 'PUT' && path === '/auth/profile') {
 			return json(await updateProfile(request, env, context), { headers: responseHeaders });
 		}
+		if (request.method === 'GET' && path === '/auth/username') {
+			return json(await getUsername(env, context), { headers: responseHeaders });
+		}
+		if (request.method === 'PUT' && path === '/auth/username') {
+			return json(await updateUsername(request, env, context), { headers: responseHeaders });
+		}
 		if (request.method === 'DELETE' && path.startsWith('/auth/identities/')) {
 			const identityId = path.slice('/auth/identities/'.length);
 			return json(await unlinkOAuthIdentity(decodeURIComponent(identityId), env, context), {
 				headers: responseHeaders
 			});
 		}
+		if (isPageLivePath(path)) {
+			return await handlePageLive(request, env, context, path);
+		}
+		if (path === '/links/resolve' || isLinkVisitorPath(path)) {
+			// The answer depends on the x-ez-link-key header, which a shared cache would not key on.
+			responseHeaders.set('cache-control', 'no-store');
+		}
+		if (path === '/links/resolve') {
+			if (request.method !== 'GET') throw new ApiError(405, 'Method not allowed.');
+			return json(await resolvePageLink(request, env, context), { headers: responseHeaders });
+		}
+		if (isLinkVisitorPath(path)) {
+			return json(await handlePageLinkDocs(request, env, context, path), {
+				headers: responseHeaders
+			});
+		}
 		if (isPageDocPath(path)) {
 			return json(await handlePageDocs(request, env, context, path), { headers: responseHeaders });
 		}
-		if (path === '/pages' || path === '/pages/sync') {
+		if (isPageLinkPath(path)) {
+			return json(await handlePageLinks(request, env, context, path), { headers: responseHeaders });
+		}
+		if (isPagesPath(path)) {
 			return json(await handlePages(request, env, context, path), { headers: responseHeaders });
 		}
 		if (isPageSharePath(path)) {
@@ -155,6 +194,7 @@ function isSyncPath(path: string) {
 	return (
 		path === '/pages' ||
 		path.startsWith('/pages/') ||
+		path.startsWith('/links/') ||
 		path === '/settings' ||
 		path.startsWith('/journey/') ||
 		path.startsWith('/repeat/')

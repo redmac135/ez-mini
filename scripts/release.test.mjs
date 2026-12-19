@@ -125,6 +125,22 @@ test('the protocol minimum cannot pass the current protocol', () => {
 	assert.match(errors.join('\n'), /cannot be newer/);
 });
 
+test("an app's protocol minimum cannot pass that app's current protocol", () => {
+	const errors = validateRelease(
+		input({
+			versionModule: {
+				...versionModule,
+				APP_SYNC_PROTOCOLS: {
+					blank: { current: 3, minimum: 4 },
+					repeat: { current: 3, minimum: 2 }
+				}
+			}
+		})
+	);
+	assert.match(errors.join('\n'), /APP_SYNC_PROTOCOLS blank minimum \(4\)/);
+	assert.doesNotMatch(errors.join('\n'), /repeat/);
+});
+
 test('release notes parse into versioned sections with component rows', () => {
 	const [latest, previous] = parseReleaseNotes(notes);
 	assert.equal(latest.version, '1.2.0');

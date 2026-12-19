@@ -42,6 +42,7 @@
 	let skipNextLoadedSync = false;
 	const account = createAccountDataController<null>({
 		authClient: auth,
+		appName: 'repeat',
 		adapter: {
 			async loadAnonymous() {
 				await repeat.setUserId(null);

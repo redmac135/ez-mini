@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
 	import { buildDocument, type EditorDocument } from './basic/parser';
-	import { syncEditorDom } from './basic/dom';
+	import { reindexLineElements, syncEditorDom } from './basic/dom';
 	import { extractText, getTextOffset, restoreTextOffset } from './basic/selection';
 	import { cutSelection, pasteText, writeSelectionToClipboard } from './basic/clipboard';
 	import {
@@ -13,6 +13,12 @@
 	import { EditorHistory, type EditorState } from './basic/history';
 	import { replaceRange } from './basic/text';
 	import { shouldApplyExternalState } from './basic/state-sync';
+	import { rebaseText } from './basic/rebase';
+	import {
+		measureRemoteCursors,
+		type MeasuredRemoteCursor,
+		type RemoteCursor
+	} from './basic/remote-cursors';
 
 	type Props = {
 		initialState?: EditorState;
@@ -27,6 +33,10 @@
 		 * from another device. Undo then never reverts text this editor did not type.
 		 */
 		resetHistoryOnExternalText?: boolean;
+		/** Collaborators' selections, drawn over the text with their names on hover. */
+		remoteCursors?: RemoteCursor[];
+		/** Take the caret when the editor appears. Off when the page changed without the person asking. */
+		autofocus?: boolean;
 	};
 
 	let {
@@ -37,7 +47,9 @@
 		onFocusChange = () => {},
 		spellcheckEnabled = true,
 		readOnly = false,
-		resetHistoryOnExternalText = false
+		resetHistoryOnExternalText = false,
+		remoteCursors = [],
+		autofocus = true
 	}: Props = $props();
 
 	let text = $state('');
@@ -45,16 +57,40 @@
 	let selectionEnd = $state(0);
 	let documentModel: EditorDocument = buildDocument('');
 	let editor: HTMLDivElement;
+	let container: HTMLDivElement;
 	let editorHistory: EditorHistory;
 	let mounted = $state(false);
+	let layoutVersion = $state(0);
+	let measuredCursors = $state<MeasuredRemoteCursor[]>([]);
 
 	type EditType = 'typing' | 'deleting' | 'command';
 	let lastEditType: EditType | null = null;
 	let lastEditTime = 0;
 	const TYPING_WINDOW = 750;
 	let isApplyingControlledEdit = false;
+	/**
+	 * Speech-to-text, IMEs and autocorrect compose text in place until `compositionend`.
+	 * Rebuilding that text or moving the selection meanwhile makes them lose track of the
+	 * phrase and insert all of it again.
+	 */
+	let composition: {
+		before: EditorState;
+		/** Text from elsewhere that arrived meanwhile, and the text it was made on. */
+		external: { base: string; state: EditorState } | null;
+	} | null = null;
+	// Safari reports some of these with `isComposing` unset.
+	const COMPOSITION_INPUT_TYPES = [
+		'insertCompositionText',
+		'insertFromComposition',
+		'deleteCompositionText'
+	];
 
-	function commitText(nextText: string, nextSelectionStart?: number, nextSelectionEnd?: number) {
+	function commitText(
+		nextText: string,
+		nextSelectionStart?: number,
+		nextSelectionEnd?: number,
+		restoreSelection = true
+	) {
 		const previousDocument = documentModel;
 		const nextDocument = buildDocument(nextText);
 
@@ -67,17 +103,19 @@
 		const end = Math.max(0, Math.min(nextSelectionEnd ?? start, nextDocument.text.length));
 		selectionStart = start;
 		selectionEnd = end;
-		restoreTextOffset(editor, documentModel, start, end);
+		if (restoreSelection) restoreTextOffset(editor, documentModel, start, end);
 	}
 
-	function applyState(state: EditorState, forceRerender = false) {
+	function applyState(state: EditorState, forceRerender = false, restoreSelection = true) {
 		if (forceRerender) {
 			const nextDocument = buildDocument(state.text);
 			text = nextDocument.text;
 			documentModel = nextDocument;
 			onDocumentChange(nextDocument);
 			syncEditorDom(editor, null, nextDocument);
-			restoreTextOffset(editor, documentModel, state.selectionStart, state.selectionEnd);
+			if (restoreSelection) {
+				restoreTextOffset(editor, documentModel, state.selectionStart, state.selectionEnd);
+			}
 			return;
 		}
 
@@ -87,6 +125,8 @@
 	function emitState(nextSelectionStart: number, nextSelectionEnd: number) {
 		selectionStart = Math.max(0, Math.min(nextSelectionStart, text.length));
 		selectionEnd = Math.max(0, Math.min(nextSelectionEnd, text.length));
+		// The host holds newer text than the editor; reporting ours would erase it.
+		if (composition?.external) return;
 		const state = { text, selectionStart, selectionEnd };
 		onChange(state);
 	}
@@ -98,8 +138,17 @@
 	}
 
 	function applyExternalState(state: EditorState) {
+		if (composition) {
+			if (composition.external || state.text !== text) {
+				composition.external = { base: composition.external?.base ?? text, state };
+			}
+			return;
+		}
 		if (resetHistoryOnExternalText && state.text !== text) editorHistory.clear();
-		applyState(state);
+		// Text merged from elsewhere must not move the browser's selection into this editor
+		// while someone is typing in another field, such as the page title.
+		const focused = editor.contains(document.activeElement);
+		commitText(state.text, state.selectionStart, state.selectionEnd, focused);
 	}
 
 	function onFocusIn() {
@@ -117,8 +166,56 @@
 		writeSelectionToClipboard(event.clipboardData, text, documentModel, { start, end });
 	}
 
+	/** Updates the model after the browser edited the text itself, leaving that text alone. */
+	function readNativeEdit(): EditorState {
+		reindexLineElements(editor);
+		documentModel = buildDocument(extractText(editor));
+		text = documentModel.text;
+		const { start, end } = getTextOffset(editor, documentModel);
+		return { text, selectionStart: start, selectionEnd: end };
+	}
+
+	/**
+	 * Redraws the whole document. A native edit can leave the DOM unlike the previous model
+	 * (merged or cloned lines), so it cannot be patched line by line.
+	 */
+	function renderNativeEdit(state: EditorState) {
+		applyState(state, true, editor.contains(document.activeElement));
+		emitState(state.selectionStart, state.selectionEnd);
+	}
+
+	function beginComposition() {
+		if (readOnly || composition) return;
+		const { start, end } = getTextOffset(editor, documentModel);
+		composition = { before: { text, selectionStart: start, selectionEnd: end }, external: null };
+		lastEditType = null;
+	}
+
+	function finishComposition() {
+		if (!composition) return;
+		const { before, external } = composition;
+		composition = null;
+		let state = readNativeEdit();
+
+		if (external) {
+			const merged = rebaseText(external.base, state.text, external.state.text, before.text);
+			if (resetHistoryOnExternalText) editorHistory.clear();
+			state = {
+				text: merged.text,
+				selectionStart: merged.mapOffset(state.selectionStart),
+				selectionEnd: merged.mapOffset(state.selectionEnd)
+			};
+		} else if (state.text !== before.text) {
+			// One undo step for the whole composition, not one per revision.
+			editorHistory.push(before);
+		}
+
+		renderNativeEdit(state);
+	}
+
 	function onCut(event: ClipboardEvent) {
 		event.preventDefault();
+		finishComposition();
 		const { start, end } = getTextOffset(editor, documentModel);
 		writeSelectionToClipboard(event.clipboardData, text, documentModel, { start, end });
 		if (readOnly) return;
@@ -130,6 +227,7 @@
 
 	function onPaste(event: ClipboardEvent) {
 		event.preventDefault();
+		finishComposition();
 		if (readOnly) return;
 		const pasted = event.clipboardData?.getData('text/plain') ?? '';
 		if (!pasted) return;
@@ -157,6 +255,11 @@
 			event.preventDefault();
 			return;
 		}
+		if (event.isComposing || COMPOSITION_INPUT_TYPES.includes(event.inputType)) {
+			beginComposition();
+			return;
+		}
+		finishComposition();
 		const now = Date.now();
 		const isTyping = event.inputType === 'insertText' && !event.data?.includes('\n');
 		const isDeleting =
@@ -177,8 +280,6 @@
 
 		lastEditType = currentEditType;
 		lastEditTime = now;
-
-		if (event.isComposing) return;
 
 		if (event.inputType === 'insertText' && event.data) {
 			event.preventDefault();
@@ -201,26 +302,41 @@
 			return;
 		}
 
-		if (event.inputType === 'insertParagraph') {
+		// Virtual keyboards and dictation can break a line without pressing Enter.
+		if (event.inputType === 'insertParagraph' || event.inputType === 'insertLineBreak') {
 			event.preventDefault();
-			const change = replaceRange(text, { start, end }, '\n');
+			const change = applyEnterKey(text, { start, end });
 			applyControlledEdit(change.text, change.selectionStart, change.selectionEnd);
 		}
 	}
 
-	function onInput() {
+	// Reconciles at once: a later keystroke or revision must see this edit in the model.
+	function onInput(event: Event) {
 		if (readOnly || isApplyingControlledEdit) return;
 
-		requestAnimationFrame(() => {
-			if (readOnly || !editor?.isConnected) return;
-			const { start, end } = getTextOffset(editor, documentModel);
-			commitText(extractText(editor), start, end);
-			emitState(start, end);
-		});
+		const { inputType, isComposing } = event as InputEvent;
+		const state = readNativeEdit();
+		// A drag move deletes, then inserts at a drop point held in the current DOM.
+		const dragging = inputType === 'deleteByDrag';
+		if (composition || isComposing || dragging) {
+			onDocumentChange(documentModel);
+			emitState(state.selectionStart, state.selectionEnd);
+			// The text may have been dragged out of the editor, with no insert to follow.
+			if (dragging) {
+				setTimeout(() => {
+					if (!composition && editor.isConnected) renderNativeEdit(readNativeEdit());
+				});
+			}
+			return;
+		}
+		renderNativeEdit(state);
 	}
 
 	function onKeydown(event: KeyboardEvent) {
 		if (readOnly) return;
+		// Keys such as Enter to accept a candidate belong to the input method (229).
+		if (event.isComposing || event.keyCode === 229) return;
+		finishComposition();
 		const { start, end } = getTextOffset(editor, documentModel);
 
 		if (event.key === 'Tab' && !(event.ctrlKey || event.metaKey)) {
@@ -269,9 +385,27 @@
 		);
 
 		editorHistory.push(initialState);
-		applyState(initialState, true);
+		// Placing the selection in the text would also give the editor the caret.
+		applyState(initialState, true, autofocus);
 		mounted = true;
-		editor.focus();
+		if (autofocus) editor.focus();
+
+		// Text reflows when the editor resizes or fonts load; cursors follow it.
+		const relayout = () => (layoutVersion += 1);
+		const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(relayout);
+		observer?.observe(editor);
+		void document.fonts?.ready.then(relayout);
+		return () => observer?.disconnect();
+	});
+
+	$effect(() => {
+		const cursors = remoteCursors;
+		void text;
+		void layoutVersion;
+		if (!mounted) return;
+		untrack(() => {
+			measuredCursors = measureRemoteCursors(editor, container, documentModel, cursors);
+		});
 	});
 
 	$effect(() => {
@@ -284,7 +418,7 @@
 	});
 </script>
 
-<div class="editor">
+<div class="editor" bind:this={container}>
 	<div
 		class="editable"
 		class:empty={!readOnly && text.length === 0}
@@ -294,6 +428,8 @@
 		bind:this={editor}
 		onbeforeinput={onBeforeInput}
 		oninput={onInput}
+		oncompositionstart={beginComposition}
+		oncompositionend={finishComposition}
 		onkeydown={onKeydown}
 		oncopy={onCopy}
 		oncut={onCut}
@@ -308,6 +444,32 @@
 		role="textbox"
 		tabindex="0"
 	></div>
+	{#if measuredCursors.length > 0}
+		<div class="remote-cursors" aria-hidden="true">
+			{#each measuredCursors as cursor (cursor.id)}
+				{#each cursor.selection as box, index (index)}
+					<div
+						class="remote-selection"
+						style:left="{box.left}px"
+						style:top="{box.top}px"
+						style:width="{box.width}px"
+						style:height="{box.height}px"
+						style:--remote-color={cursor.color}
+					></div>
+				{/each}
+				<div
+					class="remote-caret"
+					data-remote-cursor={cursor.name}
+					style:left="{cursor.caret.left}px"
+					style:top="{cursor.caret.top}px"
+					style:height="{cursor.caret.height}px"
+					style:--remote-color={cursor.color}
+				>
+					<span class="remote-caret-label">{cursor.name}</span>
+				</div>
+			{/each}
+		</div>
+	{/if}
 </div>
 
 <style>
@@ -336,6 +498,72 @@
 		white-space: pre-wrap;
 		word-break: break-word;
 		caret-color: var(--editor-caret-color);
+	}
+
+	.remote-cursors {
+		position: absolute;
+		inset: 0;
+		pointer-events: none;
+	}
+
+	.remote-selection {
+		position: absolute;
+		background: var(--remote-color);
+		opacity: 0.18;
+	}
+
+	.remote-caret {
+		position: absolute;
+		width: 2px;
+		margin-left: -1px;
+		background: var(--remote-color);
+		/* Only the caret takes the pointer, so its name shows on hover. */
+		pointer-events: auto;
+	}
+
+	/* A wider hover target than the 2px line, plus a small flag on top. */
+	.remote-caret::before {
+		content: '';
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		left: -4px;
+		right: -4px;
+	}
+
+	.remote-caret::after {
+		content: '';
+		position: absolute;
+		top: -3px;
+		left: -2px;
+		width: 6px;
+		height: 6px;
+		border-radius: 1px;
+		background: var(--remote-color);
+	}
+
+	.remote-caret-label {
+		position: absolute;
+		bottom: 100%;
+		left: -1px;
+		margin-bottom: 3px;
+		padding: 1px 6px;
+		border-radius: var(--radius-1);
+		background: var(--remote-color);
+		color: #fff;
+		font-size: 12px;
+		line-height: 1.5;
+		white-space: nowrap;
+		opacity: 0;
+		visibility: hidden;
+		transition:
+			opacity 120ms ease,
+			visibility 120ms;
+	}
+
+	.remote-caret:hover .remote-caret-label {
+		opacity: 1;
+		visibility: visible;
 	}
 
 	.editable::selection {
