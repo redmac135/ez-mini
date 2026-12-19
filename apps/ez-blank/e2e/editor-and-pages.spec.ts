@@ -21,6 +21,7 @@ test.beforeEach(async ({ page }) => {
 	});
 	await page.goto('/');
 	await expect(page.getByRole('textbox', { name: 'Markdown editor' })).toBeVisible();
+	await waitForLocalPages(page);
 });
 
 for (const width of [375, 1024]) {
@@ -165,7 +166,6 @@ test('Export downloads selectable formatted AST text without opening a tab', asy
 	page,
 	context
 }) => {
-	await waitForLocalPages(page);
 	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
 	const longToken = 'unbroken-token-'.repeat(14);
 	await editor.fill(
@@ -242,7 +242,6 @@ test('Export literal Markdown wraps across A4 pages and supports keyboard focus'
 test('Export keeps the PDF dialog open while saving and lets a failed font load retry', async ({
 	page
 }) => {
-	await waitForLocalPages(page);
 	const fontUrl = '**/RobotoMono-Regular.ttf';
 	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
 	await editor.fill('# Retry export');
