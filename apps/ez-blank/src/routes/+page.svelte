@@ -412,7 +412,9 @@
 	$: activePage =
 		workspace && hydrated ? (pages.find((page) => page.id === activePageId) ?? null) : null;
 	/** What the editor shows: the page, or before IndexedDB answers, its picture. */
-	$: shownPage = activePage ?? placeholderPage(snapshot, preHydration);
+	// activePageId is passed in, not read inside, so the reactive statement reruns when it changes:
+	// otherwise the pre-hydration editor is keyed '' and remounts, dropping typing, once the id is set.
+	$: shownPage = activePage ?? placeholderPage(snapshot, preHydration, activePageId);
 	$: visiblePages = pages;
 	$: activeText = shownPage.content;
 	$: hasDocumentContent = activeText.length > 0;
@@ -432,9 +434,13 @@
 	$: editingBlocked = loadFailed && !hydrated;
 	$: readOnly = editingBlocked || shownPage.access === 'view';
 
-	function placeholderPage(picture: PageSnapshot | null, typed: typeof preHydration): PageView {
+	function placeholderPage(
+		picture: PageSnapshot | null,
+		typed: typeof preHydration,
+		activeId: string
+	): PageView {
 		const content = typed?.text ?? picture?.content ?? '';
-		const pageId = typed?.pageId ?? picture?.pageId ?? activePageId;
+		const pageId = typed?.pageId ?? picture?.pageId ?? activeId;
 		return {
 			id: pageId,
 			title: picture?.title ?? 'Untitled',
