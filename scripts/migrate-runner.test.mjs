@@ -707,7 +707,7 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 		}
 	});
 
-	test('applies expand then out-of-order contract migrations with exact ledger rows and no-op reruns', async () => {
+	test('applies expand then out-of-order contract migrations with exact ledger rows and no-op reruns', async (t) => {
 		const dbName = 'test_apply_v020';
 		await createDatabase(pgEnv, dbName);
 		await seedProductionShapedBase(pgEnv, dbName);
@@ -749,6 +749,7 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 			{ cwd: ROOT, env }
 		);
 		assert.equal(applyExpand.status, 0, applyExpand.stderr);
+		t.diagnostic(`expand stdout: ${applyExpand.stdout.trim()}`);
 		assert.match(applyExpand.stdout, /4 applied/);
 		assert.match(applyExpand.stdout, /20261216000000_blank_page_client_ids\.sql/);
 		assert.equal(applyExpand.stdout.includes(DB_PASSWORD), false);
@@ -780,6 +781,7 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 			{ cwd: ROOT, env }
 		);
 		assert.equal(rerunExpand.status, 0, rerunExpand.stderr);
+		t.diagnostic(`expand rerun stdout: ${rerunExpand.stdout.trim()}`);
 		assert.match(rerunExpand.stdout, /0 applied/);
 
 		// 5. Apply out-of-order contract phase (20261214000001 and 20261215000000, both older than 20261216000000).
@@ -798,6 +800,7 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 			{ cwd: ROOT, env }
 		);
 		assert.equal(applyContract.status, 0, applyContract.stderr);
+		t.diagnostic(`contract stdout: ${applyContract.stdout.trim()}`);
 		assert.match(applyContract.stdout, /2 applied/);
 		assert.match(applyContract.stdout, /20261214000001_blank_retire_text_sync\.sql/);
 		assert.match(applyContract.stdout, /20261215000000_blank_link_levels_and_keys\.sql/);
@@ -818,6 +821,9 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 			const res = await client.query(
 				'SELECT version, name, statements FROM supabase_migrations.schema_migrations ORDER BY version ASC'
 			);
+			for (const row of res.rows) {
+				t.diagnostic(`ledger row ${row.version} ${row.name} statements=${row.statements.length}`);
+			}
 			assert.equal(res.rows.length, allMigrationFiles.length);
 			for (let idx = 0; idx < allMigrationFiles.length; idx += 1) {
 				const file = allMigrationFiles[idx];
@@ -874,6 +880,7 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 			{ cwd: ROOT, env }
 		);
 		assert.equal(rerunContract.status, 0, rerunContract.stderr);
+		t.diagnostic(`contract rerun stdout: ${rerunContract.stdout.trim()}`);
 		assert.match(rerunContract.stdout, /0 applied/);
 	});
 
