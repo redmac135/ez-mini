@@ -57,7 +57,7 @@ Sending one page's edits and fetching one page take only that page's lock, so th
 
 Offline, nothing is sent and everything keeps working on the device, including other tabs merging live. A revoked page stays readable on a device until it syncs; that is accepted. Changing who has access is not queued offline: sharing calls the API directly and needs a connection.
 
-Passes run at start-up, every 30 seconds for the account on screen and every 2 minutes for other signed-in accounts (skipped when another tab just ran one), and when the device comes online, a tab is shown, a live room reports a change of access, or `Ctrl+Shift+S` asks.
+Passes run at start-up, every 30 seconds for the account on screen and every 2 minutes for other signed-in accounts (skipped when another tab just ran one), and when the device comes online, a tab is shown, a live room reports a change of access, or `Ctrl+S` (`Cmd+S`, or `Ctrl+Shift+S`) asks.
 
 ## Live editing
 
