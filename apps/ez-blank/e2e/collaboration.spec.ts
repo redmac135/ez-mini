@@ -415,6 +415,11 @@ test('Ctrl+S signed in with nothing pending reports Sync complete', async ({ con
 	await expect
 		.poll(async () => (await readStored(page)).map((entry) => entry.pending))
 		.toEqual([false]);
+	const before = server.requests.length;
 	await page.keyboard.press('Control+s');
 	await expect(page.getByText('Sync complete')).toBeVisible();
+	// The shortcut starts a full pass of its own: the server sees a fresh feed request.
+	expect(server.requests.slice(before).some((request) => request.path === '/pages/feed')).toBe(
+		true
+	);
 });
