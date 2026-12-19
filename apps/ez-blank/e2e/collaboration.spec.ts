@@ -399,3 +399,18 @@ test('signing out sends unsent work first, and offline it asks before removing a
 		.poll(async () => (await readStored(page)).filter((entry) => entry.scope === accountA.userId))
 		.toEqual([]);
 });
+
+// Issue #49: Ctrl+S always answers, even when everything is already synced.
+test('Ctrl+S signed in with nothing pending reports Sync complete', async ({ context }) => {
+	const server = new FakeServer();
+	await server.attach(context, [accountA]);
+	await rememberSignIn(context, accountA);
+	const page = await open(context);
+	await editorOf(page).pressSequentially('Already synced');
+	await expect.poll(() => server.text([...server.pages.keys()][0] ?? '')).toBe('Already synced');
+	await expect
+		.poll(async () => (await readStored(page)).map((entry) => entry.pending))
+		.toEqual([false]);
+	await page.keyboard.press('Control+s');
+	await expect(page.getByText('Sync complete')).toBeVisible();
+});

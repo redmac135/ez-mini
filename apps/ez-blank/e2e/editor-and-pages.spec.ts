@@ -353,16 +353,49 @@ test('Ctrl+K search cancels a title draft and navigates to the selected page', a
 });
 
 // Issue #49: Ctrl+S syncs with a notice every time, Ctrl+P opens the PDF export dialog.
-test('Ctrl+P opens the PDF export dialog and Escape closes it', async ({ page }) => {
+const exportDialog = (page: Page) => page.getByRole('dialog', { name: 'Export PDF' });
+
+/** Dispatches a keydown at the window and says whether the page cancelled the browser default. */
+const defaultPrevented = (page: Page, key: string) =>
+	page.evaluate(
+		(key) =>
+			!window.dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey: true, cancelable: true })),
+		key
+	);
+
+test('Ctrl+P opens the PDF export dialog, replaces browser print and Escape closes it', async ({
+	page
+}) => {
 	await page.getByRole('textbox', { name: 'Markdown editor' }).click();
 	await page.keyboard.press('Control+p');
-	await expect(page.getByRole('dialog', { name: 'Export PDF' })).toBeVisible();
+	await expect(exportDialog(page)).toBeVisible();
+	expect(await defaultPrevented(page, 'p')).toBe(true);
 	await page.keyboard.press('Escape');
-	await expect(page.getByRole('dialog', { name: 'Export PDF' })).toHaveCount(0);
+	await expect(exportDialog(page)).toHaveCount(0);
 });
 
-test('Ctrl+S tells a signed-out user that pages stay on this device', async ({ page }) => {
+test('Ctrl+P from page search closes search and leaves a usable export dialog', async ({
+	page
+}) => {
+	await page.keyboard.press('Control+k');
+	await expect(page.getByRole('dialog', { name: 'Search pages' })).toBeVisible();
+	await page.keyboard.press('Control+p');
+	await expect(exportDialog(page)).toBeVisible();
+	await expect(page.getByRole('dialog', { name: 'Search pages' })).toHaveCount(0);
+	await expect(exportDialog(page).getByRole('radio', { name: 'Formatted' })).toBeFocused();
+});
+
+test('Ctrl+S signed out says pages are not synced, and replaces browser save', async ({ page }) => {
 	await page.getByRole('textbox', { name: 'Markdown editor' }).click();
 	await page.keyboard.press('Control+s');
-	await expect(page.getByText('Sign in to sync. Pages are saved on this device.')).toBeVisible();
+	await expect(page.getByText('Sign in to sync pages across devices.')).toBeVisible();
+	expect(await defaultPrevented(page, 's')).toBe(true);
+});
+
+test('Ctrl+S still syncs and keeps the dialog open while Export is showing', async ({ page }) => {
+	await page.keyboard.press('Control+p');
+	await expect(exportDialog(page)).toBeVisible();
+	await page.keyboard.press('Control+s');
+	await expect(page.getByText('Sign in to sync pages across devices.')).toBeVisible();
+	await expect(exportDialog(page)).toBeVisible();
 });
