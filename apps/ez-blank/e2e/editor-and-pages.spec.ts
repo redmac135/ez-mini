@@ -1,4 +1,5 @@
 import { expect, test, type Page } from 'playwright/test';
+import { waitForLocalPages } from './support/local-ready';
 
 async function openPages(page: Page) {
 	await page.mouse.move(10, 10);
@@ -20,6 +21,7 @@ test.beforeEach(async ({ page }) => {
 	});
 	await page.goto('/');
 	await expect(page.getByRole('textbox', { name: 'Markdown editor' })).toBeVisible();
+	await waitForLocalPages(page);
 });
 
 for (const width of [375, 1024]) {
@@ -180,7 +182,7 @@ test('Export downloads selectable formatted AST text without opening a tab', asy
 	const download = await downloadPromise;
 	if (process.env.MISTAKES_EVIDENCE_DIR)
 		await download.saveAs(process.env.MISTAKES_EVIDENCE_DIR + '/formatted.pdf');
-	expect(download.suggestedFilename()).toBe('# Draft.pdf');
+	expect(download.suggestedFilename()).toBe('Draft.pdf');
 	await expect(dialog).toHaveCount(0);
 	expect(context.pages()).toHaveLength(pagesBefore);
 	const result = await pdfContents((await download.path())!);
@@ -267,7 +269,7 @@ test('Export keeps the PDF dialog open while saving and lets a failed font load 
 	const downloadPromise = page.waitForEvent('download');
 	await save.click();
 	const download = await downloadPromise;
-	expect(download.suggestedFilename()).toBe('# Retry export.pdf');
+	expect(download.suggestedFilename()).toBe('Retry export.pdf');
 	await expect(dialog).toHaveCount(0);
 });
 

@@ -532,9 +532,33 @@ test('the doorbell topic needs a configured secret and read access', async () =>
 	assert.equal((await call(`/pages/${PAGE_ID}/doc/topic`)).status, 404);
 });
 
-test('server and client agree on automatic and custom titles', () => {
-	assert.equal(derivePageTitle('\n  # Hello   there \nbody'), '# Hello there');
+test('issue 56 projects formatted and custom titles consistently', () => {
+	assert.equal(derivePageTitle('\n  # Hello   there \nbody'), 'Hello there');
 	assert.equal(derivePageTitle(''), 'Untitled');
-	assert.equal(projectedTitle('', 'first\nsecond'), 'first');
-	assert.equal(projectedTitle(' Pinned ', 'first'), 'Pinned');
+	assert.equal(projectedTitle('', 'snake_case_name'), 'snake_case_name');
+	assert.equal(projectedTitle('', 'a*b*c'), 'a*b*c');
+	assert.equal(projectedTitle('', '```\nthis is a title\n```'), 'this is a title');
+	assert.equal(projectedTitle(' Pinned ', '# first'), 'Pinned');
+});
+
+test('issue 56 writes readable titles through the page document route', async () => {
+	for (const [content, custom, expected] of [
+		['\n# **Hello world**', '', 'Hello world'],
+		['snake_case_name', '', 'snake_case_name'],
+		['# Heading', 'Pinned title', 'Pinned title']
+	]) {
+		const state = seedState(content, custom);
+		const update = editOf(state, (doc) => doc.getText('content').insert(content.length, '\nMore'));
+		const calls = mockSupabase(({ rpc }) => {
+			if (rpc === 'get_page_doc') return pageDoc({ snapshot: b64(state), head_seq: '7' });
+			if (rpc === 'append_page_update') return { seq: '8', revision: 4 };
+			return { retry: false, head_seq: '8', revision: 5 };
+		});
+		const response = await call(`/pages/${PAGE_ID}/doc`, {
+			method: 'POST',
+			body: { update: b64(update), client_id: 42 }
+		});
+		assert.equal(response.status, 200);
+		assert.equal(calls.find((entry) => entry.rpc === 'project_page_doc')?.body.p_title, expected);
+	}
 });
