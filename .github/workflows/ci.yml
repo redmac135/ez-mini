@@ -168,7 +168,7 @@ jobs:
             export PGSSLROOTCERT="$RUNNER_TEMP/database-ca.pem"
           fi
           node scripts/db-export.mjs --out "$RUNNER_TEMP/backup/$PHASE.cms" --manifest "$RUNNER_TEMP/backup/$PHASE.manifest.json"
-      - name: Store the encrypted export in the private R2 bucket
+      - name: Check the backup budget and store the encrypted export in the private R2 bucket
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -178,12 +178,7 @@ jobs:
           R2_BUCKET: ${{ vars.R2_BUCKET }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          PREFIX="migration-backups/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          for FILE in "$PHASE.cms" "$PHASE.manifest.json"; do
-            aws s3 cp "$RUNNER_TEMP/backup/$FILE" "s3://$R2_BUCKET/$PREFIX/$FILE" \
-              --endpoint-url "https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" --only-show-errors
-            echo "Stored $PREFIX/$FILE"
-          done
+          node scripts/r2-backup.mjs store --dir "$RUNNER_TEMP/backup" --phase "$PHASE" --prefix "migration-backups/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
       - name: Apply the expand migrations
         env:
           DATABASE_URL: ${{ secrets.SUPABASE_DB_URL }}
@@ -314,7 +309,7 @@ jobs:
             export PGSSLROOTCERT="$RUNNER_TEMP/database-ca.pem"
           fi
           node scripts/db-export.mjs --out "$RUNNER_TEMP/backup/$PHASE.cms" --manifest "$RUNNER_TEMP/backup/$PHASE.manifest.json"
-      - name: Store the encrypted export in the private R2 bucket
+      - name: Check the backup budget and store the encrypted export in the private R2 bucket
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -324,12 +319,7 @@ jobs:
           R2_BUCKET: ${{ vars.R2_BUCKET }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          PREFIX="migration-backups/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          for FILE in "$PHASE.cms" "$PHASE.manifest.json"; do
-            aws s3 cp "$RUNNER_TEMP/backup/$FILE" "s3://$R2_BUCKET/$PREFIX/$FILE" \
-              --endpoint-url "https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" --only-show-errors
-            echo "Stored $PREFIX/$FILE"
-          done
+          node scripts/r2-backup.mjs store --dir "$RUNNER_TEMP/backup" --phase "$PHASE" --prefix "migration-backups/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
       - name: Apply the contract migrations
         env:
           DATABASE_URL: ${{ secrets.SUPABASE_DB_URL }}
