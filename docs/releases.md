@@ -19,7 +19,7 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 - Blank: accounts receive a unique default username. Profile warns that changing it changes public page URLs, and public pages show their address without reloading.
 - Blank: reserved usernames are reported as taken.
 
-Deploy notes: after the v0.2.0 migrations, apply the `20261217000000_blank_default_usernames` expand migration before deploying the Worker and apps. It preserves existing username claims, assigns defaults to other accounts and adds a trigger for new accounts. Back up the affected database before migration. The username migration has been tested in a disposable database, but its deployment order and the Worker pairing have not been rehearsed end to end.
+Deploy notes: after approval, the `migrate-expand` CI job exports the database and applies the `20261217000000_blank_default_usernames` migration before the Worker and apps deploy. It preserves existing username claims, assigns defaults to other accounts and adds a trigger for new accounts. The username migration has been tested in a disposable database, but its deployment order and the Worker pairing have not been rehearsed end to end.
 
 ## v0.2.0
 
