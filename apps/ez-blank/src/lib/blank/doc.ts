@@ -2,7 +2,7 @@ import * as Y from 'yjs';
 
 /**
  * A page is one Yjs document with two texts. `content` is the page text. `title` is a custom
- * title, or empty while the title follows the first line of the text. The Worker validates the
+ * title, or empty while the title follows the first meaningful line of the text. The Worker validates the
  * same shape (apps/api/src/pages/crdt.ts), so nothing else may be added to the document.
  */
 export const DOC_CONTENT = 'content';
@@ -46,11 +46,26 @@ export function newPageDoc(): Y.Doc {
 }
 
 export function derivePageTitle(content: string): string {
-	const firstLine = content
-		.split('\n')
-		.map((line) => line.trim())
-		.find((line) => line.length > 0);
-	return firstLine ? firstLine.replace(/\s+/g, ' ').slice(0, MAX_TITLE_LENGTH) : UNTITLED_PAGE;
+	let inFence = false;
+	for (const rawLine of content.split(/\r\n?|\n/)) {
+		let line = rawLine.trim();
+		if (/^(`{3,}|~{3,})(?:\s*\S.*)?$/.test(line)) {
+			inFence = !inFence;
+			continue;
+		}
+		if (!inFence) {
+			if (/^#{1,6}(?:\s+|$)/.test(line)) {
+				line = line.replace(/^#{1,6}(?:\s+|$)/, '').replace(/\s+#+\s*$/, '');
+			}
+			line = line.replace(/(`+)(.+?)\1/g, '$2');
+			for (let i = 0; i < 3; i += 1) {
+				line = line.replace(/(\*{1,3}|_{1,3})(?=\S)(.+?\S|\S)\1/g, '$2');
+			}
+		}
+		line = line.trim().replace(/\s+/g, ' ');
+		if (line) return line.slice(0, MAX_TITLE_LENGTH);
+	}
+	return UNTITLED_PAGE;
 }
 
 export function readPageText(doc: Y.Doc): PageText {
@@ -64,7 +79,7 @@ export function setPageContent(doc: Y.Doc, content: string, origin: unknown) {
 	doc.transact(() => applyTextDiff(doc.getText(DOC_CONTENT), content), origin);
 }
 
-/** Sets a custom title, or clears it when the title is what the first line would give. */
+/** Sets a custom title, or clears it when it matches the derived title. */
 export function setPageTitle(doc: Y.Doc, title: string, origin: unknown) {
 	const content = doc.getText(DOC_CONTENT).toString();
 	const trimmed = title.trim().slice(0, MAX_TITLE_LENGTH);
