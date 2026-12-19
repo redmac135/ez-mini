@@ -413,3 +413,39 @@ test('a disabled backup expiry holding other actions is refused, not switched on
 	delete plain.AbortIncompleteMultipartUpload;
 	assert.equal(buildLifecycle({ Rules: [plain] }).Rules[0].Status, 'Enabled');
 });
+
+test('both phases count every page of a paginated bucket and pause when the listing fails', async () => {
+	for (const phase of ['expand', 'contract']) {
+		// Five objects span three pages of two; the last page alone pushes the total over the budget.
+		const over = fixture([
+			object('a', 1),
+			object('b', 1),
+			object('c', 1),
+			object('d', 1),
+			object('migration-backups/late', 4_999_998_000)
+		]);
+		const lines = [];
+		await assert.rejects(
+			store({ dir: over.backup, phase, prefix: PREFIX, env: over.env, log: (l) => lines.push(l) }),
+			(error) =>
+				error instanceof BudgetError && /above the 5000000000-byte budget/.test(error.message)
+		);
+		assert.equal(over.calls().filter((c) => c === 's3api list-objects-v2').length, 3);
+		assert.ok(!over.calls().includes('s3 cp'));
+		over.done();
+
+		const failing = fixture([]);
+		await assert.rejects(
+			store({
+				dir: failing.backup,
+				phase,
+				prefix: PREFIX,
+				env: { ...failing.env, FAKE_LIST_FAIL: '1' },
+				log() {}
+			}),
+			(error) => error instanceof BudgetError && /could not be measured/.test(error.message)
+		);
+		assert.ok(!failing.calls().includes('s3 cp'));
+		failing.done();
+	}
+});
