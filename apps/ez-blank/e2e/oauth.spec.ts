@@ -59,6 +59,27 @@ const identities = [
 	}
 ];
 
+test('mock provider navigation is intercepted after the start page', async ({ page }) => {
+	await mockApi(page);
+	const start = page.waitForResponse((response) =>
+		response.url().includes('/auth/oauth/start?provider=github')
+	);
+	const provider = page.waitForResponse((response) =>
+		response.url().includes('/mock-oauth?provider=github')
+	);
+
+	await page.goto('http://localhost:1350/v1/auth/oauth/start?provider=github', {
+		waitUntil: 'commit'
+	});
+	const startResponse = await start;
+	expect(startResponse.status()).toBe(200);
+	const providerResponse = await provider;
+	expect(providerResponse.status()).toBe(200);
+	expect(providerResponse.request().isNavigationRequest()).toBe(true);
+	await expect(page).toHaveURL(/mock-oauth\?provider=github/);
+	await expect(page.getByRole('heading', { name: 'Mock provider authorization' })).toBeVisible();
+});
+
 test('login dialog starts a provider sign-in redirect', async ({ page }) => {
 	await mockApi(page);
 	await page.goto('/');
@@ -909,9 +930,12 @@ async function mockApi(
 		}
 		if (route.request().url().includes('/auth/oauth/start?')) {
 			const provider = new URL(route.request().url()).searchParams.get('provider');
+			const target = new URL('http://localhost:1350/v1/mock-oauth');
+			target.searchParams.set('provider', provider ?? '');
+			// Some Playwright runners do not route a request following a fulfilled 302.
 			await route.fulfill({
-				status: 302,
-				headers: { location: `http://localhost:1350/v1/mock-oauth?provider=${provider}` }
+				contentType: 'text/html',
+				body: `<script>window.location.replace(${JSON.stringify(target.href)})</script>`
 			});
 			return;
 		}
