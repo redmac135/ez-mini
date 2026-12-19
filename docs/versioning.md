@@ -91,6 +91,18 @@ Migrations up through `20261216000000` (v0.2.0) are grandfathered (`202612140000
 
 Use `node scripts/migrate.mjs plan` (optionally with `--since-tag <tag>` and `--ledger <v1,v2,...>`) to list the pending `expand` and `contract` migrations in timestamp order within each phase. The planner treats the ledger as a set rather than comparing against a single newest applied version, so a `contract` migration older than an already-applied `expand` migration from the same release still plans cleanly. It refuses any ledger version with no migration file and any unapplied file older than the newest applied version that this release did not add.
 
+### Applying, backing up, and restoring migrations
+
+- `node scripts/db-export.mjs --out <file.cms> --manifest <manifest.json>`: reads `DATABASE_URL` from the environment only, verifies TLS, exports the `blank` schema (table rows and function definitions) and `supabase_migrations.schema_migrations` in a single `REPEATABLE READ READ ONLY` transaction, encrypts the JSON payload with `openssl cms -encrypt` to the PEM certificate in `BACKUP_PUBLIC_CERT`, and writes a manifest recording the ledger's newest version and timestamp. It prints counts and file names only.
+- `node scripts/migrate.mjs apply --phase expand|contract --backup-manifest <manifest.json>`: reads `DATABASE_URL` from the environment only (the Supabase session pooler string), verifies TLS (`rejectUnauthorized: true`), sets `lock_timeout` and `statement_timeout`, acquires a PostgreSQL session advisory lock, refuses on ledger drift or when the backup manifest does not match the live ledger's newest version or is 60 minutes old or older, and applies each pending migration for the chosen phase in its own transaction together with its exact-version row in `supabase_migrations.schema_migrations` (`version`, `name`, `statements`). It stops at the first failure (leaving no object and no ledger row for the failed file) and does nothing for files already in the ledger.
+- `node scripts/db-restore.mjs --input <file.cms> [--key-file <private.key>]`: decrypts an export with `openssl cms -decrypt` (using `--key-file` or `BACKUP_PRIVATE_KEY`) and loads it into an empty disposable database, refusing if any `blank` table or ledger row already exists.
+
+Known export and restore limits:
+
+- Not a `pg_dump`: it captures `blank` schema table rows, `blank` function definitions, and `supabase_migrations.schema_migrations` only.
+- No `auth` schema: sign-in records are not backed up or restored, and row loading disables foreign-key triggers (`session_replication_role = 'replica'`).
+- No `blank.user_settings` policies, trigger, or grants: restoring into the same production project keeps them; a fresh project requires them to be created separately.
+
 When you add a migration, set `DATABASE_MIGRATION` in `@ez/version` to the newest migration file name without `.sql`. The Worker reports it at `/v1/version`.
 
 ## Cutting a release

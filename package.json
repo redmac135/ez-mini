@@ -48,6 +48,7 @@
 		"globals": "catalog:",
 		"js-yaml": "4.1.1",
 		"pdfjs-dist": "5.4.624",
+		"pg": "^8.23.1",
 		"playwright": "catalog:",
 		"prettier": "catalog:",
 		"prettier-plugin-svelte": "catalog:",
