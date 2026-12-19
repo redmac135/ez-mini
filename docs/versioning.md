@@ -105,14 +105,40 @@ Known export and restore limits:
 
 When you add a migration, set `DATABASE_MIGRATION` in `@ez/version` to the newest migration file name without `.sql`. The Worker reports it at `/v1/version`.
 
+### Migrations in CI
+
+A push to `prod` runs these jobs in `.github/workflows/ci.yml`:
+
+1. `plan` lists the migrations added since the last release tag in the run summary. It holds no secret. When there are none, `migrate-expand` and `migrate-contract` are skipped.
+2. `migrate-expand` (environment `production-database`) exports the database, stores the encrypted export in the private R2 bucket, then applies the `expand` migrations.
+3. `deploy` runs after `migrate-expand` succeeds or is skipped, never after a failure or a cancel.
+4. `verify-live` polls `GET /v1/version` for up to 10 minutes until `worker` equals the release version.
+5. `migrate-contract` (same environment) exports again, stores the export, then applies the `contract` migrations.
+
+`migrate-expand`, `deploy`, `verify-live` and `migrate-contract` share the concurrency group `production-release` with `cancel-in-progress: false`. A newer push to `prod` replaces a job still waiting in the group, so a run that waited for approval can be replaced by a newer run; re-run the newer one. Pull requests that change `supabase/migrations/` also run `migration-rehearsal`, which plans, applies, exports and restores on a disposable Postgres with verified TLS.
+
+**Approval.** Each of the two migration jobs waits for the repository owner's approval in GitHub's **Review deployments** dialog. The environment accepts deployments from `prod` only. The plan in the run summary shows what the reviewer approves.
+
+**The `prod` branch has no protection.** A direct push to `prod` skips the pull request check, deploys, and starts the migration jobs. The environment approval is the only gate in front of the database. Branch protection is a separate decision and this workflow does not change it.
+
+**Environment configuration.** In `production-database`: secret `SUPABASE_DB_URL` (the Supabase session pooler connection string for the `postgres` role), variable `BACKUP_PUBLIC_CERT` (the public certificate the exports are encrypted to), and, for the R2 upload, secrets `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` and variable `R2_BUCKET`. The private R2 bucket uses a token limited to that bucket. The repository variable `CLOUDFLARE_ACCOUNT_ID` names the account. If the database's certificate authority is not publicly trusted, add its PEM certificate as variable `SUPABASE_DB_CA_CERT`. Keep the private key for `BACKUP_PUBLIC_CERT` off GitHub. `SUPABASE_DB_URL` exists in these two jobs only. Run logs are public, so the scripts print counts and file names only.
+
+**If a migration job fails.**
+
+1. Read the failing step's log. A connection or TLS failure stops the job before any change; fix the secret or the CA variable and re-run the job.
+2. A failed migration file rolls back with its ledger row. Earlier files in the same phase stay applied, and the job lists them. Fix forward with a new migration; a released migration file never changes.
+3. If `migrate-expand` failed, `deploy` did not run. If `migrate-contract` failed, the new Worker is already live; fix forward and re-run the job.
+4. To apply by hand instead, run `node scripts/db-export.mjs` and `node scripts/migrate.mjs apply` with `DATABASE_URL` set, as described above, then re-run the workflow; applied files are skipped.
+
+**Restore.** Download `<phase>.cms` and `<phase>.manifest.json` for the run from the R2 bucket (`migration-backups/<run id>-<attempt>/`). Decrypt and load them into an empty disposable database with `node scripts/db-restore.mjs --input <phase>.cms --key-file <private.key>`, then copy the rows needed back. The export is not a `pg_dump`; see the limits above.
+
 ## Cutting a release
 
 1. On `dev`, bump `version` in the root `package.json` and `RELEASE_VERSION` in `packages/version/src/index.ts`.
 2. Add a `## v<version>` section at the top of [releases.md](releases.md) with the component table and what the release contains.
 3. Run `pnpm release:check` and inspect `node scripts/migrate.mjs plan` to review the release's `expand` and `contract` migrations.
-4. Apply the planned `expand` migrations to production before merging to `prod`.
-5. Open the pull request from `dev` to `prod`. The **Release version is unreleased** check fails if `v<version>` is already tagged.
-6. Merging deploys. The tag job checks the version again and pushes the `v<version>` tag for the merged commit. Only then does the deploy job deploy the Worker before the apps. The Worker deployment carries the same tag in Cloudflare.
-7. Once the new Worker is live, apply the planned `contract` migrations in timestamp order.
+4. Open the pull request from `dev` to `prod`. The **Release version is unreleased** check fails if `v<version>` is already tagged.
+5. Merging runs CI. The tag job checks the version again and pushes the `v<version>` tag for the merged commit. After the environment approval, `migrate-expand` applies the `expand` migrations; then the deploy job deploys the Worker before the apps. The Worker deployment carries the same tag in Cloudflare.
+6. Once the Worker reports the release version, CI applies the `contract` migrations after the environment approval.
 
 A push to `prod` with a version that is already tagged on another commit stops before deploying. Pushing the tag claims the version: if two pushes to `prod` carry the same version, only the first one to push the tag deploys. If a deploy fails after tagging, re-run it for the same commit, or bump the version to ship a different commit.

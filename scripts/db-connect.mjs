@@ -2,7 +2,6 @@
 // Reads DATABASE_URL from the environment only and always enforces rejectUnauthorized: true.
 import { readFileSync } from 'node:fs';
 import { isIP } from 'node:net';
-import pg from 'pg';
 
 const DISALLOWED_SSL_MODES = new Set(['disable', 'allow', 'prefer', 'no-verify']);
 const DISALLOWED_SSL_FLAGS = new Set(['0', 'false', 'no', 'off']);
@@ -154,6 +153,8 @@ export function buildPgClientConfig({ env = process.env, caCertPath, application
 
 export async function connectDatabase(options = {}) {
 	const config = buildPgClientConfig(options);
+	// Loaded here so the release checks and planner run in jobs that never install dependencies.
+	const { default: pg } = await import('pg');
 	const client = new pg.Client(config);
 	await client.connect();
 	return client;
