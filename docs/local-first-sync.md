@@ -78,7 +78,7 @@ While online and signed in, the open page joins its live room ([live-collaborati
 
 The app warns only when it is true:
 
-- Signed out shows no warning: the sign-in state is visible in the app, and pages stay on this device without one.
+- Signed out shows no standing warning. Private pages stay in this browser while storage works, and the other cases below still warn; pages opened through a public or unlisted link can reach the server.
 - This device could not write to its own storage (the last save failed): the latest changes exist only in the tab. A retry button saves again.
 - The browser offers no IndexedDB at all: what is written is lost when the tab closes.
 - Saved pages are still being read, and text has been typed: it is in memory until that finishes.

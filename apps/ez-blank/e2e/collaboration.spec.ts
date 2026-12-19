@@ -192,7 +192,6 @@ test('signed out, pages stay in this browser and never reach the API', async ({ 
 	await expect
 		.poll(async () => (await readStored(page)).map((entry) => entry.content))
 		.toEqual(['Only here']);
-	// A page with text is what once raised the standing "Not saved to an account" banner.
 	await expect(page.getByText('Not saved to an account')).toHaveCount(0);
 	expect(requests.filter((entry) => !entry.includes('/auth/'))).toEqual([]);
 
