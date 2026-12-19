@@ -59,11 +59,11 @@ function parseExportArgs(args) {
  * Reads the blank schema tables, blank function definitions, and migration ledger
  * inside a single REPEATABLE READ READ ONLY transaction.
  */
-export async function readBlankSnapshot(client) {
+export async function readBlankSnapshot(client, { now = () => Date.now() } = {}) {
 	await client.query('BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
 	try {
 		// Record timestamp immediately before the first query establishes the REPEATABLE READ snapshot.
-		const createdAt = new Date().toISOString();
+		const createdAt = new Date(now()).toISOString();
 		let ledgerResult;
 		try {
 			ledgerResult = await client.query({

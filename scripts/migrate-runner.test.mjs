@@ -13,7 +13,7 @@ import {
 	rejectDatabaseUrlArgs,
 	sanitizeErrorMessage
 } from './db-connect.mjs';
-import { encryptCmsToFile, exportDatabase } from './db-export.mjs';
+import { encryptCmsToFile, exportDatabase, readBlankSnapshot } from './db-export.mjs';
 import { decryptCmsFile } from './db-restore.mjs';
 import {
 	MIGRATION_ADVISORY_LOCK_KEY,
@@ -176,6 +176,24 @@ test('validateBackupManifest enforces freshness, export integrity fields, and ex
 		).ok,
 		true
 	);
+});
+
+test('readBlankSnapshot records createdAt before the first snapshot query completes', async () => {
+	const startMs = Date.parse('2026-12-19T10:00:00.000Z');
+	let clockMs = startMs;
+	const fakeClient = {
+		async query(sql) {
+			const text = typeof sql === 'string' ? sql : sql.text;
+			if (text.includes('schema_migrations')) {
+				// Simulate a slow snapshot taking 90 minutes before returning rows.
+				clockMs += 90 * 60 * 1000;
+			}
+			return { rows: [] };
+		}
+	};
+
+	const snapshot = await readBlankSnapshot(fakeClient, { now: () => clockMs });
+	assert.equal(snapshot.createdAt, '2026-12-19T10:00:00.000Z');
 });
 
 // --- Live disposable Postgres 17.6.1.156 integration tests (no external network) ---
