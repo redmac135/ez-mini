@@ -357,6 +357,7 @@
 		if (firstHydration) applyPreHydration(source);
 		pages = source.pages();
 		if (hydrated) ensureActivePage(source);
+		if (firstHydration && !pendingPublicLink) void updatePageAddress(activePageId);
 		tabPeerVersion += 1;
 		updateSyncStatus();
 		rememberSnapshot();
@@ -733,11 +734,44 @@
 		searchQuery = '';
 	}
 
+	let pageAddressRequest: AbortController | null = null;
+	let managedPageAddress = '';
+
+	async function updatePageAddress(pageId: string) {
+		pageAddressRequest?.abort();
+		if (browser && managedPageAddress && window.location.pathname === managedPageAddress) {
+			replaceState(resolve('/'), appPage.state);
+			managedPageAddress = '';
+		}
+		if (!browser || !workspace || !authUser || !isBrowserOnline()) return;
+		const page = workspace.page(pageId);
+		if (!page || page.access !== 'owner' || page.draft || page.link) return;
+		const accountId = authUser.userId;
+		const controller = new AbortController();
+		pageAddressRequest = controller;
+		try {
+			const [settings, address] = await Promise.all([
+				pageLinkSharingApi.listLinks(pageId, controller.signal),
+				pageLinkSharingApi.getPageSlug(pageId, controller.signal)
+			]);
+			if (controller.signal.aborted || activePageId !== pageId || authUser?.userId !== accountId)
+				return;
+			if (settings.public === 'private' || !address.username_slug || !address.slug) return;
+			managedPageAddress = `/${address.username_slug}/${address.slug}`;
+			replaceState(resolve(managedPageAddress as `/${string}`), appPage.state);
+		} catch (error) {
+			if (!controller.signal.aborted && isBrowserOnline()) {
+				showStatusNotice(getErrorMessage(error, 'Could not update the page address.'));
+			}
+		}
+	}
+
 	function selectPage(pageId: string, options: { quiet?: boolean } = {}) {
 		if (editingPageId && !options.quiet) return;
 		if (!workspace?.has(pageId)) return;
 		suppressEditorFocus = options.quiet === true;
 		activePageId = pageId;
+		void updatePageAddress(pageId);
 		writeActivePage(currentScope(), pageId);
 		workspace.discardEmptyDrafts(pageId);
 		menuPageId = null;
@@ -1111,6 +1145,7 @@
 	}
 
 	function closeShare(restoreFocus = true) {
+		if (shareContext?.mode === 'owner') void updatePageAddress(shareContext.pageId);
 		shareContext = null;
 		if (restoreFocus) shareButton?.focus();
 		scheduleChromeHide();

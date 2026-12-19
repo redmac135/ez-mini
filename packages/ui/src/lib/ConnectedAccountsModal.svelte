@@ -23,7 +23,6 @@
 	export let displayNameSaving = false;
 	export let showUsername = false;
 	export let username: string | null = null;
-	export let usernameSlug: string | null = null;
 	export let usernameDraft = '';
 	export let usernameSaving = false;
 	export let usernameError = '';
@@ -41,6 +40,7 @@
 	export let onSaveUsername: () => void = () => {};
 
 	let pendingUnlink: AuthIdentity | null = null;
+	let confirmUsernameChange = false;
 	let emailDialogOpen = false;
 	let emailDraft = '';
 	let emailError = '';
@@ -104,11 +104,7 @@
 			>{/if}
 	</section>
 	{#if showUsername}<section class="profile-section" aria-labelledby="username-heading">
-			<h3 id="username-heading">Public username</h3>
-			<p class="status">
-				Used in public page URLs. Usernames are globally unique; changing yours changes your public
-				page URLs.
-			</p>
+			<h3 id="username-heading">Username</h3>
 			<input
 				id="account-username"
 				aria-labelledby="username-heading"
@@ -118,7 +114,6 @@
 				disabled={loading || usernameSaving || usernameLoadFailed}
 				oninput={(event) => onUsernameInput(event.currentTarget.value)}
 			/>
-			{#if usernameSlug}<p class="status">Your public URL prefix is /{usernameSlug}/</p>{/if}
 			{#if usernameError}<p class="error" role="alert">{usernameError}</p>{/if}
 			{#if usernameLoadFailed}<Button size="sm" disabled={loading} onclick={onRetry}>Retry</Button
 				>{/if}
@@ -129,8 +124,8 @@
 					usernameLoadFailed ||
 					!usernameDraft.trim() ||
 					usernameDraft.trim() === username}
-				onclick={onSaveUsername}
-				>{usernameSaving ? 'Saving…' : username ? 'Change username' : 'Claim username'}</Button
+				onclick={() => (confirmUsernameChange = true)}
+				>{usernameSaving ? 'Saving…' : 'Change username'}</Button
 			>
 		</section>{/if}
 	<section class="methods-section" aria-labelledby="login-methods-heading">
@@ -257,6 +252,19 @@
 				>{/if}
 		</svelte:fragment>
 	</Modal>
+{/if}
+
+{#if confirmUsernameChange}
+	<ConfirmModal
+		title="Change username?"
+		message="This will change all public page URLs."
+		actionLabel="Change username"
+		onCancel={() => (confirmUsernameChange = false)}
+		onConfirm={() => {
+			confirmUsernameChange = false;
+			onSaveUsername();
+		}}
+	/>
 {/if}
 
 {#if pendingUnlink}

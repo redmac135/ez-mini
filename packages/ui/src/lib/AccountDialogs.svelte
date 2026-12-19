@@ -190,7 +190,6 @@
 		displayNameSaving={state.displayNameSaving}
 		showUsername={state.usernameEnabled}
 		username={state.username}
-		usernameSlug={state.usernameSlug}
 		usernameDraft={state.usernameDraft}
 		usernameSaving={state.usernameSaving}
 		usernameError={state.usernameError}

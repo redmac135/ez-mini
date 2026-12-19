@@ -379,6 +379,28 @@ test('mixed batch grants existing accounts and retries, updates, and cancels pen
 	await expect(page.getByRole('button', { name: 'Share page' })).toBeFocused();
 });
 
+test('issue #73: a public page shows its address without reloading the editor', async ({
+	page
+}) => {
+	await seedAccount(page, true);
+	await mockOwner(page);
+	await page.goto('/');
+	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
+	await expect(editor).toHaveText(note.content, { timeout: 20000 });
+	await page.evaluate(
+		() => ((window as unknown as { addressTest: string }).addressTest = 'still open')
+	);
+	const dialog = await openShare(page);
+	await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+	await dialog.getByRole('radio', { name: 'Public view', exact: true }).check();
+	await dialog.getByRole('button', { name: 'Done' }).click();
+	await expect(page).toHaveURL(/\/account\/trip-plans$/);
+	await expect(editor).toHaveText(note.content);
+	await expect(
+		page.evaluate(() => (window as unknown as { addressTest?: string }).addressTest)
+	).resolves.toBe('still open');
+});
+
 test('owners save canonical page URLs, set the public level and manage revocable unlisted links', async ({
 	page
 }) => {

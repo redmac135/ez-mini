@@ -201,3 +201,5 @@ begin;
 \ir ../migrations/20261216000000_blank_page_client_ids.sql
 commit;
 \ir blank_page_client_ids.sql
+
+\ir blank_default_usernames.sql
