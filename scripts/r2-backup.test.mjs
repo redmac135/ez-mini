@@ -422,7 +422,7 @@ test('both phases count every page of a paginated bucket and pause when the list
 			object('b', 1),
 			object('c', 1),
 			object('d', 1),
-			object('migration-backups/late', 4_999_998_000)
+			object('migration-backups/late', 4_999_999_000)
 		]);
 		const lines = [];
 		await assert.rejects(
