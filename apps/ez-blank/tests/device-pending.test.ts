@@ -26,7 +26,7 @@ const meta = (id: string, link?: PageMeta['link']): PageMeta => ({
 
 // Ctrl+S signed out must not say "Shared pages synced" while a shared page still holds unsent
 // edits, and must not count private pages, which stay pending on the device for good.
-test('signed out, only pages with a public link count as unsynced for Ctrl+S', async () => {
+test('signed out, only pages with a public link count as unsynced for Ctrl+S', async (t) => {
 	const store = createMemoryStore();
 	const device = new BlankDevice({
 		tabId: 'tab',
@@ -41,6 +41,8 @@ test('signed out, only pages with a public link count as unsynced for Ctrl+S', a
 		},
 		isOnline: () => false
 	});
+	// Sync timers would keep the runner alive after a failed assertion.
+	t.after(() => device.destroy());
 	const shared = meta('shared-page', { path: '/ann/notes', role: 'edit' });
 	await store.addLocalUpdate(ANONYMOUS_SCOPE, shared.id, pageUpdate('shared edit'), shared);
 	const privatePage = meta('private-page');
@@ -52,5 +54,4 @@ test('signed out, only pages with a public link count as unsynced for Ctrl+S', a
 	await store.markPushed(ANONYMOUS_SCOPE, shared.id, pending.keys);
 	assert.equal(await device.unsyncedSharedPages(ANONYMOUS_SCOPE), 0);
 	assert.equal(await device.unsyncedPages(ANONYMOUS_SCOPE), 1);
-	device.destroy();
 });
