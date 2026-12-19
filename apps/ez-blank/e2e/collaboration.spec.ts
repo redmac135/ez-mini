@@ -183,9 +183,7 @@ test('deleting a page removes it from every tab, and a stale tab cannot bring it
 	}
 });
 
-test('signed out, pages stay in this browser and never reach the API', async ({
-	browser
-}) => {
+test('signed out, pages stay in this browser and never reach the API', async ({ browser }) => {
 	const requests: string[] = [];
 	const context = await browser.newContext();
 	await signedOut(context, requests);
@@ -194,6 +192,8 @@ test('signed out, pages stay in this browser and never reach the API', async ({
 	await expect
 		.poll(async () => (await readStored(page)).map((entry) => entry.content))
 		.toEqual(['Only here']);
+	// A page with text is what once raised the standing "Not saved to an account" banner.
+	await expect(page.getByText('Not saved to an account')).toHaveCount(0);
 	expect(requests.filter((entry) => !entry.includes('/auth/'))).toEqual([]);
 
 	const other = await browser.newContext();
