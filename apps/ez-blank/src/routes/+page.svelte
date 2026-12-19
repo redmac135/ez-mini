@@ -613,21 +613,31 @@
 
 	function requestImmediateSync(options: { showSuccessNotice?: boolean } = {}) {
 		const notify = !!options.showSuccessNotice;
-		if (!device || !authUser) {
-			if (notify) showStatusNotice('Sign in to sync. Pages are saved on this device.');
-			return;
-		}
+		if (!device) return;
 		if (!isBrowserOnline()) {
-			appSyncStatus = 'offline';
-			if (notify) showStatusNotice('Offline. Pages are saved on this device and will sync later.');
+			if (authUser) appSyncStatus = 'offline';
+			if (notify) showStatusNotice('Offline. Changes will sync when you reconnect.');
 			return;
 		}
+		if (!authUser && !notify) return;
 		const scope = currentScope();
+		// A stalled request or lock must not leave the shortcut silent.
+		if (notify) showStatusNotice('Syncing…');
 		void device.syncNow(scope).then((state) => {
-			if (!options.showSuccessNotice || scope !== currentScope()) return;
-			showStatusNotice(
-				state?.error ? getErrorMessage(state.error, 'Unable to sync pages.') : 'Sync complete'
-			);
+			if (!notify || scope !== currentScope()) return;
+			if (state?.error) {
+				showStatusNotice(getErrorMessage(state.error, 'Unable to sync pages.'));
+			} else if (!authUser) {
+				showStatusNotice(
+					visiblePages.some((page) => page.link)
+						? 'Shared pages synced. Sign in to sync your other pages across devices.'
+						: 'Sign in to sync pages across devices.'
+				);
+			} else if (pendingCount > 0) {
+				showStatusNotice('Sync finished, but some changes are still pending.');
+			} else {
+				showStatusNotice('Sync complete');
+			}
 		});
 	}
 
@@ -1329,6 +1339,21 @@
 	}
 
 	function handleWindowKeydown(event: KeyboardEvent) {
+		// These work under every dialog and always replace the browser's own save and print.
+		const shortcut = appShortcutFor(event);
+		if (shortcut === 'sync') {
+			event.preventDefault();
+			requestImmediateSync({ showSuccessNotice: true });
+			return;
+		}
+		if (shortcut === 'export-pdf') {
+			event.preventDefault();
+			if (shareContext || exportOpen) return;
+			searchOpen = false;
+			searchQuery = '';
+			void openExport();
+			return;
+		}
 		if (shareContext) return;
 		if (exportOpen) {
 			if (event.key === 'Escape') {
@@ -1358,18 +1383,6 @@
 			searchOpen = false;
 			searchQuery = '';
 			event.preventDefault();
-			return;
-		}
-
-		const shortcut = appShortcutFor(event);
-		if (shortcut === 'sync') {
-			event.preventDefault();
-			requestImmediateSync({ showSuccessNotice: true });
-			return;
-		}
-		if (shortcut === 'export-pdf') {
-			event.preventDefault();
-			void openExport();
 			return;
 		}
 
