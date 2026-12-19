@@ -100,6 +100,23 @@ test('a first visit can type before IndexedDB answers, and the text becomes a sa
 		.toEqual(['Typed before the device answered!']);
 });
 
+test('a first visit keeps one editor through start-up, so text typed at once is not discarded with it', async ({
+	page
+}) => {
+	await reloadWithIndexedDb(page, 'delay');
+	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
+	await expect(editor).toBeVisible();
+	await editor.evaluate((element) => element.setAttribute('data-test-first-editor', ''));
+	await editor.fill('# Typed at once');
+	await releaseIndexedDb(page);
+	await expect
+		.poll(async () => (await readStored(page)).map((entry) => entry.text))
+		.toEqual(['# Typed at once']);
+	await expect(editor).toHaveText('# Typed at once');
+	// A remounted editor is a new element: the earlier one, and what was typed in it, is gone.
+	await expect(editor).toHaveAttribute('data-test-first-editor', '');
+});
+
 test('text a signed-in user types while IndexedDB loads stays on screen and syncs to the account', async ({
 	page,
 	context
