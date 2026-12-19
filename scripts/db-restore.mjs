@@ -109,7 +109,13 @@ export async function decryptCmsFile(
 			});
 		});
 
-		const snapshot = JSON.parse(plaintext);
+		let snapshot;
+		try {
+			snapshot = JSON.parse(plaintext);
+		} catch {
+			// Never surface JSON.parse SyntaxError text, which can quote decrypted row values.
+			throw new Error('Decrypted payload is not valid JSON.');
+		}
 		if (
 			!snapshot ||
 			typeof snapshot !== 'object' ||

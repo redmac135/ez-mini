@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -13,7 +13,7 @@ import {
 	rejectDatabaseUrlArgs,
 	sanitizeErrorMessage
 } from './db-connect.mjs';
-import { exportDatabase } from './db-export.mjs';
+import { encryptCmsToFile, exportDatabase } from './db-export.mjs';
 import { decryptCmsFile } from './db-restore.mjs';
 import {
 	MIGRATION_ADVISORY_LOCK_KEY,
@@ -275,7 +275,76 @@ async function snapshotDbState(client) {
 		)
 	).rows;
 
-	return { ledger, tableNames, tables, functions };
+	const columns = (
+		await client.query(
+			`SELECT c.relname AS table_name, a.attname AS col_name, format_type(a.atttypid, a.atttypmod) AS sql_type,
+				a.attnotnull AS not_null, pg_get_expr(ad.adbin, ad.adrelid) AS col_default
+			 FROM pg_attribute a
+			 JOIN pg_class c ON c.oid = a.attrelid
+			 JOIN pg_namespace n ON n.oid = c.relnamespace
+			 LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
+			 WHERE n.nspname = 'blank' AND c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped
+			 ORDER BY 1, a.attnum`
+		)
+	).rows;
+
+	const constraints = (
+		await client.query(
+			`SELECT c.relname AS table_name, con.conname AS name, con.contype AS type, pg_get_constraintdef(con.oid) AS def
+			 FROM pg_constraint con
+			 JOIN pg_class c ON c.oid = con.conrelid
+			 JOIN pg_namespace n ON n.oid = c.relnamespace
+			 WHERE n.nspname = 'blank'
+			 ORDER BY 1, 2`
+		)
+	).rows;
+
+	const indexes = (
+		await client.query(
+			`SELECT tablename, indexname, indexdef
+			 FROM pg_indexes
+			 WHERE schemaname = 'blank'
+			 ORDER BY 1, 2`
+		)
+	).rows;
+
+	const triggers = (
+		await client.query(
+			`SELECT c.relname AS table_name, t.tgname AS name, pg_get_triggerdef(t.oid) AS def
+			 FROM pg_trigger t
+			 JOIN pg_class c ON c.oid = t.tgrelid
+			 JOIN pg_namespace n ON n.oid = c.relnamespace
+			 WHERE n.nspname = 'blank' AND NOT t.tgisinternal
+			 ORDER BY 1, 2`
+		)
+	).rows;
+
+	const rls = (
+		await client.query(
+			`SELECT c.relname AS table_name, c.relrowsecurity AS rls_enabled, c.relforcerowsecurity AS rls_forced
+			 FROM pg_class c
+			 JOIN pg_namespace n ON n.oid = c.relnamespace
+			 WHERE n.nspname = 'blank' AND c.relkind = 'r'
+			 ORDER BY 1`
+		)
+	).rows;
+
+	const policies = (
+		await client.query(
+			`SELECT tablename, policyname, cmd, roles, qual, with_check
+			 FROM pg_policies
+			 WHERE schemaname = 'blank'
+			 ORDER BY 1, 2`
+		)
+	).rows;
+
+	return {
+		ledger,
+		tableNames,
+		tables,
+		functions,
+		schema: { columns, constraints, indexes, triggers, rls, policies }
+	};
 }
 
 function generateTlsAndBackupCerts(dir, serverIp) {
@@ -632,9 +701,13 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 			BACKUP_PUBLIC_CERT: pgEnv.backupPublicCert
 		};
 
-		// 1. Export before expand.
-		const expandExport = join(workDir, 'before-expand.cms');
-		const expandManifest = join(workDir, 'before-expand.manifest.json');
+		// 1. Export before expand into separate export and manifest directories.
+		const separateExportDir = join(workDir, 'separate-exports');
+		const separateManifestDir = join(workDir, 'separate-manifests');
+		mkdirSync(separateExportDir, { recursive: true });
+		mkdirSync(separateManifestDir, { recursive: true });
+		const expandExport = join(separateExportDir, 'before-expand.cms');
+		const expandManifest = join(separateManifestDir, 'before-expand.manifest.json');
 		const exp1 = runCmd(
 			process.execPath,
 			['scripts/db-export.mjs', '--out', expandExport, '--manifest', expandManifest],
@@ -1099,6 +1172,21 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 					maxPlaintextBytes: 64
 				}),
 			/exceeds the 64-byte restore limit/
+		);
+
+		// Malformed decrypted JSON must never leak decrypted row text in SyntaxError output.
+		const malformedPath = join(workDir, 'malformed.cms');
+		await encryptCmsToFile(
+			Buffer.from(`{"broken": "${ROW_SENTINEL}"`, 'utf8'),
+			pgEnv.backupPublicCert,
+			malformedPath
+		);
+		await assert.rejects(
+			() => decryptCmsFile(malformedPath, { keyFile: pgEnv.backupPrivateKeyPath }),
+			(error) =>
+				error instanceof Error &&
+				error.message === 'Decrypted payload is not valid JSON.' &&
+				!error.message.includes(ROW_SENTINEL)
 		);
 
 		const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));

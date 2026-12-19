@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
 	connectDatabase,
@@ -62,6 +62,8 @@ function parseExportArgs(args) {
 export async function readBlankSnapshot(client) {
 	await client.query('BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
 	try {
+		// Record timestamp immediately before the first query establishes the REPEATABLE READ snapshot.
+		const createdAt = new Date().toISOString();
 		let ledgerResult;
 		try {
 			ledgerResult = await client.query({
@@ -164,7 +166,7 @@ export async function readBlankSnapshot(client) {
 
 		return {
 			schemaVersion: EXPORT_SCHEMA_VERSION,
-			createdAt: new Date().toISOString(),
+			createdAt,
 			ledger,
 			tables,
 			functions,
@@ -255,6 +257,7 @@ export async function exportDatabase({
 	);
 	const totalRows = snapshot.tables.reduce((sum, table) => sum + table.rows.length, 0);
 
+	const exportRelativePath = relative(dirname(resolve(manifestPath)), resolve(outPath));
 	const manifest = {
 		schemaVersion: EXPORT_SCHEMA_VERSION,
 		createdAt: snapshot.createdAt,
@@ -262,6 +265,7 @@ export async function exportDatabase({
 		ledgerVersions,
 		ledgerCount: ledgerVersions.length,
 		exportFile: basename(outPath),
+		...(exportRelativePath !== basename(outPath) ? { exportRelativePath } : {}),
 		exportSha256,
 		exportBytes: encryptedBytes.length,
 		tableCounts,

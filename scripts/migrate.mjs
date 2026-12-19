@@ -457,11 +457,24 @@ export function validateBackupManifest(
  * Verifies that the encrypted backup file named by the manifest exists, is non-empty,
  * and matches the manifest's SHA-256 digest (and byte length when recorded).
  */
-export async function verifyBackupExportFile(manifest, manifestPath) {
-	if (!manifestPath) {
+export async function verifyBackupExportFile(manifest, manifestPath, backupFilePath = null) {
+	if (!backupFilePath && !manifestPath) {
 		throw new Error('Backup manifest path is required to verify the encrypted export file.');
 	}
-	const exportPath = join(dirname(manifestPath), manifest.exportFile);
+	let exportPath;
+	if (backupFilePath) {
+		exportPath = backupFilePath;
+	} else if (
+		typeof manifest.exportRelativePath === 'string' &&
+		manifest.exportRelativePath.trim()
+	) {
+		if (basename(manifest.exportRelativePath) !== manifest.exportFile) {
+			throw new Error('Backup manifest exportRelativePath does not match exportFile basename.');
+		}
+		exportPath = join(dirname(manifestPath), manifest.exportRelativePath);
+	} else {
+		exportPath = join(dirname(manifestPath), manifest.exportFile);
+	}
 	let bytes;
 	try {
 		bytes = await readFile(exportPath);
@@ -502,6 +515,7 @@ function parseApplyArgs(args) {
 	const options = {
 		phase: null,
 		backupManifest: null,
+		backupFile: null,
 		sinceTag: undefined,
 		migrationsDir: MIGRATIONS_DIR,
 		lockTimeoutMs: DEFAULT_LOCK_TIMEOUT_MS,
@@ -516,6 +530,9 @@ function parseApplyArgs(args) {
 		} else if (arg === '--backup-manifest') {
 			if (index + 1 >= args.length) throw new Error('--backup-manifest requires a value.');
 			options.backupManifest = args[++index];
+		} else if (arg === '--backup-file') {
+			if (index + 1 >= args.length) throw new Error('--backup-file requires a value.');
+			options.backupFile = args[++index];
 		} else if (arg === '--since-tag') {
 			if (index + 1 >= args.length) throw new Error('--since-tag requires a value.');
 			options.sinceTag = args[++index];
@@ -563,6 +580,7 @@ export async function applyMigrations({
 	phase,
 	backupManifest,
 	backupManifestPath,
+	backupFilePath = null,
 	migrationsDir = MIGRATIONS_DIR,
 	sinceTag,
 	lockTimeoutMs = DEFAULT_LOCK_TIMEOUT_MS,
@@ -630,7 +648,7 @@ export async function applyMigrations({
 		if (!manifestCheck.ok) {
 			throw new Error(manifestCheck.error);
 		}
-		await verifyBackupExportFile(backupManifest, backupManifestPath);
+		await verifyBackupExportFile(backupManifest, backupManifestPath, backupFilePath);
 
 		const plan = planMigrations({
 			migrations: parsed.migrations,
@@ -767,6 +785,7 @@ async function runApply(args) {
 			phase: options.phase,
 			backupManifest,
 			backupManifestPath: options.backupManifest,
+			backupFilePath: options.backupFile,
 			migrationsDir: options.migrationsDir,
 			sinceTag: options.sinceTag,
 			lockTimeoutMs: options.lockTimeoutMs,
