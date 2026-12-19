@@ -13,17 +13,19 @@ import { basename, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
 	connectDatabase,
+	formatSafeDbError,
 	quoteIdent,
-	rejectDatabaseUrlArgs,
-	sanitizeErrorMessage
+	rejectDatabaseUrlArgs
 } from './db-connect.mjs';
 import { newestLedgerVersion } from './migrate.mjs';
 
 export const EXPORT_SCHEMA_VERSION = 1;
+// Shared ceiling for export and restore so an export that cannot be restored is refused up front.
+export const MAX_EXPORT_PLAINTEXT_BYTES = 256 * 1024 * 1024;
 export const EXPORT_LIMITS = [
-	'Not a pg_dump: exports blank schema table rows, blank function definitions, and supabase_migrations.schema_migrations only.',
+	'Not a pg_dump: exports blank schema table rows, blank function definitions, and supabase_migrations.schema_migrations only (256 MiB plaintext snapshot cap).',
 	'Excludes the auth schema; sign-in records are not backed up or restored.',
-	'Does not capture blank.user_settings policies, triggers, or grants.'
+	'A fresh restore recreates blank tables with columns and primary keys only (no defaults, indexes, foreign keys, RLS, policies, triggers, or table/function grants), including blank.user_settings policies.'
 ];
 
 const RAW_TEXT_TYPES = {
@@ -211,7 +213,13 @@ export async function encryptCmsToFile(plaintextBuffer, publicCertPem, outPath) 
 /**
  * Exports the blank schema and migration ledger, encrypts it with openssl cms, and writes its manifest.
  */
-export async function exportDatabase({ outPath, manifestPath, caCertPath, env = process.env }) {
+export async function exportDatabase({
+	outPath,
+	manifestPath,
+	caCertPath,
+	env = process.env,
+	maxPlaintextBytes = MAX_EXPORT_PLAINTEXT_BYTES
+}) {
 	const publicCertPem = env.BACKUP_PUBLIC_CERT?.trim();
 	if (!publicCertPem) {
 		throw new Error('BACKUP_PUBLIC_CERT environment variable is required.');
@@ -231,6 +239,11 @@ export async function exportDatabase({ outPath, manifestPath, caCertPath, env = 
 	}
 
 	const plaintext = Buffer.from(JSON.stringify(snapshot), 'utf8');
+	if (plaintext.byteLength > maxPlaintextBytes) {
+		throw new Error(
+			`Export snapshot size (${plaintext.byteLength} bytes) exceeds the ${maxPlaintextBytes}-byte restore limit.`
+		);
+	}
 	await encryptCmsToFile(plaintext, publicCertPem, outPath);
 
 	const encryptedBytes = await readFile(outPath);
@@ -295,7 +308,7 @@ async function main(argv) {
 		);
 		return 0;
 	} catch (error) {
-		console.error(`db-export: ${sanitizeErrorMessage(error, process.env.DATABASE_URL)}`);
+		console.error(`db-export: ${formatSafeDbError(error, process.env.DATABASE_URL)}`);
 		return 1;
 	}
 }

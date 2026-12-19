@@ -4,11 +4,17 @@
 //   node scripts/migrate.mjs plan [--since-tag <tag|none>] [--ledger <v1,v2,...>] [--json]
 //   node scripts/migrate.mjs apply --phase expand|contract --backup-manifest <path> [--since-tag <tag|none>]
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { compareReleaseVersions, isReleaseVersion } from '../packages/version/src/index.ts';
-import { connectDatabase, rejectDatabaseUrlArgs, sanitizeErrorMessage } from './db-connect.mjs';
+import {
+	connectDatabase,
+	formatSafeDbError,
+	rejectDatabaseUrlArgs,
+	sanitizeErrorMessage
+} from './db-connect.mjs';
 
 export const ROOT = fileURLToPath(new URL('..', import.meta.url));
 export const MIGRATIONS_DIR = join(ROOT, 'supabase/migrations');
@@ -347,8 +353,20 @@ export function newestLedgerVersion(versions) {
 	return newest;
 }
 
+const SHA256_HEX = /^[a-f0-9]{64}$/i;
+
+function normalizeVersionSet(versions) {
+	const set = new Set();
+	for (const raw of versions ?? []) {
+		const version = String(raw).trim();
+		if (version) set.add(version);
+	}
+	return set;
+}
+
 /**
- * Validates that a backup manifest matches the live ledger's newest version and is under 60 minutes old.
+ * Validates that a backup manifest is under 60 minutes old, carries export integrity metadata,
+ * and matches the live ledger's complete version set and newest version.
  */
 export function validateBackupManifest(
 	manifest,
@@ -380,7 +398,37 @@ export function validateBackupManifest(
 		};
 	}
 
-	const liveNewest = newestLedgerVersion(liveLedgerVersions);
+	if (
+		typeof manifest.exportFile !== 'string' ||
+		!manifest.exportFile.trim() ||
+		basename(manifest.exportFile) !== manifest.exportFile ||
+		manifest.exportFile === '.' ||
+		manifest.exportFile === '..'
+	) {
+		return {
+			ok: false,
+			error: 'Backup manifest is missing a valid exportFile basename.'
+		};
+	}
+
+	if (typeof manifest.exportSha256 !== 'string' || !SHA256_HEX.test(manifest.exportSha256)) {
+		return {
+			ok: false,
+			error: 'Backup manifest is missing a valid 64-character hex exportSha256 digest.'
+		};
+	}
+
+	if (!Array.isArray(manifest.ledgerVersions)) {
+		return {
+			ok: false,
+			error: 'Backup manifest is missing the ledgerVersions array.'
+		};
+	}
+
+	const liveSet = normalizeVersionSet(liveLedgerVersions);
+	const manifestSet = normalizeVersionSet(manifest.ledgerVersions);
+
+	const liveNewest = newestLedgerVersion(liveSet);
 	const manifestNewest =
 		manifest.newestLedgerVersion === undefined || manifest.newestLedgerVersion === ''
 			? null
@@ -393,7 +441,52 @@ export function validateBackupManifest(
 		};
 	}
 
+	const missingInManifest = [...liveSet].filter((version) => !manifestSet.has(version)).sort();
+	const extraInManifest = [...manifestSet].filter((version) => !liveSet.has(version)).sort();
+	if (missingInManifest.length > 0 || extraInManifest.length > 0) {
+		return {
+			ok: false,
+			error: `Backup manifest ledgerVersions does not match live ledger (missing: ${missingInManifest.length}, extra: ${extraInManifest.length}).`
+		};
+	}
+
 	return { ok: true, error: null, ageMs, newestLedgerVersion: liveNewest };
+}
+
+/**
+ * Verifies that the encrypted backup file named by the manifest exists, is non-empty,
+ * and matches the manifest's SHA-256 digest (and byte length when recorded).
+ */
+export async function verifyBackupExportFile(manifest, manifestPath) {
+	if (!manifestPath) {
+		throw new Error('Backup manifest path is required to verify the encrypted export file.');
+	}
+	const exportPath = join(dirname(manifestPath), manifest.exportFile);
+	let bytes;
+	try {
+		bytes = await readFile(exportPath);
+	} catch {
+		throw new Error(`Backup export file "${manifest.exportFile}" is missing or unreadable.`);
+	}
+	if (bytes.length === 0) {
+		throw new Error(`Backup export file "${manifest.exportFile}" is empty.`);
+	}
+	if (
+		typeof manifest.exportBytes === 'number' &&
+		Number.isInteger(manifest.exportBytes) &&
+		bytes.length !== manifest.exportBytes
+	) {
+		throw new Error(
+			`Backup export file "${manifest.exportFile}" size mismatch (expected ${manifest.exportBytes} bytes, got ${bytes.length}).`
+		);
+	}
+	const actualSha256 = createHash('sha256').update(bytes).digest('hex');
+	if (actualSha256 !== manifest.exportSha256.toLowerCase()) {
+		throw new Error(
+			`Backup export file "${manifest.exportFile}" SHA-256 mismatch; refusing to mutate database.`
+		);
+	}
+	return { exportPath, bytes: bytes.length, sha256: actualSha256 };
 }
 
 function parsePositiveIntArg(flag, raw) {
@@ -469,13 +562,14 @@ function resolveReleaseTagContext(sinceTag, root = ROOT) {
 export async function applyMigrations({
 	phase,
 	backupManifest,
+	backupManifestPath,
 	migrationsDir = MIGRATIONS_DIR,
 	sinceTag,
 	lockTimeoutMs = DEFAULT_LOCK_TIMEOUT_MS,
 	statementTimeoutMs = DEFAULT_STATEMENT_TIMEOUT_MS,
 	caCertPath,
 	env = process.env,
-	nowMs = Date.now(),
+	nowMs = null,
 	root = ROOT
 }) {
 	if (!VALID_PHASES.has(phase)) {
@@ -529,10 +623,14 @@ export async function applyMigrations({
 		const liveLedgerVersions = ledgerResult.rows.map((row) => String(row.version).trim());
 		const liveLedgerSet = new Set(liveLedgerVersions);
 
-		const manifestCheck = validateBackupManifest(backupManifest, liveLedgerVersions, { nowMs });
+		// Evaluate freshness after acquiring the advisory lock so waiting for the lock cannot bypass the 60-minute cap.
+		const manifestCheck = validateBackupManifest(backupManifest, liveLedgerVersions, {
+			nowMs: nowMs ?? Date.now()
+		});
 		if (!manifestCheck.ok) {
 			throw new Error(manifestCheck.error);
 		}
+		await verifyBackupExportFile(backupManifest, backupManifestPath);
 
 		const plan = planMigrations({
 			migrations: parsed.migrations,
@@ -564,7 +662,7 @@ export async function applyMigrations({
 				await client.query('COMMIT');
 			} catch (error) {
 				await client.query('ROLLBACK').catch(() => {});
-				const detail = sanitizeErrorMessage(error, env.DATABASE_URL);
+				const detail = formatSafeDbError(error, env.DATABASE_URL);
 				throw new Error(`Migration ${entry.file} failed and was rolled back: ${detail}`);
 			}
 
@@ -668,6 +766,7 @@ async function runApply(args) {
 		const result = await applyMigrations({
 			phase: options.phase,
 			backupManifest,
+			backupManifestPath: options.backupManifest,
 			migrationsDir: options.migrationsDir,
 			sinceTag: options.sinceTag,
 			lockTimeoutMs: options.lockTimeoutMs,
@@ -691,7 +790,7 @@ async function runApply(args) {
 		}
 		return 0;
 	} catch (error) {
-		console.error(`migrate apply: ${sanitizeErrorMessage(error, process.env.DATABASE_URL)}`);
+		console.error(`migrate apply: ${formatSafeDbError(error, process.env.DATABASE_URL)}`);
 		return 1;
 	}
 }

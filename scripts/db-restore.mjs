@@ -4,18 +4,18 @@
 //   node scripts/db-restore.mjs --input <file.cms> [--key-file <private.key>] [--ca-cert <path>]
 //
 // Prints counts and file names only; never prints row data, private keys, or DATABASE_URL.
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
 	connectDatabase,
+	formatSafeDbError,
 	quoteIdent,
-	rejectDatabaseUrlArgs,
-	sanitizeErrorMessage
+	rejectDatabaseUrlArgs
 } from './db-connect.mjs';
-import { EXPORT_SCHEMA_VERSION } from './db-export.mjs';
+import { EXPORT_SCHEMA_VERSION, MAX_EXPORT_PLAINTEXT_BYTES } from './db-export.mjs';
 
 const INSERT_BATCH_SIZE = 100;
 
@@ -44,7 +44,10 @@ function parseRestoreArgs(args) {
 /**
  * Decrypts a CMS DER export file using `openssl cms -decrypt` and returns the parsed snapshot object.
  */
-export async function decryptCmsFile(inputPath, { keyFile, privateKeyPem } = {}) {
+export async function decryptCmsFile(
+	inputPath,
+	{ keyFile, privateKeyPem, maxPlaintextBytes = MAX_EXPORT_PLAINTEXT_BYTES } = {}
+) {
 	if (!keyFile && !privateKeyPem) {
 		throw new Error('Provide --key-file <path> or set BACKUP_PRIVATE_KEY to decrypt the export.');
 	}
@@ -58,9 +61,8 @@ export async function decryptCmsFile(inputPath, { keyFile, privateKeyPem } = {})
 			await writeFile(effectiveKeyPath, privateKeyPem, { encoding: 'utf8', mode: 0o600 });
 		}
 
-		const result = spawnSync(
-			'openssl',
-			[
+		const plaintext = await new Promise((resolve, reject) => {
+			const child = spawn('openssl', [
 				'cms',
 				'-decrypt',
 				'-binary',
@@ -70,20 +72,44 @@ export async function decryptCmsFile(inputPath, { keyFile, privateKeyPem } = {})
 				effectiveKeyPath,
 				'-in',
 				inputPath
-			],
-			{
-				maxBuffer: 256 * 1024 * 1024
-			}
-		);
-		if (result.error) {
-			throw new Error(`Failed to run openssl: ${result.error.message}`);
-		}
-		if (result.status !== 0) {
-			const stderr = result.stderr?.toString('utf8').trim() || `exit code ${result.status}`;
-			throw new Error(`openssl cms -decrypt failed: ${stderr}`);
-		}
+			]);
+			const stdoutChunks = [];
+			const stderrChunks = [];
+			let totalBytes = 0;
+			let oversized = false;
 
-		const snapshot = JSON.parse(result.stdout.toString('utf8'));
+			child.stdout.on('data', (chunk) => {
+				totalBytes += chunk.length;
+				if (totalBytes > maxPlaintextBytes) {
+					oversized = true;
+					child.kill('SIGTERM');
+					return;
+				}
+				stdoutChunks.push(chunk);
+			});
+			child.stderr.on('data', (chunk) => {
+				stderrChunks.push(chunk);
+			});
+			child.on('error', (error) => {
+				reject(new Error(`Failed to run openssl: ${error.message}`));
+			});
+			child.on('close', (code) => {
+				if (oversized) {
+					reject(
+						new Error(`Decrypted snapshot exceeds the ${maxPlaintextBytes}-byte restore limit.`)
+					);
+					return;
+				}
+				if (code !== 0) {
+					const stderr = Buffer.concat(stderrChunks).toString('utf8').trim() || `exit code ${code}`;
+					reject(new Error(`openssl cms -decrypt failed: ${stderr}`));
+					return;
+				}
+				resolve(Buffer.concat(stdoutChunks).toString('utf8'));
+			});
+		});
+
+		const snapshot = JSON.parse(plaintext);
 		if (
 			!snapshot ||
 			typeof snapshot !== 'object' ||
@@ -271,7 +297,7 @@ async function main(argv) {
 		);
 		return 0;
 	} catch (error) {
-		console.error(`db-restore: ${sanitizeErrorMessage(error, process.env.DATABASE_URL)}`);
+		console.error(`db-restore: ${formatSafeDbError(error, process.env.DATABASE_URL)}`);
 		return 1;
 	}
 }

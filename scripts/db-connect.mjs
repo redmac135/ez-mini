@@ -61,6 +61,46 @@ export function sanitizeErrorMessage(error, databaseUrl = '') {
 	return message.replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, '[REDACTED_DATABASE_URL]');
 }
 
+const SQLSTATE_PATTERN = /^[0-9A-Z]{5}$/;
+const KNOWN_SQLSTATE_LABELS = new Map([
+	['55P03', 'lock_not_available'],
+	['57014', 'query_canceled'],
+	['42P01', 'undefined_table'],
+	['23505', 'unique_violation'],
+	['23503', 'foreign_key_violation'],
+	['22P02', 'invalid_text_representation'],
+	['P0001', 'raise_exception']
+]);
+
+/**
+ * Formats a PostgreSQL or runtime error without exposing row values or connection credentials.
+ * PostgreSQL DatabaseErrors emit SQLSTATE and schema/table/constraint identifiers only.
+ */
+export function formatSafeDbError(error, databaseUrl = '') {
+	if (
+		error &&
+		typeof error === 'object' &&
+		typeof error.code === 'string' &&
+		SQLSTATE_PATTERN.test(error.code)
+	) {
+		const label = KNOWN_SQLSTATE_LABELS.get(error.code);
+		const parts = [
+			label ? `PostgreSQL SQLSTATE ${error.code} (${label})` : `PostgreSQL SQLSTATE ${error.code}`
+		];
+		if (typeof error.schema === 'string' && error.schema) {
+			parts.push(`schema=${error.schema}`);
+		}
+		if (typeof error.table === 'string' && error.table) {
+			parts.push(`table=${error.table}`);
+		}
+		if (typeof error.constraint === 'string' && error.constraint) {
+			parts.push(`constraint=${error.constraint}`);
+		}
+		return parts.join(', ');
+	}
+	return sanitizeErrorMessage(error, databaseUrl);
+}
+
 /**
  * Validates DATABASE_URL from the environment and builds a strict TLS pg.Client config.
  */

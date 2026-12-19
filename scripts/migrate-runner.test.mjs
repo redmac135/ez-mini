@@ -1,20 +1,32 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
 	buildPgClientConfig,
 	connectDatabase,
+	formatSafeDbError,
+	quoteIdent,
 	rejectDatabaseUrlArgs,
 	sanitizeErrorMessage
 } from './db-connect.mjs';
-import { MIGRATION_ADVISORY_LOCK_KEY, ROOT, validateBackupManifest } from './migrate.mjs';
+import { exportDatabase } from './db-export.mjs';
+import { decryptCmsFile } from './db-restore.mjs';
+import {
+	MIGRATION_ADVISORY_LOCK_KEY,
+	ROOT,
+	parseMigrationFilename,
+	validateBackupManifest
+} from './migrate.mjs';
 
 const POSTGRES_IMAGE = 'public.ecr.aws/supabase/postgres:17.6.1.156';
 const DB_PASSWORD = 'ez-disposable-test-secret-pw';
 const ROW_SENTINEL = 'PRIVATE_SENTINEL_ROW_TEXT_9941';
+const DUMMY_SHA256 = 'a'.repeat(64);
+const RAW_TEXT_TYPES = { getTypeParser: () => (value) => value };
 
 // --- Unit tests (no Docker required) ---
 
@@ -72,7 +84,7 @@ test('rejectDatabaseUrlArgs refuses CLI connection string flags and URLs', () =>
 	);
 });
 
-test('sanitizeErrorMessage redacts DATABASE_URL and password', () => {
+test('sanitizeErrorMessage and formatSafeDbError redact URLs, passwords, and PostgreSQL row data', () => {
 	const url = 'postgresql://postgres:superSecretPass99@db.example.com:5432/postgres';
 	const cleaned = sanitizeErrorMessage(
 		new Error(`connect failed for ${url} with password superSecretPass99`),
@@ -81,39 +93,89 @@ test('sanitizeErrorMessage redacts DATABASE_URL and password', () => {
 	assert.equal(cleaned.includes('superSecretPass99'), false);
 	assert.equal(cleaned.includes('db.example.com'), false);
 	assert.match(cleaned, /\[REDACTED/);
+
+	const pgErr = Object.assign(
+		new Error(`duplicate key value violates unique constraint: Key (content)=(${ROW_SENTINEL})`),
+		{
+			code: '23505',
+			schema: 'blank',
+			table: 'pages',
+			constraint: 'pages_pkey',
+			detail: `Key (content)=(${ROW_SENTINEL}) already exists.`
+		}
+	);
+	const safe = formatSafeDbError(pgErr, url);
+	assert.equal(safe.includes(ROW_SENTINEL), false);
+	assert.match(safe, /SQLSTATE 23505/);
+	assert.match(safe, /schema=blank/);
+	assert.match(safe, /table=pages/);
 });
 
-test('validateBackupManifest enforces freshness under 60 minutes and exact newest ledger version', () => {
+test('validateBackupManifest enforces freshness, export integrity fields, and exact ledger set', () => {
 	const nowMs = Date.parse('2026-12-19T12:00:00.000Z');
-	const fresh = {
+	const base = {
 		createdAt: '2026-12-19T11:30:00.000Z',
-		newestLedgerVersion: '20261216000000'
+		newestLedgerVersion: '20261216000000',
+		ledgerVersions: ['20261209000000', '20261216000000'],
+		exportFile: 'backup.cms',
+		exportSha256: DUMMY_SHA256
 	};
 	assert.equal(
-		validateBackupManifest(fresh, ['20261209000000', '20261216000000'], { nowMs }).ok,
+		validateBackupManifest(base, ['20261209000000', '20261216000000'], { nowMs }).ok,
 		true
 	);
 
-	const stale = {
-		createdAt: '2026-12-19T11:00:00.000Z',
-		newestLedgerVersion: '20261216000000'
-	};
-	assert.match(validateBackupManifest(stale, ['20261216000000'], { nowMs }).error, /stale/);
-
-	const wrongLedger = {
-		createdAt: '2026-12-19T11:55:00.000Z',
-		newestLedgerVersion: '20261209000000'
-	};
+	// Same newestLedgerVersion (20261216000000) but an out-of-order older version was added to live ledger.
 	assert.match(
-		validateBackupManifest(wrongLedger, ['20261209000000', '20261216000000'], { nowMs }).error,
+		validateBackupManifest(base, ['20261209000000', '20261214000001', '20261216000000'], { nowMs })
+			.error,
+		/ledgerVersions does not match live ledger/
+	);
+
+	// Stale (60 minutes old).
+	assert.match(
+		validateBackupManifest(
+			{ ...base, createdAt: '2026-12-19T11:00:00.000Z' },
+			['20261209000000', '20261216000000'],
+			{ nowMs }
+		).error,
+		/stale/
+	);
+
+	// Mismatched newestLedgerVersion.
+	assert.match(
+		validateBackupManifest(
+			{ ...base, newestLedgerVersion: '20261209000000', ledgerVersions: ['20261209000000'] },
+			['20261209000000', '20261216000000'],
+			{ nowMs }
+		).error,
 		/does not match live ledger newest version/
 	);
 
-	const emptyLedger = {
-		createdAt: '2026-12-19T11:59:00.000Z',
-		newestLedgerVersion: null
-	};
-	assert.equal(validateBackupManifest(emptyLedger, [], { nowMs }).ok, true);
+	// Path traversal in exportFile is rejected.
+	assert.match(
+		validateBackupManifest(
+			{ ...base, exportFile: '../escape.cms' },
+			['20261209000000', '20261216000000'],
+			{ nowMs }
+		).error,
+		/exportFile basename/
+	);
+
+	// Empty ledger matches empty manifest.
+	assert.equal(
+		validateBackupManifest(
+			{
+				...base,
+				createdAt: '2026-12-19T11:59:00.000Z',
+				newestLedgerVersion: null,
+				ledgerVersions: []
+			},
+			[],
+			{ nowMs }
+		).ok,
+		true
+	);
 });
 
 // --- Live disposable Postgres 17.6.1.156 integration tests (no external network) ---
@@ -127,8 +189,96 @@ function runCmd(command, args, options = {}) {
 	return result;
 }
 
+function writeSyntheticBackup(
+	dir,
+	prefix,
+	ledgerVersions,
+	{ createdAt = new Date().toISOString(), omitFile = false, tamperFile = false } = {}
+) {
+	const exportFile = `${prefix}.cms`;
+	const exportPath = join(dir, exportFile);
+	const manifestPath = join(dir, `${prefix}.manifest.json`);
+	const payload = Buffer.from(`synthetic-cms-bytes-${prefix}`, 'utf8');
+	const exportSha256 = createHash('sha256').update(payload).digest('hex');
+
+	if (!omitFile) {
+		writeFileSync(exportPath, tamperFile ? Buffer.from('tampered-bytes', 'utf8') : payload);
+	}
+
+	const sorted = [...ledgerVersions].sort();
+	const newestLedgerVersion = sorted.length > 0 ? sorted[sorted.length - 1] : null;
+	writeFileSync(
+		manifestPath,
+		JSON.stringify({
+			schemaVersion: 1,
+			createdAt,
+			newestLedgerVersion,
+			ledgerVersions: sorted,
+			ledgerCount: sorted.length,
+			exportFile,
+			exportSha256,
+			exportBytes: payload.length
+		}),
+		'utf8'
+	);
+	return { exportPath, manifestPath };
+}
+
+async function snapshotDbState(client) {
+	const ledger = (
+		await client.query({
+			text: 'SELECT version, name, statements FROM supabase_migrations.schema_migrations ORDER BY version ASC',
+			types: RAW_TEXT_TYPES
+		})
+	).rows;
+
+	const tableNames = (
+		await client.query(
+			`SELECT c.relname AS table_name
+			 FROM pg_class c
+			 JOIN pg_namespace n ON n.oid = c.relnamespace
+			 WHERE n.nspname = 'blank' AND c.relkind = 'r'
+			 ORDER BY c.relname ASC`
+		)
+	).rows.map((row) => row.table_name);
+
+	const tables = {};
+	for (const tableName of tableNames) {
+		const cols = (
+			await client.query(
+				`SELECT a.attname AS name
+				 FROM pg_attribute a
+				 JOIN pg_class c ON c.oid = a.attrelid
+				 JOIN pg_namespace n ON n.oid = c.relnamespace
+				 WHERE n.nspname = 'blank' AND c.relname = $1 AND a.attnum > 0 AND NOT a.attisdropped
+				 ORDER BY a.attnum ASC`,
+				[tableName]
+			)
+		).rows.map((row) => row.name);
+		const colList = cols.map((col) => quoteIdent(col)).join(', ');
+		const rows = (
+			await client.query({
+				text: `SELECT ${colList} FROM blank.${quoteIdent(tableName)} ORDER BY ${colList}`,
+				types: RAW_TEXT_TYPES
+			})
+		).rows;
+		tables[tableName] = rows;
+	}
+
+	const functions = (
+		await client.query(
+			`SELECT p.proname AS name, pg_get_function_identity_arguments(p.oid) AS args, pg_get_functiondef(p.oid) AS def
+			 FROM pg_proc p
+			 JOIN pg_namespace n ON n.oid = p.pronamespace
+			 WHERE n.nspname = 'blank' AND p.prokind IN ('f', 'p')
+			 ORDER BY 1, 2`
+		)
+	).rows;
+
+	return { ledger, tableNames, tables, functions };
+}
+
 function generateTlsAndBackupCerts(dir, serverIp) {
-	// Ephemeral CA for Postgres TLS verification.
 	execFileSync(
 		'openssl',
 		[
@@ -149,7 +299,6 @@ function generateTlsAndBackupCerts(dir, serverIp) {
 		{ stdio: 'ignore' }
 	);
 
-	// Server CSR + cert signed by the ephemeral CA with IP SAN matching the container IP.
 	writeFileSync(
 		join(dir, 'server-ext.cnf'),
 		`subjectAltName=IP:${serverIp},DNS:localhost\nextendedKeyUsage=serverAuth\n`,
@@ -193,7 +342,6 @@ function generateTlsAndBackupCerts(dir, serverIp) {
 		{ stdio: 'ignore' }
 	);
 
-	// Separate X.509 key pair for openssl cms backup encryption/decryption.
 	execFileSync(
 		'openssl',
 		[
@@ -214,7 +362,6 @@ function generateTlsAndBackupCerts(dir, serverIp) {
 		{ stdio: 'ignore' }
 	);
 
-	// Make server cert readable by container UID 100 (postgres) when copied inside.
 	chmodSync(join(dir, 'server.key'), 0o644);
 	chmodSync(join(dir, 'server.crt'), 0o644);
 	chmodSync(join(dir, 'ca.crt'), 0o644);
@@ -224,7 +371,6 @@ function startDisposablePostgres(workDir) {
 	const netName = `ez-mig-test-${process.pid}-${Date.now()}`;
 	execFileSync('docker', ['network', 'create', '--internal', netName], { stdio: 'ignore' });
 
-	// Start a container on the isolated --internal network, inspect its IP, then generate certs for that IP.
 	const containerId = execFileSync(
 		'docker',
 		[
@@ -277,7 +423,6 @@ function startDisposablePostgres(workDir) {
 	generateTlsAndBackupCerts(workDir, serverIp);
 	writeFileSync(join(workDir, 'certs-ready'), 'ok\n', 'utf8');
 
-	// Wait until Postgres is accepting SSL connections.
 	const deadline = Date.now() + 30_000;
 	while (Date.now() < deadline) {
 		const check = runCmd('docker', ['exec', containerId, 'test', '-f', '/tmp/pg-ready']);
@@ -319,13 +464,22 @@ async function createDatabase(pgEnv, dbName) {
 	}
 }
 
-async function seedProductionShapedBase(pgEnv, dbName, { upToVersion = '20261209000000' } = {}) {
+const V010_FILES = [
+	'20261014000000_journey_entries.sql',
+	'20261117000000_blank_page_sync.sql',
+	'20261203000000_blank_page_shares.sql',
+	'20261204000000_blank_existing_share_recipients.sql',
+	'20261208000000_blank_page_invitations.sql',
+	'20261209000000_blank_page_crdt.sql'
+];
+const V010_VERSIONS = V010_FILES.map((file) => file.slice(0, 14));
+
+async function seedProductionShapedBase(pgEnv, dbName) {
 	const client = await connectDatabase({
 		env: { DATABASE_URL: pgEnv.dbUrl(dbName) },
 		caCertPath: pgEnv.caCertPath
 	});
 	try {
-		// Minimal roles, auth schema, realtime stub, blank base tables, and Supabase ledger table.
 		await client.query(`
 			DO $$ BEGIN
 				IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN CREATE ROLE anon NOLOGIN; END IF;
@@ -367,17 +521,8 @@ async function seedProductionShapedBase(pgEnv, dbName, { upToVersion = '20261209
 			.join('\n');
 		await client.query(bootstrapSql);
 
-		const v010Files = [
-			'20261014000000_journey_entries.sql',
-			'20261117000000_blank_page_sync.sql',
-			'20261203000000_blank_page_shares.sql',
-			'20261204000000_blank_existing_share_recipients.sql',
-			'20261208000000_blank_page_invitations.sql',
-			'20261209000000_blank_page_crdt.sql'
-		];
-		for (const file of v010Files) {
+		for (const file of V010_FILES) {
 			const version = file.slice(0, 14);
-			if (version > upToVersion) break;
 			const slug = file.slice(15, -4);
 			const sql = readFileSync(join(ROOT, 'supabase/migrations', file), 'utf8');
 			await client.query('BEGIN');
@@ -408,70 +553,71 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 		if (workDir) rmSync(workDir, { recursive: true, force: true });
 	});
 
-	test('verifies TLS (refuses untrusted CA and sslmode=disable)', async () => {
+	test('verifies TLS (refuses untrusted CA and sslmode=disable without mutating DB)', async () => {
 		const dbName = 'test_tls';
 		await createDatabase(pgEnv, dbName);
 		await seedProductionShapedBase(pgEnv, dbName);
 
-		const manifestPath = join(workDir, 'tls-manifest.json');
-		writeFileSync(
-			manifestPath,
-			JSON.stringify({
-				schemaVersion: 1,
-				createdAt: new Date().toISOString(),
-				newestLedgerVersion: '20261209000000'
-			}),
-			'utf8'
-		);
+		const { manifestPath } = writeSyntheticBackup(workDir, 'tls-check', V010_VERSIONS);
+		const verifyClient = await connectDatabase({
+			env: { DATABASE_URL: pgEnv.dbUrl(dbName) },
+			caCertPath: pgEnv.caCertPath
+		});
+		try {
+			const before = await snapshotDbState(verifyClient);
 
-		// Without trusting the ephemeral CA, rejectUnauthorized: true must fail the TLS handshake.
-		const untrusted = runCmd(
-			process.execPath,
-			[
-				'scripts/migrate.mjs',
-				'apply',
-				'--phase',
-				'expand',
-				'--since-tag',
-				'v0.1.0',
-				'--backup-manifest',
-				manifestPath
-			],
-			{
-				cwd: ROOT,
-				env: {
-					...process.env,
-					DATABASE_URL: pgEnv.dbUrl(dbName),
-					PGSSLROOTCERT: ''
+			const untrusted = runCmd(
+				process.execPath,
+				[
+					'scripts/migrate.mjs',
+					'apply',
+					'--phase',
+					'expand',
+					'--since-tag',
+					'v0.1.0',
+					'--backup-manifest',
+					manifestPath
+				],
+				{
+					cwd: ROOT,
+					env: {
+						...process.env,
+						DATABASE_URL: pgEnv.dbUrl(dbName),
+						PGSSLROOTCERT: ''
+					}
 				}
-			}
-		);
-		assert.notEqual(untrusted.status, 0);
-		assert.equal(untrusted.stderr.includes(DB_PASSWORD), false);
+			);
+			assert.notEqual(untrusted.status, 0);
+			assert.equal(untrusted.stderr.includes(DB_PASSWORD), false);
 
-		// Explicit sslmode=disable must be refused before connecting.
-		const disabled = runCmd(
-			process.execPath,
-			[
-				'scripts/migrate.mjs',
-				'apply',
-				'--phase',
-				'expand',
-				'--since-tag',
-				'v0.1.0',
-				'--backup-manifest',
-				manifestPath
-			],
-			{
-				cwd: ROOT,
-				env: {
-					...process.env,
-					DATABASE_URL: `postgresql://postgres:${DB_PASSWORD}@${pgEnv.serverIp}:5432/${dbName}?sslmode=disable`
+			const disabled = runCmd(
+				process.execPath,
+				[
+					'scripts/migrate.mjs',
+					'apply',
+					'--phase',
+					'expand',
+					'--since-tag',
+					'v0.1.0',
+					'--backup-manifest',
+					manifestPath
+				],
+				{
+					cwd: ROOT,
+					env: {
+						...process.env,
+						DATABASE_URL: `postgresql://postgres:${DB_PASSWORD}@${pgEnv.serverIp}:5432/${dbName}?sslmode=disable`
+					}
 				}
-			}
-		);
-		assert.notEqual(disabled.status, 0);
-		assert.match(disabled.stderr, /verified TLS is required/);
+			);
+			assert.notEqual(disabled.status, 0);
+			assert.match(disabled.stderr, /verified TLS is required/);
+
+			const after = await snapshotDbState(verifyClient);
+			assert.deepEqual(after, before);
+		} finally {
+			await verifyClient.end();
+		}
 	});
 
 	test('applies expand then out-of-order contract migrations with exact ledger rows and no-op reruns', async () => {
@@ -565,22 +711,37 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 		assert.match(applyContract.stdout, /20261214000001_blank_retire_text_sync\.sql/);
 		assert.match(applyContract.stdout, /20261215000000_blank_link_levels_and_keys\.sql/);
 
-		// 6. Verify exact ledger rows (version, name, statements) in Postgres.
+		// 6. Verify EVERY ledger row (version, name, exact statements SQL) in Postgres.
+		const allMigrationFiles = [
+			...V010_FILES,
+			'20261210000000_blank_page_links.sql',
+			'20261211000000_blank_page_doc_read_guard.sql',
+			'20261214000000_blank_local_first.sql',
+			'20261214000001_blank_retire_text_sync.sql',
+			'20261215000000_blank_link_levels_and_keys.sql',
+			'20261216000000_blank_page_client_ids.sql'
+		].sort();
+
 		const client = await connectDatabase({ env, caCertPath: pgEnv.caCertPath });
 		try {
 			const res = await client.query(
-				'SELECT version, name, array_length(statements, 1) AS stmt_count FROM supabase_migrations.schema_migrations ORDER BY version ASC'
+				'SELECT version, name, statements FROM supabase_migrations.schema_migrations ORDER BY version ASC'
 			);
-			assert.equal(res.rows.length, 12);
-			const contractRow = res.rows.find((row) => row.version === '20261215000000');
-			assert.equal(contractRow.name, 'blank_link_levels_and_keys');
-			assert.equal(contractRow.stmt_count, 1);
+			assert.equal(res.rows.length, allMigrationFiles.length);
+			for (let idx = 0; idx < allMigrationFiles.length; idx += 1) {
+				const file = allMigrationFiles[idx];
+				const parsed = parseMigrationFilename(file);
+				const expectedSql = readFileSync(join(ROOT, 'supabase/migrations', file), 'utf8');
+				assert.equal(res.rows[idx].version, parsed.version);
+				assert.equal(res.rows[idx].name, parsed.slug);
+				assert.deepEqual(res.rows[idx].statements, [expectedSql]);
+			}
 		} finally {
 			await client.end();
 		}
 
-		// 7. Rerun contract phase -> does nothing.
-		const rerunContract = runCmd(
+		// 7. Reusing the pre-contract manifest (same newestLedgerVersion 20261216000000, missing the two contract versions) must be refused.
+		const staleSetRes = runCmd(
 			process.execPath,
 			[
 				'scripts/migrate.mjs',
@@ -594,11 +755,38 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 			],
 			{ cwd: ROOT, env }
 		);
+		assert.notEqual(staleSetRes.status, 0);
+		assert.match(staleSetRes.stderr, /ledgerVersions does not match live ledger/);
+
+		// 8. Take a fresh export reflecting all 12 ledger rows; rerun contract -> does nothing.
+		const postContractExport = join(workDir, 'after-contract.cms');
+		const postContractManifest = join(workDir, 'after-contract.manifest.json');
+		const exp3 = runCmd(
+			process.execPath,
+			['scripts/db-export.mjs', '--out', postContractExport, '--manifest', postContractManifest],
+			{ cwd: ROOT, env }
+		);
+		assert.equal(exp3.status, 0, exp3.stderr);
+
+		const rerunContract = runCmd(
+			process.execPath,
+			[
+				'scripts/migrate.mjs',
+				'apply',
+				'--phase',
+				'contract',
+				'--since-tag',
+				'v0.1.0',
+				'--backup-manifest',
+				postContractManifest
+			],
+			{ cwd: ROOT, env }
+		);
 		assert.equal(rerunContract.status, 0, rerunContract.stderr);
 		assert.match(rerunContract.stdout, /0 applied/);
 	});
 
-	test('rolls back a failing migration completely (no object, no ledger row) and stops before later files', async () => {
+	test('rolls back a failing migration completely without leaking row text and stops before later files', async () => {
 		const dbName = 'test_fail_rollback';
 		await createDatabase(pgEnv, dbName);
 		await seedProductionShapedBase(pgEnv, dbName);
@@ -607,7 +795,7 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 		execFileSync('cp', ['-r', join(ROOT, 'supabase/migrations'), customDir]);
 		writeFileSync(
 			join(customDir, '20261220000000_fail_midway.sql'),
-			"-- ez-phase: expand\nCREATE TABLE blank.should_rollback (id int);\nDO $$ BEGIN RAISE EXCEPTION 'boom'; END $$;\n",
+			`-- ez-phase: expand\nCREATE TABLE blank.should_rollback (id int);\nDO $$ BEGIN RAISE EXCEPTION 'secret row %', '${ROW_SENTINEL}'; END $$;\n`,
 			'utf8'
 		);
 		writeFileSync(
@@ -621,16 +809,7 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 			DATABASE_URL: pgEnv.dbUrl(dbName),
 			PGSSLROOTCERT: pgEnv.caCertPath
 		};
-		const manifestPath = join(workDir, 'fail-manifest.json');
-		writeFileSync(
-			manifestPath,
-			JSON.stringify({
-				schemaVersion: 1,
-				createdAt: new Date().toISOString(),
-				newestLedgerVersion: '20261209000000'
-			}),
-			'utf8'
-		);
+		const { manifestPath } = writeSyntheticBackup(workDir, 'fail-check', V010_VERSIONS);
 
 		const res = runCmd(
 			process.execPath,
@@ -650,6 +829,9 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 		);
 		assert.notEqual(res.status, 0);
 		assert.match(res.stderr, /20261220000000_fail_midway\.sql failed and was rolled back/);
+		assert.match(res.stderr, /SQLSTATE P0001/);
+		assert.equal(res.stderr.includes(ROW_SENTINEL), false);
+		assert.equal(res.stdout.includes(ROW_SENTINEL), false);
 
 		const client = await connectDatabase({ env, caCertPath: pgEnv.caCertPath });
 		try {
@@ -668,7 +850,7 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 		}
 	});
 
-	test('refuses stale backup, mismatched-ledger backup, ledger drift, and lock contention', async () => {
+	test('refuses stale, mismatched, missing/tampered backup, ledger drift, and lock contention without mutating DB', async () => {
 		const dbName = 'test_preflight_refusals';
 		await createDatabase(pgEnv, dbName);
 		await seedProductionShapedBase(pgEnv, dbName);
@@ -679,77 +861,15 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 			PGSSLROOTCERT: pgEnv.caCertPath
 		};
 
-		// 1. Stale backup manifest (65 minutes old).
-		const staleManifest = join(workDir, 'stale-manifest.json');
-		writeFileSync(
-			staleManifest,
-			JSON.stringify({
-				schemaVersion: 1,
-				createdAt: new Date(Date.now() - 65 * 60 * 1000).toISOString(),
-				newestLedgerVersion: '20261209000000'
-			}),
-			'utf8'
-		);
-		const staleRes = runCmd(
-			process.execPath,
-			[
-				'scripts/migrate.mjs',
-				'apply',
-				'--phase',
-				'expand',
-				'--since-tag',
-				'v0.1.0',
-				'--backup-manifest',
-				staleManifest
-			],
-			{ cwd: ROOT, env }
-		);
-		assert.notEqual(staleRes.status, 0);
-		assert.match(staleRes.stderr, /stale/);
-
-		// 2. Mismatched-ledger backup manifest.
-		const wrongManifest = join(workDir, 'wrong-ledger-manifest.json');
-		writeFileSync(
-			wrongManifest,
-			JSON.stringify({
-				schemaVersion: 1,
-				createdAt: new Date().toISOString(),
-				newestLedgerVersion: '20261208000000'
-			}),
-			'utf8'
-		);
-		const wrongRes = runCmd(
-			process.execPath,
-			[
-				'scripts/migrate.mjs',
-				'apply',
-				'--phase',
-				'expand',
-				'--since-tag',
-				'v0.1.0',
-				'--backup-manifest',
-				wrongManifest
-			],
-			{ cwd: ROOT, env }
-		);
-		assert.notEqual(wrongRes.status, 0);
-		assert.match(wrongRes.stderr, /does not match live ledger newest version/);
-
-		// 3. Advisory lock contention respects lock_timeout.
-		const freshManifest = join(workDir, 'fresh-manifest.json');
-		writeFileSync(
-			freshManifest,
-			JSON.stringify({
-				schemaVersion: 1,
-				createdAt: new Date().toISOString(),
-				newestLedgerVersion: '20261209000000'
-			}),
-			'utf8'
-		);
-		const holder = await connectDatabase({ env, caCertPath: pgEnv.caCertPath });
+		const verifyClient = await connectDatabase({ env, caCertPath: pgEnv.caCertPath });
 		try {
-			await holder.query('SELECT pg_advisory_lock($1, $2)', MIGRATION_ADVISORY_LOCK_KEY);
-			const lockedRes = runCmd(
+			const initial = await snapshotDbState(verifyClient);
+
+			// 1. Stale backup manifest (65 minutes old).
+			const stale = writeSyntheticBackup(workDir, 'stale', V010_VERSIONS, {
+				createdAt: new Date(Date.now() - 65 * 60 * 1000).toISOString()
+			});
+			const staleRes = runCmd(
 				process.execPath,
 				[
 					'scripts/migrate.mjs',
@@ -758,58 +878,137 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 					'expand',
 					'--since-tag',
 					'v0.1.0',
-					'--lock-timeout-ms',
-					'250',
 					'--backup-manifest',
-					freshManifest
+					stale.manifestPath
 				],
 				{ cwd: ROOT, env }
 			);
-			assert.notEqual(lockedRes.status, 0);
-			assert.match(lockedRes.stderr, /lock timeout/i);
-		} finally {
-			await holder.query('SELECT pg_advisory_unlock($1, $2)', MIGRATION_ADVISORY_LOCK_KEY);
-			await holder.end();
-		}
+			assert.notEqual(staleRes.status, 0);
+			assert.match(staleRes.stderr, /stale/);
+			assert.deepEqual(await snapshotDbState(verifyClient), initial);
 
-		// 4. Ledger drift (unknown version in live ledger).
-		const driftClient = await connectDatabase({ env, caCertPath: pgEnv.caCertPath });
-		try {
-			await driftClient.query(
+			// 2. Mismatched-ledger backup manifest.
+			const wrong = writeSyntheticBackup(workDir, 'wrong-ledger', V010_VERSIONS.slice(0, -1));
+			const wrongRes = runCmd(
+				process.execPath,
+				[
+					'scripts/migrate.mjs',
+					'apply',
+					'--phase',
+					'expand',
+					'--since-tag',
+					'v0.1.0',
+					'--backup-manifest',
+					wrong.manifestPath
+				],
+				{ cwd: ROOT, env }
+			);
+			assert.notEqual(wrongRes.status, 0);
+			assert.match(wrongRes.stderr, /does not match live ledger newest version/);
+			assert.deepEqual(await snapshotDbState(verifyClient), initial);
+
+			// 3. Missing encrypted backup export file.
+			const missing = writeSyntheticBackup(workDir, 'missing-export', V010_VERSIONS, {
+				omitFile: true
+			});
+			const missingRes = runCmd(
+				process.execPath,
+				[
+					'scripts/migrate.mjs',
+					'apply',
+					'--phase',
+					'expand',
+					'--since-tag',
+					'v0.1.0',
+					'--backup-manifest',
+					missing.manifestPath
+				],
+				{ cwd: ROOT, env }
+			);
+			assert.notEqual(missingRes.status, 0);
+			assert.match(missingRes.stderr, /missing or unreadable/);
+			assert.deepEqual(await snapshotDbState(verifyClient), initial);
+
+			// 4. Tampered encrypted backup export file (SHA-256 / size mismatch).
+			const tampered = writeSyntheticBackup(workDir, 'tampered-export', V010_VERSIONS, {
+				tamperFile: true
+			});
+			const tamperedRes = runCmd(
+				process.execPath,
+				[
+					'scripts/migrate.mjs',
+					'apply',
+					'--phase',
+					'expand',
+					'--since-tag',
+					'v0.1.0',
+					'--backup-manifest',
+					tampered.manifestPath
+				],
+				{ cwd: ROOT, env }
+			);
+			assert.notEqual(tamperedRes.status, 0);
+			assert.match(tamperedRes.stderr, /mismatch/);
+			assert.deepEqual(await snapshotDbState(verifyClient), initial);
+
+			// 5. Advisory lock contention respects lock_timeout and emits safe SQLSTATE 55P03.
+			const fresh = writeSyntheticBackup(workDir, 'fresh-lock', V010_VERSIONS);
+			const holder = await connectDatabase({ env, caCertPath: pgEnv.caCertPath });
+			try {
+				await holder.query('SELECT pg_advisory_lock($1, $2)', MIGRATION_ADVISORY_LOCK_KEY);
+				const lockedRes = runCmd(
+					process.execPath,
+					[
+						'scripts/migrate.mjs',
+						'apply',
+						'--phase',
+						'expand',
+						'--since-tag',
+						'v0.1.0',
+						'--lock-timeout-ms',
+						'250',
+						'--backup-manifest',
+						fresh.manifestPath
+					],
+					{ cwd: ROOT, env }
+				);
+				assert.notEqual(lockedRes.status, 0);
+				assert.match(lockedRes.stderr, /SQLSTATE 55P03/);
+				assert.deepEqual(await snapshotDbState(verifyClient), initial);
+			} finally {
+				await holder.query('SELECT pg_advisory_unlock($1, $2)', MIGRATION_ADVISORY_LOCK_KEY);
+				await holder.end();
+			}
+
+			// 6. Ledger drift (unknown version in live ledger).
+			await verifyClient.query(
 				"INSERT INTO supabase_migrations.schema_migrations (version, name, statements) VALUES ('20261299000000', 'unknown_drift', ARRAY['select 1'])"
 			);
+			const afterDriftSeed = await snapshotDbState(verifyClient);
+			const drift = writeSyntheticBackup(workDir, 'drift', [...V010_VERSIONS, '20261299000000']);
+			const driftRes = runCmd(
+				process.execPath,
+				[
+					'scripts/migrate.mjs',
+					'apply',
+					'--phase',
+					'expand',
+					'--since-tag',
+					'v0.1.0',
+					'--backup-manifest',
+					drift.manifestPath
+				],
+				{ cwd: ROOT, env }
+			);
+			assert.notEqual(driftRes.status, 0);
+			assert.match(driftRes.stderr, /20261299000000.*no matching file/);
+			assert.deepEqual(await snapshotDbState(verifyClient), afterDriftSeed);
 		} finally {
-			await driftClient.end();
+			await verifyClient.end();
 		}
-		const driftManifest = join(workDir, 'drift-manifest.json');
-		writeFileSync(
-			driftManifest,
-			JSON.stringify({
-				schemaVersion: 1,
-				createdAt: new Date().toISOString(),
-				newestLedgerVersion: '20261299000000'
-			}),
-			'utf8'
-		);
-		const driftRes = runCmd(
-			process.execPath,
-			[
-				'scripts/migrate.mjs',
-				'apply',
-				'--phase',
-				'expand',
-				'--since-tag',
-				'v0.1.0',
-				'--backup-manifest',
-				driftManifest
-			],
-			{ cwd: ROOT, env }
-		);
-		assert.notEqual(driftRes.status, 0);
-		assert.match(driftRes.stderr, /20261299000000.*no matching file/);
 	});
 
-	test('exports blank schema with CMS encryption, prints counts only, restores into empty DB, and refuses non-empty target', async () => {
+	test('exports blank schema with CMS encryption, enforces size cap, restores all tables/functions/ledger, and refuses non-empty target', async () => {
 		const srcDb = 'test_export_src';
 		const dstDb = 'test_restore_dst';
 		await createDatabase(pgEnv, srcDb);
@@ -823,7 +1022,7 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 			BACKUP_PUBLIC_CERT: pgEnv.backupPublicCert
 		};
 
-		// Populate representative rows with a private sentinel and microsecond timestamp.
+		// Populate multiple blank tables with representative rows and microsecond timestamps.
 		const srcClient = await connectDatabase({ env: srcEnv, caCertPath: pgEnv.caCertPath });
 		try {
 			await srcClient.query(
@@ -842,11 +1041,37 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 				`INSERT INTO blank.user_settings (user_id, active_page_id)
 				 VALUES ('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-0000000000aa')`
 			);
+			await srcClient.query(
+				`INSERT INTO blank.page_shares (page_id, email, role, created_by)
+				 VALUES (
+					'00000000-0000-0000-0000-0000000000aa',
+					'editor@example.com',
+					'edit',
+					'00000000-0000-0000-0000-000000000001'
+				 )`
+			);
+			await srcClient.query(
+				`INSERT INTO blank.page_change_clock (user_id, value)
+				 VALUES ('00000000-0000-0000-0000-000000000001', 42)`
+			);
 		} finally {
 			await srcClient.end();
 		}
 
-		// 1. Export + encrypt with openssl cms.
+		// 1. Oversized snapshot is refused on export before encrypting.
+		await assert.rejects(
+			() =>
+				exportDatabase({
+					outPath: join(workDir, 'oversized.cms'),
+					manifestPath: join(workDir, 'oversized.manifest.json'),
+					caCertPath: pgEnv.caCertPath,
+					env: srcEnv,
+					maxPlaintextBytes: 64
+				}),
+			/exceeds the 64-byte restore limit/
+		);
+
+		// 2. Export + encrypt with openssl cms.
 		const exportPath = join(workDir, 'roundtrip.cms');
 		const manifestPath = join(workDir, 'roundtrip.manifest.json');
 		const exp = runCmd(
@@ -866,12 +1091,25 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 		const rawEncrypted = readFileSync(exportPath);
 		assert.equal(rawEncrypted.includes(Buffer.from(ROW_SENTINEL, 'utf8')), false);
 
+		// Restore also enforces the same plaintext size cap.
+		await assert.rejects(
+			() =>
+				decryptCmsFile(exportPath, {
+					keyFile: pgEnv.backupPrivateKeyPath,
+					maxPlaintextBytes: 64
+				}),
+			/exceeds the 64-byte restore limit/
+		);
+
 		const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
 		assert.equal(manifest.newestLedgerVersion, '20261209000000');
+		assert.deepEqual(manifest.ledgerVersions, V010_VERSIONS);
 		assert.equal(manifest.tableCounts.pages, 1);
 		assert.equal(manifest.tableCounts.user_settings, 1);
+		assert.equal(manifest.tableCounts.page_shares, 1);
+		assert.equal(manifest.tableCounts.page_change_clock, 1);
 
-		// 2. Restore into empty disposable database.
+		// 3. Restore into empty disposable database.
 		const dstEnv = {
 			...process.env,
 			DATABASE_URL: pgEnv.dbUrl(dstDb),
@@ -887,55 +1125,39 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 		assert.equal(restore.stdout.includes(ROW_SENTINEL), false);
 		assert.equal(restore.stdout.includes(DB_PASSWORD), false);
 
-		// 3. Compare source and restored rows, functions, and ledger.
+		// 4. Compare ALL blank tables, ALL rows, ALL functions, and ALL ledger rows between source and restored DB.
 		const c1 = await connectDatabase({ env: srcEnv, caCertPath: pgEnv.caCertPath });
 		const c2 = await connectDatabase({ env: dstEnv, caCertPath: pgEnv.caCertPath });
 		try {
-			const [p1, p2] = await Promise.all([
-				c1.query(
-					'SELECT id, user_id, title, content, to_char(created_at AT TIME ZONE \'UTC\', \'YYYY-MM-DD"T"HH24:MI:SS.US"Z"\') AS ts FROM blank.pages ORDER BY id'
-				),
-				c2.query(
-					'SELECT id, user_id, title, content, to_char(created_at AT TIME ZONE \'UTC\', \'YYYY-MM-DD"T"HH24:MI:SS.US"Z"\') AS ts FROM blank.pages ORDER BY id'
-				)
-			]);
-			assert.deepEqual(p2.rows, p1.rows);
-			assert.equal(p2.rows[0].content, ROW_SENTINEL);
-			assert.equal(p2.rows[0].ts, '2026-12-18T12:34:56.789123Z');
+			const srcState = await snapshotDbState(c1);
+			const dstState = await snapshotDbState(c2);
 
-			const [f1, f2] = await Promise.all([
-				c1.query(
-					"SELECT proname, pg_get_functiondef(p.oid) AS def FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'blank' ORDER BY 1, 2"
-				),
-				c2.query(
-					"SELECT proname, pg_get_functiondef(p.oid) AS def FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'blank' ORDER BY 1, 2"
-				)
-			]);
-			assert.equal(f2.rows.length, f1.rows.length);
-			assert.ok(f2.rows.length > 0);
-			assert.deepEqual(f2.rows, f1.rows);
+			assert.ok(srcState.tableNames.length >= 4);
+			assert.deepEqual(dstState.tableNames, srcState.tableNames);
+			assert.deepEqual(dstState.tables, srcState.tables);
+			assert.ok(srcState.functions.length > 0);
+			assert.deepEqual(dstState.functions, srcState.functions);
+			assert.deepEqual(dstState.ledger, srcState.ledger);
 
-			const [l1, l2] = await Promise.all([
-				c1.query(
-					'SELECT version, name, statements FROM supabase_migrations.schema_migrations ORDER BY version'
-				),
-				c2.query(
-					'SELECT version, name, statements FROM supabase_migrations.schema_migrations ORDER BY version'
-				)
-			]);
-			assert.deepEqual(l2.rows, l1.rows);
+			// Also verify microsecond timestamp precision explicitly on blank.pages.
+			const tsRes = await c2.query(
+				'SELECT content, to_char(created_at AT TIME ZONE \'UTC\', \'YYYY-MM-DD"T"HH24:MI:SS.US"Z"\') AS ts FROM blank.pages'
+			);
+			assert.equal(tsRes.rows[0].content, ROW_SENTINEL);
+			assert.equal(tsRes.rows[0].ts, '2026-12-18T12:34:56.789123Z');
+
+			// 5. Restoring again into the now non-empty database must be refused and leave DB unchanged.
+			const secondRestore = runCmd(
+				process.execPath,
+				['scripts/db-restore.mjs', '--input', exportPath, '--key-file', pgEnv.backupPrivateKeyPath],
+				{ cwd: ROOT, env: dstEnv }
+			);
+			assert.notEqual(secondRestore.status, 0);
+			assert.match(secondRestore.stderr, /not empty/);
+			assert.deepEqual(await snapshotDbState(c2), dstState);
 		} finally {
 			await c1.end();
 			await c2.end();
 		}
-
-		// 4. Restoring again into the now non-empty database must be refused.
-		const secondRestore = runCmd(
-			process.execPath,
-			['scripts/db-restore.mjs', '--input', exportPath, '--key-file', pgEnv.backupPrivateKeyPath],
-			{ cwd: ROOT, env: dstEnv }
-		);
-		assert.notEqual(secondRestore.status, 0);
-		assert.match(secondRestore.stderr, /not empty/);
 	});
 });
