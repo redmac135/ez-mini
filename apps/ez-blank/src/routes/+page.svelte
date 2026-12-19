@@ -615,7 +615,7 @@
 		const notify = !!options.showSuccessNotice;
 		if (!device) return;
 		// Signed out, only pages opened through a public link ever reach a server.
-		const syncable = !!authUser || visiblePages.some((page) => page.link);
+		const syncable = !!authUser || !!shownPage.link;
 		if (!isBrowserOnline()) {
 			if (authUser) appSyncStatus = 'offline';
 			if (notify) {
@@ -641,11 +641,13 @@
 				showStatusNotice(getErrorMessage(state.error, 'Unable to sync pages.'));
 			} else if (localSaveFailed || savingBlocked) {
 				showStatusNotice('Some edits are not saved on this device yet, so sync is incomplete.');
-			} else if (authUser && (await target.unsyncedPages(scope)) > 0) {
+			} else if (
+				(authUser ? await target.unsyncedPages(scope) : await target.unsyncedSharedPages(scope)) > 0
+			) {
 				showStatusNotice('Sync finished, but some changes are still pending.');
 			} else if (!authUser) {
 				showStatusNotice(
-					syncable
+					visiblePages.some((page) => page.link)
 						? 'Shared pages synced. Sign in to sync your other pages across devices.'
 						: 'Sign in to sync pages across devices.'
 				);

@@ -176,6 +176,15 @@ export class BlankDevice {
 		return pending.size;
 	}
 
+	/** Pages opened through a public URL with edits the server does not have, the only pages a signed-out device sends. */
+	async unsyncedSharedPages(scope: string) {
+		if (scope === this.scope) await this.workspace.flush();
+		const pending = new Set(await this.options.store.pendingPageIds(scope));
+		const metas = await this.options.store.listPages(scope);
+		return metas.filter((meta) => meta.link && meta.deletedAt === null && pending.has(meta.id))
+			.length;
+	}
+
 	/** Removes an account's pages from the device, as signing out does. */
 	async removeScope(scope: string) {
 		const entry = this.syncs.get(scope);
