@@ -101,6 +101,9 @@ async function mockOwner(
 		if (path === '/v1/auth/session' || path === '/v1/auth/accounts') {
 			return route.fulfill({ json: { activeSession: account, sessions: [account] } });
 		}
+		if (path === '/v1/auth/logout') {
+			return route.fulfill({ json: { activeSession: null, sessions: [] } });
+		}
 		if (path === '/v1/pages/feed') {
 			return route.fulfill({
 				json: {
@@ -399,6 +402,53 @@ test('issue #73: a public page shows its address without reloading the editor', 
 	await expect(
 		page.evaluate(() => (window as unknown as { addressTest?: string }).addressTest)
 	).resolves.toBe('still open');
+
+	await page.goto('/');
+	await expect(editor).toHaveText(note.content, { timeout: 20000 });
+	await expect(page).toHaveURL(/\/account\/trip-plans$/);
+
+	await openPages(page);
+	await page.getByRole('button', { name: 'New page' }).click();
+	await expect(page).toHaveURL(/\/$/);
+	await openPages(page);
+	await page.getByRole('button', { name: 'Trip plans', exact: true }).click();
+	await expect(page).toHaveURL(/\/account\/trip-plans$/);
+
+	await page.evaluate(() => {
+		const observed = window as unknown as { addressFailureShown: boolean };
+		observed.addressFailureShown = false;
+		new MutationObserver(() => {
+			if (document.body.textContent?.includes('Address lookup unavailable.')) {
+				observed.addressFailureShown = true;
+			}
+		}).observe(document.body, { childList: true, subtree: true, characterData: true });
+	});
+	await page.route(`**/v1/pages/${note.id}/links`, (route) =>
+		route.fulfill({ status: 503, json: { error: 'Address lookup unavailable.' } })
+	);
+	await openPages(page);
+	await page.getByRole('button', { name: 'New page' }).click();
+	await openPages(page);
+	const failedLookup = page.waitForResponse(
+		(response) => response.url().endsWith(`/v1/pages/${note.id}/links`) && response.status() === 503
+	);
+	await page.getByRole('button', { name: 'Trip plans', exact: true }).click();
+	await (await failedLookup).finished();
+	await expect(editor).toHaveText(note.content);
+
+	await page.unroute(`**/v1/pages/${note.id}/links`);
+	await openPages(page);
+	await page.getByRole('button', { name: 'New page' }).click();
+	await expect(
+		page.evaluate(() => (window as unknown as { addressFailureShown: boolean }).addressFailureShown)
+	).resolves.toBe(false);
+	await openPages(page);
+	await page.getByRole('button', { name: 'Trip plans', exact: true }).click();
+	await expect(page).toHaveURL(/\/account\/trip-plans$/);
+	await page.mouse.move(20, 20);
+	await page.getByRole('button', { name: 'Open editor settings' }).click();
+	await page.getByRole('button', { name: 'Logout' }).click();
+	await expect(page).toHaveURL(/\/$/);
 });
 
 test('owners save canonical page URLs, set the public level and manage revocable unlisted links', async ({

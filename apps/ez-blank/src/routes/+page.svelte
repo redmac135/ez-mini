@@ -357,7 +357,6 @@
 		if (firstHydration) applyPreHydration(source);
 		pages = source.pages();
 		if (hydrated) ensureActivePage(source);
-		if (firstHydration && !pendingPublicLink) void updatePageAddress(activePageId);
 		tabPeerVersion += 1;
 		updateSyncStatus();
 		rememberSnapshot();
@@ -736,34 +735,55 @@
 
 	let pageAddressRequest: AbortController | null = null;
 	let managedPageAddress = '';
+	let addressContext = '';
+	$: {
+		const nextAddressContext = JSON.stringify([
+			authUser?.userId,
+			authUser?.sessionId,
+			workspace?.scope,
+			activePageId,
+			hydrated,
+			pendingPublicLink ? linkState : null
+		]);
+		if (nextAddressContext !== addressContext) {
+			addressContext = nextAddressContext;
+			if (!pendingPublicLink || linkState === 'ready') void updatePageAddress(activePageId);
+		}
+	}
 
 	async function updatePageAddress(pageId: string) {
 		pageAddressRequest?.abort();
 		if (browser && managedPageAddress && window.location.pathname === managedPageAddress) {
-			replaceState(resolve('/'), appPage.state);
-			managedPageAddress = '';
+			const url = new URL(window.location.href);
+			url.pathname = '/';
+			replaceState(resolve(appRouteFor(url)), appPage.state);
 		}
-		if (!browser || !workspace || !authUser || !isBrowserOnline()) return;
+		managedPageAddress = '';
+		if (!browser || !workspace || !authUser || !hydrated || !isBrowserOnline()) return;
+		if (device?.scope !== authUser.userId || window.location.search || window.location.hash) return;
 		const page = workspace.page(pageId);
 		if (!page || page.access !== 'owner' || page.draft || page.link) return;
 		const accountId = authUser.userId;
 		const controller = new AbortController();
 		pageAddressRequest = controller;
-		try {
-			const [settings, address] = await Promise.all([
-				pageLinkSharingApi.listLinks(pageId, controller.signal),
-				pageLinkSharingApi.getPageSlug(pageId, controller.signal)
-			]);
-			if (controller.signal.aborted || activePageId !== pageId || authUser?.userId !== accountId)
-				return;
-			if (settings.public === 'private' || !address.username_slug || !address.slug) return;
-			managedPageAddress = `/${address.username_slug}/${address.slug}`;
-			replaceState(resolve(managedPageAddress as `/${string}`), appPage.state);
-		} catch (error) {
-			if (!controller.signal.aborted && isBrowserOnline()) {
-				showStatusNotice(getErrorMessage(error, 'Could not update the page address.'));
-			}
-		}
+		const [settings, address] = await Promise.allSettled([
+			pageLinkSharingApi.listLinks(pageId, controller.signal),
+			pageLinkSharingApi.getPageSlug(pageId, controller.signal)
+		]);
+		if (
+			controller.signal.aborted ||
+			activePageId !== pageId ||
+			authUser?.userId !== accountId ||
+			device?.scope !== accountId ||
+			window.location.search ||
+			window.location.hash
+		)
+			return;
+		if (settings.status !== 'fulfilled' || address.status !== 'fulfilled') return;
+		if (settings.value.public === 'private' || !address.value.username_slug || !address.value.slug)
+			return;
+		managedPageAddress = `/${address.value.username_slug}/${address.value.slug}`;
+		replaceState(resolve(managedPageAddress as `/${string}`), appPage.state);
 	}
 
 	function selectPage(pageId: string, options: { quiet?: boolean } = {}) {
@@ -771,7 +791,6 @@
 		if (!workspace?.has(pageId)) return;
 		suppressEditorFocus = options.quiet === true;
 		activePageId = pageId;
-		void updatePageAddress(pageId);
 		writeActivePage(currentScope(), pageId);
 		workspace.discardEmptyDrafts(pageId);
 		menuPageId = null;
