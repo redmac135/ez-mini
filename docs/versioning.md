@@ -80,17 +80,27 @@ Rules for a new step:
 
 ## Database migrations
 
-`supabase/migrations/` holds the server's migration scripts in order. Each file name starts with a unique 14-digit timestamp. Migrations are applied to the production database by hand, before deploying the Worker that needs them.
+`supabase/migrations/` holds the server's migration scripts in order. Each file name starts with a unique 14-digit timestamp.
 
-When you add a migration, set `DATABASE_MIGRATION` in `@ez/version` to its file name without `.sql`. The Worker reports it at `/v1/version`. Write migrations so the previous Worker and older clients keep working until the new release is deployed.
+Every migration after `20261216000000` must declare its deploy phase on line 1:
+
+- `-- ez-phase: expand`: safe while the previous Worker is still running; applied before deploying the new Worker.
+- `-- ez-phase: contract`: removes or rewrites objects the previous Worker still uses; applied only after the new Worker is live.
+
+Migrations up through `20261216000000` (v0.2.0) are grandfathered (`20261214000001` and `20261215000000` are `contract`; the rest are `expand`). Never modify or remove a migration present at the last release tag. `pnpm release:check` fails on a missing or unknown phase header and on any changed or removed released migration.
+
+Use `node scripts/migrate.mjs plan` (optionally with `--since-tag <tag>` and `--ledger <v1,v2,...>`) to list the pending `expand` and `contract` migrations in timestamp order within each phase. The planner treats the ledger as a set rather than comparing against a single newest applied version, so a `contract` migration older than an already-applied `expand` migration from the same release still plans cleanly. It refuses any ledger version with no migration file and any unapplied file older than the newest applied version that this release did not add.
+
+When you add a migration, set `DATABASE_MIGRATION` in `@ez/version` to the newest migration file name without `.sql`. The Worker reports it at `/v1/version`.
 
 ## Cutting a release
 
 1. On `dev`, bump `version` in the root `package.json` and `RELEASE_VERSION` in `packages/version/src/index.ts`.
 2. Add a `## v<version>` section at the top of [releases.md](releases.md) with the component table and what the release contains.
-3. Run `pnpm release:check`.
-4. Apply any new database migrations to production.
+3. Run `pnpm release:check` and inspect `node scripts/migrate.mjs plan` to review the release's `expand` and `contract` migrations.
+4. Apply the planned `expand` migrations to production before merging to `prod`.
 5. Open the pull request from `dev` to `prod`. The **Release version is unreleased** check fails if `v<version>` is already tagged.
 6. Merging deploys. The tag job checks the version again and pushes the `v<version>` tag for the merged commit. Only then does the deploy job deploy the Worker before the apps. The Worker deployment carries the same tag in Cloudflare.
+7. Once the new Worker is live, apply the planned `contract` migrations in timestamp order.
 
 A push to `prod` with a version that is already tagged on another commit stops before deploying. Pushing the tag claims the version: if two pushes to `prod` carry the same version, only the first one to push the tag deploys. If a deploy fails after tagging, re-run it for the same commit, or bump the version to ship a different commit.

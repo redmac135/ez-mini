@@ -11,10 +11,14 @@ import { readFile, readdir } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 import { compareReleaseVersions, isReleaseVersion } from '../packages/version/src/index.ts';
+import {
+	MIGRATION_FILE,
+	findLastReleaseTag,
+	parseMigrationPhase,
+	readTagMigrations
+} from './migrate.mjs';
 
 export const ROOT = fileURLToPath(new URL('..', import.meta.url));
-
-const MIGRATION_FILE = /^(\d{14})_[a-z0-9_]+\.sql$/;
 
 export const LOCAL_SCHEMAS = [
 	{ app: 'Blank', file: 'apps/ez-blank/src/lib/blank/local-store.ts' },
@@ -60,9 +64,17 @@ export function readLocalSchemaVersion(source) {
 	return versions.length ? Math.max(...versions) : null;
 }
 
-export function validateMigrations(files) {
+function toEntryMap(source) {
+	if (!source) return null;
+	if (source instanceof Map) return source;
+	return new Map(Object.entries(source));
+}
+
+export function validateMigrations(files, options = {}) {
 	const errors = [];
 	const migrations = files.filter((file) => file.endsWith('.sql')).sort();
+	const contents = toEntryMap(options.contents);
+	const released = toEntryMap(options.released);
 	const seen = new Set();
 	for (const file of migrations) {
 		const match = MIGRATION_FILE.exec(file);
@@ -72,7 +84,32 @@ export function validateMigrations(files) {
 		}
 		if (seen.has(match[1])) errors.push(`Two migrations share the timestamp ${match[1]}.`);
 		seen.add(match[1]);
+
+		const sql = contents?.get(file);
+		const phaseInfo = parseMigrationPhase(match[1], sql ?? '');
+		if (phaseInfo.error) {
+			errors.push(`supabase/migrations/${file} ${phaseInfo.error}`);
+		}
 	}
+
+	if (released) {
+		const currentSet = new Set(migrations);
+		const tagLabel = options.lastReleaseTag ?? 'the last release tag';
+		for (const [file, releasedSql] of released) {
+			if (!currentSet.has(file)) {
+				errors.push(
+					`supabase/migrations/${file} was released in ${tagLabel} and cannot be removed.`
+				);
+				continue;
+			}
+			if (contents?.has(file) && contents.get(file) !== releasedSql) {
+				errors.push(
+					`supabase/migrations/${file} was released in ${tagLabel} and cannot be modified.`
+				);
+			}
+		}
+	}
+
 	return { errors, latest: migrations.at(-1)?.replace(/\.sql$/, '') ?? null };
 }
 
@@ -82,7 +119,16 @@ export function validateMigrations(files) {
  */
 export function validateRelease(input) {
 	const errors = [];
-	const { packageVersion, versionModule, releaseNotes, migrationFiles, localSchemas } = input;
+	const {
+		packageVersion,
+		versionModule,
+		releaseNotes,
+		migrationFiles,
+		migrationContents,
+		releasedMigrations,
+		lastReleaseTag,
+		localSchemas
+	} = input;
 	const version = versionModule.RELEASE_VERSION;
 
 	if (!isReleaseVersion(packageVersion)) {
@@ -104,7 +150,11 @@ export function validateRelease(input) {
 		}
 	}
 
-	const migrations = validateMigrations(migrationFiles);
+	const migrations = validateMigrations(migrationFiles, {
+		contents: migrationContents,
+		released: releasedMigrations,
+		lastReleaseTag
+	});
 	errors.push(...migrations.errors);
 	if (migrations.latest !== versionModule.DATABASE_MIGRATION) {
 		errors.push(
@@ -196,11 +246,22 @@ export async function loadReleaseInput(root = ROOT) {
 		const schemaVersion = readLocalSchemaVersion(await readFile(join(root, file), 'utf8'));
 		localSchemas.push({ app, version: schemaVersion ?? 'missing' });
 	}
+	const migrationsDir = join(root, 'supabase/migrations');
+	const migrationFiles = await readdir(migrationsDir);
+	const migrationContents = new Map();
+	for (const file of migrationFiles.filter((entry) => entry.endsWith('.sql')).sort()) {
+		migrationContents.set(file, await readFile(join(migrationsDir, file), 'utf8'));
+	}
+	const lastReleaseTag = findLastReleaseTag(root);
+	const releasedMigrations = lastReleaseTag ? readTagMigrations(lastReleaseTag, root) : new Map();
 	return {
 		packageVersion: packageJson.version,
 		versionModule,
 		releaseNotes: await readFile(join(root, 'docs/releases.md'), 'utf8'),
-		migrationFiles: await readdir(join(root, 'supabase/migrations')),
+		migrationFiles,
+		migrationContents,
+		releasedMigrations,
+		lastReleaseTag,
 		localSchemas
 	};
 }
