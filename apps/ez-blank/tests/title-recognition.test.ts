@@ -18,6 +18,10 @@ test('issue 56 derives titles from meaningful formatted content', () => {
 		['```js\n\nconst title = "hello";\n```', 'const title = "hello";'],
 		['\n```\n\n```\n', 'Untitled'],
 		['A *literal unfinished marker', 'A *literal unfinished marker'],
+		['snake_case_name', 'snake_case_name'],
+		['a*b*c', 'a*b*c'],
+		['report **bold** and *italic*', 'report bold and italic'],
+		['中文_测试_标题', '中文_测试_标题'],
 		['ordinary   text', 'ordinary text'],
 		['Notes ###', 'Notes ###'],
 		['`inline code`', 'inline code']

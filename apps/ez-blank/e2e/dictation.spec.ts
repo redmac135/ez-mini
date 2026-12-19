@@ -177,7 +177,7 @@ test('edits from another tab during dictation are kept', async ({ page, context 
 	await other.keyboard.type(' B');
 	await other.keyboard.press('Control+Home');
 	await other.keyboard.type('T ');
-	// The page title follows the first line, so the other tab's edits have now arrived.
+	// The derived title confirms that the other tab's edits have arrived.
 	await expect(page.locator('[aria-label="Page tabs"]')).toContainText('T top');
 	await hypothesis(page, input, ' we said');
 	// Held back while composing, so the phrase being recognised is not disturbed.

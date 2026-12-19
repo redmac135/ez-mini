@@ -1,4 +1,14 @@
 import * as Y from 'yjs';
+import {
+	derivePageTitle,
+	MAX_TITLE_LENGTH
+} from '../../../../../packages/editor/src/basic/page-title.ts';
+
+export {
+	derivePageTitle,
+	MAX_TITLE_LENGTH,
+	UNTITLED_PAGE
+} from '../../../../../packages/editor/src/basic/page-title.ts';
 
 /**
  * A page is one Yjs document with two texts. `content` is the page text. `title` is a custom
@@ -7,8 +17,6 @@ import * as Y from 'yjs';
  */
 export const DOC_CONTENT = 'content';
 export const DOC_TITLE = 'title';
-export const UNTITLED_PAGE = 'Untitled';
-export const MAX_TITLE_LENGTH = 48;
 
 export interface PageText {
 	title: string;
@@ -43,29 +51,6 @@ export interface ResolvedCursor {
 
 export function newPageDoc(): Y.Doc {
 	return new Y.Doc({ gc: true });
-}
-
-export function derivePageTitle(content: string): string {
-	let inFence = false;
-	for (const rawLine of content.split(/\r\n?|\n/)) {
-		let line = rawLine.trim();
-		if (/^(`{3,}|~{3,})(?:\s*\S.*)?$/.test(line)) {
-			inFence = !inFence;
-			continue;
-		}
-		if (!inFence) {
-			if (/^#{1,6}(?:\s+|$)/.test(line)) {
-				line = line.replace(/^#{1,6}(?:\s+|$)/, '').replace(/\s+#+\s*$/, '');
-			}
-			line = line.replace(/(`+)(.+?)\1/g, '$2');
-			for (let i = 0; i < 3; i += 1) {
-				line = line.replace(/(\*{1,3}|_{1,3})(?=\S)(.+?\S|\S)\1/g, '$2');
-			}
-		}
-		line = line.trim().replace(/\s+/g, ' ');
-		if (line) return line.slice(0, MAX_TITLE_LENGTH);
-	}
-	return UNTITLED_PAGE;
 }
 
 export function readPageText(doc: Y.Doc): PageText {
