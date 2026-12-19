@@ -13,6 +13,9 @@ import {
 	existsSync
 } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { execFileSync } from 'node:child_process';
+import { EXPORT_SCHEMA_VERSION, encryptCmsToFile } from './db-export.mjs';
+import { decryptCmsFile } from './db-restore.mjs';
 import { join } from 'node:path';
 import {
 	BUDGET_BYTES,
@@ -51,6 +54,8 @@ if (args[1] === 'list-objects-v2') {
 	const stored = process.env.FAKE_SHORT ? data.length - 1 : data.length;
 	const seed = state(); seed.push({ Key: key, Size: stored, LastModified: new Date().toISOString() });
 	fs.writeFileSync(path.join(dir, 'seed.json'), JSON.stringify(seed));
+	fs.mkdirSync(path.join(dir, 'objects'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'objects', key.replace(/\\//g, '__')), data);
 } else if (args[1] === 'head-object') {
 	const found = state().find((o) => o.Key === flag('--key'));
 	if (!found) process.exit(254);
@@ -67,8 +72,10 @@ function fixture(seed) {
 	writeFileSync(join(root, 'seed.json'), JSON.stringify(seed));
 	const backup = join(root, 'backup');
 	mkdirSync(backup);
-	writeFileSync(join(backup, 'expand.cms'), 'x'.repeat(1000));
-	writeFileSync(join(backup, 'expand.manifest.json'), '{"a":1}');
+	for (const phase of ['expand', 'contract']) {
+		writeFileSync(join(backup, `${phase}.cms`), 'x'.repeat(1000));
+		writeFileSync(join(backup, `${phase}.manifest.json`), '{"a":1}');
+	}
 	const env = {
 		...process.env,
 		PATH: `${bin}:${process.env.PATH}`,
@@ -80,9 +87,11 @@ function fixture(seed) {
 		existsSync(join(root, 'calls.log'))
 			? readFileSync(join(root, 'calls.log'), 'utf8').trim().split('\n')
 			: [];
+	const bytesOf = (key) => readFileSync(join(root, 'objects', key.replaceAll('/', '__')));
 	const stored = () => JSON.parse(readFileSync(join(root, 'seed.json'), 'utf8'));
 	return {
 		root,
+		bytesOf,
 		backup,
 		env,
 		calls,
@@ -224,6 +233,7 @@ test('store refuses a prefix outside migration-backups and a missing export', as
 		store({ dir: f.backup, phase: 'expand', prefix: 'other/1', env: f.env }),
 		/must start with/
 	);
+	rmSync(join(f.backup, 'contract.cms'));
 	await assert.rejects(
 		store({ dir: f.backup, phase: 'contract', prefix: PREFIX, env: f.env }),
 		/ENOENT/
@@ -281,5 +291,98 @@ test('inspect counts only backup objects at least 90 days old', async () => {
 	assert.equal(result.eligibleObjects, 2);
 	assert.equal(result.eligibleBytes, 105);
 	assert.ok(!result.eligibleKeys.includes('unrelated/old'));
+	f.done();
+});
+
+test('the contract phase stores, pauses on the budget and fails on upload like expand', async () => {
+	const ok = fixture([]);
+	await store({ dir: ok.backup, phase: 'contract', prefix: PREFIX, env: ok.env, log() {} });
+	assert.deepEqual(
+		ok.stored().map((o) => o.Key),
+		[`${PREFIX}/contract.cms`, `${PREFIX}/contract.manifest.json`]
+	);
+	ok.done();
+	const full = fixture([object('big', 5_000_000_000)]);
+	await assert.rejects(
+		store({ dir: full.backup, phase: 'contract', prefix: PREFIX, env: full.env, log() {} }),
+		BudgetError
+	);
+	assert.ok(!full.calls().includes('s3 cp'));
+	full.done();
+	const broken = fixture([]);
+	await assert.rejects(
+		store({
+			dir: broken.backup,
+			phase: 'contract',
+			prefix: PREFIX,
+			env: { ...broken.env, FAKE_CP_FAIL: 'contract.cms' },
+			log() {}
+		}),
+		/aws s3 cp failed/
+	);
+	broken.done();
+});
+
+test('an unrelated rule that reuses the expiry ID, or a missing Rules list, is refused rather than dropped', () => {
+	const unrelated = {
+		ID: 'expire-migration-backups',
+		Status: 'Enabled',
+		Filter: { Prefix: 'logs/' },
+		Expiration: { Days: 3 }
+	};
+	assert.throws(() => buildLifecycle({ Rules: [unrelated] }), /not the backup expiry/);
+	assert.throws(() => buildLifecycle({}), /must have a Rules list/);
+	assert.throws(() => buildLifecycle(null), /must have a Rules list/);
+});
+
+test('inspect rejects ages that are not positive whole numbers', async () => {
+	const f = fixture([]);
+	for (const days of [Number.NaN, 0, -5, 1.5]) {
+		await assert.rejects(inspect({ days, env: f.env }), /positive whole number/);
+	}
+	assert.deepEqual(f.calls(), []);
+	f.done();
+});
+
+test('a backup stored by the storage path decrypts to the rows that were exported', async () => {
+	const f = fixture([]);
+	const keyDir = mkdtempSync(join(tmpdir(), 'r2-key-'));
+	const key = join(keyDir, 'k.pem');
+	const cert = join(keyDir, 'c.pem');
+	execFileSync(
+		'openssl',
+		[
+			'req',
+			'-x509',
+			'-newkey',
+			'rsa:2048',
+			'-nodes',
+			'-keyout',
+			key,
+			'-out',
+			cert,
+			'-days',
+			'1',
+			'-subj',
+			'/CN=disposable-backup-test'
+		],
+		{ stdio: 'ignore' }
+	);
+	const snapshot = {
+		schemaVersion: EXPORT_SCHEMA_VERSION,
+		tables: [{ schema: 'blank', name: 'pages', rows: [{ id: 'p1', title: 'DISPOSABLE_ROW' }] }],
+		functions: [],
+		ledger: [{ version: '20261209000000' }]
+	};
+	await encryptCmsToFile(
+		Buffer.from(JSON.stringify(snapshot)),
+		readFileSync(cert, 'utf8'),
+		join(f.backup, 'expand.cms')
+	);
+	await store({ dir: f.backup, phase: 'expand', prefix: PREFIX, env: f.env, log() {} });
+	const downloaded = join(keyDir, 'expand.cms');
+	writeFileSync(downloaded, f.bytesOf(`${PREFIX}/expand.cms`));
+	assert.deepEqual(await decryptCmsFile(downloaded, { keyFile: key }), snapshot);
+	rmSync(keyDir, { recursive: true, force: true });
 	f.done();
 });

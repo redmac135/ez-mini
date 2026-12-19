@@ -10,7 +10,7 @@
 // R2 token from AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY. Prints counts and file
 // names only because CI logs are public.
 import { execFile } from 'node:child_process';
-import { readFile, stat, writeFile } from 'node:fs/promises';
+import { appendFile, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -24,6 +24,11 @@ export const EXPIRY_RULE_ID = 'expire-migration-backups';
 export const DEFAULT_RETENTION_DAYS = 90;
 const PHASES = new Set(['expand', 'contract']);
 const MAX_LIST_PAGES = 100_000;
+
+function assertDays(days) {
+	if (!Number.isInteger(days) || days < 1)
+		throw new Error('--days must be a positive whole number');
+}
 
 export class BudgetError extends Error {}
 
@@ -175,6 +180,7 @@ export async function inspect({
 	env = process.env,
 	bin
 } = {}) {
+	assertDays(days);
 	const objects = await listObjects({ prefix: BACKUP_PREFIX, env, bin });
 	const cutoff = now.getTime() - days * 86_400_000;
 	const eligible = objects.filter((item) => new Date(item.lastModified).getTime() <= cutoff);
@@ -195,17 +201,27 @@ export async function inspect({
  * replaces the whole configuration, so dropping an unrelated rule here would delete it.
  */
 export function buildLifecycle(current, days = DEFAULT_RETENTION_DAYS) {
-	if (!Number.isInteger(days) || days < 1)
-		throw new Error('--days must be a positive whole number');
-	const rules = current?.Rules ?? [];
-	if (!Array.isArray(rules)) throw new Error('current lifecycle configuration has no Rules list');
+	assertDays(days);
+	const rules = current?.Rules;
+	if (!Array.isArray(rules)) {
+		throw new Error(
+			'current lifecycle configuration must have a Rules list; use { "Rules": [] } for none'
+		);
+	}
+	// An unrelated rule that reuses the expiry's ID must survive, so refuse instead of replacing it.
+	const owned = (rule) => rule?.Filter?.Prefix === BACKUP_PREFIX && rule.Expiration !== undefined;
+	const clash = rules.find((rule) => rule?.ID === EXPIRY_RULE_ID && !owned(rule));
+	if (clash)
+		throw new Error(
+			`an existing rule named ${EXPIRY_RULE_ID} is not the backup expiry; rename or remove it first`
+		);
 	const expiry = {
 		ID: EXPIRY_RULE_ID,
 		Status: 'Enabled',
 		Filter: { Prefix: BACKUP_PREFIX },
 		Expiration: { Days: days }
 	};
-	return { Rules: [...rules.filter((rule) => rule.ID !== EXPIRY_RULE_ID), expiry] };
+	return { Rules: [...rules.filter((rule) => rule?.ID !== EXPIRY_RULE_ID), expiry] };
 }
 
 function parseArgs(argv) {
@@ -220,11 +236,32 @@ function parseArgs(argv) {
 	return { command, options };
 }
 
+/** Appends a line to the GitHub run summary so a paused or failed phase says why. */
+async function summarize(line) {
+	if (process.env.GITHUB_STEP_SUMMARY)
+		await appendFile(process.env.GITHUB_STEP_SUMMARY, `${line}\n`);
+}
+
 async function main(argv) {
 	const { command, options } = parseArgs(argv);
 	const days = options.days === undefined ? DEFAULT_RETENTION_DAYS : Number(options.days);
+	if (command !== 'store') assertDays(days);
 	if (command === 'store') {
-		await store({ dir: options.dir, phase: options.phase, prefix: options.prefix });
+		const phase = options.phase;
+		try {
+			await store({
+				dir: options.dir,
+				phase,
+				prefix: options.prefix,
+				log: (line) => {
+					console.log(line);
+					if (line.startsWith('Backup bucket:')) summarize(`Backup budget (${phase}): ${line}`);
+				}
+			});
+		} catch (error) {
+			await summarize(`Backup (${phase}) stopped before migrating: ${error.message}`);
+			throw error;
+		}
 	} else if (command === 'inspect') {
 		const { eligibleKeys, ...summary } = await inspect({ days });
 		console.log(JSON.stringify(summary));
