@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { DATABASE_MIGRATION } from '../packages/version/src/index.ts';
 import {
 	PHASE_REQUIRED_AFTER,
 	ROOT,
@@ -40,12 +41,15 @@ test('real repository migrations parse cleanly and plan v0.2.0 expand/contract o
 	);
 
 	const sinceV020 = planMigrations({
-		migrations: v020Migrations,
+		migrations: realParsed.migrations,
 		releasedVersions: v020Versions,
 		lastReleaseTag: 'v0.2.0'
 	});
 	assert.equal(sinceV020.ok, true);
-	assert.deepEqual(sinceV020.expand, []);
+	assert.deepEqual(
+		sinceV020.expand.map((entry) => entry.name),
+		[DATABASE_MIGRATION]
+	);
 	assert.deepEqual(sinceV020.contract, []);
 });
 
@@ -192,10 +196,7 @@ test('CLI node scripts/migrate.mjs plan outputs JSON for the real v0.2.0 case an
 		'20261210000000',
 		'20261211000000',
 		'20261214000000',
-		'20261216000000',
-		...realParsed.migrations
-			.filter((entry) => !v020Versions.includes(entry.version))
-			.map((entry) => entry.version)
+		'20261216000000'
 	].join(',');
 	const stdout = execFileSync(
 		process.execPath,
@@ -205,7 +206,10 @@ test('CLI node scripts/migrate.mjs plan outputs JSON for the real v0.2.0 case an
 	const output = JSON.parse(stdout);
 	assert.equal(output.source, 'ledger');
 	assert.equal(output.lastReleaseTag, 'v0.1.0');
-	assert.deepEqual(output.expand, []);
+	assert.deepEqual(
+		output.expand.map((entry) => entry.name),
+		[DATABASE_MIGRATION]
+	);
 	assert.deepEqual(
 		output.contract.map((entry) => entry.file),
 		['20261214000001_blank_retire_text_sync.sql', '20261215000000_blank_link_levels_and_keys.sql']

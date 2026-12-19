@@ -6,31 +6,46 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 `pnpm release:check` fails when the newest section below does not match the code.
 
-## v0.2.0
+## v0.2.1
 
 | Component          | Version                                  |
 | ------------------ | ---------------------------------------- |
-| Apps               | 0.2.0                                    |
-| API Worker         | 0.2.0                                    |
+| Apps               | 0.2.1                                    |
+| API Worker         | 0.2.1                                    |
 | Sync protocol      | 2 (oldest supported: 1)                  |
 | Database migration | `20261217000000_blank_default_usernames` |
 | Local data         | Blank 1, Repeat 3, Journey 3             |
+
+- Blank: accounts receive a unique default username. Profile warns that changing it changes public page URLs, and public pages show their address without reloading.
+- Blank: reserved usernames are reported as taken.
+
+Deploy notes: after the v0.2.0 migrations, apply the `20261217000000_blank_default_usernames` expand migration before deploying the Worker and apps. It preserves existing username claims, assigns defaults to other accounts and adds a trigger for new accounts. Back up the affected database before migration. The username migration has been tested in a disposable database, but its deployment order and the Worker pairing have not been rehearsed end to end.
+
+## v0.2.0
+
+| Component          | Version                                |
+| ------------------ | -------------------------------------- |
+| Apps               | 0.2.0                                  |
+| API Worker         | 0.2.0                                  |
+| Sync protocol      | 2 (oldest supported: 1)                |
+| Database migration | `20261216000000_blank_page_client_ids` |
+| Local data         | Blank 1, Repeat 3, Journey 3           |
 
 - Blank, rebuilt local-first (Blank sync protocol 4, also Blank's oldest supported protocol): every page is a CRDT document stored in IndexedDB as an append-only update log, so Blank works fully offline and tabs of one browser merge each other's typing live and show each other's carets. Every signed-in account on a device keeps syncing, not only the one on screen. Shared pages are edited live with named carets. Whole-text page sync is retired; Blank before protocol 4 gets "Update required". Revoked or deleted pages are removed from a device on its next sync. Blank 4 starts a new local database (`blank-pages`, local data version 1) and, on first start, imports the live pages of the previous version's database (`blank`) once, leaving that database untouched. A page the server held as a document but the device never opened can appear twice, and edits made in an older tab still open after the import are not imported.
 - Blank: share a page by link from the Share modal at one of five levels: private, public view, public edit, unlisted view and unlisted edit. A page has one public setting that anyone who knows its `/username/page` URL gets, plus up to 20 unlisted links. Each unlisted link has its own random 192-bit key in the part of the URL after `#`, as `/share#KEY`, a label, a role, and a menu to switch between view and edit or revoke it. Its URL names neither the account nor the page, so renaming either keeps it working, and the owner can open the same URL again later. The key is sent in a header. The database stores the key (the owner reads it back) and its hash (visitors are matched by it), so treat database read access like link access. `?access=edit` no longer does anything. Existing view links became public view and existing edit links became public edit, so every link that worked before still works; anyone who knows such a URL can still edit, so switch a page to private or use an unlisted edit link where that matters. Owners can change the page URL, which stops the old public path from granting access but leaves unlisted links alone. Signed-out visitors get an anonymous fruit name.
 - API: the Worker records which account or anonymous device first used each Yjs client id on a page and logs updates that reuse another author's id or re-send a struct with different content, in log-only mode: nothing is refused and no one notices. Setting `CLIENT_ID_BINDING=enforce` would refuse such updates with 422; it is not part of this release and needs the logs read first (see the API README).
 - API: every `POST`, `PUT`, `PATCH` and `DELETE` is refused with 403 when its `Origin` is not in `CORS_ORIGINS` (or has no `Origin` but the browser marks it cross-site), before a device session is created, and with 415 when it carries a body that is not JSON. Set `CORS_ORIGINS` to every app origin before deploying; a missing one makes that app's writes fail with 403.
 - API: an account holds at most 5 live sockets per page room; a sixth closes the oldest with close code 4429. View-only live sockets receive only a sequence notice and read the update through the access-checked document route.
-- Blank: each account receives a globally unique username, separate from its display name. Changing it in Profile changes public page URLs.
+- Blank: claim a globally unique public username in Profile, separate from the display name. Each username has its own page slugs.
 - Fixes: invitations to people without an account are sent again; a new or switched sign-in no longer looks signed out while session storage catches up, and signing out ends it; share recipients and link visitors no longer receive text deleted from a page's history; one page that cannot sync no longer blocks the others, while an account switch or a lost connection still stops the pass.
 
-Deploy notes: production's migration ledger ends at `20261209000000`, so seven migrations are pending. Production is on the Free plan with no managed backup, so take a fresh JSON export of the `blank` schema's table data and function definitions immediately before the first migration; `20261215000000` cannot be rolled back without it. The export is not a `pg_dump`: it is not one snapshot, leaves out `auth` (sign-in records are not restorable) and does not rebuild `blank.user_settings` policies, trigger and grants, which no migration defines. Restoring into the same production project keeps those; a fresh project would need them written by hand. Then, in this order, with each step finished before the next:
+Deploy notes: production's migration ledger ends at `20261209000000`, so six migrations are pending. Production is on the Free plan with no managed backup, so take a fresh JSON export of the `blank` schema's table data and function definitions immediately before the first migration; `20261215000000` cannot be rolled back without it. The export is not a `pg_dump`: it is not one snapshot, leaves out `auth` (sign-in records are not restorable) and does not rebuild `blank.user_settings` policies, trigger and grants, which no migration defines. Restoring into the same production project keeps those; a fresh project would need them written by hand. Then, in this order, with each step finished before the next:
 
-1. Apply `20261210000000_blank_page_links`, `20261211000000_blank_page_doc_read_guard`, `20261214000000_blank_local_first`, `20261216000000_blank_page_client_ids` and `20261217000000_blank_default_usernames`. These remain compatible with the previous Worker. The client-ID migration needs the Worker key already set and leaves `CLIENT_ID_BINDING` unset (log-only); a Worker deployed before it only logs failed claims. The username migration assigns defaults to accounts without one and retains existing claims.
+1. Apply `20261210000000_blank_page_links`, `20261211000000_blank_page_doc_read_guard`, `20261214000000_blank_local_first` and `20261216000000_blank_page_client_ids`. All only add objects, so the previous Worker keeps working. The last needs the Worker key already set in the database and leaves `CLIENT_ID_BINDING` unset (log-only); a Worker deployed before it only logs failed claims.
 2. Deploy the Worker, then the apps.
 3. Apply `20261214000001_blank_retire_text_sync`, then `20261215000000_blank_link_levels_and_keys`, in that timestamp order and straight after step 2. The first removes the whole-text functions the previous Worker calls. The second removes the link functions the previous Worker calls and moves each active link row into the page's public setting. Until it is applied, opening and managing page links answers an error while the editor and account sharing keep working. Rolling back needs the previous migration state restored from a backup.
 
-The migrations through `20261216000000`, with the Worker's database functions checked after each step, passed a rehearsal on a disposable database with a backup restore. The username migration has not been included in that rehearsal. The rehearsal ran in timestamp order and never ran a real Worker, so this Worker and migration pairing is untested end to end. Pages that exist only on a device in the previous Blank are imported by the new app on first start; asking people to reload their old tabs first avoids edits that arrive after the import. Until the Worker is deployed, the previous one cannot read documents of pages shared with the signed-in account; that sync fails, keeps local drafts and retries.
+The ordered migrations, with the Worker's database functions checked after each step, passed a rehearsal on a disposable database with a backup restore; that rehearsal ran every migration in timestamp order and never ran a real Worker against it, so this Worker and migration pairing is untested end to end. Pages that exist only on a device in the previous Blank are imported by the new app on first start; asking people to reload their old tabs first avoids edits that arrive after the import. Until the Worker is deployed, the previous one cannot read documents of pages shared with the signed-in account; that sync fails, keeps local drafts and retries.
 
 The Worker adds the `DeviceSessions` Durable Object (wrangler migration `v3`) and keeps sign-in sessions only there, so a new or switched sign-in is visible to the next request. Sessions expire 90 days after their last use. On its first request after the deploy, each device copies in the sessions KV lists for it. KV `list()` can lag, so a sign-in made just before the deploy may be missed; that person is signed out and signs in again. Sessions created after the deploy are not written to KV: rolling back to the previous Worker signs out everyone who signed in since, and rolling forward again signs out anyone who signed in during the rollback.
 
