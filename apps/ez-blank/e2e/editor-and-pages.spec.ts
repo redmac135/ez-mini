@@ -367,8 +367,19 @@ test('Ctrl+P opens the PDF export dialog, replaces browser print and Escape clos
 	page
 }) => {
 	await page.getByRole('textbox', { name: 'Markdown editor' }).click();
+	// Registered after the app's own listener, so it sees whether the real key press was cancelled.
+	await page.evaluate(() => {
+		(window as unknown as { __cancelled: boolean[] }).__cancelled = [];
+		window.addEventListener('keydown', (event) => {
+			if (event.key === 'p')
+				(window as unknown as { __cancelled: boolean[] }).__cancelled.push(event.defaultPrevented);
+		});
+	});
 	await page.keyboard.press('Control+p');
 	await expect(exportDialog(page)).toBeVisible();
+	expect(
+		await page.evaluate(() => (window as unknown as { __cancelled: boolean[] }).__cancelled)
+	).toEqual([true]);
 	expect(await defaultPrevented(page, 'p')).toBe(true);
 	await page.keyboard.press('Escape');
 	await expect(exportDialog(page)).toHaveCount(0);
@@ -398,4 +409,24 @@ test('Ctrl+S still syncs and keeps the dialog open while Export is showing', asy
 	await page.keyboard.press('Control+s');
 	await expect(page.getByText('Sign in to sync pages across devices.')).toBeVisible();
 	await expect(exportDialog(page)).toBeVisible();
+});
+
+test('Ctrl+S from page search shows its notice above the search dialog', async ({ page }) => {
+	await page.keyboard.press('Control+k');
+	await expect(page.getByRole('dialog', { name: 'Search pages' })).toBeVisible();
+	await page.keyboard.press('Control+s');
+	const notice = page.getByText('Sign in to sync pages across devices.');
+	await expect(notice).toBeVisible();
+	const box = (await notice.boundingBox())!;
+	const top = await page.evaluate(
+		([x, y]) => document.elementFromPoint(x, y)?.closest('.toast-stack') !== null,
+		[box.x + box.width / 2, box.y + box.height / 2]
+	);
+	expect(top).toBe(true);
+});
+
+test('Ctrl+S offline and signed out does not promise a sync', async ({ page, context }) => {
+	await context.setOffline(true);
+	await page.keyboard.press('Control+s');
+	await expect(page.getByText('Offline. Sign in to sync pages across devices.')).toBeVisible();
 });
