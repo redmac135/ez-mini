@@ -6,6 +6,21 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 `pnpm release:check` fails when the newest section below does not match the code.
 
+## v0.2.1
+
+| Component          | Version                                  |
+| ------------------ | ---------------------------------------- |
+| Apps               | 0.2.1                                    |
+| API Worker         | 0.2.1                                    |
+| Sync protocol      | 2 (oldest supported: 1)                  |
+| Database migration | `20261217000000_blank_default_usernames` |
+| Local data         | Blank 1, Repeat 3, Journey 3             |
+
+- Blank: accounts receive a unique default username. Profile warns that changing it changes public page URLs, and public pages show their address without reloading.
+- Blank: reserved usernames are reported as taken.
+
+Deploy notes: after approval, the `migrate-expand` CI job exports the database and applies the `20261217000000_blank_default_usernames` migration before the Worker and apps deploy. It preserves existing username claims, assigns defaults to other accounts and adds a trigger for new accounts. The username migration has been tested in a disposable database, but its deployment order and the Worker pairing have not been rehearsed end to end.
+
 ## v0.2.0
 
 | Component          | Version                                |

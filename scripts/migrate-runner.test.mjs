@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DATABASE_MIGRATION } from '../packages/version/src/index.ts';
 import {
 	buildPgClientConfig,
 	connectDatabase,
@@ -587,7 +588,9 @@ async function seedProductionShapedBase(pgEnv, dbName) {
 			CREATE TABLE IF NOT EXISTS auth.users (
 				id uuid PRIMARY KEY,
 				email varchar(255),
-				email_confirmed_at timestamptz
+				email_confirmed_at timestamptz,
+				raw_user_meta_data jsonb DEFAULT '{}'::jsonb,
+				created_at timestamptz DEFAULT now()
 			);
 			INSERT INTO auth.users (id, email, email_confirmed_at) VALUES
 				('00000000-0000-0000-0000-000000000001', 'owner@example.com', now()),
@@ -707,7 +710,7 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 		}
 	});
 
-	test('applies expand then out-of-order contract migrations with exact ledger rows and no-op reruns', async (t) => {
+	test('issue #73: applies expand then out-of-order contract migrations with exact ledger rows and no-op reruns', async (t) => {
 		const dbName = 'test_apply_v020';
 		await createDatabase(pgEnv, dbName);
 		await seedProductionShapedBase(pgEnv, dbName);
@@ -733,7 +736,6 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 		);
 		assert.equal(exp1.status, 0, exp1.stderr);
 
-		// 2. Apply expand phase (4 files: 12-10, 12-11, 12-14a, 12-16).
 		const applyExpand = runCmd(
 			process.execPath,
 			[
@@ -750,12 +752,12 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 		);
 		assert.equal(applyExpand.status, 0, applyExpand.stderr);
 		t.diagnostic(`expand stdout: ${applyExpand.stdout.trim()}`);
-		assert.match(applyExpand.stdout, /4 applied/);
+		assert.match(applyExpand.stdout, /5 applied/);
 		assert.match(applyExpand.stdout, /20261216000000_blank_page_client_ids\.sql/);
+		assert.ok(applyExpand.stdout.includes(`${DATABASE_MIGRATION}.sql`));
 		assert.equal(applyExpand.stdout.includes(DB_PASSWORD), false);
 		assert.equal(applyExpand.stderr.includes(DB_PASSWORD), false);
 
-		// 3. Export before contract (newest ledger is now 20261216000000).
 		const contractExport = join(workDir, 'before-contract.cms');
 		const contractManifest = join(workDir, 'before-contract.manifest.json');
 		const exp2 = runCmd(
@@ -813,7 +815,8 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 			'20261214000000_blank_local_first.sql',
 			'20261214000001_blank_retire_text_sync.sql',
 			'20261215000000_blank_link_levels_and_keys.sql',
-			'20261216000000_blank_page_client_ids.sql'
+			'20261216000000_blank_page_client_ids.sql',
+			`${DATABASE_MIGRATION}.sql`
 		].sort();
 
 		const client = await connectDatabase({ env, caCertPath: pgEnv.caCertPath });
@@ -837,7 +840,7 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 			await client.end();
 		}
 
-		// 7. Reusing the pre-contract manifest (same newestLedgerVersion 20261216000000, missing the two contract versions) must be refused.
+		// The newest version alone cannot detect that the ledger gained older contract migrations.
 		const staleSetRes = runCmd(
 			process.execPath,
 			[
@@ -855,7 +858,6 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 		assert.notEqual(staleSetRes.status, 0);
 		assert.match(staleSetRes.stderr, /ledgerVersions does not match live ledger/);
 
-		// 8. Take a fresh export reflecting all 12 ledger rows; rerun contract -> does nothing.
 		const postContractExport = join(workDir, 'after-contract.cms');
 		const postContractManifest = join(workDir, 'after-contract.manifest.json');
 		const exp3 = runCmd(

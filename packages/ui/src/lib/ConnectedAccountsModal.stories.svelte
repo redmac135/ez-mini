@@ -43,13 +43,12 @@
 		displayNameDraft: 'Taylor Zhao',
 		showUsername: true,
 		username: 'taylor-dev',
-		usernameSlug: 'taylor-dev',
 		usernameDraft: 'taylor-dev'
 	}}
 	play={async ({ canvas }) => {
 		await expect(canvas.getByText('Email')).toBeVisible();
 		await expect(canvas.getByText('GitHub')).toBeVisible();
-		await expect(canvas.getByText('Public username')).toBeVisible();
+		await expect(canvas.getByText('Username')).toBeVisible();
 		await expect(canvas.getByRole('button', { name: 'Change' })).toBeVisible();
 		await expect(canvas.getByRole('button', { name: 'Connect' })).toBeVisible();
 		await expect(canvas.getByRole('button', { name: 'Disconnect' })).toBeVisible();
@@ -68,7 +67,7 @@
 		await userEvent.clear(input);
 		await expect(input).toHaveAttribute('aria-invalid', 'true');
 		await expect(canvas.getByRole('button', { name: 'Save' })).toBeDisabled();
-		await expect(canvas.queryByText('Public username')).not.toBeInTheDocument();
+		await expect(canvas.queryByText('Username')).not.toBeInTheDocument();
 		await userEvent.type(input, 'Taylor Chen');
 		await expect(canvas.getByRole('button', { name: 'Save' })).toBeEnabled();
 	}}
@@ -94,7 +93,6 @@
 		displayName: 'Taylor Zhao',
 		displayNameDraft: 'Taylor Zhao',
 		username: 'taylor-dev',
-		usernameSlug: 'taylor-dev',
 		usernameDraft: 'taylor-dev'
 	}}
 	play={async ({ canvas, userEvent }) => {
@@ -133,7 +131,7 @@
 		await expect(canvas.getByRole('alert')).toHaveTextContent(
 			'Could not load your public username'
 		);
-		await expect(canvas.getByRole('button', { name: 'Claim username' })).toBeDisabled();
+		await expect(canvas.getByRole('button', { name: 'Change username' })).toBeDisabled();
 		await expect(canvas.getByRole('button', { name: 'Retry' })).toBeEnabled();
 	}}
 />

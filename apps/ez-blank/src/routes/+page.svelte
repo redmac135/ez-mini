@@ -763,6 +763,61 @@
 		searchQuery = '';
 	}
 
+	let pageAddressRequest: AbortController | null = null;
+	let managedPageAddress = '';
+	let addressContext = '';
+	$: {
+		const nextAddressContext = JSON.stringify([
+			authUser?.userId,
+			authUser?.sessionId,
+			workspace?.scope,
+			activePageId,
+			hydrated,
+			pendingPublicLink ? linkState : null
+		]);
+		if (nextAddressContext !== addressContext) {
+			addressContext = nextAddressContext;
+			if (!pendingPublicLink || linkState === 'ready') void updatePageAddress(activePageId);
+		}
+	}
+
+	async function updatePageAddress(pageId: string) {
+		pageAddressRequest?.abort();
+		if (browser && managedPageAddress && window.location.pathname === managedPageAddress) {
+			const url = new URL(
+				`/${window.location.search}${window.location.hash}`,
+				window.location.href
+			);
+			replaceState(resolve(appRouteFor(url)), appPage.state);
+		}
+		managedPageAddress = '';
+		if (!browser || !workspace || !authUser || !hydrated || !isBrowserOnline()) return;
+		if (device?.scope !== authUser.userId || window.location.search || window.location.hash) return;
+		const page = workspace.page(pageId);
+		if (!page || page.access !== 'owner' || page.draft || page.link) return;
+		const accountId = authUser.userId;
+		const controller = new AbortController();
+		pageAddressRequest = controller;
+		const [settings, address] = await Promise.allSettled([
+			pageLinkSharingApi.listLinks(pageId, controller.signal),
+			pageLinkSharingApi.getPageSlug(pageId, controller.signal)
+		]);
+		if (
+			controller.signal.aborted ||
+			activePageId !== pageId ||
+			authUser?.userId !== accountId ||
+			device?.scope !== accountId ||
+			window.location.search ||
+			window.location.hash
+		)
+			return;
+		if (settings.status !== 'fulfilled' || address.status !== 'fulfilled') return;
+		if (settings.value.public === 'private' || !address.value.username_slug || !address.value.slug)
+			return;
+		managedPageAddress = `/${address.value.username_slug}/${address.value.slug}`;
+		replaceState(resolve(managedPageAddress as `/${string}`), appPage.state);
+	}
+
 	function selectPage(pageId: string, options: { quiet?: boolean } = {}) {
 		if (editingPageId && !options.quiet) return;
 		if (!workspace?.has(pageId)) return;
@@ -1115,6 +1170,7 @@
 	}
 
 	function closeShare(restoreFocus = true) {
+		if (shareContext?.mode === 'owner') void updatePageAddress(shareContext.pageId);
 		shareContext = null;
 		if (restoreFocus) shareButton?.focus();
 		scheduleChromeHide();

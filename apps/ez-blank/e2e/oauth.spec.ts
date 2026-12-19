@@ -824,10 +824,10 @@ test('profile display-name settings remain separate and cancel closes without sa
 	await expect(page.locator('.menu-stat')).toContainText('Taylor Chen');
 });
 
-test('Profile claims a unique public username separately from the display name', async ({
+test('issue #73: changing a username warns about public URLs and preserves the display name', async ({
 	page
 }) => {
-	let savedUsername: string | null = null;
+	let savedUsername: string | null = 'taylor-chen';
 	const usernameWrites: unknown[] = [];
 	await mockApi(
 		page,
@@ -877,12 +877,19 @@ test('Profile claims a unique public username separately from the display name',
 	await page.getByRole('button', { name: 'Profile' }).click();
 	const profile = page.getByRole('dialog', { name: 'Profile' });
 	const displayName = profile.getByRole('textbox', { name: 'Display name' });
-	const username = profile.getByRole('textbox', { name: 'Public username' });
+	const username = profile.getByRole('textbox', { name: 'Username' });
 	await expect(displayName).toHaveValue('Taylor Chen');
-	await expect(username).toHaveValue('');
+	await expect(username).toHaveValue('taylor-chen');
+	await expect(profile.getByText('Used in public page URLs.', { exact: false })).toHaveCount(0);
+	await expect(profile.getByText('Your public URL prefix', { exact: false })).toHaveCount(0);
 	await username.fill('Bob Marley');
-	await profile.getByRole('button', { name: 'Claim username' }).click();
-	await expect(profile.getByText('Your public URL prefix is /bob-marley/')).toBeVisible();
+	await profile.getByRole('button', { name: 'Change username' }).click();
+	const confirmation = page.getByRole('dialog', { name: 'Change username?' });
+	await expect(confirmation).toContainText('This will change all public page URLs.');
+	await confirmation.getByRole('button', { name: 'Cancel' }).click();
+	await expect(usernameWrites).toEqual([]);
+	await profile.getByRole('button', { name: 'Change username' }).click();
+	await confirmation.getByRole('button', { name: 'Change username' }).click();
 	await expect(displayName).toHaveValue('Taylor Chen');
 	await expect(usernameWrites).toEqual([{ username: 'Bob Marley' }]);
 	await profile.getByRole('button', { name: 'Done' }).click();

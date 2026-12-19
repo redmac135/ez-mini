@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { DATABASE_MIGRATION } from '../packages/version/src/index.ts';
 import {
 	PHASE_REQUIRED_AFTER,
 	ROOT,
@@ -15,12 +16,15 @@ const realEntries = await readWorkingMigrations();
 const realParsed = parseMigrations(realEntries);
 const v010Versions = readTagMigrationVersions('v0.1.0');
 const v020Versions = readTagMigrationVersions('v0.2.0');
+const v020Migrations = realParsed.migrations.filter((entry) =>
+	v020Versions.includes(entry.version)
+);
 
 test('real repository migrations parse cleanly and plan v0.2.0 expand/contract order from v0.1.0', () => {
 	assert.deepEqual(realParsed.errors, []);
 
 	const plan = planMigrations({
-		migrations: realParsed.migrations,
+		migrations: v020Migrations,
 		releasedVersions: v010Versions,
 		lastReleaseTag: 'v0.1.0'
 	});
@@ -42,7 +46,10 @@ test('real repository migrations parse cleanly and plan v0.2.0 expand/contract o
 		lastReleaseTag: 'v0.2.0'
 	});
 	assert.equal(sinceV020.ok, true);
-	assert.deepEqual(sinceV020.expand, []);
+	assert.deepEqual(
+		sinceV020.expand.map((entry) => entry.name),
+		[DATABASE_MIGRATION]
+	);
 	assert.deepEqual(sinceV020.contract, []);
 });
 
@@ -57,7 +64,7 @@ test('real v0.2.0 out-of-order ledger plans contract 20261214000001 then 2026121
 	];
 
 	const plan = planMigrations({
-		migrations: realParsed.migrations,
+		migrations: v020Migrations,
 		releasedVersions: v010Versions,
 		ledgerVersions: ledgerAfterExpand,
 		lastReleaseTag: 'v0.1.0'
@@ -73,7 +80,7 @@ test('real v0.2.0 out-of-order ledger plans contract 20261214000001 then 2026121
 
 	// Once contract migrations are also in the ledger, nothing remains.
 	const afterContract = planMigrations({
-		migrations: realParsed.migrations,
+		migrations: v020Migrations,
 		releasedVersions: v010Versions,
 		ledgerVersions: [...ledgerAfterExpand, '20261214000001', '20261215000000'],
 		lastReleaseTag: 'v0.1.0'
@@ -85,7 +92,7 @@ test('real v0.2.0 out-of-order ledger plans contract 20261214000001 then 2026121
 
 test('ledger is treated as a set so a hand-applied migration is skipped without skipping siblings', () => {
 	const plan = planMigrations({
-		migrations: realParsed.migrations,
+		migrations: v020Migrations,
 		releasedVersions: v010Versions,
 		ledgerVersions: [...v010Versions, '20261214000000'],
 		lastReleaseTag: 'v0.1.0'
@@ -168,7 +175,11 @@ test('migrations after 20261216000000 require an explicit expand or contract hea
 	const plan = planMigrations({
 		migrations: parsed.migrations,
 		releasedVersions: v020Versions,
-		ledgerVersions: [...v020Versions, '20261220000000', '20261222000000'],
+		ledgerVersions: [
+			...realParsed.migrations.map((entry) => entry.version),
+			'20261220000000',
+			'20261222000000'
+		],
 		lastReleaseTag: 'v0.2.0'
 	});
 	assert.equal(plan.ok, true);
@@ -195,7 +206,10 @@ test('CLI node scripts/migrate.mjs plan outputs JSON for the real v0.2.0 case an
 	const output = JSON.parse(stdout);
 	assert.equal(output.source, 'ledger');
 	assert.equal(output.lastReleaseTag, 'v0.1.0');
-	assert.deepEqual(output.expand, []);
+	assert.deepEqual(
+		output.expand.map((entry) => entry.name),
+		[DATABASE_MIGRATION]
+	);
 	assert.deepEqual(
 		output.contract.map((entry) => entry.file),
 		['20261214000001_blank_retire_text_sync.sql', '20261215000000_blank_link_levels_and_keys.sql']
