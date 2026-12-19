@@ -18,7 +18,11 @@ const unlistedKey = 'k7Zq3m9XcV2bN8wR5tY1uA4sD6fG0hJ_lPoIeWxQ';
  * A server that grants what the real one does: a page with a public level gives that level to
  * everyone, and an unlisted key gives edit. publicLevel null is a private page with one key.
  */
-async function mockLinkVisitor(page: Page, publicLevel: 'view' | 'edit' | null) {
+async function mockLinkVisitor(
+	page: Page,
+	publicLevel: 'view' | 'edit' | null,
+	options: { refuseWrites?: boolean } = {}
+) {
 	const grant = (key: string | undefined) =>
 		key === unlistedKey ? ('edit' as const) : publicLevel;
 	const requestUrls: string[] = [];
@@ -74,6 +78,9 @@ async function mockLinkVisitor(page: Page, publicLevel: 'view' | 'edit' | null) 
 						updates: updates.filter((update) => BigInt(update.seq) > since)
 					}
 				});
+			}
+			if (request.method() === 'POST' && options.refuseWrites) {
+				return route.fulfill({ status: 403, json: { error: 'Editing is not allowed.' } });
 			}
 			if (request.method() === 'POST') {
 				writeLabels.push(request.headers()['x-ez-author-label'] ?? '');
@@ -205,4 +212,35 @@ test('guessing an unshared page URL never loads its document', async ({ page }) 
 	await expect(editor).toBeVisible();
 	await expect(editor).not.toContainText(content);
 	expect(documentRequests).toBe(0);
+});
+
+// Issue #49: a signed-out Ctrl+S reports only what reached the server for shared pages.
+test('signed-out Ctrl+S reports shared pages synced although a private page stays unsent', async ({
+	page
+}) => {
+	const visitor = await mockLinkVisitor(page, null);
+	await page.goto('/');
+	await page.getByRole('textbox', { name: 'Markdown editor' }).pressSequentially('Private notes');
+	await page.goto(`/share#${unlistedKey}`);
+	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
+	await expect(editor).toHaveText(content, { timeout: 20000 });
+	await editor.fill('Edited from the shared page');
+	await expect.poll(() => visitor.writeLabels.length, { timeout: 10000 }).toBeGreaterThan(0);
+	await page.keyboard.press('Control+s');
+	await expect(
+		page.getByText('Shared pages synced. Sign in to sync your other pages across devices.')
+	).toBeVisible();
+});
+
+test('signed-out Ctrl+S does not report success while a shared edit was refused', async ({
+	page
+}) => {
+	await mockLinkVisitor(page, null, { refuseWrites: true });
+	await page.goto(`/share#${unlistedKey}`);
+	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
+	await expect(editor).toHaveText(content, { timeout: 20000 });
+	await editor.fill('Edited from the shared page');
+	await page.keyboard.press('Control+s');
+	await expect(page.getByText('Sync finished, but some changes are still pending.')).toBeVisible();
+	await expect(page.getByText(/Shared pages synced/)).toHaveCount(0);
 });

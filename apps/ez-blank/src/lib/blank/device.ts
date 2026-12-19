@@ -165,24 +165,21 @@ export class BlankDevice {
 
 	/**
 	 * Pages of an account holding changes the server does not have: unsent edits, or a delete
-	 * not sent yet. Signing out removes them from the device.
+	 * not sent yet. `sharedOnly` counts just the pages with a public link. Signing out removes them from the device.
 	 */
-	async unsyncedPages(scope: string) {
-		if (scope === this.scope) await this.workspace.flush();
-		const pending = new Set(await this.options.store.pendingPageIds(scope));
-		for (const meta of await this.options.store.listPages(scope)) {
-			if (meta.deletedAt !== null && meta.remote) pending.add(meta.id);
-		}
-		return pending.size;
-	}
-
-	/** Pages opened through a public URL with edits the server does not have, the only pages a signed-out device sends. */
-	async unsyncedSharedPages(scope: string) {
+	async unsyncedPages(scope: string, options: { sharedOnly?: boolean } = {}) {
 		if (scope === this.scope) await this.workspace.flush();
 		const pending = new Set(await this.options.store.pendingPageIds(scope));
 		const metas = await this.options.store.listPages(scope);
-		return metas.filter((meta) => meta.link && meta.deletedAt === null && pending.has(meta.id))
-			.length;
+		for (const meta of metas) {
+			if (meta.deletedAt !== null && meta.remote) pending.add(meta.id);
+		}
+		// Signed out, private pages stay pending for good: only pages opened through a public URL are sent.
+		if (options.sharedOnly) {
+			return metas.filter((meta) => meta.link && meta.deletedAt === null && pending.has(meta.id))
+				.length;
+		}
+		return pending.size;
 	}
 
 	/** Removes an account's pages from the device, as signing out does. */

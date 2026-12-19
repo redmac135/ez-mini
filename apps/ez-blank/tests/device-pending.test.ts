@@ -48,10 +48,10 @@ test('signed out, only pages with a public link count as unsynced for Ctrl+S', a
 	const privatePage = meta('private-page');
 	await store.addLocalUpdate(ANONYMOUS_SCOPE, privatePage.id, pageUpdate('private'), privatePage);
 
-	assert.equal(await device.unsyncedSharedPages(ANONYMOUS_SCOPE), 1);
+	assert.equal(await device.unsyncedPages(ANONYMOUS_SCOPE, { sharedOnly: true }), 1);
 
 	const pending = await store.readPending(ANONYMOUS_SCOPE, shared.id);
 	await store.markPushed(ANONYMOUS_SCOPE, shared.id, pending.keys);
-	assert.equal(await device.unsyncedSharedPages(ANONYMOUS_SCOPE), 0);
+	assert.equal(await device.unsyncedPages(ANONYMOUS_SCOPE, { sharedOnly: true }), 0);
 	assert.equal(await device.unsyncedPages(ANONYMOUS_SCOPE), 1);
 });
