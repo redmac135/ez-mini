@@ -1963,8 +1963,7 @@
 			{#if updateAvailable}
 				<!-- A status, not an alert: nothing is wrong, and nothing is lost by waiting. -->
 				<div class="save-warning" role="status">
-					A new version of Blank is ready. This tab keeps running the version it loaded, and your
-					pages are saved on this device. Reload to update.
+					A newer version of the app is available, reload now?
 					<Button size="sm" onclick={() => void reloadToUpdate()}>Reload</Button>
 				</div>
 			{/if}
