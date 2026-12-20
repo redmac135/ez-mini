@@ -223,25 +223,34 @@ export class BlankDevice {
 
 	/** Keeps a page opened through a public URL and loads it from the server. */
 	async addLinkPage(meta: Omit<PageMeta, 'scope' | 'deletedAt' | 'remote' | 'serverSeq'>) {
-		const scope = this.scope;
-		const existing = await this.options.store.getMeta(scope, meta.id);
-		if (existing && !existing.link) return existing;
-		await this.options.store.putMeta({
-			...meta,
-			scope,
-			deletedAt: null,
-			remote: true,
-			serverSeq: existing?.serverSeq ?? '0'
-		});
-		this.options.bus.post({ type: 'page', scope, pageId: meta.id, from: this.options.tabId });
-		this.workspace.receive({
-			type: 'page',
-			scope,
-			pageId: meta.id,
-			from: `${this.options.tabId}:link`
-		});
-		await this.sync(scope)?.pullPage(meta.id);
-		return this.options.store.getMeta(scope, meta.id);
+		while (true) {
+			const workspace = this.workspace;
+			const scope = workspace.scope;
+			try {
+				const existing = await this.options.store.getMeta(scope, meta.id);
+				if (!existing || existing.link) {
+					await this.options.store.putMeta({
+						...meta,
+						scope,
+						deletedAt: null,
+						remote: true,
+						serverSeq: existing?.serverSeq ?? '0'
+					});
+					this.options.bus.post({ type: 'page', scope, pageId: meta.id, from: this.options.tabId });
+					workspace.receive({
+						type: 'page',
+						scope,
+						pageId: meta.id,
+						from: `${this.options.tabId}:link`
+					});
+					await this.sync(scope)?.pullPage(meta.id);
+				}
+				const result = await this.options.store.getMeta(scope, meta.id);
+				if (workspace === this.workspace) return result;
+			} catch (error) {
+				if (workspace === this.workspace) throw error;
+			}
+		}
 	}
 
 	destroy() {

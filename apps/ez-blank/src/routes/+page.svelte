@@ -1091,25 +1091,24 @@
 				linkState = 'ready';
 				return;
 			}
-			const existing = workspace.page(resolved.page_id);
-			if (existing && !existing.link) {
-				// Never replace an owned or account-shared page with a public-link copy.
-				selectPage(existing.id);
-				linkState = 'ready';
-				return;
-			}
 			const now = new Date().toISOString();
-			const meta = await device.addLinkPage({
-				id: resolved.page_id,
-				access: resolved.role,
-				link,
-				createdAt: now,
-				updatedAt: resolved.updated_at || now
-			});
-			if (!meta) throw new Error('This page is unavailable. Ask the owner to try again.');
-			await workspace.refresh();
-			selectPage(resolved.page_id);
-			linkState = 'ready';
+			while (true) {
+				const meta = await device.addLinkPage({
+					id: resolved.page_id,
+					access: resolved.role,
+					link,
+					createdAt: now,
+					updatedAt: resolved.updated_at || now
+				});
+				if (!meta) throw new Error('This page is unavailable. Ask the owner to try again.');
+				const current: PageWorkspace | null = workspace;
+				if (!current || current.scope !== meta.scope) continue;
+				await current.refresh();
+				if (workspace !== current) continue;
+				selectPage(resolved.page_id);
+				linkState = 'ready';
+				break;
+			}
 		} catch (error) {
 			linkState = isBrowserOnline() ? 'error' : 'offline';
 			linkLoadError = getErrorMessage(error, 'Could not open this page link. Retry when online.');
