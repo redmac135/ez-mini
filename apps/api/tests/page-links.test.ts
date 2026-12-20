@@ -395,6 +395,26 @@ test('an edit grant is validated, appended and projected with the key hash and f
 	}
 });
 
+test('security review: a signed-in visitor can edit a link without claiming an arbitrary author name', async () => {
+	await signInOwner();
+	const calls = mockSupabase(({ rpc }) => {
+		if (rpc === 'get_page_link_doc') return documentRecord('edit');
+		return { seq: '1', revision: 2 };
+	});
+	const response = await request(`/links/${PAGE_ID}/doc?username=bob-marley&page=trip-plans`, {
+		method: 'POST',
+		author: 'Account user',
+		linkKey: KEY,
+		session: true,
+		body: { update: editUpdate(), client_id: 55 }
+	});
+	assert.equal(response.status, 200);
+	assert.equal(
+		calls.find(({ rpc }) => rpc === 'append_page_link_update')?.body.p_author_label,
+		'Anonymous'
+	);
+});
+
 test('security review: anonymous link edits cannot claim an arbitrary author name', async () => {
 	const calls = mockSupabase(({ rpc }) => {
 		if (rpc === 'get_page_link_doc') return documentRecord('edit');

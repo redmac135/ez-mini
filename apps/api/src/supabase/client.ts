@@ -88,7 +88,7 @@ async function readSupabaseResponse<T>(response: Response, path: string): Promis
 	if (!response.ok) {
 		const message = readSupabaseError(body) ?? readSupabaseTextError(text, response);
 		const status = response.status >= 500 ? 502 : response.status;
-		throw new UpstreamError(status, message, publicSupabaseError(response, path, message));
+		throw new UpstreamError(status, message, publicSupabaseError(response, path, message, body));
 	}
 
 	return body as T;
@@ -102,13 +102,31 @@ async function fetchSupabase(input: string, init: RequestInit) {
 	}
 }
 
-function publicSupabaseError(response: Response, path: string, message: string) {
+function publicSupabaseError(response: Response, path: string, message: string, body: unknown) {
 	const cloudflareCode = response.headers.get('cf-error-type')?.match(/\b\d{4}\b/)?.[0];
 	if (response.status >= 500) {
 		if (cloudflareCode) {
 			return `Supabase request failed with Cloudflare error ${cloudflareCode} (HTTP ${response.status}).`;
 		}
 		return 'The service is temporarily unavailable. Please try again.';
+	}
+	const code = body && typeof body === 'object' ? (body as Record<string, unknown>).code : null;
+	if ([400, 403, 422].includes(response.status)) {
+		if (
+			path === '/verify' &&
+			(code === 'otp_expired' || message === 'Token has expired or is invalid')
+		) {
+			return 'This sign-in code is invalid or has expired. Request a new code and try again.';
+		}
+		if (
+			(path === '/otp' || path === '/verify' || path === '/user' || path.startsWith('/user?')) &&
+			(code === 'email_address_invalid' || (path === '/otp' && code === 'validation_failed'))
+		) {
+			return 'Enter a valid email address.';
+		}
+		if ((path === '/user' || path.startsWith('/user?')) && code === 'weak_password') {
+			return 'The password does not meet the security requirements.';
+		}
 	}
 	if (
 		response.status === 422 &&
