@@ -8,13 +8,13 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 ## v0.2.1
 
-| Component          | Version                                  |
-| ------------------ | ---------------------------------------- |
-| Apps               | 0.2.1                                    |
-| API Worker         | 0.2.1                                    |
-| Sync protocol      | 2 (oldest supported: 1)                  |
-| Database migration | `20261218000000_blank_page_doc_row`       |
-| Local data         | Blank 1, Repeat 3, Journey 3             |
+| Component          | Version                             |
+| ------------------ | ----------------------------------- |
+| Apps               | 0.2.1                               |
+| API Worker         | 0.2.1                               |
+| Sync protocol      | 2 (oldest supported: 1)             |
+| Database migration | `20261218000000_blank_page_doc_row` |
+| Local data         | Blank 1, Repeat 3, Journey 3        |
 
 - Blank: accounts receive a unique default username. Profile warns that changing it changes public page URLs, and public pages show their address without reloading.
 - Blank: reserved usernames are reported as taken.
