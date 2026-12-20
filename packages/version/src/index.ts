@@ -25,7 +25,7 @@ export const MIN_SYNC_PROTOCOL_VERSION = 1;
 export const LEGACY_SYNC_PROTOCOL_VERSION = 1;
 
 /** Newest supabase/migrations file this release's API Worker requires. */
-export const DATABASE_MIGRATION = '20261217000000_blank_default_usernames';
+export const DATABASE_MIGRATION = '20261218000000_blank_page_doc_row';
 
 /** Request header naming the calling app and its release, such as `blank@0.1.0`. */
 export const CLIENT_HEADER = 'x-ez-client';

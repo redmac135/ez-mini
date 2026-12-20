@@ -13,13 +13,14 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 | Apps               | 0.2.1                                    |
 | API Worker         | 0.2.1                                    |
 | Sync protocol      | 2 (oldest supported: 1)                  |
-| Database migration | `20261217000000_blank_default_usernames` |
+| Database migration | `20261218000000_blank_page_doc_row`       |
 | Local data         | Blank 1, Repeat 3, Journey 3             |
 
 - Blank: accounts receive a unique default username. Profile warns that changing it changes public page URLs, and public pages show their address without reloading.
 - Blank: reserved usernames are reported as taken.
+- Blank: newly synced pages can be shared by public link, and compacting a page's document keeps its snapshot.
 
-Deploy notes: after approval, the `migrate-expand` CI job exports the database and applies the `20261217000000_blank_default_usernames` migration before the Worker and apps deploy. It preserves existing username claims, assigns defaults to other accounts and adds a trigger for new accounts. The username migration has been tested in a disposable database, but its deployment order and the Worker pairing have not been rehearsed end to end.
+Deploy notes: after approval, the `migrate-expand` CI job exports the database and applies the `20261217000000_blank_default_usernames` and `20261218000000_blank_page_doc_row` migrations before the Worker and apps deploy. It preserves existing username claims, assigns defaults to other accounts and adds a trigger for new accounts. The document-row migration backfills a snapshot row for every page that lacks one. The username migration has been tested in a disposable database, but its deployment order and the Worker pairing have not been rehearsed end to end.
 
 ## v0.2.0
 
