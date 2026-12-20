@@ -49,17 +49,22 @@ Production-style values are documented in `.env.example`.
 - `SUPABASE_URL`
 - `SUPABASE_PUBLISHABLE_KEY`
 - `CORS_ORIGINS`
-- `COOKIE_DOMAIN` for production shared-domain cookies
+- `API_PUBLIC_URL` (the API origin)
+- `COOKIE_DOMAIN` (optional) to scope cookies to a shared domain; without it cookies are host-only
 - `CLIENT_ID_BINDING` (optional variable): `enforce` refuses document updates that reuse another author's Yjs client ids; anything else only logs them. See [API Shape](#api-shape)
 - `CRDT_TOPIC_SECRET` (optional secret) to turn on live page-change notices
 - `CRDT_WORKER_KEY` (optional secret) to turn on page document writes; see [API Shape](#api-shape)
 
 The Worker also needs a `SESSIONS` KV namespace and the `IDENTITY_UNLINKER` and `DEVICE_SESSIONS` Durable Object bindings, configured in `wrangler.toml`. `DEVICE_SESSIONS` holds each device's sign-in sessions, so a new or switched sign-in is visible to the next request (KV reads can lag a write). A session is kept for 90 days after its last use; an alarm then deletes it, and deletes a device's object once it holds no session. KV keeps only OAuth and email-change flows, plus sessions saved by Workers before `DEVICE_SESSIONS`: a device's object copies those in on its first request after they appear in KV `list()`, and signing out deletes them from KV.
-OAuth callbacks use `API_PUBLIC_URL` (the API origin without `/v1`); set it to the local API URL for development. Configure GitHub and Microsoft credentials in Supabase Auth; provider secrets do not belong in Worker variables. Add the API callback (`/v1/auth/oauth/callback`) to Supabase's redirect allowlist and register Supabase's provider callback URL with each provider. The app return origins must be listed in `CORS_ORIGINS`.
+Cookies use `Secure` except for a non-production loopback HTTP API without a shared cookie domain. A malformed cookie value is ignored without rejecting other cookies. `API_PUBLIC_URL` also selects OAuth callbacks (the API origin without `/v1`); set it to the local API URL for development. Configure GitHub and Microsoft credentials in Supabase Auth; provider secrets do not belong in Worker variables. Add the API callback (`/v1/auth/oauth/callback`) to Supabase's redirect allowlist and register Supabase's provider callback URL with each provider. The app return origins must be listed in `CORS_ORIGINS`.
 
 OAuth sign-in and identity management use the same API-owned device and active-session cookies as email sign-in. Blank, Repeat, and Journey therefore share the device's account list in one browser profile. OAuth uses PKCE through the API callback, which validates the flow and app return origin. Linking and unlinking change the Supabase account's identities across devices; unlinking is rejected when only one identity remains. The primary email can be changed by confirming links sent to both the current and new addresses. Adding a sign-in only adds or selects a session on the current device.
 
 Data requests may name which of the device's signed-in sessions they act as with the `x-ez-session` header. The active-session cookie is shared by every tab and cannot follow a switch made while offline, so Blank sends the header from the account its tab shows, and uses it to sync an account that is signed in but not active. The named session must belong to the device (the same lookup the cookie gets) or the request is rejected with 401. Routes that change the account itself (profile, username, email change) ignore the header and act as the cookie's active session. The header is optional and does not change the sync protocol version.
+
+## Request limits
+
+The production Worker requires the four rate-limit bindings in `wrangler.toml` and a Cloudflare-provided client address. It allows approximately 300 requests per source, 10 sign-in email requests per source, four sign-in email requests per normalized address, and 60 link-document writes per source in each 60-second window. An exhausted limit returns 429 with `Retry-After: 60`; a missing production binding or source address returns 503. These limits are approximate and per Cloudflare location, not a strict global cap; shared networks can share a source budget, and repeated attempts can temporarily exhaust a recipient's email budget. The email address is hashed for the limiter key. Development has separate local bindings.
 
 ## API Shape
 

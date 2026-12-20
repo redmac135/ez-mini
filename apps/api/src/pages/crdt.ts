@@ -1,4 +1,5 @@
 import * as Y from 'yjs';
+import { ANONYMOUS_FRUITS } from '../../../../packages/editor/src/basic/anonymous-author.ts';
 import {
 	derivePageTitle,
 	MAX_TITLE_LENGTH
@@ -151,8 +152,10 @@ export async function handlePageLinkDocs(
 	// The role comes from the database's answer for this key, never from the request.
 	if (current.role !== 'edit') throw new ApiError(403, 'This page link is view only.');
 	const label = request.headers.get('x-ez-author-label') ?? 'Anonymous';
-	if (label.length > 48 || !/^[A-Za-z][A-Za-z -]*$/.test(label))
+	if (label !== 'Anonymous' && !(ANONYMOUS_FRUITS as readonly string[]).includes(label)) {
 		throw new ApiError(400, 'Invalid anonymous author name.');
+	}
+	const anonymousLabel = label === 'Anonymous' ? label : `Anonymous ${label}`;
 	const doc = decodePageDoc(current);
 	const findings = inspectUpdate(doc, update);
 	applyUpdate(doc, update);
@@ -176,7 +179,7 @@ export async function handlePageLinkDocs(
 				...linkTargetParams(link),
 				p_update_base64: encodeBase64(update),
 				p_client_id: clientId,
-				p_author_label: label,
+				p_author_label: anonymousLabel,
 				p_worker_key: workerKey
 			}
 		}

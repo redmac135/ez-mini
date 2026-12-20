@@ -1,4 +1,4 @@
-import { ApiError } from '../http/errors.ts';
+import { ApiError, UpstreamError } from '../http/errors.ts';
 import type { Env, StoredSession } from '../types.ts';
 
 export async function supabaseAuth<T = unknown>(
@@ -6,7 +6,7 @@ export async function supabaseAuth<T = unknown>(
 	path: string,
 	options: { method: string; body?: unknown; accessToken?: string }
 ): Promise<T> {
-	const response = await fetch(`${supabaseBaseUrl(env)}/auth/v1${path}`, {
+	const response = await fetchSupabase(`${supabaseBaseUrl(env)}/auth/v1${path}`, {
 		method: options.method,
 		headers: {
 			apikey: env.SUPABASE_PUBLISHABLE_KEY,
@@ -18,7 +18,7 @@ export async function supabaseAuth<T = unknown>(
 		body: options.body ? JSON.stringify(options.body) : undefined
 	});
 
-	return readSupabaseResponse<T>(response);
+	return readSupabaseResponse<T>(response, path);
 }
 
 export async function supabaseRest<T>(
@@ -63,16 +63,16 @@ async function supabaseRestWithToken<T>(
 		}
 	}
 
-	const response = await fetch(`${supabaseBaseUrl(env)}/rest/v1${path}`, {
+	const response = await fetchSupabase(`${supabaseBaseUrl(env)}/rest/v1${path}`, {
 		method: options.method ?? 'GET',
 		headers,
 		body: options.body !== undefined ? JSON.stringify(options.body) : undefined
 	});
 
-	return readSupabaseResponse<T>(response);
+	return readSupabaseResponse<T>(response, path);
 }
 
-async function readSupabaseResponse<T>(response: Response): Promise<T> {
+async function readSupabaseResponse<T>(response: Response, path: string): Promise<T> {
 	const text = await response.text();
 	let body: unknown = null;
 	if (text) {
@@ -88,10 +88,46 @@ async function readSupabaseResponse<T>(response: Response): Promise<T> {
 	if (!response.ok) {
 		const message = readSupabaseError(body) ?? readSupabaseTextError(text, response);
 		const status = response.status >= 500 ? 502 : response.status;
-		throw new ApiError(status, message);
+		throw new UpstreamError(status, message, publicSupabaseError(response, path, message));
 	}
 
 	return body as T;
+}
+
+async function fetchSupabase(input: string, init: RequestInit) {
+	try {
+		return await fetch(input, init);
+	} catch {
+		throw new ApiError(500, 'Supabase network unavailable.');
+	}
+}
+
+function publicSupabaseError(response: Response, path: string, message: string) {
+	const cloudflareCode = response.headers.get('cf-error-type')?.match(/\b\d{4}\b/)?.[0];
+	if (response.status >= 500) {
+		if (cloudflareCode) {
+			return `Supabase request failed with Cloudflare error ${cloudflareCode} (HTTP ${response.status}).`;
+		}
+		return 'The service is temporarily unavailable. Please try again.';
+	}
+	if (
+		response.status === 422 &&
+		(path === '/user' || path.startsWith('/user?')) &&
+		message === 'Email address already in use'
+	) {
+		return 'Email address already in use';
+	}
+	if (response.status === 404 && message === 'page not found') return 'page not found';
+	if (response.status === 403 && message === 'page is shared view only')
+		return 'page is shared view only';
+	if (response.status === 429 && path === '/rpc/lookup_share_recipient') {
+		return 'Too many account checks. Wait a moment and try again.';
+	}
+	if (response.status === 429) return 'Too many requests. Wait a moment and try again.';
+	if (response.status === 401) return 'Your session has expired. Please sign in again.';
+	if (response.status === 403) return 'You do not have permission to do that.';
+	if (response.status === 404) return 'The requested item was not found.';
+	return 'The request could not be completed. Check your information and try again.';
 }
 
 function supabaseBaseUrl(env: Env) {

@@ -62,7 +62,7 @@ Finally the fixture seeds old-model link rows, applies `20261215000000_blank_lin
 
 The fixture applies `20261216000000_blank_page_client_ids.sql` and runs `blank_page_client_ids.sql`: with the Worker's key, the first author of a page's Yjs client id keeps it, a repeat claim is no conflict, another author gets back exactly the ids someone else holds and claims the free ones, and a wrong or missing key, a malformed author, negative or over-32-bit ids and direct table access are all refused.
 
-Finally, it applies `20261217000000_blank_default_usernames.sql` and checks default generation, conflicts, reserved names, existing claims and new accounts.
+Finally, it applies `20261217000000_blank_default_usernames.sql` and checks default generation, conflicts, reserved names, existing claims and new accounts. It then applies the username-reservations migration and checks that renamed or deleted accounts' former names cannot be claimed by another account, while the original owner can reclaim a name.
 
 `blank_page_doc_row.sql` covers `20261218000000_blank_page_doc_row.sql`: run it after every migration on a
 disposable database with the bootstrap schema. It fails if a newly created page has no `blank.page_docs`
