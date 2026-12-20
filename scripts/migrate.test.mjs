@@ -164,10 +164,10 @@ test('migrations after 20261216000000 require an explicit expand or contract hea
 
 	const nextReleaseEntries = [
 		...realEntries,
-		{ file: '20261220000000_add_col.sql', sql: '-- ez-phase: expand\nselect 1;\n' },
-		{ file: '20261221000000_drop_old.sql', sql: '-- ez-phase: contract\nselect 1;\n' },
-		{ file: '20261222000000_add_index.sql', sql: '-- ez-phase: expand\nselect 1;\n' },
-		{ file: '20261223000000_drop_legacy.sql', sql: '-- ez-phase: contract\nselect 1;\n' }
+		{ file: '20990101000000_add_col.sql', sql: '-- ez-phase: expand\nselect 1;\n' },
+		{ file: '20990102000000_drop_old.sql', sql: '-- ez-phase: contract\nselect 1;\n' },
+		{ file: '20990103000000_add_index.sql', sql: '-- ez-phase: expand\nselect 1;\n' },
+		{ file: '20990104000000_drop_legacy.sql', sql: '-- ez-phase: contract\nselect 1;\n' }
 	];
 	const parsed = parseMigrations(nextReleaseEntries);
 	assert.deepEqual(parsed.errors, []);
@@ -177,8 +177,8 @@ test('migrations after 20261216000000 require an explicit expand or contract hea
 		releasedVersions: v020Versions,
 		ledgerVersions: [
 			...realParsed.migrations.map((entry) => entry.version),
-			'20261220000000',
-			'20261222000000'
+			'20990101000000',
+			'20990103000000'
 		],
 		lastReleaseTag: 'v0.2.0'
 	});
@@ -186,7 +186,7 @@ test('migrations after 20261216000000 require an explicit expand or contract hea
 	assert.deepEqual(plan.expand, []);
 	assert.deepEqual(
 		plan.contract.map((entry) => entry.version),
-		['20261221000000', '20261223000000']
+		['20990102000000', '20990104000000']
 	);
 });
 
