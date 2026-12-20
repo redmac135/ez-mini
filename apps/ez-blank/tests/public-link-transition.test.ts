@@ -7,7 +7,6 @@ import { createMemoryLocks } from '../src/lib/blank/locks';
 import { createMemoryHub } from '../src/lib/blank/tab-bus';
 import type { AccountApi, DocApi } from '../src/lib/blank/sync';
 
-// A public link opened during startup must follow the account transition, not expose its aborted pull.
 test('a public link follows the shown account when its anonymous pull is stopped', async (t) => {
 	const store = createMemoryStore();
 	const doc = new Y.Doc();
