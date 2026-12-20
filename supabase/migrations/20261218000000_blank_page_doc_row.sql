@@ -48,7 +48,8 @@ end;
 $$;
 
 -- Compaction stores the snapshot whether or not a row exists, so it can never delete
--- the updates it folds without keeping their state.
+-- the updates it folds without keeping their state. compact_page_link_doc belongs to the
+-- contract migration 20261215000000; every page has a row by then, so its UPDATE matches.
 create or replace function blank.compact_page_doc(
   p_page_id uuid,
   p_expected_head bigint,
@@ -74,37 +75,6 @@ begin
   if v_page.crdt_seq <> p_expected_head then
     return jsonb_build_object('retry', true, 'head_seq', v_page.crdt_seq::text);
   end if;
-  insert into blank.page_docs (page_id, state, compacted_seq)
-    values (p_page_id, decode(p_state_base64, 'base64'), p_expected_head)
-    on conflict (page_id) do update set state = excluded.state, compacted_seq = excluded.compacted_seq,
-      updated_at = now() where blank.page_docs.compacted_seq < excluded.compacted_seq;
-  delete from blank.page_doc_updates where page_id = p_page_id and seq <= p_expected_head;
-  return jsonb_build_object('retry', false, 'compacted_seq', p_expected_head::text);
-end;
-$$;
-
-create or replace function blank.compact_page_link_doc(
-  p_page_id uuid, p_username_slug text, p_page_slug text, p_key_hash text, p_expected_head bigint,
-  p_state_base64 text, p_worker_key text default null
-)
-returns jsonb
-language plpgsql security definer set search_path = ''
-as $$
-declare v_page blank.pages%rowtype;
-begin
-  perform blank.assert_crdt_worker(p_worker_key);
-  if p_state_base64 is null or length(p_state_base64) > 4194304 then
-    raise exception 'invalid CRDT snapshot' using errcode = '22023';
-  end if;
-  if blank.page_link_grant(p_page_id, p_username_slug, p_page_slug, p_key_hash) is distinct from 'edit' then
-    raise exception 'page link not found' using errcode = 'PT404';
-  end if;
-  select * into v_page from blank.pages where id = p_page_id and deleted_at is null for update;
-  if not found then raise exception 'page link not found' using errcode = 'PT404'; end if;
-  if blank.page_link_grant(p_page_id, p_username_slug, p_page_slug, p_key_hash) is distinct from 'edit' then
-    raise exception 'page link not found' using errcode = 'PT404';
-  end if;
-  if v_page.crdt_seq <> p_expected_head then return jsonb_build_object('retry', true, 'head_seq', v_page.crdt_seq::text); end if;
   insert into blank.page_docs (page_id, state, compacted_seq)
     values (p_page_id, decode(p_state_base64, 'base64'), p_expected_head)
     on conflict (page_id) do update set state = excluded.state, compacted_seq = excluded.compacted_seq,
