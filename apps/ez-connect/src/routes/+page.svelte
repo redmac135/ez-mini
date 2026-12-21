@@ -237,8 +237,10 @@
 		}
 	}
 
-	async function persist(changed: StoredConnectRecord[]) {
+	async function persist(next: StoredConnectRecord[]) {
 		const forUser = userId;
+		// Records built from what is on screen hold reactive proxies, which IndexedDB cannot store.
+		const changed = $state.snapshot(next) as StoredConnectRecord[];
 		try {
 			await ConnectStorage.saveRecords(changed);
 		} catch (error) {

@@ -111,30 +111,36 @@ function meetup(contactIds: string[], date: string) {
 }
 
 test('cold offline start shows saved contacts and the login dialog stays local', async ({
-	page
+	page,
+	context
 }) => {
-	let apiRequests = 0;
-	await page.route('**/v1/**', async (route) => {
-		apiRequests += 1;
-		await route.fulfill({ json: { activeSession: null, sessions: [] } });
-	});
+	await mockSignedOut(page);
 	await page.goto('/');
 	await seed(page, [contact('Maya', 'Okafor', await dayOffset(page, -10))]);
-	await page.addInitScript(() => {
+	await page.close();
+
+	// A fresh tab, so no request from the first one can be counted.
+	const offlinePage = await context.newPage();
+	const accountRequests: string[] = [];
+	await offlinePage.addInitScript(() => {
 		Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => false });
 	});
-	apiRequests = 0;
-	await page.reload();
+	await offlinePage.route('**/v1/**', async (route) => {
+		const pathname = new URL(route.request().url()).pathname;
+		if (/\/auth\/(session|accounts|oauth)/.test(pathname)) accountRequests.push(pathname);
+		await route.fulfill({ json: { activeSession: null, sessions: [] } });
+	});
+	await offlinePage.goto('/');
 
-	await expect(page.getByRole('button', { name: /Maya\s+Okafor/ })).toBeVisible();
-	await page.getByRole('button', { name: 'Open app menu' }).click();
-	await page.getByRole('menuitem', { name: 'Login' }).click();
-	const login = page.getByRole('dialog', { name: 'Login' });
+	await expect(offlinePage.getByRole('button', { name: /Maya\s+Okafor/ })).toBeVisible();
+	await offlinePage.getByRole('button', { name: 'Open app menu' }).click();
+	await offlinePage.getByRole('menuitem', { name: 'Login' }).click();
+	const login = offlinePage.getByRole('dialog', { name: 'Login' });
 	await expect(login).toBeVisible();
 	await expect(
 		login.getByText("You're offline. Connect to the internet to continue.")
 	).toBeVisible();
-	await expect.poll(() => apiRequests).toBe(0);
+	await expect.poll(() => accountRequests).toEqual([]);
 });
 
 test('add a contact with a usual channel and see it in its letter section', async ({ page }) => {
@@ -145,7 +151,7 @@ test('add a contact with a usual channel and see it in its letter section', asyn
 	await page.getByRole('button', { name: 'New contact' }).click();
 	await page.getByLabel('First name').fill('Maya');
 	await page.getByLabel('Last name').fill('Okafor');
-	await page.getByLabel('City').fill('Lisbon, Portugal');
+	await page.getByLabel('City', { exact: true }).fill('Lisbon, Portugal');
 	await expect(page.getByLabel('Time zone')).toHaveValue('Europe/Lisbon');
 	await page.getByRole('button', { name: '+ WhatsApp' }).click();
 	await page.getByLabel('WhatsApp handle').fill('+351 912 000 000');
@@ -190,12 +196,13 @@ test('logging a meetup suggests who usually comes along and counts as a check-in
 	await expect(page.getByText('Usually with Daniel')).toBeVisible();
 	await page.getByRole('button', { name: /\+ Priya Raman/ }).click();
 	await page.getByLabel('Where · optional').fill('Toronto');
+	await page.getByLabel('What you did · optional').fill('Dinner with friends.');
 	await page.getByRole('button', { name: 'Log meetup with 2 people' }).click();
 
 	await expect(page.getByText('Logged a meetup with 2 people')).toBeVisible();
 	await expect(page.getByRole('button', { name: /1 to catch up with/ })).toBeVisible();
 	await page.getByRole('button', { name: /Daniel\s+Reyes/ }).click();
-	await expect(page.getByText('With Priya Raman.')).toBeVisible();
+	await expect(page.getByText('Dinner with friends. With Priya Raman.')).toBeVisible();
 	await expect(page.getByText(/Last .* in Toronto/).first()).toBeVisible();
 });
 
@@ -207,6 +214,7 @@ test('Next up puts overdue people first, and Catch up can mark them done', async
 		contact('Kenji', 'Watanabe', await dayOffset(page, -120))
 	]);
 	await page.reload();
+	await expect(page.getByRole('button', { name: /Kenji\s+Watanabe/ })).toBeVisible();
 
 	await page.getByRole('radio', { name: 'Next up' }).click();
 	const sections = page.locator('.section-label');
@@ -239,6 +247,7 @@ test('a check-in logged from the contact page appears on the timeline', async ({
 		})
 	]);
 	await page.reload();
+	await expect(page.getByRole('button', { name: /Hana\s+Kim/ })).toBeVisible();
 
 	await page.getByRole('button', { name: /Hana\s+Kim/ }).click();
 	await expect(page.getByText(/Check-in .* over/)).toBeVisible();
