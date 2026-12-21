@@ -282,16 +282,6 @@ importers:
         specifier: 'catalog:'
         version: 4.87.0(@cloudflare/workers-types@4.20260502.1)
 
-  apps/ez-home:
-    dependencies:
-      '@ez/design':
-        specifier: workspace:*
-        version: link:../../packages/design
-    devDependencies:
-      wrangler:
-        specifier: 'catalog:'
-        version: 4.87.0(@cloudflare/workers-types@4.20260502.1)
-
   apps/ez-journey:
     dependencies:
       '@ez/account':
@@ -340,6 +330,16 @@ importers:
       '@ez/version':
         specifier: workspace:*
         version: link:../../packages/version
+    devDependencies:
+      wrangler:
+        specifier: 'catalog:'
+        version: 4.87.0(@cloudflare/workers-types@4.20260502.1)
+
+  apps/home:
+    dependencies:
+      '@ez/design':
+        specifier: workspace:*
+        version: link:../../packages/design
     devDependencies:
       wrangler:
         specifier: 'catalog:'
