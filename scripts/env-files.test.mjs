@@ -86,6 +86,19 @@ test('ez-journey build modes include the shared API URL', async () => {
 	assert.equal(parseEnv(exampleEnv).PUBLIC_EZ_API_URL, 'http://localhost:1350/v1');
 });
 
+test('ez-connect build modes include the shared API URL', async () => {
+	const read = (name) => readFile(new URL(`../apps/ez-connect/${name}`, import.meta.url), 'utf8');
+	assert.equal(
+		parseEnv(await read('.env.development')).PUBLIC_EZ_API_URL,
+		'http://localhost:1350/v1'
+	);
+	assert.equal(
+		parseEnv(await read('.env.production')).PUBLIC_EZ_API_URL,
+		'https://mini.api.ethanzhao.ca/v1'
+	);
+	assert.equal(parseEnv(await read('.env.example')).PUBLIC_EZ_API_URL, 'http://localhost:1350/v1');
+});
+
 test('TOML array tables retain their nested semantic structure', () => {
 	assert.deepEqual(
 		parseToml('[[env.development.kv_namespaces]]\nbinding = "CACHE"\nid = "namespace-id"'),

@@ -41,6 +41,13 @@ export default defineConfig({
 			url: 'http://127.0.0.1:1353',
 			reuseExistingServer: !process.env.CI,
 			timeout: 120_000
+		},
+		{
+			command: '../../node_modules/.bin/vite dev --host 127.0.0.1 --port 1355 --strictPort',
+			cwd: 'apps/ez-connect',
+			url: 'http://127.0.0.1:1355',
+			reuseExistingServer: !process.env.CI,
+			timeout: 120_000
 		}
 	]
 });

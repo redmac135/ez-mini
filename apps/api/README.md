@@ -104,6 +104,8 @@ The production Worker requires the four rate-limit bindings in `wrangler.toml` a
 - `GET /v1/pages/:pageId/doc/topic`
 - `GET /v1/journey/entries`
 - `POST /v1/journey/entries`
+- `GET /v1/connect/records`
+- `POST /v1/connect/records`
 - `GET /v1/settings`
 - `PATCH /v1/settings`
 
@@ -138,6 +140,8 @@ Owners read a page's links with `GET /v1/pages/:pageId/links`, which returns `{ 
 Journey stores entries in the `journey.entries` table. Apply `supabase/migrations/20261014000000_journey_entries.sql` to the Supabase project, then add `journey` to the project's **Exposed schemas** setting (alongside `blank` and `repeat`) so PostgREST can serve the Worker requests. The table is protected by row level security and each request is scoped to the authenticated user's ID.
 
 Journey entry listing returns `{ entries, nextCursor }`. Pass `limit` (up to 200), plus both `before_created_at` and `before_id` from `nextCursor`, to fetch older rows. The cursor orders entries by `(created_at, id)` so equally dated entries are not skipped. Sync requests can also pass `since` to fetch changed rows; the client follows pagination cursors until it has reconciled all pages. Writes include the last observed server change cursor, which the API checks before accepting updates. If both devices changed an entry, sync keeps the entry with the later `updated_at` timestamp.
+
+ez-connect stores contacts and interactions (check-ins and meetups) in one table, `connect.records`, with a `kind` and the record's fields in `data`. Apply `supabase/migrations/20261221000000_connect_records.sql` (expand: it only adds objects), then add `connect` to the project's **Exposed schemas** setting so PostgREST can serve the Worker. Row level security scopes every request to the signed-in account. `GET /v1/connect/records` returns `{ records, nextCursor }` and takes `limit` (up to 200), `before_created_at` with `before_id`, and `since`, exactly like Journey entries. `POST /v1/connect/records` writes one record: the Worker checks the shape of `data` for its kind and keeps only known fields, a record cannot change kind, and the later `updated_at` wins. Interactions carry `source` (`manual` or `auto`) and `status` (`confirmed`, `pending` or `dismissed`) so a future message-tracking service can add `auto` interactions for the person to confirm.
 
 ## Scripts
 

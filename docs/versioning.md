@@ -26,7 +26,7 @@ Every API response carries the Worker's view:
 
 `GET /v1/version` returns the same information, every app's row, and the database migration the Worker requires.
 
-The Worker checks the protocol on every sync route (`/pages`, `/settings`, `/repeat`, `/journey`):
+The Worker checks the protocol on every sync route (`/pages`, `/settings`, `/repeat`, `/journey`, `/connect`):
 
 - A request without the protocol header came from an app released before versioning. The Worker treats it as protocol 1.
 - A protocol older than the minimum gets `426 Upgrade Required` with `code: "client_unsupported"`. The app shows **Update required** and keeps every local edit, so the user can reload and sync.
@@ -43,6 +43,8 @@ The headers are claims from the client. They select compatible behavior only. Ev
 | 2        | v0.1.0 and later. Send version headers; Blank merges page text through CRDT documents.                                              |
 | 3        | Blank only. Sends the session a request is for in `x-ez-session` and keeps one CRDT document per tab. Repeat and Journey stay on 2. |
 | 4        | Blank only, and Blank's minimum. Pages are Yjs documents end to end; whole-text page sync is retired.                               |
+
+ez-connect (`/connect`) started at protocol 2 and has never had clients without version headers, so its minimum is also 2.
 
 The whole-collection `/pages` endpoint of earlier Blank clients is already rejected with a 426, independent of the protocol header.
 

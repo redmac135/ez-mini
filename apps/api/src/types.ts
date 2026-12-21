@@ -128,3 +128,14 @@ export interface RemoteJourneyEntry {
 	sync_updated_at: string;
 	deleted_at: string | null;
 }
+
+export interface RemoteConnectRecord {
+	id: string;
+	user_id: string;
+	kind: 'contact' | 'interaction';
+	data: Record<string, unknown>;
+	created_at: string;
+	updated_at: string;
+	sync_updated_at: string;
+	deleted_at: string | null;
+}

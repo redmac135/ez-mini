@@ -2,7 +2,7 @@
 
 Minimal app monorepo for small, focused tools.
 
-Blank, Repeat, and Journey share email, Google, GitHub, and Microsoft sign-in through the API. Their Profile settings let you edit the account-wide display name and manage authentication methods; the saved display name appears at the bottom of the account menu and defaults to a connected username or email. Email is the account's primary email address. Changing an existing address requires confirming links sent to both the current and new addresses. Device sessions are shared across those apps in the same browser profile.
+Blank, Repeat, Journey and ez-connect share email, Google, GitHub, and Microsoft sign-in through the API. Their Profile settings let you edit the account-wide display name and manage authentication methods; the saved display name appears at the bottom of the account menu and defaults to a connected username or email. Email is the account's primary email address. Changing an existing address requires confirming links sent to both the current and new addresses. Device sessions are shared across those apps in the same browser profile.
 
 Blank's Profile includes **Export data**, which downloads JSON containing only the active account's pages. It includes locally saved edits and, when online, retrieves the account's remote pages. Offline exports include locally available pages only; reconnect to include remote changes.
 
@@ -18,6 +18,7 @@ Blank's Profile includes **Export data**, which downloads JSON containing only t
 - `apps/ez-blank` - SvelteKit writing app.
 - `apps/ez-repeat` - SvelteKit habit tracker.
 - `apps/ez-journey` - SvelteKit local-first journaling app.
+- `apps/ez-connect` - SvelteKit local-first contacts app for keeping in touch (port 1355).
 - `apps/ez-home` - static landing page and privacy policy at mini.ethanzhao.ca.
 - `apps/api` - Cloudflare Worker API for auth, sessions, and app data sync.
 - `packages/design` - shared CSS tokens only.
@@ -44,6 +45,7 @@ Run one app:
 ```sh
 pnpm --filter @ez/apps-blank dev
 pnpm --filter @ez/apps-journey dev
+pnpm --filter @ez/apps-connect dev
 pnpm --filter @ez/apps-api dev
 ```
 
@@ -66,7 +68,7 @@ pnpm test:e2e
 
 Storybook groups the system by layer: `Foundations` shows the shared design tokens, `Components` covers `@ez/ui`, and `Apps` documents app-owned components from `ez-blank`, `ez-repeat`, and `ez-journey`. `Apps/Layouts` composes those components as they appear in each app. The interaction stories run in Chromium through Vitest; they use an executable found on `PATH` when available, or Playwright's managed Chromium otherwise. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to select a specific browser executable.
 
-`pnpm test` runs the unit tests. `pnpm test-storybook` runs Storybook interaction tests, and `pnpm test:e2e` runs ez-blank and ez-journey browser regression tests. GitHub Actions runs all three for pull requests and pushes to `dev` or `prod`, along with `pnpm check`, `pnpm lint`, `pnpm build`, and `pnpm build-storybook`. Pull requests targeting `prod` must come from the repository's `dev` branch, or bring only commits from `dev`: cherry-picks of them plus a commit that bumps the release version and its notes (`scripts/prod-pr-source.mjs`). Either way they carry a release version that is not tagged yet. Pushes to `prod` also tag the commit `v<version>` after those checks pass, then deploy the API Worker and then the apps to Cloudflare.
+`pnpm test` runs the unit tests. `pnpm test-storybook` runs Storybook interaction tests, and `pnpm test:e2e` runs ez-blank, ez-repeat, ez-journey and ez-connect browser regression tests. GitHub Actions runs all three for pull requests and pushes to `dev` or `prod`, along with `pnpm check`, `pnpm lint`, `pnpm build`, and `pnpm build-storybook`. Pull requests targeting `prod` must come from the repository's `dev` branch, or bring only commits from `dev`: cherry-picks of them plus a commit that bumps the release version and its notes (`scripts/prod-pr-source.mjs`). Either way they carry a release version that is not tagged yet. Pushes to `prod` also tag the commit `v<version>` after those checks pass, then deploy the API Worker and then the apps to Cloudflare.
 
 ## Releases
 
