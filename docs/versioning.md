@@ -159,7 +159,7 @@ Cloudflare R2's free allowance is 10 GB-month of Standard storage, shared by eve
 1. On `dev`, bump `version` in the root `package.json` and `RELEASE_VERSION` in `packages/version/src/index.ts`.
 2. Add a `## v<version>` section at the top of [releases.md](releases.md) with the component table and what the release contains.
 3. Run `pnpm release:check` and inspect `node scripts/migrate.mjs plan` to review the release's `expand` and `contract` migrations.
-4. Cut a release branch from that commit, `git push origin <sha>:refs/heads/release/v<version>`, and open the pull request from it into `prod`. A release branch holds still while `dev` moves on, so the commit that deploys is the commit that merges.
+4. Once that commit is on `dev`, run **Actions > Cut release > Run workflow** (`.github/workflows/cut-release.yml`). It runs the same version, tag and merge checks as the release, creates `release/v<version>` at `dev`'s head, and its run summary links to the pull request into `prod`; open it. (By hand: `git push origin <sha>:refs/heads/release/v<version>`, then open the pull request.) A release branch holds still while `dev` moves on, so the commit that deploys is the commit that merges. You open the pull request yourself because one opened with a workflow's own token would not start `release.yml`.
 5. Once the checks pass, approve the release in **Review deployments**. It deploys, and when the Worker reports the version it merges the pull request, tags the commit and publishes the GitHub release. The Worker deployment carries the same tag in Cloudflare.
 6. If the release has `contract` migrations, approve them in **Review deployments** after it merges.
 

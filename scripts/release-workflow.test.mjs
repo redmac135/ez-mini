@@ -10,6 +10,7 @@ async function readWorkflow(name) {
 const ci = await readWorkflow('ci.yml');
 const checksWorkflow = await readWorkflow('checks.yml');
 const release = await readWorkflow('release.yml');
+const cutRelease = await readWorkflow('cut-release.yml');
 const HEAD_SHA = '${{ github.event.pull_request.head.sha }}';
 
 function job(workflow, name) {
@@ -324,4 +325,27 @@ test('a pull request touching migrations rehearses them on a disposable database
 	assert.ok(rehearsal.steps.every((step) => !JSON.stringify(step).includes('secrets.')));
 	find(commands(rehearsal), 'node scripts/migrate.mjs plan');
 	find(commands(rehearsal), 'node --test scripts/migrate-runner.test.mjs');
+});
+
+test('cutting a release is a manual run that checks dev, then only creates release/v<version>', () => {
+	assert.deepEqual(Object.keys(cutRelease.on), ['workflow_dispatch']);
+	assert.deepEqual(cutRelease.permissions, { contents: 'read' });
+	assert.deepEqual(writers(cutRelease), ['cut']);
+	const cut = job(cutRelease, 'cut');
+	assert.deepEqual(cut.permissions, { contents: 'write' });
+	const [checkout] = checkouts(cut);
+	assert.equal(checkout.with.ref, 'dev');
+	assert.equal(checkout.with['fetch-depth'], 0);
+	const [, , , push] = assertCommandOrder(
+		cut,
+		'node scripts/release.mjs check',
+		'node scripts/release.mjs check-tag --unreleased',
+		'node scripts/release.mjs check-merge --prod origin/prod --head "$SHA"',
+		'git push origin "$SHA:refs/heads/$BRANCH"'
+	);
+	assert.doesNotMatch(push.line, /\s(--force|-f)(\s|$)|\s\+/);
+	const pushes = commands(cut).filter(({ line }) => /^git push\b/.test(line));
+	assert.equal(pushes.length, 1);
+	assert.match(JSON.stringify(cut), /BRANCH=\\"release\/v\$VERSION\\"/);
+	assert.doesNotMatch(JSON.stringify(cutRelease), /secrets\.|gh pr create|\/pulls/);
 });
