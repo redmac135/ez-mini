@@ -44,7 +44,7 @@ The headers are claims from the client. They select compatible behavior only. Ev
 | 3        | Blank only. Sends the session a request is for in `x-ez-session` and keeps one CRDT document per tab. Repeat and Journey stay on 2. |
 | 4        | Blank only, and Blank's minimum. Pages are Yjs documents end to end; whole-text page sync is retired.                               |
 
-Connect (`/connect`) started at protocol 2 and has never had clients without version headers, so its minimum is also 2.
+ez-connect (`/connect`) started at protocol 2 and has never had clients without version headers, so its minimum is also 2.
 
 The whole-collection `/pages` endpoint of earlier Blank clients is already rejected with a 426, independent of the protocol header.
 

@@ -1,5 +1,5 @@
 -- ez-phase: expand
--- Easy Connect: one table of synced records per account. A record is a contact or an
+-- ez-connect: one table of synced records per account. A record is a contact or an
 -- interaction (a check-in or a meetup); its fields live in `data` and the API Worker checks
 -- their shape. Rows are never removed by the app: a delete is a `deleted_at` tombstone so it
 -- syncs to every device. Only adds objects, so the previous Worker keeps working.

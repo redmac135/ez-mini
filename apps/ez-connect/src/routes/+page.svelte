@@ -475,7 +475,7 @@
 </script>
 
 <svelte:head>
-	<title>ez connect</title>
+	<title>ez-connect</title>
 	<meta name="description" content="Keep in touch with the people you care about." />
 </svelte:head>
 

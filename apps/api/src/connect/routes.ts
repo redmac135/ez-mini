@@ -29,7 +29,7 @@ export type ConnectRecordsPage = {
 };
 
 /**
- * Easy Connect sync: `GET /connect/records` lists the account's records newest first in pages
+ * ez-connect sync: `GET /connect/records` lists the account's records newest first in pages
  * (with `since`, only those changed since that server time), and `POST /connect/records` writes
  * one record. Like Journey entries, the newer `updated_at` wins and deletes are tombstones.
  */
@@ -161,7 +161,7 @@ function readExpectedSyncCursor(body: unknown): string | null {
 	return cursor;
 }
 
-/** Checks a record from a client and keeps only the fields Easy Connect knows. */
+/** Checks a record from a client and keeps only the fields ez-connect knows. */
 export function normalizeConnectRecordPayload(
 	body: unknown,
 	userId: string

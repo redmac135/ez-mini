@@ -1,4 +1,4 @@
-# ez connect
+# ez-connect
 
 A contacts app that helps you keep in touch. It is local-first: contacts and the check-ins and meetups you log are written to IndexedDB (`connect` database) and work offline. Signed in, they sync through the Worker API (`/v1/connect/records`) and merge across devices record by record, the newer edit winning. Signing in offers to add contacts saved while signed out to the account.
 

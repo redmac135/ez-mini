@@ -1,5 +1,5 @@
 /**
- * Easy Connect stores two kinds of record, both synced through the same `connect.records` table:
+ * ez-connect stores two kinds of record, both synced through the same `connect.records` table:
  *
  * - a **contact**: a person, the ways to reach them and how often to keep in touch;
  * - an **interaction**: a check-in or a meetup with one or more contacts.
