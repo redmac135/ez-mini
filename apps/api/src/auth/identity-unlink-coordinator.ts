@@ -1,4 +1,4 @@
-import { ApiError } from '../http/errors.ts';
+import { ApiError, publicErrorMessage } from '../http/errors.ts';
 import { supabaseAuth } from '../supabase/client.ts';
 import type { Env, SupabaseIdentity } from '../types.ts';
 
@@ -45,8 +45,7 @@ export class IdentityUnlinkCoordinator {
 				response = Response.json({ unlinked: true });
 			} catch (error) {
 				const status = error instanceof ApiError ? error.status : 502;
-				const message =
-					error instanceof Error ? error.message : 'Unable to disconnect this account.';
+				const message = publicErrorMessage(error, 'Unable to disconnect this account.');
 				response = Response.json({ error: message }, { status });
 			}
 		});

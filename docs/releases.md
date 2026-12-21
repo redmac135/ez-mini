@@ -8,19 +8,21 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 ## v0.2.1
 
-| Component          | Version                             |
-| ------------------ | ----------------------------------- |
-| Apps               | 0.2.1                               |
-| API Worker         | 0.2.1                               |
-| Sync protocol      | 2 (oldest supported: 1)             |
-| Database migration | `20261218000000_blank_page_doc_row` |
-| Local data         | Blank 1, Repeat 3, Journey 3        |
+| Component          | Version                                      |
+| ------------------ | -------------------------------------------- |
+| Apps               | 0.2.1                                        |
+| API Worker         | 0.2.1                                        |
+| Sync protocol      | 2 (oldest supported: 1)                      |
+| Database migration | `20261220000000_blank_username_reservations` |
+| Local data         | Blank 1, Repeat 3, Journey 3                 |
 
 - Blank: accounts receive a unique default username. Profile warns that changing it changes public page URLs, and public pages show their address without reloading.
-- Blank: reserved usernames are reported as taken.
+- Blank: reserved usernames are reported as taken. Usernames released after the reservation migration stay reserved for their original owner and cannot be reused after account deletion. Usernames released before the migration cannot be recovered from current records.
 - Blank: newly synced pages can be shared by public link, and compacting a page's document keeps its snapshot.
+- API: malformed cookies no longer break requests, HTTPS cookies use Secure, and upstream errors are not returned verbatim. New anonymous link edits store an explicitly anonymous fruit label; older labels are unchanged.
+- API: per-source limits protect request handling, anonymous link writes and sign-in emails; sign-in email addresses have their own limit. Cloudflare's limits are approximate and apply separately by location.
 
-Deploy notes: after approval, the `migrate-expand` CI job exports the database and applies the `20261217000000_blank_default_usernames` and `20261218000000_blank_page_doc_row` migrations before the Worker and apps deploy. It preserves existing username claims, assigns defaults to other accounts and adds a trigger for new accounts. The document-row migration backfills a snapshot row for every page that lacks one. The username migration has been tested in a disposable database, but its deployment order and the Worker pairing have not been rehearsed end to end.
+Deploy notes: after approval, the `migrate-expand` CI job exports the database and applies the default-username, document-row and username-reservation migrations before the Worker and apps deploy. The default-username migration preserves existing claims and gives other accounts defaults. The document-row migration backfills a snapshot row for every page that lacks one. The reservation migration records current usernames before protecting later changes. The earlier username migration's deployment order and Worker pairing have not been rehearsed end to end. Host-only cookies remain host-only unless `COOKIE_DOMAIN` is configured; local HTTP development remains supported.
 
 ## v0.2.0
 

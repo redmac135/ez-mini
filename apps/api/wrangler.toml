@@ -5,6 +5,7 @@ workers_dev = false
 preview_urls = false
 
 [vars]
+ENVIRONMENT = "production"
 SUPABASE_URL = "https://nvotqrfyxscapwbqbblv.supabase.co"
 SUPABASE_PUBLISHABLE_KEY = "sb_publishable_RHdoQj-QOBHxKzucL97MMQ_fzxrTl1n"
 API_PUBLIC_URL = "https://mini.api.ethanzhao.ca"
@@ -34,11 +35,52 @@ new_sqlite_classes = ["PageLiveRoom"]
 tag = "v3"
 new_sqlite_classes = ["DeviceSessions"]
 
+[[ratelimits]]
+name = "DEVICE_REQUEST_LIMIT"
+namespace_id = "60750641"
+simple = { limit = 300, period = 60 }
+
+[[ratelimits]]
+name = "LOGIN_REQUEST_LIMIT"
+namespace_id = "60750642"
+simple = { limit = 10, period = 60 }
+
+[[ratelimits]]
+name = "LOGIN_EMAIL_LIMIT"
+namespace_id = "60750643"
+simple = { limit = 4, period = 60 }
+
+[[ratelimits]]
+name = "LINK_WRITE_LIMIT"
+namespace_id = "60750644"
+simple = { limit = 60, period = 60 }
+
 [env.development.vars]
+ENVIRONMENT = "development"
 SUPABASE_URL = "http://127.0.0.1:54321"
 SUPABASE_PUBLISHABLE_KEY = "local-development-key"
 API_PUBLIC_URL = "http://localhost:1350"
 CORS_ORIGINS = "http://localhost:1351,http://127.0.0.1:1351,http://localhost:1352,http://127.0.0.1:1352,http://localhost:1353,http://127.0.0.1:1353"
+
+[[env.development.ratelimits]]
+name = "DEVICE_REQUEST_LIMIT"
+namespace_id = "60750645"
+simple = { limit = 300, period = 60 }
+
+[[env.development.ratelimits]]
+name = "LOGIN_REQUEST_LIMIT"
+namespace_id = "60750646"
+simple = { limit = 10, period = 60 }
+
+[[env.development.ratelimits]]
+name = "LOGIN_EMAIL_LIMIT"
+namespace_id = "60750647"
+simple = { limit = 4, period = 60 }
+
+[[env.development.ratelimits]]
+name = "LINK_WRITE_LIMIT"
+namespace_id = "60750648"
+simple = { limit = 60, period = 60 }
 
 [[env.development.kv_namespaces]]
 binding = "SESSIONS"

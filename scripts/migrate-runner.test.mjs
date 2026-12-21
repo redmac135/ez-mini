@@ -752,7 +752,7 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 		);
 		assert.equal(applyExpand.status, 0, applyExpand.stderr);
 		t.diagnostic(`expand stdout: ${applyExpand.stdout.trim()}`);
-		assert.match(applyExpand.stdout, /6 applied/);
+		assert.match(applyExpand.stdout, /7 applied/);
 		assert.match(applyExpand.stdout, /20261216000000_blank_page_client_ids\.sql/);
 		assert.ok(applyExpand.stdout.includes(`${DATABASE_MIGRATION}.sql`));
 		assert.equal(applyExpand.stdout.includes(DB_PASSWORD), false);
@@ -817,6 +817,7 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 			'20261215000000_blank_link_levels_and_keys.sql',
 			'20261216000000_blank_page_client_ids.sql',
 			'20261217000000_blank_default_usernames.sql',
+			'20261218000000_blank_page_doc_row.sql',
 			`${DATABASE_MIGRATION}.sql`
 		].sort();
 
@@ -895,12 +896,12 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 		const customDir = join(workDir, 'failing-migrations');
 		execFileSync('cp', ['-r', join(ROOT, 'supabase/migrations'), customDir]);
 		writeFileSync(
-			join(customDir, '20261220000000_fail_midway.sql'),
+			join(customDir, '20990101000000_fail_midway.sql'),
 			`-- ez-phase: expand\nCREATE TABLE blank.should_rollback (id int);\nDO $$ BEGIN RAISE EXCEPTION 'secret row %', '${ROW_SENTINEL}'; END $$;\n`,
 			'utf8'
 		);
 		writeFileSync(
-			join(customDir, '20261221000000_never_runs.sql'),
+			join(customDir, '20990102000000_never_runs.sql'),
 			'-- ez-phase: expand\nCREATE TABLE blank.should_not_exist (id int);\n',
 			'utf8'
 		);
@@ -929,7 +930,7 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 			{ cwd: ROOT, env }
 		);
 		assert.notEqual(res.status, 0);
-		assert.match(res.stderr, /20261220000000_fail_midway\.sql failed and was rolled back/);
+		assert.match(res.stderr, /20990101000000_fail_midway\.sql failed and was rolled back/);
 		assert.match(res.stderr, /SQLSTATE P0001/);
 		assert.equal(res.stderr.includes(ROW_SENTINEL), false);
 		assert.equal(res.stdout.includes(ROW_SENTINEL), false);
@@ -943,7 +944,7 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 			assert.equal(tables.rows[0].t2, null);
 
 			const ledger = await client.query(
-				"SELECT version FROM supabase_migrations.schema_migrations WHERE version IN ('20261220000000', '20261221000000')"
+				"SELECT version FROM supabase_migrations.schema_migrations WHERE version IN ('20990101000000', '20990102000000')"
 			);
 			assert.deepEqual(ledger.rows, []);
 		} finally {

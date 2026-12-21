@@ -203,3 +203,9 @@ commit;
 \ir blank_page_client_ids.sql
 
 \ir blank_default_usernames.sql
+
+-- Released public usernames stay reserved for their original owner.
+begin;
+\ir ../migrations/20261220000000_blank_username_reservations.sql
+commit;
+\ir blank_username_reservations.sql

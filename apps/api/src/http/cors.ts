@@ -35,7 +35,7 @@ export function getCorsHeaders(request: Request, env: Env) {
 			...CLIENT_REQUEST_HEADERS
 		].join(',')
 	);
-	headers.set('access-control-expose-headers', API_RESPONSE_HEADERS.join(','));
+	headers.set('access-control-expose-headers', [...API_RESPONSE_HEADERS, 'retry-after'].join(','));
 	headers.set('access-control-max-age', String(PREFLIGHT_MAX_AGE_SECONDS));
 	return headers;
 }

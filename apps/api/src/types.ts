@@ -3,6 +3,10 @@ export interface Env {
 	IDENTITY_UNLINKER: DurableObjectNamespace;
 	/** Each device's sign-in sessions; see auth/device-sessions.ts. */
 	DEVICE_SESSIONS: DurableObjectNamespace;
+	DEVICE_REQUEST_LIMIT?: RateLimit;
+	LOGIN_REQUEST_LIMIT?: RateLimit;
+	LOGIN_EMAIL_LIMIT?: RateLimit;
+	LINK_WRITE_LIMIT?: RateLimit;
 	SUPABASE_URL: string;
 	SUPABASE_PUBLISHABLE_KEY: string;
 	RESEND_API_KEY?: string;
