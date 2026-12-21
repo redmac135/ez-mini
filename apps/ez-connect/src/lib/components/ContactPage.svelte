@@ -16,6 +16,8 @@
 		type ContactStatus,
 		type GoalState
 	} from '../connect/model.ts';
+	import { displayPhone } from '../connect/phone.ts';
+	import { contactTags } from '../connect/tags.ts';
 	import { isTimeZone, localTimeIn } from '../connect/timezones.ts';
 	import type { Channel, StoredContact, StoredInteraction } from '../connect/types.ts';
 	import ConnectIcon from './ConnectIcon.svelte';
@@ -34,6 +36,7 @@
 		onLogCheckIn,
 		onLogMeetup,
 		onCopy,
+		onTag,
 		onDeleteInteraction
 	}: {
 		status: ContactStatus;
@@ -48,12 +51,15 @@
 		onLogCheckIn: () => void;
 		onLogMeetup: () => void;
 		onCopy: (text: string, label: string) => void;
+		/** Opens the list showing everyone with this tag. */
+		onTag?: (tag: string) => void;
 		onDeleteInteraction: (interaction: StoredInteraction) => void;
 	} = $props();
 
 	const data = $derived(status.contact.data);
 	const currentYear = $derived(Number(today.slice(0, 4)));
 	const channels = $derived(orderedChannels(data));
+	const tags = $derived(contactTags(data));
 	const usual = $derived(channels[0] ?? null);
 	let menuOpen = $state(false);
 	const zone = $derived(isTimeZone(data.timeZone) ? data.timeZone : null);
@@ -142,6 +148,22 @@
 				{[data.city, zone ? `${localTimeIn(zone, now)} there` : ''].filter(Boolean).join(' · ')}
 			</p>
 		{/if}
+		{#if tags.length}
+			<div class="tags">
+				{#each tags as tag (tag)}
+					{#if onTag}
+						<button
+							type="button"
+							class="tag"
+							aria-label={`Show everyone tagged ${tag}`}
+							onclick={() => onTag?.(tag)}>{tag}</button
+						>
+					{:else}
+						<span class="tag">{tag}</span>
+					{/if}
+				{/each}
+			</div>
+		{/if}
 		{#if overdueLabel}<span class="overdue-chip">{overdueLabel}</span>{/if}
 		{#if status.snoozed && data.snoozedUntil}
 			<span class="ec-muted small">Snoozed until {formatDay(data.snoozedUntil, currentYear)}</span>
@@ -172,7 +194,7 @@
 				<li>
 					<button type="button" class="channel" onclick={() => openChannel(channel)}>
 						<span class="tile"><ServiceIcon kind={channel.type} size={16} /></span>
-						<span class="channel-value">{channel.value}</span>
+						<span class="channel-value">{displayPhone(channel.value)}</span>
 						<span class="channel-kind">{channelLabel(channel)}</span>
 					</button>
 				</li>
@@ -268,6 +290,35 @@
 
 	.small {
 		font-size: var(--font-size-sm);
+	}
+
+	.tags {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+		margin-top: var(--space-1);
+	}
+
+	.tag {
+		display: inline-flex;
+		align-items: center;
+		min-height: 1.75rem;
+		padding: 0 var(--space-3);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-round);
+		background: transparent;
+		color: var(--color-muted);
+		font: inherit;
+		font-size: var(--font-size-sm);
+	}
+
+	button.tag {
+		cursor: pointer;
+	}
+
+	button.tag:hover {
+		background: var(--color-hover);
+		color: var(--color-fg);
 	}
 
 	.overdue-chip {

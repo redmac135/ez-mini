@@ -49,6 +49,7 @@
 		type ContactStatus
 	} from '$lib/connect/model';
 	import { distanceKm, findPlace, loadPlaces, loadedPlaces, type Place } from '$lib/connect/places';
+	import { hasTag, tagCounts } from '$lib/connect/tags';
 	import {
 		createContact,
 		createInteraction,
@@ -151,6 +152,8 @@
 	let sort = $state<ContactSort>('az');
 	let view = $state<ConnectView>('contacts');
 	let viewsOpen = $state(false);
+	/** Shows only people with this tag, on the list and the map. */
+	let tagFilter = $state<string | null>(null);
 	let places = $state<Place[] | null>(loadedPlaces());
 	let here = $state<Here | null>(null);
 	let locating = $state(false);
@@ -177,6 +180,10 @@
 	const interactions = $derived(countedInteractions(records));
 	const statuses = $derived(contacts.map((contact) => contactStatus(contact, interactions, today)));
 	const contactsById = $derived(new Map(contacts.map((contact) => [contact.id, contact])));
+	const tags = $derived(tagCounts(contacts));
+	const shownStatuses = $derived(
+		tagFilter ? statuses.filter((status) => hasTag(status.contact.data, tagFilter!)) : statuses
+	);
 	const screen = $derived(page.state.screen ?? null);
 	const openStatus = $derived(
 		screen?.name === 'contact'
@@ -325,6 +332,19 @@
 		view = next;
 		viewsOpen = false;
 		window.scrollTo({ top: 0 });
+	}
+
+	function pickTag(next: string | null) {
+		tagFilter = next;
+		viewsOpen = false;
+		window.scrollTo({ top: 0 });
+	}
+
+	/** From a tag on a contact page: back to the list, showing everyone with that tag. */
+	function showTag(tag: string) {
+		tagFilter = tag;
+		view = 'contacts';
+		back();
 	}
 
 	function pickAdd(choice: AddChoice) {
@@ -603,7 +623,7 @@
 	<meta name="description" content="Keep in touch with the people you care about." />
 </svelte:head>
 
-<div class="app">
+<div class="app" style:--ec-map-top={tagFilter ? '6.5rem' : undefined}>
 	{#if screen?.name === 'contact' && openStatus}
 		<ContactPage
 			status={openStatus}
@@ -617,12 +637,14 @@
 			onLogCheckIn={() => open({ name: 'checkin', ids: [openStatus.contact.id] })}
 			onLogMeetup={() => open({ name: 'meetup', ids: [openStatus.contact.id] })}
 			onCopy={copyText}
+			onTag={showTag}
 			onDeleteInteraction={(interaction) => (confirmDeleteInteraction = interaction)}
 		/>
 	{:else if screen?.name === 'edit' && (!screen.id || editingContact)}
 		{#key screen.id}
 			<ContactEditor
 				initial={editingContact?.data ?? null}
+				knownTags={tags}
 				onCancel={back}
 				onSave={saveContact}
 				onDelete={editingContact ? () => (confirmDeleteContact = editingContact) : undefined}
@@ -740,9 +762,26 @@
 				</div>
 			{/snippet}
 		</TopBar>
+		{#if tagFilter}
+			<div class="tag-filter">
+				<span class="tag-chip">
+					{tagFilter}
+					<button
+						type="button"
+						aria-label={`Show everyone, not only ${tagFilter}`}
+						onclick={() => (tagFilter = null)}
+					>
+						<ConnectIcon name="close" size={12} />
+					</button>
+				</span>
+				<span class="ec-muted">
+					{shownStatuses.length === 1 ? '1 person' : `${shownStatuses.length} people`}
+				</span>
+			</div>
+		{/if}
 		{#if view === 'map'}
 			<MapView
-				{statuses}
+				statuses={shownStatuses}
 				{locate}
 				ready={Boolean(places)}
 				{here}
@@ -750,7 +789,8 @@
 			/>
 		{:else}
 			<ContactList
-				{statuses}
+				statuses={shownStatuses}
+				filtered={Boolean(tagFilter)}
 				{loaded}
 				{sort}
 				{here}
@@ -767,6 +807,9 @@
 			{view}
 			contactCount={contacts.length}
 			{cityCount}
+			{tags}
+			tag={tagFilter}
+			onPickTag={pickTag}
 			onPick={pickView}
 			onClose={() => (viewsOpen = false)}
 		/>
@@ -869,6 +912,41 @@
 {/if}
 
 <style>
+	.tag-filter {
+		box-sizing: border-box;
+		display: flex;
+		align-items: center;
+		gap: var(--space-3);
+		width: min(100%, 40rem);
+		margin: 0 auto;
+		padding: var(--space-1) var(--space-4) var(--space-3);
+		font-size: var(--font-size-sm);
+	}
+
+	.tag-chip {
+		display: inline-flex;
+		align-items: center;
+		height: 2rem;
+		padding: 0 2px 0 var(--space-3);
+		border-radius: var(--radius-round);
+		background: var(--color-fg);
+		color: var(--color-bg);
+	}
+
+	.tag-chip button {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 1.75rem;
+		height: 1.75rem;
+		padding: 0;
+		border: 0;
+		border-radius: var(--radius-round);
+		background: transparent;
+		color: inherit;
+		cursor: pointer;
+	}
+
 	:global(body) {
 		background: var(--color-bg);
 		color: var(--color-fg);

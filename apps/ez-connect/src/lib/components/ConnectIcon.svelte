@@ -25,7 +25,8 @@
 			| 'person-add'
 			| 'trash'
 			| 'grip'
-			| 'chevron-down';
+			| 'chevron-down'
+			| 'tag';
 		size?: number;
 		filled?: boolean;
 	} = $props();
@@ -95,5 +96,8 @@
 	{:else if name === 'copy'}
 		<rect x="8" y="8" width="11" height="11" rx="2"></rect>
 		<path d="M5 15V6a1 1 0 011-1h9"></path>
+	{:else if name === 'tag'}
+		<path d="M3.5 12.5V4.5h8l9 9-8 8z"></path>
+		<circle cx="8" cy="9" r="1.3" fill="currentColor" stroke="none"></circle>
 	{/if}
 </svg>

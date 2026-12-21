@@ -42,6 +42,8 @@ export type ContactData = {
 	company?: string;
 	/** A line on how you met, such as "HBA, 2024. Intro from Daniel." */
 	howWeMet?: string;
+	/** Short labels such as "hba" or "close friends". Added in round 5. */
+	tags?: string[];
 	/** In the order the person set; the first one is the usual way to reach them. */
 	channels: Channel[];
 	/** The usual way to reach them; an id from `channels`. Kept equal to the first channel. */
@@ -101,8 +103,9 @@ export type RecordKind = StoredConnectRecord['kind'];
 export const DEFAULT_CHECK_IN_DAYS = 90;
 export const DEFAULT_MEETUP_DAYS = 365;
 
-/** The three quick choices for each goal. Anything else is "Other: every N weeks, months or years". */
+/** The quick choices for each goal. Anything else is "Other: every N weeks, months or years". */
 export const CHECK_IN_PRESETS: Array<{ label: string; days: number }> = [
+	{ label: '1 week', days: 7 },
 	{ label: '1 month', days: 30 },
 	{ label: '3 months', days: 90 },
 	{ label: '6 months', days: 182 }
@@ -120,6 +123,7 @@ export function emptyContactData(): ContactData {
 		lastName: '',
 		company: '',
 		howWeMet: '',
+		tags: [],
 		channels: [],
 		pinnedChannelId: null,
 		checkInDays: DEFAULT_CHECK_IN_DAYS,

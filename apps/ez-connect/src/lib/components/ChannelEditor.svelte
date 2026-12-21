@@ -1,7 +1,9 @@
 <script lang="ts">
 	import { CHANNEL_LABELS, CHANNEL_PLACEHOLDERS, channelLabel } from '../connect/channels.ts';
+	import { devicePhoneCountry, displayPhone, isPhoneLike } from '../connect/phone.ts';
 	import type { Channel, ChannelType } from '../connect/types.ts';
 	import ConnectIcon from './ConnectIcon.svelte';
+	import PhoneField from './PhoneField.svelte';
 	import ServiceIcon from './ServiceIcon.svelte';
 
 	let { channels = $bindable() }: { channels: Channel[] } = $props();
@@ -25,6 +27,48 @@
 	let list = $state<HTMLDivElement>();
 	let removeZone = $state<HTMLDivElement>();
 	let pointerId: number | null = null;
+	/** The iMessage row whose suggestions are showing. */
+	let suggestFor = $state<string | null>(null);
+
+	// A new number starts in the country you are in, going by this device's time zone.
+	const homeIso = devicePhoneCountry();
+
+	/** iMessage can use any phone number or email already on this contact. */
+	const reachable = $derived.by(() => {
+		const seen = new Set<string>();
+		const out: Array<{ value: string; type: ChannelType; label: string }> = [];
+		for (const channel of channels) {
+			if (channel.type === 'imessage') continue;
+			const raw = channel.value.trim();
+			const isEmail = channel.type === 'email' && raw.includes('@');
+			const numberKind = channel.type === 'phone' || channel.type === 'whatsapp';
+			const isNumber = numberKind && isPhoneLike(raw);
+			if (!isEmail && !isNumber) continue;
+			const value = isNumber ? displayPhone(raw) : raw;
+			const key = isNumber ? value.replace(/\D/g, '') : value.toLowerCase();
+			if (seen.has(key)) continue;
+			seen.add(key);
+			out.push({ value, type: channel.type, label: channelLabel(channel) });
+		}
+		return out;
+	});
+
+	function suggestionsFor(channel: Channel) {
+		const typed = channel.value.trim().toLowerCase();
+		const typedDigits = typed.replace(/\D/g, '');
+		return reachable.filter((option) => {
+			const text = option.value.toLowerCase();
+			if (text === typed) return false;
+			if (!typed) return true;
+			if (text.includes(typed)) return true;
+			return typedDigits.length > 1 && option.value.replace(/\D/g, '').includes(typedDigits);
+		});
+	}
+
+	function useSuggestion(id: string, value: string) {
+		channels = channels.map((channel) => (channel.id === id ? { ...channel, value } : channel));
+		suggestFor = null;
+	}
 
 	function focusValue(id: string) {
 		requestAnimationFrame(() =>
@@ -181,15 +225,72 @@
 					</div>
 				{/if}
 			</div>
-			<input
-				class="value"
-				data-channel-id={channel.id}
-				bind:value={channel.value}
-				placeholder={CHANNEL_PLACEHOLDERS[channel.type]}
-				aria-label={`${channelLabel(channel)} handle`}
-				autocomplete="off"
-				autocapitalize="none"
-			/>
+			{#if channel.type === 'phone' || channel.type === 'whatsapp'}
+				{#key channel.type}
+					<PhoneField
+						bind:value={channel.value}
+						label={channelLabel(channel)}
+						channelId={channel.id}
+						{homeIso}
+					/>
+				{/key}
+			{:else if channel.type === 'imessage'}
+				{@const suggestions = suggestFor === channel.id ? suggestionsFor(channel) : []}
+				<input
+					class="value"
+					data-channel-id={channel.id}
+					bind:value={channel.value}
+					placeholder={CHANNEL_PLACEHOLDERS[channel.type]}
+					aria-label="iMessage phone or email"
+					autocomplete="off"
+					autocapitalize="none"
+					role="combobox"
+					aria-expanded={suggestions.length > 0}
+					aria-controls={`imessage-options-${channel.id}`}
+					onfocus={() => (suggestFor = channel.id)}
+					oninput={() => (suggestFor = channel.id)}
+					onblur={() => (suggestFor = null)}
+					onkeydown={(event) => {
+						if (event.key === 'Escape' && suggestFor) {
+							event.stopPropagation();
+							suggestFor = null;
+						}
+					}}
+				/>
+				{#if suggestions.length}
+					<div
+						class="suggestions"
+						id={`imessage-options-${channel.id}`}
+						role="listbox"
+						aria-label="Phone numbers and emails on this contact"
+					>
+						{#each suggestions as option (option.value)}
+							<button
+								type="button"
+								role="option"
+								aria-selected="false"
+								class="suggestion"
+								onmousedown={(event) => event.preventDefault()}
+								onclick={() => useSuggestion(channel.id, option.value)}
+							>
+								<ServiceIcon kind={option.type} size={16} />
+								<span class="suggestion-value">{option.value}</span>
+								<span class="suggestion-kind">{option.label}</span>
+							</button>
+						{/each}
+					</div>
+				{/if}
+			{:else}
+				<input
+					class="value"
+					data-channel-id={channel.id}
+					bind:value={channel.value}
+					placeholder={CHANNEL_PLACEHOLDERS[channel.type]}
+					aria-label={`${channelLabel(channel)} handle`}
+					autocomplete="off"
+					autocapitalize="none"
+				/>
+			{/if}
 			{#if index === 0 && channels.length > 1}<span class="usual">USUAL</span>{/if}
 			<button
 				type="button"
@@ -293,6 +394,52 @@
 		font: inherit;
 		font-size: 16px;
 		letter-spacing: 0;
+	}
+
+	.suggestions {
+		position: absolute;
+		top: calc(100% + var(--space-1));
+		right: 0;
+		left: 0;
+		z-index: 9;
+		padding: var(--space-1);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-2);
+		background: var(--ec-surface);
+		box-shadow: 0 12px 30px var(--color-shadow);
+	}
+
+	.suggestion {
+		display: flex;
+		align-items: center;
+		gap: var(--space-3);
+		width: 100%;
+		min-height: 2.75rem;
+		padding: 0 var(--space-3);
+		border: 0;
+		border-radius: var(--radius-1);
+		background: transparent;
+		color: var(--color-fg);
+		font: inherit;
+		text-align: left;
+		cursor: pointer;
+	}
+
+	.suggestion:hover {
+		background: var(--color-hover);
+	}
+
+	.suggestion-value {
+		flex: 1;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.suggestion-kind {
+		color: var(--color-subtle);
+		font-size: var(--font-size-sm);
 	}
 
 	.usual {
