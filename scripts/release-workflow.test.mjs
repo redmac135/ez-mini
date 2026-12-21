@@ -73,7 +73,7 @@ test('pull requests to prod must carry an untagged release version', () => {
 	);
 });
 
-test('only the tag job can write to the repository', () => {
+test('only the tag and release jobs can write to the repository', () => {
 	assert.deepEqual(workflow.permissions, { contents: 'read' });
 	const writers = Object.entries(workflow.jobs)
 		.filter(([, { permissions = {} }]) =>
@@ -82,7 +82,9 @@ test('only the tag job can write to the repository', () => {
 				: Object.values(permissions).includes('write')
 		)
 		.map(([name]) => name);
-	assert.deepEqual(writers, ['tag-release']);
+	assert.deepEqual(writers, ['tag-release', 'publish-release']);
+	assert.deepEqual(job('tag-release').permissions, { contents: 'write' });
+	assert.deepEqual(job('publish-release').permissions, { contents: 'write' });
 	assert.deepEqual(job('deploy').permissions, { contents: 'read' });
 });
 
@@ -263,4 +265,24 @@ test('a pull request touching migrations rehearses them on a disposable database
 	assert.ok(rehearsal.steps.some((step) => step.run?.includes('git diff --quiet')));
 	find(commands(rehearsal), 'node scripts/migrate.mjs plan');
 	find(commands(rehearsal), 'node --test scripts/migrate-runner.test.mjs');
+});
+
+test('once the release is live, its notes are published as a GitHub release for the existing tag', () => {
+	const publish = job('publish-release');
+	assert.equal(publish.if, PROD_PUSH);
+	assert.deepEqual(needs(publish), ['tag-release', 'verify-live']);
+	assert.ok(checksOutAllTags(publish));
+	const [, , , create] = assertCommandOrder(
+		publish,
+		'VERSION="$(node scripts/release.mjs version)"',
+		'node scripts/release.mjs check-tag --commit "$GITHUB_SHA"',
+		'node scripts/release.mjs notes',
+		'gh release create "v$VERSION"'
+	);
+	assert.match(create.line, /\s--verify-tag(\s|$)/);
+	assert.doesNotMatch(create.line, /\s--target(\s|=)/);
+	assert.ok(!commands(publish).some(({ line }) => /^git (tag|push)\b/.test(line)));
+	const step = publish.steps[create.step];
+	assert.deepEqual(step.env, { GH_TOKEN: '${{ github.token }}' });
+	assert.doesNotMatch(JSON.stringify(publish), /secrets\./);
 });

@@ -158,9 +158,9 @@ Cloudflare R2's free allowance is 10 GB-month of Standard storage, shared by eve
 3. Run `pnpm release:check` and inspect `node scripts/migrate.mjs plan` to review the release's `expand` and `contract` migrations.
 4. Open the pull request from `dev` to `prod`. The **Release version is unreleased** check fails if `v<version>` is already tagged.
 5. Merging runs CI. The tag job checks the version again and pushes the `v<version>` tag for the merged commit. After the environment approval, `migrate-expand` applies the `expand` migrations; then the deploy job deploys the Worker before the apps. The Worker deployment carries the same tag in Cloudflare.
-6. Once the Worker reports the release version, CI applies the `contract` migrations after the environment approval.
+6. Once the Worker reports the release version, `publish-release` publishes a GitHub release for the `v<version>` tag with the version's `releases.md` section as its notes, and CI applies the `contract` migrations after the environment approval.
 
-A push to `prod` with a version that is already tagged on another commit stops before deploying. Pushing the tag claims the version: if two pushes to `prod` carry the same version, only the first one to push the tag deploys. If a deploy fails after tagging, re-run it for the same commit, or bump the version to ship a different commit.
+A push to `prod` with a version that is already tagged on another commit stops before deploying. `publish-release` only publishes for a tag the tag job already pushed (`gh release create --verify-tag`), so it never creates or moves a tag, and it skips a version whose release is already published. A release that did not go live has no GitHub release; re-running the run publishes it once the Worker reports the version. Pushing the tag claims the version: if two pushes to `prod` carry the same version, only the first one to push the tag deploys. If a deploy fails after tagging, re-run it for the same commit, or bump the version to ship a different commit.
 
 ### Cherry-picked releases
 
