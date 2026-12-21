@@ -161,3 +161,7 @@ Cloudflare R2's free allowance is 10 GB-month of Standard storage, shared by eve
 6. Once the Worker reports the release version, CI applies the `contract` migrations after the environment approval.
 
 A push to `prod` with a version that is already tagged on another commit stops before deploying. Pushing the tag claims the version: if two pushes to `prod` carry the same version, only the first one to push the tag deploys. If a deploy fails after tagging, re-run it for the same commit, or bump the version to ship a different commit.
+
+### Cherry-picked releases
+
+To ship part of `dev` on its own, branch from `prod`, cherry-pick the commits from `dev` (`git cherry-pick <sha>`), then add one commit that bumps the version and adds its `releases.md` section, and open the pull request into `prod`. The **Require source branch dev** check passes when every commit is on `dev`, has the same change as a commit on `dev` (`git patch-id --stable`), or only changes the release version and `docs/releases.md`. Afterwards, bump the version `dev` was preparing past the one you shipped, and copy the cherry-picked release's section into `dev`'s `releases.md`.
