@@ -18,7 +18,7 @@ export const PRIVACY_SECTIONS: readonly Section[] = [
 		blocks: [
 			{
 				paragraph: [
-					'ez-mini is a set of small apps, Blank, Repeat, Journey and ez-connect among them, made by ' +
+					'ez-mini is a set of small apps, blank, repeat, journey and connect among them, made by ' +
 						'Ethan Zhao. This policy covers the apps, this site at mini.ethanzhao.ca and the API ' +
 						'at mini.api.ethanzhao.ca. "We" means Ethan Zhao.'
 				]
@@ -73,15 +73,15 @@ export const PRIVACY_SECTIONS: readonly Section[] = [
 			{
 				list: [
 					[
-						{ strong: 'Blank:' },
+						{ strong: 'blank:' },
 						' your pages and their edit history, sharing settings and links, the email ' +
 							'addresses you invite, your username and display name, and which page you last ' +
 							'had open.'
 					],
-					[{ strong: 'Repeat:' }, ' your habits and the days you completed them.'],
-					[{ strong: 'Journey:' }, ' your journal entries.'],
+					[{ strong: 'repeat:' }, ' your habits and the days you completed them.'],
+					[{ strong: 'journey:' }, ' your journal entries.'],
 					[
-						{ strong: 'ez-connect:' },
+						{ strong: 'connect:' },
 						' the people you add (names, ways to reach them, birthdays, cities, time zones and ' +
 							'notes), how often you want to keep in touch, and the check-ins and meetups you log.'
 					]
@@ -101,7 +101,7 @@ export const PRIVACY_SECTIONS: readonly Section[] = [
 		blocks: [
 			{
 				paragraph: [
-					'When you share a Blank page, the people you choose can see it. A public page can be ' +
+					'When you share a blank page, the people you choose can see it. A public page can be ' +
 						'read by anyone with its address, and an unlisted link by anyone who has that link. ' +
 						'People you invite by email get an email from us. While you edit a shared page, ' +
 						"others on it see your display name and cursor. Visitors who aren't signed in get a " +
@@ -156,10 +156,10 @@ export const PRIVACY_SECTIONS: readonly Section[] = [
 		blocks: [
 			{
 				paragraph: [
-					'Sign-in sessions end 90 days after you last use them. Signing out of Blank removes ' +
+					'Sign-in sessions end 90 days after you last use them. Signing out of blank removes ' +
 						"that account's pages from your device, and clearing your browser's site data " +
-						'removes everything an app saved there. Blank can export your pages as a file at ' +
-						'any time.'
+						'removes everything an app saved there. You can export your blank pages as a ' +
+						'file at any time.'
 				]
 			},
 			{
