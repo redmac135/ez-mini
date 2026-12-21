@@ -151,6 +151,8 @@ test('add a contact with a city from the list, a company and a usual channel', a
 
 	await page.getByRole('button', { name: 'Add', exact: true }).click();
 	await page.getByRole('menuitem', { name: 'New contact' }).click();
+	const close = await page.getByRole('button', { name: 'Close without saving' }).boundingBox();
+	expect(close!.x).toBeLessThan(16);
 	await page.getByLabel('First name').fill('Maya');
 	await page.getByLabel('Last name').fill('Okafor');
 	await page.getByLabel('Company').fill('Studio Norte');
@@ -418,19 +420,57 @@ test('the map shows a pin per city and lists who lives there', async ({ page }) 
 	await page.getByRole('button', { name: /^Map/ }).click();
 	await expect(page.getByRole('button', { name: 'London, UK, 2 people' })).toBeVisible();
 	await expect(page.getByRole('button', { name: 'Lisbon, Portugal, 1 person' })).toBeVisible();
-	await expect(page.getByText('1 person has no city on the map.')).toBeVisible();
 
-	// The overdue city is picked first.
+	// The panel stays closed until a city is tapped.
+	await expect(page.getByRole('region', { name: /^People in/ })).toHaveCount(0);
+	await page.getByRole('button', { name: 'Lisbon, Portugal, 1 person' }).click();
 	await expect(page.getByRole('heading', { name: 'Lisbon, Portugal' })).toBeVisible();
+	await page.getByRole('button', { name: 'Close Lisbon, Portugal' }).click();
+	await expect(page.getByRole('region', { name: /^People in/ })).toHaveCount(0);
 	await page.getByRole('button', { name: 'London, UK, 2 people' }).click();
 	await expect(page.getByRole('heading', { name: 'London, UK' })).toBeVisible();
 	await page.getByRole('button', { name: /Arjun\s+Patel/ }).click();
 	await expect(page.getByRole('heading', { name: 'Arjun Patel' })).toBeVisible();
 
 	await page.goBack();
-	await expect(page.getByRole('button', { name: 'London, UK, 2 people' })).toBeVisible();
+	await expect(page.getByRole('heading', { name: 'London, UK' })).toBeVisible();
 	await page.getByRole('button', { name: 'Open views' }).click();
 	await expect(page.getByRole('button', { name: /^Map/ })).toHaveAttribute('aria-current', 'page');
+});
+
+test('the map drags and zooms by itself, and an empty map shows nothing but the map', async ({
+	page
+}) => {
+	await mockSignedOut(page);
+	await page.goto('/');
+	await expect(page.getByText('No contacts yet.')).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Add someone' })).toHaveCount(0);
+
+	await page.getByRole('button', { name: 'Open views' }).click();
+	await page.getByRole('button', { name: /^Map/ }).click();
+	await expect(page.getByRole('button', { name: 'Zoom in' })).toBeVisible();
+	await expect(page.getByRole('region', { name: /^People/ })).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Add', exact: true })).toBeVisible();
+
+	const scroller = page.locator('.scroller');
+	const canvas = page.locator('.canvas');
+	const box = (await scroller.boundingBox())!;
+	const startLeft = await scroller.evaluate((element) => element.scrollLeft);
+	await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+	await page.mouse.down();
+	await page.mouse.move(box.x + box.width / 2 - 120, box.y + box.height / 2, { steps: 6 });
+	await page.mouse.up();
+	await expect
+		.poll(() => scroller.evaluate((element) => element.scrollLeft))
+		.toBeGreaterThan(startLeft + 60);
+
+	const startWidth = (await canvas.boundingBox())!.width;
+	await page.keyboard.down('Control');
+	await page.mouse.wheel(0, -300);
+	await page.keyboard.up('Control');
+	await expect
+		.poll(async () => (await canvas.boundingBox())!.width)
+		.toBeGreaterThan(startWidth * 1.5);
 });
 
 test('distance sort measures from the city you pick', async ({ page }) => {

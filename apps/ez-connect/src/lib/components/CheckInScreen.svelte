@@ -1,4 +1,5 @@
 <script lang="ts">
+	import ConnectIcon from './ConnectIcon.svelte';
 	import type { DayKey } from '../connect/dates.ts';
 	import { displayName, orderedChannels, searchCompanions } from '../connect/model.ts';
 	import type { CheckInDraft, StoredContact, StoredInteraction } from '../connect/types.ts';
@@ -96,7 +97,14 @@
 
 <section class="ec-screen check-in" aria-label="Log a check-in">
 	<header class="ec-header form-header">
-		<button type="button" class="ec-text-button" onclick={onCancel}>Cancel</button>
+		<button
+			type="button"
+			class="ec-icon-button"
+			aria-label="Close without saving"
+			onclick={onCancel}
+		>
+			<ConnectIcon name="close" />
+		</button>
 		<h1>Check in</h1>
 		<span></span>
 	</header>

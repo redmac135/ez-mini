@@ -1,4 +1,5 @@
 <script lang="ts">
+	import ConnectIcon from './ConnectIcon.svelte';
 	import { parseBirthday } from '../connect/dates.ts';
 	import { orderedChannels } from '../connect/model.ts';
 	import type { Place } from '../connect/places.ts';
@@ -130,7 +131,14 @@
 
 <form class="ec-screen editor" onsubmit={save} aria-label={isNew ? 'New contact' : 'Edit contact'}>
 	<header class="ec-header form-header">
-		<button type="button" class="ec-text-button" onclick={onCancel}>Cancel</button>
+		<button
+			type="button"
+			class="ec-icon-button"
+			aria-label="Close without saving"
+			onclick={onCancel}
+		>
+			<ConnectIcon name="close" />
+		</button>
 		<h1>{isNew ? 'New contact' : 'Edit contact'}</h1>
 		<button type="submit" class="ec-primary small" disabled={!canSave}>Save</button>
 	</header>
