@@ -6,6 +6,21 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 `pnpm release:check` fails when the newest section below does not match the code.
 
+## v0.2.7
+
+| Component          | Version                                    |
+| ------------------ | ------------------------------------------ |
+| Apps               | 0.2.7                                      |
+| API Worker         | 0.2.7                                      |
+| Sync protocol      | 2 (oldest supported: 1)                    |
+| Database migration | `20261221000000_connect_records`           |
+| Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1 |
+
+- connect, Journey and Repeat: uploads sync again. They were sent labelled as plain text, and the API refused them with 415 Unsupported Media Type, which connect showed as a sync error. The shared client now sends them as JSON.
+- Releases: a release now deploys from a pull request into `prod` that merges once it is live, a **Cut release** workflow creates `release/v<version>` from `dev`, and each live release is published on the repository's Releases page.
+
+Deploy notes: no migration runs. The apps redeploy with the upload fix; the Worker redeploys unchanged apart from the version.
+
 ## v0.2.6
 
 | Component          | Version                                    |
