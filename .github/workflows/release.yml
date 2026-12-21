@@ -1,92 +1,151 @@
 name: Release
 
-# A pull request into prod is a release, and prod only ever holds what is live.
+# One button releases: Actions > Release > Run workflow (from dev). prod only ever holds what is
+# live.
 #
-#   source, checks, plan   check the pull request's head commit (no secrets)
+#   cut                    checks dev's release version, creates release/v<version> at dev's head
+#                          (or uses the release/* branch you name) and opens its pull request into prod
+#   checks, plan           check that commit (no secrets)
 #   approve                waits for approval in Review deployments, then applies expand migrations
-#   deploy, verify-live    deploy the head commit (Worker, then apps) and wait for /v1/version
-#   promote                marks the head "Release deployed" and merges the pull request into prod
+#   deploy, verify-live    deploy the commit (Worker, then apps) and wait for /v1/version
+#   promote                marks it "Release deployed" and merges the pull request into prod
 #   tag                    tags the deployed commit v<version> and publishes the GitHub release
 #   migrate-contract       applies contract migrations after a second approval
 #   rollback               if deploy, verify-live or promote fails, redeploys what prod holds
 #
-# GitHub runs pull_request_target from the default branch (dev), so this file on dev decides how
-# every release runs, whatever the pull request itself changes. Nothing runs on pushes to prod.
+# A manual run, not pull_request_target: GitHub blocks pull_request_target in public
+# repositories, and a pull request opened with this workflow's token would not start another
+# workflow anyway. Nothing runs on pushes to prod.
 on:
-  pull_request_target:
-    branches:
-      - prod
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: >-
+          A release/* branch to release, such as a cherry-picked release. Leave empty to cut
+          release/v<version> from dev.
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
 jobs:
-  source:
-    name: Release source
+  cut:
+    name: Cut the release and open its pull request
     runs-on: ubuntu-latest
     concurrency:
-      group: release-source-${{ github.event.pull_request.number }}
-      cancel-in-progress: true
+      group: release-cut
+      cancel-in-progress: false
     permissions:
-      contents: read
+      contents: write
+      pull-requests: write
     outputs:
-      version: ${{ steps.version.outputs.version }}
+      version: ${{ steps.check.outputs.version }}
+      sha: ${{ steps.branch.outputs.sha }}
+      branch: ${{ steps.branch.outputs.branch }}
+      pr: ${{ steps.pr.outputs.pr }}
     steps:
-      # Runs before any checkout, so a fork's code never runs here.
-      - name: Require a release branch of this repository
-        env:
-          PR_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
-          BASE_REPOSITORY: ${{ github.repository }}
-          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+      # Only dev's copy of this workflow may release: the database environment accepts dev only.
+      - name: Require a run from dev
         run: |
-          if [ "$PR_HEAD_REPOSITORY" != "$BASE_REPOSITORY" ]; then
-            echo "::error::Pull requests into prod must come from a branch of this repository."
+          if [ "$GITHUB_REF" != "refs/heads/dev" ]; then
+            echo "::error::Run Release from dev (Use workflow from: dev), not $GITHUB_REF."
             exit 1
           fi
-          case "$PR_HEAD_REF" in
-            release/*) ;;
-            *)
-              echo "::error::Release from a release/* branch (for example release/v1.2.3), not $PR_HEAD_REF, so the commit that deploys is the one that merges."
-              exit 1
-              ;;
-          esac
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: dev
           fetch-depth: 0
-          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Require only commits from dev
+      - name: Pick the commit to release
+        id: branch
         env:
-          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          INPUT_BRANCH: ${{ inputs.branch }}
         run: |
-          node scripts/prod-pr-source.mjs --head-ref "$PR_HEAD_REF" --base "$BASE_SHA" --head "$HEAD_SHA" --dev origin/dev
-      - name: Require that merging into prod gives exactly this commit's files
+          if [ -z "$INPUT_BRANCH" ]; then
+            SHA="$(git rev-parse HEAD)"
+            BRANCH="release/v$(node scripts/release.mjs version)"
+          else
+            case "$INPUT_BRANCH" in
+              release/*) ;;
+              *)
+                echo "::error::Name a release/* branch, not $INPUT_BRANCH."
+                exit 1
+                ;;
+            esac
+            BRANCH="$INPUT_BRANCH"
+            SHA="$(git rev-parse --verify "refs/remotes/origin/$BRANCH^{commit}")"
+            git checkout -q --detach "$SHA"
+          fi
+          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+      - name: Check the version, its notes, its commits and the merge into prod
+        id: check
         env:
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          node scripts/release.mjs check-merge --prod origin/prod --head "$HEAD_SHA"
-      - name: Require a new release version and its notes
-        id: version
+          BRANCH: ${{ steps.branch.outputs.branch }}
+          SHA: ${{ steps.branch.outputs.sha }}
         run: |
           node scripts/release.mjs check
           node scripts/release.mjs check-tag --unreleased
-          echo "version=$(node scripts/release.mjs version)" >> "$GITHUB_OUTPUT"
+          VERSION="$(node scripts/release.mjs version)"
+          if [ "$BRANCH" != "release/v$VERSION" ] && [ "${BRANCH#release/v$VERSION-}" = "$BRANCH" ]; then
+            echo "::error::$BRANCH holds v$VERSION. Name the branch release/v$VERSION (or release/v$VERSION-<suffix>)."
+            exit 1
+          fi
+          node scripts/prod-pr-source.mjs --head-ref "$BRANCH" --base origin/prod --head "$SHA" --dev origin/dev
+          node scripts/release.mjs check-merge --prod origin/prod --head "$SHA"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+      - name: Create the release branch
+        env:
+          BRANCH: ${{ steps.branch.outputs.branch }}
+          SHA: ${{ steps.branch.outputs.sha }}
+        run: |
+          EXISTING="$(git ls-remote origin "refs/heads/$BRANCH" | cut -f1)"
+          if [ -z "$EXISTING" ]; then
+            git push origin "$SHA:refs/heads/$BRANCH"
+          elif [ "$EXISTING" != "$SHA" ]; then
+            echo "::error::$BRANCH already exists at $EXISTING, not $SHA. Delete it or bump the version, then run Release again."
+            exit 1
+          fi
+      - name: Open the pull request into prod, or use the open one
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          BRANCH: ${{ steps.branch.outputs.branch }}
+          SHA: ${{ steps.branch.outputs.sha }}
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          PR="$(gh api "repos/$REPOSITORY/pulls?state=open&base=prod&head=$OWNER:$BRANCH" --jq '.[0].number // empty')"
+          if [ -z "$PR" ]; then
+            node scripts/release.mjs notes > "$RUNNER_TEMP/notes.md"
+            PR="$(gh api "repos/$REPOSITORY/pulls" -f title="Release v$VERSION" -f head="$BRANCH" -f base=prod -F body=@"$RUNNER_TEMP/notes.md" --jq .number)"
+          fi
+          HEAD="$(gh api "repos/$REPOSITORY/pulls/$PR" --jq .head.sha)"
+          if [ "$HEAD" != "$SHA" ]; then
+            echo "::error::Pull request #$PR is at $HEAD, not $SHA."
+            exit 1
+          fi
+          echo "pr=$PR" >> "$GITHUB_OUTPUT"
+          {
+            echo "## Releasing v$VERSION"
+            echo
+            echo "Pull request #$PR, \`$BRANCH\` at \`$SHA\`. Approve it in **Review deployments** once the checks pass."
+          } >> "$GITHUB_STEP_SUMMARY"
 
   checks:
-    needs: source
+    needs: cut
     uses: ./.github/workflows/checks.yml
     with:
-      ref: ${{ github.event.pull_request.head.sha }}
+      ref: ${{ needs.cut.outputs.sha }}
       cache: false
 
   plan:
     name: Plan database migrations
-    needs: source
+    needs: cut
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -96,7 +155,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ needs.cut.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -126,7 +185,7 @@ jobs:
 
   approve:
     name: Approve the release
-    needs: [source, checks, plan]
+    needs: [cut, checks, plan]
     runs-on: ubuntu-latest
     environment: production-database
     concurrency:
@@ -141,7 +200,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ needs.cut.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -151,8 +210,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ needs.cut.outputs.pr }}
+          HEAD_SHA: ${{ needs.cut.outputs.sha }}
         run: |
           node scripts/release.mjs check
           node scripts/release.mjs check-tag --unreleased
@@ -165,7 +224,7 @@ jobs:
           fi
       - name: Approved
         env:
-          VERSION: ${{ needs.source.outputs.version }}
+          VERSION: ${{ needs.cut.outputs.version }}
         run: |
           echo "v$VERSION approved. Expand migrations to apply: $EXPAND."
       - uses: pnpm/action-setup@v4
@@ -213,7 +272,7 @@ jobs:
 
   deploy:
     name: Deploy production apps
-    needs: [source, approve]
+    needs: [cut, approve]
     runs-on: ubuntu-latest
     concurrency:
       group: production-release
@@ -223,7 +282,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ needs.cut.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: pnpm/action-setup@v4
@@ -237,7 +296,7 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_SHA: ${{ needs.cut.outputs.sha }}
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
             echo "CLOUDFLARE_API_TOKEN repository secret is required to deploy."
@@ -254,7 +313,7 @@ jobs:
 
   verify-live:
     name: Verify the live Worker version
-    needs: [source, deploy]
+    needs: [cut, deploy]
     runs-on: ubuntu-latest
     concurrency:
       group: production-release
@@ -264,7 +323,7 @@ jobs:
     steps:
       - name: Wait for GET /v1/version to report the release version
         env:
-          VERSION: ${{ needs.source.outputs.version }}
+          VERSION: ${{ needs.cut.outputs.version }}
         run: |
           DEADLINE=$((SECONDS + 600))
           while true; do
@@ -282,7 +341,7 @@ jobs:
 
   promote:
     name: Merge the release into prod
-    needs: [source, verify-live]
+    needs: [cut, verify-live]
     runs-on: ubuntu-latest
     concurrency:
       group: production-release
@@ -301,9 +360,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          VERSION: ${{ needs.source.outputs.version }}
+          PR_NUMBER: ${{ needs.cut.outputs.pr }}
+          HEAD_SHA: ${{ needs.cut.outputs.sha }}
+          VERSION: ${{ needs.cut.outputs.version }}
         run: |
           gh api "repos/$REPOSITORY/statuses/$HEAD_SHA" -f state=success -f context="Release deployed" -f description="v$VERSION is live; merging into prod"
           if ! gh api -X PUT "repos/$REPOSITORY/pulls/$PR_NUMBER/merge" -f merge_method=merge -f sha="$HEAD_SHA" -f commit_title="Release v$VERSION (#$PR_NUMBER)"; then
@@ -315,7 +374,7 @@ jobs:
 
   tag:
     name: Tag and publish the release
-    needs: [source, promote]
+    needs: [cut, promote]
     runs-on: ubuntu-latest
     concurrency:
       group: production-release-tag
@@ -325,14 +384,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ needs.cut.outputs.sha }}
           fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - name: Tag the deployed commit
         env:
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_SHA: ${{ needs.cut.outputs.sha }}
         run: |
           VERSION="$(node scripts/release.mjs version)"
           node scripts/release.mjs check-tag --commit "$HEAD_SHA"
@@ -361,7 +420,7 @@ jobs:
   migrate-contract:
     name: Apply contract migrations
     if: needs.plan.outputs.contract != '0'
-    needs: [plan, promote]
+    needs: [cut, plan, promote]
     runs-on: ubuntu-latest
     environment: production-database
     concurrency:
@@ -374,7 +433,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ needs.cut.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: pnpm/action-setup@v4
@@ -426,7 +485,7 @@ jobs:
       (needs.deploy.result == 'failure' || needs.deploy.result == 'cancelled' ||
       needs.verify-live.result == 'failure' || needs.verify-live.result == 'cancelled' ||
       needs.promote.result == 'failure' || needs.promote.result == 'cancelled')
-    needs: [deploy, verify-live, promote]
+    needs: [cut, deploy, verify-live, promote]
     runs-on: ubuntu-latest
     concurrency:
       group: production-release
@@ -441,7 +500,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_NUMBER: ${{ needs.cut.outputs.pr }}
         run: |
           MERGED="$(gh api "repos/$REPOSITORY/pulls/$PR_NUMBER" --jq .merged)"
           echo "merged=$MERGED" >> "$GITHUB_OUTPUT"
@@ -455,7 +514,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_SHA: ${{ needs.cut.outputs.sha }}
         run: |
           gh api "repos/$REPOSITORY/statuses/$HEAD_SHA" -f state=failure -f context="Release deployed" -f description="Not merged; prod restored to the last live release"
       - uses: actions/checkout@v4
