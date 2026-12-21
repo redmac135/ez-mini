@@ -272,6 +272,34 @@ jobs:
             sleep 15
           done
 
+  publish-release:
+    name: Publish the GitHub release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/prod'
+    needs: [tag-release, verify-live]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Publish the release notes for the tag this commit holds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="$(node scripts/release.mjs version)"
+          node scripts/release.mjs check-tag --commit "$GITHUB_SHA"
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "The v$VERSION release is already published."
+            exit 0
+          fi
+          node scripts/release.mjs notes > "$RUNNER_TEMP/release-notes.md"
+          # --verify-tag publishes only for the tag tag-release pushed; it never creates a tag.
+          gh release create "v$VERSION" --verify-tag --title "v$VERSION" --notes-file "$RUNNER_TEMP/release-notes.md"
+
   migrate-contract:
     name: Apply contract migrations
     if: github.event_name == 'push' && github.ref == 'refs/heads/prod' && needs.plan.outputs.contract != '0'
