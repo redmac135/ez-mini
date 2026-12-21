@@ -52,11 +52,11 @@ jobs:
             echo "::error::Run Release from dev (Use workflow from: dev), not $GITHUB_REF."
             exit 1
           fi
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: dev
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
       - name: Pick the commit to release
@@ -153,12 +153,12 @@ jobs:
       expand: ${{ steps.plan.outputs.expand }}
       contract: ${{ steps.plan.outputs.contract }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ needs.cut.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
       - name: List migrations added since the last release tag
@@ -198,12 +198,12 @@ jobs:
       PHASE: expand
       EXPAND: ${{ needs.plan.outputs.expand }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ needs.cut.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
       - name: Recheck the release now that it is approved
@@ -227,7 +227,7 @@ jobs:
           VERSION: ${{ needs.cut.outputs.version }}
         run: |
           echo "v$VERSION approved. Expand migrations to apply: $EXPAND."
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v5
         if: env.EXPAND != '0'
         with:
           version: 10.33.2
@@ -280,15 +280,15 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ needs.cut.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v5
         with:
           version: 10.33.2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
       - run: pnpm install --frozen-lockfile
@@ -382,11 +382,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ needs.cut.outputs.sha }}
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
       - name: Tag the deployed commit
@@ -431,15 +431,15 @@ jobs:
     env:
       PHASE: contract
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ needs.cut.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v5
         with:
           version: 10.33.2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
       - run: pnpm install --frozen-lockfile
@@ -517,17 +517,17 @@ jobs:
           HEAD_SHA: ${{ needs.cut.outputs.sha }}
         run: |
           gh api "repos/$REPOSITORY/statuses/$HEAD_SHA" -f state=failure -f context="Release deployed" -f description="Not merged; prod restored to the last live release"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         if: steps.merged.outputs.merged != 'true'
         with:
           ref: prod
           fetch-depth: 0
           persist-credentials: false
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v5
         if: steps.merged.outputs.merged != 'true'
         with:
           version: 10.33.2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         if: steps.merged.outputs.merged != 'true'
         with:
           node-version: 22
