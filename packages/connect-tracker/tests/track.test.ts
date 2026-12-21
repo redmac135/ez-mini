@@ -4,14 +4,14 @@ import { createConnectApi, pushPending } from '../src/api.ts';
 import { DEFAULT_DETECT_OPTIONS, detectConversations } from '../src/detect.ts';
 import { normalizePhone, samePhone } from '../src/identity.ts';
 import { buildContactIndex, contactsFromRecords, matchIdentity } from '../src/match.ts';
+import { readBeeper } from '../src/sources/beeper.ts';
 import { readDiscordPackage } from '../src/sources/discord.ts';
-import { readEmail } from '../src/sources/email.ts';
 import { readInstagramExport } from '../src/sources/instagram.ts';
 import { readWhatsAppExports } from '../src/sources/whatsapp.ts';
 import { pendingCheckInId, track } from '../src/track.ts';
 import type { RemoteRecord, Thread, TrackedMessage } from '../src/types.ts';
 import { uuidV5 } from '../src/uuid.ts';
-import { contactRecords, contacts, fixtures, ids, NOW, TZ } from './helpers.ts';
+import { contactRecords, contacts, fakeBeeper, fixtures, ids, NOW, TZ } from './helpers.ts';
 
 const at = (iso: string) => Date.parse(iso);
 const msg = (iso: string, fromMe: boolean, kind: TrackedMessage['kind'] = 'message') => ({
@@ -33,8 +33,7 @@ async function allFixtureThreads() {
 	return [
 		...(await readWhatsAppExports(fixtures('whatsapp'), { timeZone: TZ })),
 		...(await readInstagramExport(fixtures('instagram'))),
-		...(await readDiscordPackage(fixtures('discord'))),
-		...(await readEmail(fixtures('email'), { selfAddresses: ['alex.rivera@example.com'] }))
+		...(await readDiscordPackage(fixtures('discord')))
 	];
 }
 
@@ -130,7 +129,6 @@ test('fixtures end to end: one pending check-in per person per day', async () =>
 	assert.deepEqual(summary, [
 		['priya', '2026-12-02', 'instagram', '2 messages on Instagram'],
 		['sam', '2026-12-03', 'whatsapp', '3 messages on WhatsApp'],
-		['priya', '2026-12-08', 'email', '2 emails'],
 		['maya', '2026-12-10', 'instagram', '2 messages on Instagram'],
 		['theo', '2026-12-11', 'discord', '3 messages on Discord (only your side seen)'],
 		['maya', '2026-12-14', 'whatsapp', '3 messages on WhatsApp'],
@@ -188,7 +186,7 @@ test('a day already logged or already proposed gets nothing new', async () => {
 		}
 	];
 	const result = track(await allFixtureThreads(), contacts(), existing, options);
-	assert.equal(result.records.length, 5);
+	assert.equal(result.records.length, 4);
 	assert.deepEqual(
 		result.skipped.map((skip) => [skip.contactId, skip.date, skip.reason]),
 		[
@@ -241,7 +239,7 @@ test("a first import keeps only each person's latest chat before the last 30 day
 	assert.equal(all.records.length, 3);
 });
 
-test('group chats are skipped unless asked for; subjects only when asked for', async () => {
+test('group chats are skipped unless asked for', () => {
 	const group = chat([msg('2026-12-18T15:00:00Z', true), msg('2026-12-18T15:01:00Z', false)], {
 		isGroup: true
 	});
@@ -250,12 +248,6 @@ test('group chats are skipped unless asked for; subjects only when asked for', a
 		track([group], contacts(), [], { ...options, includeGroups: true }).records.length,
 		1
 	);
-	const email = await readEmail(fixtures('email'), {
-		selfAddresses: ['alex.rivera@example.com'],
-		subjects: true
-	});
-	const result = track(email, contacts(), [], { ...options, emailSubjects: true });
-	assert.equal(result.records[0]!.data.note, 'Café on Friday?');
 });
 
 test("records pass the API's own shape checks", () => {
@@ -321,4 +313,34 @@ test('the sync API accepts the proposals unchanged', async () => {
 		assert.deepEqual(normalized.data, record.data);
 		assert.equal(normalized.kind, 'interaction');
 	}
+});
+
+test('Beeper end to end: check-ins from live chats, merged across apps', async () => {
+	const { fetch } = await fakeBeeper();
+	const { threads } = await readBeeper({
+		accessToken: 'test-token',
+		sinceMs: Date.parse('2026-11-21T00:00:00Z'),
+		fetch
+	});
+	const result = track(threads, contacts(), contactRecords, options);
+	assert.deepEqual(
+		result.records.map((record) => [
+			Object.keys(ids).find((key) => ids[key as keyof typeof ids] === record.data.contactIds[0]),
+			record.data.date,
+			record.data.channel,
+			record.data.note
+		]),
+		[
+			['theo', '2026-12-11', 'imessage', '3 messages on iMessage, 2 messages on Discord'],
+			['priya', '2026-12-16', 'instagram', '2 messages on Instagram'],
+			['theo', '2026-12-18', 'imessage', '2 messages on iMessage'],
+			['maya', '2026-12-19', 'whatsapp', '2 messages on WhatsApp']
+		]
+	);
+	assert.deepEqual(result.matchedBy, {
+		[ids.maya]: 'phone',
+		[ids.theo]: 'phone',
+		[ids.priya]: 'instagram'
+	});
+	assert.deepEqual(result.unmatched, []);
 });

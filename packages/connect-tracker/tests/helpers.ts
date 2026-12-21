@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import type { ContactLike, RemoteRecord } from '../src/types.ts';
 
@@ -69,4 +70,30 @@ export function contacts(): ContactLike[] {
 		lastName: String(record.data.lastName),
 		channels: record.data.channels as ContactLike['channels']
 	}));
+}
+
+type BeeperFixture = {
+	chatPages: Record<string, unknown>;
+	messagePages: Record<string, Record<string, unknown>>;
+};
+
+/** A stand-in for Beeper Desktop's local API, serving made-up chats. */
+export async function fakeBeeper() {
+	const data = JSON.parse(await readFile(fixtures('beeper/api.json'), 'utf8')) as BeeperFixture;
+	const requests: string[] = [];
+	const fetch = (async (input: string, init: RequestInit) => {
+		const url = new URL(input);
+		requests.push(`${url.pathname}${url.search}`);
+		const headers = init.headers as Record<string, string>;
+		if (headers.authorization !== 'Bearer test-token') {
+			return Response.json({ error: 'unauthorized' }, { status: 401 });
+		}
+		const cursor = url.searchParams.get('cursor') ?? '';
+		if (url.pathname === '/v1/chats') return Response.json(data.chatPages[cursor]);
+		const match = /^\/v1\/chats\/([^/]+)\/messages$/.exec(url.pathname);
+		const pages = match ? data.messagePages[decodeURIComponent(match[1]!)] : undefined;
+		const page = pages?.[cursor];
+		return page ? Response.json(page) : Response.json({ error: 'not found' }, { status: 404 });
+	}) as typeof globalThis.fetch;
+	return { fetch, requests };
 }

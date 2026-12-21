@@ -23,14 +23,11 @@ export type TrackOptions = DetectOptions & {
 	 * Defaults to 30 days before `now`.
 	 */
 	since?: string;
-	/** Use an email's subject line as the note (off: the note only counts messages). */
-	emailSubjects: boolean;
 };
 
 export const DEFAULT_TRACK_OPTIONS: Omit<TrackOptions, 'now'> = {
 	...DEFAULT_DETECT_OPTIONS,
-	defaultCountryCode: '1',
-	emailSubjects: false
+	defaultCountryCode: '1'
 };
 
 export type Unmatched = {
@@ -67,17 +64,14 @@ function describe(identity: Identity) {
 		identity.email ??
 		(identity.phone ? `+${identity.phone}` : undefined) ??
 		(identity.instagram ? `@${identity.instagram}` : undefined) ??
+		(identity.telegram ? `@${identity.telegram}` : undefined) ??
 		identity.discordUsername ??
 		identity.discordId ??
 		'someone'
 	);
 }
 
-function noteFor(conversations: Conversation[], emailSubjects: boolean) {
-	if (emailSubjects) {
-		const subject = conversations.find((conversation) => conversation.subject)?.subject;
-		if (subject) return subject.length > 120 ? `${subject.slice(0, 119)}…` : subject;
-	}
+function noteFor(conversations: Conversation[]) {
 	const bySource = new Map<Source, number>();
 	for (const conversation of conversations) {
 		bySource.set(
@@ -85,10 +79,8 @@ function noteFor(conversations: Conversation[], emailSubjects: boolean) {
 			(bySource.get(conversation.source) ?? 0) + conversation.mine + conversation.theirs
 		);
 	}
-	const parts = [...bySource].map(([source, count]) =>
-		source === 'email'
-			? `${count} email${count === 1 ? '' : 's'}`
-			: `${count} message${count === 1 ? '' : 's'} on ${SOURCE_LABELS[source]}`
+	const parts = [...bySource].map(
+		([source, count]) => `${count} message${count === 1 ? '' : 's'} on ${SOURCE_LABELS[source]}`
 	);
 	const guessed = conversations.every((conversation) => conversation.oneSided);
 	return `${parts.join(', ')}${guessed ? ' (only your side seen)' : ''}`;
@@ -206,7 +198,7 @@ export function track(
 				date,
 				channel,
 				place: '',
-				note: noteFor(items, options.emailSubjects),
+				note: noteFor(items),
 				source: 'auto',
 				status: 'pending'
 			}

@@ -8,7 +8,7 @@ import {
 } from './identity.ts';
 import type { ContactLike, Identity } from './types.ts';
 
-export type MatchedBy = 'phone' | 'email' | 'instagram' | 'discord' | 'name';
+export type MatchedBy = 'phone' | 'email' | 'instagram' | 'discord' | 'telegram' | 'name';
 export type Match = { contactId: string; by: MatchedBy };
 export type NoMatch = { contactId: null; reason: 'unknown' | 'ambiguous' };
 
@@ -18,6 +18,7 @@ type IndexedContact = {
 	emails: string[];
 	instagram: string[];
 	discord: string[];
+	telegram: string[];
 	names: string[];
 };
 
@@ -37,6 +38,7 @@ export function buildContactIndex(contacts: ContactLike[], defaultCountryCode = 
 					emails: [],
 					instagram: [],
 					discord: [],
+					telegram: [],
 					names: []
 				};
 				for (const channel of contact.channels) {
@@ -50,6 +52,8 @@ export function buildContactIndex(contacts: ContactLike[], defaultCountryCode = 
 						entry.instagram.push(normalizeHandle(value));
 					} else if (channel.type === 'discord') {
 						entry.discord.push(normalizeHandle(value));
+					} else if (channel.type === 'telegram') {
+						entry.telegram.push(normalizeHandle(value));
 					}
 				}
 				const first = normalizeName(contact.firstName);
@@ -99,6 +103,14 @@ export function matchIdentity(
 		const found = only(
 			contacts.filter((contact) => contact.instagram.includes(handle)),
 			'instagram'
+		);
+		if (found) return found;
+	}
+	if (identity.telegram) {
+		const handle = normalizeHandle(identity.telegram);
+		const found = only(
+			contacts.filter((contact) => contact.telegram.includes(handle)),
+			'telegram'
 		);
 		if (found) return found;
 	}

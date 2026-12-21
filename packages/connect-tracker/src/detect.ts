@@ -6,8 +6,6 @@ export type DetectOptions = {
 	timeZone: string;
 	/** A quiet gap longer than this starts a new conversation. */
 	chatGapHours: number;
-	/** Email replies are slower, so they get a longer gap. */
-	emailGapHours: number;
 	/** Messages a conversation needs, counting both sides. */
 	minMessages: number;
 	/** Where the source only has your side: messages you must have sent. */
@@ -19,7 +17,6 @@ export type DetectOptions = {
 export const DEFAULT_DETECT_OPTIONS: DetectOptions = {
 	timeZone: 'America/Toronto',
 	chatGapHours: 12,
-	emailGapHours: 96,
 	minMessages: 2,
 	minOwnMessagesOneSided: 3,
 	includeGroups: false
@@ -36,8 +33,6 @@ export type Conversation = {
 	mine: number;
 	theirs: number;
 	oneSided: boolean;
-	/** First subject line, for email with subjects kept. */
-	subject?: string;
 };
 
 /**
@@ -54,8 +49,7 @@ export function detectConversations(
 	options: DetectOptions = DEFAULT_DETECT_OPTIONS
 ): Conversation[] {
 	if (thread.isGroup && !options.includeGroups) return [];
-	const gapMs =
-		(thread.source === 'email' ? options.emailGapHours : options.chatGapHours) * 3600_000;
+	const gapMs = options.chatGapHours * 3600_000;
 	const messages = thread.messages
 		.filter((message) => message.kind === 'message')
 		.sort((a, b) => a.at - b.at);
@@ -76,7 +70,6 @@ export function detectConversations(
 			: mine >= 1 && theirs >= 1 && session.length >= options.minMessages;
 		if (!counts) continue;
 		const first = session[0]!;
-		const subject = session.find((message) => message.subject)?.subject;
 		conversations.push({
 			source: thread.source,
 			threadKey: thread.key,
@@ -86,8 +79,7 @@ export function detectConversations(
 			endAt: session.at(-1)!.at,
 			mine,
 			theirs,
-			oneSided,
-			...(subject ? { subject } : {})
+			oneSided
 		});
 	}
 	return conversations;

@@ -1,0 +1,430 @@
+{
+	"chatPages": {
+		"": {
+			"items": [
+				{
+					"id": "!wa-maya:beeper.local",
+					"accountID": "whatsapp",
+					"network": "WhatsApp",
+					"title": "Maya Okafor",
+					"type": "single",
+					"lastActivity": "2026-12-19T18:03:00Z",
+					"participants": {
+						"items": [
+							{
+								"id": "@alex:beeper.com",
+								"fullName": "Alex Rivera",
+								"isSelf": true
+							},
+							{
+								"id": "@whatsapp_351912345678:beeper.local",
+								"fullName": "Maya Okafor",
+								"phoneNumber": "+351 912 345 678"
+							}
+						],
+						"total": 2,
+						"hasMore": false
+					}
+				},
+				{
+					"id": "!im-theo:beeper.local",
+					"accountID": "imessage",
+					"network": "iMessage",
+					"title": "+1 (416) 555-0142",
+					"type": "single",
+					"lastActivity": "2026-12-18T23:00:00Z",
+					"participants": {
+						"items": [
+							{
+								"id": "@alex:beeper.com",
+								"fullName": "Alex Rivera",
+								"isSelf": true
+							},
+							{
+								"id": "@imessage_tel_+14165550142:beeper.local",
+								"phoneNumber": "+14165550142"
+							}
+						],
+						"total": 2,
+						"hasMore": false
+					}
+				},
+				{
+					"id": "!ig-priya:beeper.local",
+					"accountID": "instagram",
+					"network": "Instagram",
+					"title": "Priya Raman",
+					"type": "single",
+					"lastActivity": "2026-12-16T20:10:00Z",
+					"participants": {
+						"items": [
+							{
+								"id": "@alex:beeper.com",
+								"fullName": "Alex Rivera",
+								"isSelf": true
+							},
+							{
+								"id": "@instagram_9988:beeper.local",
+								"fullName": "Priya Raman",
+								"username": "priya.r"
+							}
+						],
+						"total": 2,
+						"hasMore": false
+					}
+				},
+				{
+					"id": "!wa-group:beeper.local",
+					"accountID": "whatsapp",
+					"network": "WhatsApp",
+					"title": "Lisbon trip",
+					"type": "group",
+					"lastActivity": "2026-12-15T10:00:00Z",
+					"participants": {
+						"items": [
+							{
+								"id": "@alex:beeper.com",
+								"fullName": "Alex Rivera",
+								"isSelf": true
+							},
+							{
+								"id": "@whatsapp_1:beeper.local",
+								"fullName": "Maya Okafor"
+							},
+							{
+								"id": "@whatsapp_2:beeper.local",
+								"fullName": "Theo Lindqvist"
+							}
+						],
+						"total": 3,
+						"hasMore": false
+					}
+				},
+				{
+					"id": "!slack-1:beeper.local",
+					"accountID": "slack",
+					"network": "Slack",
+					"title": "Coworker Example",
+					"type": "single",
+					"lastActivity": "2026-12-14T10:00:00Z",
+					"participants": {
+						"items": [
+							{
+								"id": "@alex:beeper.com",
+								"fullName": "Alex Rivera",
+								"isSelf": true
+							},
+							{
+								"id": "@slack_U1:beeper.local",
+								"fullName": "Coworker Example"
+							}
+						],
+						"total": 2,
+						"hasMore": false
+					}
+				}
+			],
+			"hasMore": true,
+			"oldestCursor": "chats-2"
+		},
+		"chats-2": {
+			"items": [
+				{
+					"id": "!dc-theo:beeper.local",
+					"accountID": "discord",
+					"network": "Discord",
+					"title": "Theo",
+					"type": "single",
+					"lastActivity": "2026-12-11T19:40:00Z",
+					"participants": {
+						"items": [
+							{
+								"id": "@alex:beeper.com",
+								"fullName": "Alex Rivera",
+								"isSelf": true
+							},
+							{
+								"id": "@discord_400000000000000042:beeper.local",
+								"fullName": "Theo",
+								"username": "theo_l"
+							}
+						],
+						"total": 2,
+						"hasMore": false
+					}
+				},
+				{
+					"id": "!dc-bot:beeper.local",
+					"accountID": "discord",
+					"network": "Discord",
+					"title": "Discord bridge bot",
+					"type": "single",
+					"lastActivity": "2026-12-01T00:00:00Z",
+					"participants": {
+						"items": [
+							{
+								"id": "@alex:beeper.com",
+								"fullName": "Alex Rivera",
+								"isSelf": true
+							},
+							{
+								"id": "@discordbot:beeper.local",
+								"fullName": "Discord bridge bot",
+								"isNetworkBot": true
+							}
+						],
+						"total": 2,
+						"hasMore": false
+					}
+				},
+				{
+					"id": "!wa-old:beeper.local",
+					"accountID": "whatsapp",
+					"network": "WhatsApp",
+					"title": "Old Friend",
+					"type": "single",
+					"lastActivity": "2026-10-01T12:00:00Z",
+					"participants": {
+						"items": [
+							{
+								"id": "@alex:beeper.com",
+								"fullName": "Alex Rivera",
+								"isSelf": true
+							},
+							{
+								"id": "@whatsapp_15550000000:beeper.local",
+								"fullName": "Old Friend",
+								"phoneNumber": "+1 555 000 0000"
+							}
+						],
+						"total": 2,
+						"hasMore": false
+					}
+				}
+			],
+			"hasMore": true,
+			"oldestCursor": "chats-3"
+		},
+		"chats-3": {
+			"items": [],
+			"hasMore": false
+		}
+	},
+	"messagePages": {
+		"!wa-maya:beeper.local": {
+			"": {
+				"items": [
+					{
+						"id": "w5",
+						"timestamp": "2026-12-19T18:03:00Z",
+						"senderID": "@other:beeper.com",
+						"isSender": false,
+						"type": "REACTION",
+						"text": ""
+					},
+					{
+						"id": "w4",
+						"timestamp": "2026-12-19T18:02:00Z",
+						"senderID": "@alex:beeper.com",
+						"isSender": true,
+						"type": "TEXT",
+						"text": "(made-up text)"
+					},
+					{
+						"id": "w3",
+						"timestamp": "2026-12-19T18:00:00Z",
+						"senderID": "@other:beeper.com",
+						"isSender": false,
+						"type": "IMAGE",
+						"text": "(made-up text)"
+					},
+					{
+						"id": "w2b",
+						"timestamp": "2026-12-19T17:59:00Z",
+						"senderID": "@other:beeper.com",
+						"isSender": false,
+						"type": "NOTICE",
+						"text": "(made-up notice)"
+					}
+				],
+				"hasMore": true,
+				"oldestCursor": "wa-2"
+			},
+			"wa-2": {
+				"items": [
+					{
+						"id": "w2",
+						"timestamp": "2026-12-12T10:05:00Z",
+						"senderID": "@alex:beeper.com",
+						"isSender": true,
+						"type": "TEXT",
+						"text": "(made-up text)"
+					},
+					{
+						"id": "w1",
+						"timestamp": "2026-12-12T10:00:00Z",
+						"senderID": "@alex:beeper.com",
+						"isSender": true,
+						"type": "TEXT",
+						"text": "(made-up text)"
+					},
+					{
+						"id": "w0",
+						"timestamp": "2026-11-10T10:00:00Z",
+						"senderID": "@other:beeper.com",
+						"isSender": false,
+						"type": "TEXT",
+						"text": "(made-up text)"
+					}
+				],
+				"hasMore": true,
+				"oldestCursor": "wa-3"
+			}
+		},
+		"!im-theo:beeper.local": {
+			"": {
+				"items": [
+					{
+						"id": "i5",
+						"timestamp": "2026-12-18T23:00:00Z",
+						"senderID": "@other:beeper.com",
+						"isSender": false,
+						"type": "TEXT",
+						"text": "(made-up text)"
+					},
+					{
+						"id": "i4",
+						"timestamp": "2026-12-18T22:55:00Z",
+						"senderID": "@alex:beeper.com",
+						"isSender": true,
+						"type": "TEXT",
+						"text": "(made-up text)"
+					},
+					{
+						"id": "i3",
+						"timestamp": "2026-12-11T20:10:00Z",
+						"senderID": "@other:beeper.com",
+						"isSender": false,
+						"type": "TEXT",
+						"text": "(made-up text)"
+					},
+					{
+						"id": "i2",
+						"timestamp": "2026-12-11T20:05:00Z",
+						"senderID": "@alex:beeper.com",
+						"isSender": true,
+						"type": "TEXT",
+						"text": "(made-up text)"
+					},
+					{
+						"id": "i1",
+						"timestamp": "2026-12-11T20:00:00Z",
+						"senderID": "@other:beeper.com",
+						"isSender": false,
+						"type": "TEXT",
+						"text": "(made-up text)"
+					}
+				],
+				"hasMore": false
+			}
+		},
+		"!ig-priya:beeper.local": {
+			"": {
+				"items": [
+					{
+						"id": "g6",
+						"timestamp": "2026-12-16T20:10:00Z",
+						"senderID": "@other:beeper.com",
+						"isSender": false,
+						"type": "TEXT",
+						"text": "(made-up text)"
+					},
+					{
+						"id": "g5",
+						"timestamp": "2026-12-16T20:05:00Z",
+						"senderID": "@alex:beeper.com",
+						"isSender": true,
+						"type": "TEXT",
+						"text": "(made-up text)"
+					},
+					{
+						"id": "g4",
+						"timestamp": "2026-12-16T20:00:00Z",
+						"senderID": "@other:beeper.com",
+						"isSender": false,
+						"type": "TEXT",
+						"text": "(made-up text)",
+						"links": [
+							{
+								"url": "https://www.instagram.com/stories/alex.rivera/3000000000000000001"
+							}
+						]
+					},
+					{
+						"id": "g3",
+						"timestamp": "2026-12-15T20:01:00Z",
+						"senderID": "@alex:beeper.com",
+						"isSender": true,
+						"type": "REACTION",
+						"text": ""
+					},
+					{
+						"id": "g2",
+						"timestamp": "2026-12-15T20:00:00Z",
+						"senderID": "@other:beeper.com",
+						"isSender": false,
+						"type": "TEXT",
+						"text": "Replied to your story"
+					},
+					{
+						"id": "g1",
+						"timestamp": "2026-12-14T20:00:00Z",
+						"senderID": "@alex:beeper.com",
+						"isSender": true,
+						"type": "TEXT",
+						"text": "(made-up text)",
+						"isDeleted": true
+					},
+					{
+						"id": "g0",
+						"timestamp": "2026-12-14T20:01:00Z",
+						"senderID": "@other:beeper.com",
+						"isSender": false,
+						"type": "TEXT",
+						"text": "(made-up text)"
+					}
+				],
+				"hasMore": false
+			}
+		},
+		"!dc-theo:beeper.local": {
+			"": {
+				"items": [
+					{
+						"id": "d2",
+						"timestamp": "2026-12-11T19:40:00Z",
+						"senderID": "@alex:beeper.com",
+						"isSender": true,
+						"type": "TEXT",
+						"text": "(made-up text)"
+					},
+					{
+						"id": "d1",
+						"timestamp": "2026-12-11T19:30:00Z",
+						"senderID": "@other:beeper.com",
+						"isSender": false,
+						"type": "TEXT",
+						"text": "(made-up text)"
+					}
+				],
+				"hasMore": false
+			}
+		},
+		"!dc-bot:beeper.local": {
+			"": {
+				"items": [],
+				"hasMore": false
+			}
+		}
+	}
+}

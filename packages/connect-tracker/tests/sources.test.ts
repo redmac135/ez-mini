@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { readBeeper, sourceForNetwork } from '../src/sources/beeper.ts';
 import { readDiscordPackage } from '../src/sources/discord.ts';
-import { decodeHeader, parseAddresses, readEmail } from '../src/sources/email.ts';
 import { appleDateToMs, readIMessageDatabase } from '../src/sources/imessage.ts';
 import {
 	classifyInstagramMessage,
@@ -17,7 +17,7 @@ import {
 	parseWhatsAppExport,
 	readWhatsAppExports
 } from '../src/sources/whatsapp.ts';
-import { fixtures, TZ } from './helpers.ts';
+import { fakeBeeper, fixtures, TZ } from './helpers.ts';
 
 test('WhatsApp: Android export, day-first dates, system lines and continuation lines', async () => {
 	const threads = await readWhatsAppExports(fixtures('whatsapp'), { timeZone: TZ });
@@ -107,33 +107,6 @@ test('Discord: data package DMs only, your side only, JSON and old CSV files', a
 	});
 });
 
-test('Email: headers only, newsletters, no-reply and group mail skipped', async () => {
-	assert.equal(decodeHeader('=?UTF-8?Q?Caf=C3=A9_on_Friday=3F?='), 'Café on Friday?');
-	assert.equal(decodeHeader('=?utf-8?B?Q2Fmw6k=?='), 'Café');
-	assert.deepEqual(parseAddresses('"Raman, Priya" <P@Example.org>, sam@example.com'), [
-		{ email: 'p@example.org', name: 'Raman, Priya' },
-		{ email: 'sam@example.com' }
-	]);
-	const threads = await readEmail(fixtures('email/takeout.mbox'), {
-		selfAddresses: ['alex.rivera@example.com'],
-		subjects: true
-	});
-	assert.equal(threads.length, 1);
-	const priya = threads[0]!;
-	assert.deepEqual(priya.counterpart, { email: 'priya.raman@example.org', name: 'Priya Raman' });
-	assert.deepEqual(
-		priya.messages.map((message) => [message.fromMe, message.subject]),
-		[
-			[true, 'Café on Friday?'],
-			[false, 'Café on Friday?']
-		]
-	);
-	const noSubjects = await readEmail(fixtures('email'), {
-		selfAddresses: ['alex.rivera@example.com']
-	});
-	assert.equal(noSubjects[0]!.messages[0]!.subject, undefined);
-});
-
 function appleNs(iso: string) {
 	return BigInt(Math.round((Date.parse(iso) / 1000 - 978_307_200) * 1000)) * 1_000_000n;
 }
@@ -199,4 +172,69 @@ test('iMessage: reads chat.db counts without touching text', () => {
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
+});
+
+test('Beeper: one-to-one chats on tracked apps, times and sides only, paged', async () => {
+	const { fetch, requests } = await fakeBeeper();
+	const { threads, skippedNetworks } = await readBeeper({
+		baseUrl: 'http://localhost:23373',
+		accessToken: 'test-token',
+		sinceMs: Date.parse('2026-11-21T00:00:00Z'),
+		fetch
+	});
+	assert.deepEqual(skippedNetworks, { Slack: 1 });
+	assert.deepEqual(
+		threads.map((thread) => [thread.source, thread.key]),
+		[
+			['whatsapp', '!wa-maya:beeper.local'],
+			['imessage', '!im-theo:beeper.local'],
+			['instagram', '!ig-priya:beeper.local'],
+			['discord', '!dc-theo:beeper.local'],
+			['discord', '!dc-bot:beeper.local']
+		],
+		'the group chat, Slack and the chat idle since October are left out'
+	);
+	assert.ok(
+		!requests.some((request) => request.includes('chats-3')),
+		'stops at the first old chat'
+	);
+	assert.ok(
+		requests.includes('/v1/chats/!wa-maya%3Abeeper.local/messages?cursor=wa-2&direction=before')
+	);
+	assert.ok(!requests.some((request) => request.includes('wa-3')), 'stops paging past the window');
+
+	const maya = threads[0]!;
+	assert.deepEqual(maya.counterpart, { name: 'Maya Okafor', phone: '351912345678' });
+	assert.deepEqual(
+		maya.messages.map((message) => [message.kind, message.fromMe]),
+		[
+			['reaction', false],
+			['message', true],
+			['message', false],
+			['system', false],
+			['message', true],
+			['message', true]
+		]
+	);
+	assert.ok(
+		threads.every((thread) =>
+			thread.messages.every((message) => Object.keys(message).length === 3)
+		),
+		'only at, fromMe and kind are kept'
+	);
+	assert.deepEqual(threads[1]!.counterpart, { phone: '14165550142' });
+	const priya = threads[2]!;
+	assert.deepEqual(priya.counterpart, { name: 'Priya Raman', instagram: 'priya.r' });
+	assert.deepEqual(
+		priya.messages.map((message) => message.kind),
+		['message', 'message', 'story-reply', 'reaction', 'story-reply', 'system', 'message']
+	);
+	assert.deepEqual(threads[3]!.counterpart, { name: 'Theo', discordUsername: 'theo_l' });
+
+	await assert.rejects(
+		readBeeper({ accessToken: 'wrong', sinceMs: 0, fetch }),
+		/Beeper Desktop API 401/
+	);
+	assert.equal(sourceForNetwork('Google Messages'), null);
+	assert.equal(sourceForNetwork('iMessage'), 'imessage');
 });

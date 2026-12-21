@@ -45,9 +45,10 @@ export function fixMetaText(value: string) {
 	}
 }
 
-const STORY =
+export const STORY_REPLY =
 	/(replied to|reacted .{1,12} to|mentioned (you|them|.+) in) (your|their|his|her|a) story/i;
-const REACTION = /^(liked a message|.{0,40}reacted .{1,12} to (your|their|a) message)$/i;
+export const REACTION_TEXT =
+	/^(liked a message|.{0,40}reacted .{1,12} to (your|their|a) message)$/i;
 const SYSTEM =
 	/(started a video chat|started an audio call|video chat ended|audio call ended|missed (a |an )?(video|audio) (call|chat)|named the group|changed the group|added .+ to the group|left the group|unsent a message|set the nickname|changed the theme)/i;
 
@@ -57,8 +58,8 @@ export function classifyInstagramMessage(message: RawMessage): MessageKind {
 	const content = fixMetaText(message.content ?? '');
 	if (message.share?.link && /instagram\.com\/stories\//i.test(message.share.link))
 		return 'story-reply';
-	if (STORY.test(content)) return 'story-reply';
-	if (REACTION.test(content.trim())) return 'reaction';
+	if (STORY_REPLY.test(content)) return 'story-reply';
+	if (REACTION_TEXT.test(content.trim())) return 'reaction';
 	if (SYSTEM.test(content)) return 'system';
 	return 'message';
 }

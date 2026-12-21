@@ -9,4 +9,4 @@ export { readWhatsAppExports, parseWhatsAppExport } from './sources/whatsapp.ts'
 export { readInstagramExport, parseInstagramThread, fixMetaText } from './sources/instagram.ts';
 export { readDiscordPackage } from './sources/discord.ts';
 export { readIMessageDatabase } from './sources/imessage.ts';
-export { readEmail, threadsFromHeaderBlocks } from './sources/email.ts';
+export { readBeeper, createBeeperClient } from './sources/beeper.ts';

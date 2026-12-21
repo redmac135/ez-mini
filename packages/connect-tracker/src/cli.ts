@@ -4,35 +4,37 @@ import { parseArgs } from 'node:util';
 import { createConnectApi, pushPending } from './api.ts';
 import { contactsFromRecords } from './match.ts';
 import { readDiscordPackage } from './sources/discord.ts';
-import { readEmail } from './sources/email.ts';
+import { BEEPER_DEFAULT_URL, readBeeper } from './sources/beeper.ts';
 import { readIMessageDatabase } from './sources/imessage.ts';
 import { readInstagramExport } from './sources/instagram.ts';
 import { readWhatsAppExports } from './sources/whatsapp.ts';
 import { track } from './track.ts';
 import type { RemoteRecord, Thread } from './types.ts';
 
-const usage = `connect-tracker: proposes connect check-ins from chat exports.
+const usage = `connect-tracker: proposes connect check-ins from your chats.
 
 Records (contacts and existing interactions) come from a JSON file or the API:
   --records FILE          JSON from GET /v1/connect/records ({records:[...]} or [...])
   --api URL               read records from the API (env CONNECT_DEVICE_ID, CONNECT_SESSION_ID)
   --push                  with --api, send the new proposals (otherwise nothing is sent)
 
-Sources (each may repeat):
+Live chats through Beeper Desktop's local API (token in env BEEPER_ACCESS_TOKEN):
+  --beeper                read chats from Beeper Desktop
+  --beeper-url URL        default ${BEEPER_DEFAULT_URL}
+  --beeper-days N         how far back to read, default 365
+
+Exports and files, for history Beeper doesn't have (each may repeat):
   --whatsapp PATH         an exported chat .txt, or a folder of them
   --whatsapp-self NAME    your name in WhatsApp exports, if not "You"
   --instagram DIR         unzipped Instagram "Download your information" (JSON)
   --instagram-self NAME   your Instagram display name (needed with a single chat)
   --discord DIR           unzipped Discord data package
   --imessage FILE         chat.db (Mac) or sms.db (iPhone backup)
-  --email PATH            mbox file or folder of .eml files
-  --me ADDRESS            your email address (repeat for each)
 
 Options:
   --tz ZONE               default America/Toronto
   --since YYYY-MM-DD      propose every chat from this day on (default: 30 days ago);
                           older chats only set each person's latest
-  --email-subjects        use an email's subject as the note
   --include-groups        count group chats too
   --out FILE              write proposals and the unmatched list as JSON
 `;
@@ -48,11 +50,11 @@ const { values } = parseArgs({
 		'instagram-self': { type: 'string' },
 		discord: { type: 'string', multiple: true, default: [] },
 		imessage: { type: 'string', multiple: true, default: [] },
-		email: { type: 'string', multiple: true, default: [] },
-		me: { type: 'string', multiple: true, default: [] },
+		beeper: { type: 'boolean', default: false },
+		'beeper-url': { type: 'string', default: BEEPER_DEFAULT_URL },
+		'beeper-days': { type: 'string', default: '365' },
 		tz: { type: 'string', default: 'America/Toronto' },
 		since: { type: 'string' },
-		'email-subjects': { type: 'boolean', default: false },
 		'include-groups': { type: 'boolean', default: false },
 		out: { type: 'string' },
 		help: { type: 'boolean', default: false }
@@ -91,17 +93,28 @@ for (const path of values.instagram) {
 }
 for (const path of values.discord) threads.push(...(await readDiscordPackage(path)));
 for (const path of values.imessage) threads.push(...readIMessageDatabase(path));
-for (const path of values.email) {
-	if (!values.me.length) throw new Error('Pass --me with your email address.');
-	threads.push(
-		...(await readEmail(path, { selfAddresses: values.me, subjects: values['email-subjects'] }))
-	);
+if (values.beeper) {
+	const accessToken = process.env.BEEPER_ACCESS_TOKEN;
+	if (!accessToken) throw new Error('Set BEEPER_ACCESS_TOKEN.');
+	const days = Number(values['beeper-days']);
+	const beeper = await readBeeper({
+		baseUrl: values['beeper-url'],
+		accessToken,
+		sinceMs: Date.now() - days * 86_400_000,
+		includeGroups: values['include-groups']
+	});
+	threads.push(...beeper.threads);
+	const skipped = Object.entries(beeper.skippedNetworks);
+	if (skipped.length) {
+		process.stdout.write(
+			`Skipped chats on ${skipped.map(([name, count]) => `${name} (${count})`).join(', ')}.\n`
+		);
+	}
 }
 
 const result = track(threads, contactsFromRecords(records), records, {
 	timeZone: values.tz,
 	since: values.since,
-	emailSubjects: values['email-subjects'],
 	includeGroups: values['include-groups']
 });
 

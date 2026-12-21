@@ -1,10 +1,9 @@
 /**
  * What the tracker keeps from a chat. It never keeps what anyone wrote: a reader turns each
- * message into a time, a side (yours or theirs) and a kind, and drops the text. The one
- * exception is an email's subject line, kept only when `emailSubjects` is on.
+ * message into a time, a side (yours or theirs) and a kind, and drops the text.
  */
 
-export const SOURCES = ['whatsapp', 'instagram', 'discord', 'imessage', 'email'] as const;
+export const SOURCES = ['whatsapp', 'instagram', 'discord', 'imessage', 'telegram'] as const;
 export type Source = (typeof SOURCES)[number];
 
 export const SOURCE_LABELS: Record<Source, string> = {
@@ -12,7 +11,7 @@ export const SOURCE_LABELS: Record<Source, string> = {
 	instagram: 'Instagram',
 	discord: 'Discord',
 	imessage: 'iMessage',
-	email: 'email'
+	telegram: 'Telegram'
 };
 
 /**
@@ -28,8 +27,6 @@ export type TrackedMessage = {
 	at: number;
 	fromMe: boolean;
 	kind: MessageKind;
-	/** Email only, and only with `emailSubjects` on. */
-	subject?: string;
 };
 
 /** Whatever a source tells us about the other person; any field may be missing. */
@@ -38,6 +35,7 @@ export type Identity = {
 	phone?: string;
 	email?: string;
 	instagram?: string;
+	telegram?: string;
 	discordId?: string;
 	discordUsername?: string;
 };
