@@ -752,7 +752,7 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 		);
 		assert.equal(applyExpand.status, 0, applyExpand.stderr);
 		t.diagnostic(`expand stdout: ${applyExpand.stdout.trim()}`);
-		assert.match(applyExpand.stdout, /6 applied/);
+		assert.match(applyExpand.stdout, /7 applied/);
 		assert.match(applyExpand.stdout, /20261216000000_blank_page_client_ids\.sql/);
 		assert.ok(applyExpand.stdout.includes(`${DATABASE_MIGRATION}.sql`));
 		assert.equal(applyExpand.stdout.includes(DB_PASSWORD), false);
@@ -817,6 +817,7 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 			'20261215000000_blank_link_levels_and_keys.sql',
 			'20261216000000_blank_page_client_ids.sql',
 			'20261217000000_blank_default_usernames.sql',
+			'20261218000000_blank_page_doc_row.sql',
 			`${DATABASE_MIGRATION}.sql`
 		].sort();
 

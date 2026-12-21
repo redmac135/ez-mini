@@ -48,7 +48,11 @@ test('real repository migrations parse cleanly and plan v0.2.0 expand/contract o
 	assert.equal(sinceV020.ok, true);
 	assert.deepEqual(
 		sinceV020.expand.map((entry) => entry.name),
-		['20261217000000_blank_default_usernames', DATABASE_MIGRATION]
+		[
+			'20261217000000_blank_default_usernames',
+			'20261218000000_blank_page_doc_row',
+			DATABASE_MIGRATION
+		]
 	);
 	assert.deepEqual(sinceV020.contract, []);
 });
@@ -208,7 +212,11 @@ test('CLI node scripts/migrate.mjs plan outputs JSON for the real v0.2.0 case an
 	assert.equal(output.lastReleaseTag, 'v0.1.0');
 	assert.deepEqual(
 		output.expand.map((entry) => entry.name),
-		['20261217000000_blank_default_usernames', DATABASE_MIGRATION]
+		[
+			'20261217000000_blank_default_usernames',
+			'20261218000000_blank_page_doc_row',
+			DATABASE_MIGRATION
+		]
 	);
 	assert.deepEqual(
 		output.contract.map((entry) => entry.file),
