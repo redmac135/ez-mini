@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { load } from 'js-yaml';
 
 async function readWorkflow(name) {
@@ -210,8 +213,13 @@ test('verify-live polls /v1/version for up to ten minutes', () => {
 	assert.match(text, /DEADLINE=\$\(\(SECONDS \+ 600\)\)/);
 });
 
-test('only promote and tag can write, and promote runs no code from the pull request', () => {
-	assert.deepEqual(writers(release), ['promote', 'tag']);
+test('only promote, tag and rollback can write, and promote runs no code from the pull request', () => {
+	assert.deepEqual(writers(release), ['promote', 'tag', 'rollback']);
+	assert.deepEqual(releaseJob('rollback').permissions, {
+		contents: 'read',
+		'pull-requests': 'read',
+		statuses: 'write'
+	});
 	const promote = releaseJob('promote');
 	assert.deepEqual(promote.permissions, {
 		contents: 'write',
@@ -222,7 +230,7 @@ test('only promote and tag can write, and promote runs no code from the pull req
 	const [status, merge] = assertCommandOrder(
 		promote,
 		'gh api "repos/$REPOSITORY/statuses/$HEAD_SHA"',
-		'gh api -X PUT "repos/$REPOSITORY/pulls/$PR_NUMBER/merge"'
+		'if ! gh api -X PUT "repos/$REPOSITORY/pulls/$PR_NUMBER/merge"'
 	);
 	assert.match(status.line, /context="Release deployed"/);
 	assert.match(merge.line, /merge_method=merge/);
@@ -274,8 +282,10 @@ test('a failed or cancelled deploy, verify or merge restores prod; anything else
 
 test('rollback skips a merged pull request and redeploys prod apps before its Worker', () => {
 	const rollback = releaseJob('rollback');
-	assert.deepEqual(rollback.permissions, { contents: 'read', 'pull-requests': 'read' });
 	assert.match(rollback.steps[0].run, /--jq \.merged/);
+	const red = rollback.steps[1];
+	assert.match(red.run, /statuses\/\$HEAD_SHA" -f state=failure -f context="Release deployed"/);
+	assert.equal(red['continue-on-error'], true);
 	for (const step of rollback.steps.slice(1)) {
 		assert.equal(step.if, "steps.merged.outputs.merged != 'true'");
 	}
@@ -348,4 +358,68 @@ test('cutting a release is a manual run that checks dev, then only creates relea
 	assert.equal(pushes.length, 1);
 	assert.match(JSON.stringify(cut), /BRANCH=\\"release\/v\$VERSION\\"/);
 	assert.doesNotMatch(JSON.stringify(cutRelease), /secrets\.|gh pr create|\/pulls/);
+});
+
+/**
+ * Runs the promote job's merge step with bash, as Actions does, against a fake `gh` that logs
+ * every call and fails the merge when MOCK_MERGE_FAILS is set.
+ */
+async function runPromote({ mergeFails }) {
+	const dir = await mkdtemp(join(tmpdir(), 'promote-'));
+	try {
+		const log = join(dir, 'gh.log');
+		const gh = join(dir, 'gh');
+		await writeFile(
+			gh,
+			[
+				'#!/usr/bin/env bash',
+				'printf "%s\\n" "$*" >> "$GH_LOG"',
+				'case "$*" in *"/merge"*) [ -n "$MOCK_MERGE_FAILS" ] && exit 1 ;; esac',
+				'exit 0',
+				''
+			].join('\n')
+		);
+		await chmod(gh, 0o755);
+		const step = releaseJob('promote').steps.find((entry) =>
+			entry.run?.includes('/pulls/$PR_NUMBER/merge')
+		);
+		const result = spawnSync('bash', ['-e', '-c', step.run], {
+			encoding: 'utf8',
+			env: {
+				PATH: `${dir}:${process.env.PATH}`,
+				GH_LOG: log,
+				MOCK_MERGE_FAILS: mergeFails ? '1' : '',
+				REPOSITORY: 'owner/repo',
+				PR_NUMBER: '7',
+				HEAD_SHA: 'abc123',
+				VERSION: '1.2.3'
+			}
+		});
+		const calls = (await readFile(log, 'utf8')).trim().split('\n');
+		return { status: result.status, calls };
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+}
+
+const statusOf = (call) =>
+	/statuses\/abc123/.test(call)
+		? /state=(\w+)/.exec(call)[1]
+		: /\/merge/.test(call)
+			? 'merge'
+			: call;
+
+test('promote: Release deployed ends green only after the merge goes through', async () => {
+	const { status, calls } = await runPromote({ mergeFails: false });
+	assert.equal(status, 0);
+	assert.deepEqual(calls.map(statusOf), ['success', 'merge', 'success']);
+	assert.match(calls[1], /-f sha=abc123/);
+	assert.match(calls[2], /merged into prod/);
+});
+
+test('promote: a merge that fails turns Release deployed red and fails the job', async () => {
+	const { status, calls } = await runPromote({ mergeFails: true });
+	assert.equal(status, 1);
+	assert.deepEqual(calls.map(statusOf), ['success', 'merge', 'failure']);
+	assert.ok(calls.every((call) => /context=Release deployed/.test(call) || /\/merge/.test(call)));
 });
