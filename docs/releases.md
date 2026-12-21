@@ -6,6 +6,24 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 `pnpm release:check` fails when the newest section below does not match the code.
 
+## v0.2.4
+
+| Component          | Version                                    |
+| ------------------ | ------------------------------------------ |
+| Apps               | 0.2.4                                      |
+| API Worker         | 0.2.4                                      |
+| Sync protocol      | 2 (oldest supported: 1)                    |
+| Database migration | `20261221000000_connect_records`           |
+| Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1 |
+
+- connect: a new layout from the round 3 design. The list has no title and uses the top bar of the other apps: views on the left (Contacts or a new Map with a pin per city), then search, a sort menu (due date, distance from you, or A–Z by last name) and the app menu. One Add button opens Log a check-in, Log a meetup and New contact; press and slide to an option to pick it in one move.
+- connect: search finds people by first or last name, city or company, with Name, City and Company filters, and a matching city or company narrows the results to it.
+- connect: check-ins have their own screen for one or more people, with how (service, call, video or in person), when and a note.
+- connect: contacts gain a company, how you met and a city picked from a searchable list of about 7,300 cities (Natural Earth, public domain) that sets the time zone, which has its own searchable picker. Channels show service icons, change kind from the icon, reorder by dragging (the first is the usual one) and are removed from the icon's menu or by dropping them on a remove zone, with Undo. Goals offer three presets, Other (every N weeks, months or years) and Off.
+- API: contact records keep `company`, `howWeMet` and `location` instead of dropping them.
+
+Deploy notes: no migration runs; the new contact fields live in each record's JSON data. The Worker deploys before the apps, so the API keeps the new fields by the time the new connect app saves them. Contacts saved before this release keep working: a typed city is matched to the city list for the map and distances, and a pinned channel moves to the front.
+
 ## v0.2.3
 
 | Component          | Version                                    |
