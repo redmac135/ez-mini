@@ -184,3 +184,50 @@ test('a release tag may be created once and only re-tags the same commit', () =>
 
 	assert.equal(checkReleaseTag({ version: '1.2.0', tagCommit: 'abc', unreleased: true }).ok, false);
 });
+
+test('migrations after 20261216000000 must declare an expand or contract phase header', () => {
+	assert.deepEqual(
+		validateMigrations(['20261217000000_add_column.sql'], {
+			contents: { '20261217000000_add_column.sql': '-- ez-phase: expand\nselect 1;\n' }
+		}).errors,
+		[]
+	);
+	assert.deepEqual(
+		validateMigrations(['20261217000000_drop_column.sql'], {
+			contents: { '20261217000000_drop_column.sql': '-- ez-phase: contract\nselect 1;\n' }
+		}).errors,
+		[]
+	);
+	assert.match(
+		validateMigrations(['20261217000000_missing.sql'], {
+			contents: { '20261217000000_missing.sql': 'select 1;\n' }
+		}).errors.join('\n'),
+		/must start with "-- ez-phase: expand" or "-- ez-phase: contract"/
+	);
+	assert.match(
+		validateMigrations(['20261217000000_bad.sql'], {
+			contents: { '20261217000000_bad.sql': '-- ez-phase: retire\nselect 1;\n' }
+		}).errors.join('\n'),
+		/unknown or malformed phase header/
+	);
+});
+
+test('migrations present at the last release tag cannot be modified or removed', async () => {
+	const real = await loadReleaseInput();
+	assert.ok(real.lastReleaseTag, 'expected a release tag in git');
+	const targetFile = '20261216000000_blank_page_client_ids.sql';
+	assert.ok(real.releasedMigrations.has(targetFile));
+
+	const modifiedContents = new Map(real.migrationContents);
+	modifiedContents.set(targetFile, `${modifiedContents.get(targetFile)}\n-- edited\n`);
+	assert.match(
+		validateRelease({ ...real, migrationContents: modifiedContents }).join('\n'),
+		new RegExp(`${targetFile} was released in ${real.lastReleaseTag} and cannot be modified`)
+	);
+
+	const removedFiles = real.migrationFiles.filter((file) => file !== targetFile);
+	assert.match(
+		validateRelease({ ...real, migrationFiles: removedFiles }).join('\n'),
+		new RegExp(`${targetFile} was released in ${real.lastReleaseTag} and cannot be removed`)
+	);
+});

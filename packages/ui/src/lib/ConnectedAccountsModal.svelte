@@ -2,7 +2,12 @@
 	import Button from './Button.svelte';
 	import ConfirmModal from './ConfirmModal.svelte';
 	import Modal from './Modal.svelte';
-	type OAuthProvider = 'github' | 'azure';
+	import {
+		OAUTH_PROVIDER_IDS,
+		OAUTH_PROVIDERS,
+		getAuthProviderLabel,
+		type OAuthProvider
+	} from '@ez/auth/providers';
 	type AuthIdentity = {
 		id: string;
 		provider: string;
@@ -23,7 +28,6 @@
 	export let displayNameSaving = false;
 	export let showUsername = false;
 	export let username: string | null = null;
-	export let usernameSlug: string | null = null;
 	export let usernameDraft = '';
 	export let usernameSaving = false;
 	export let usernameError = '';
@@ -41,6 +45,7 @@
 	export let onSaveUsername: () => void = () => {};
 
 	let pendingUnlink: AuthIdentity | null = null;
+	let confirmUsernameChange = false;
 	let emailDialogOpen = false;
 	let emailDraft = '';
 	let emailError = '';
@@ -60,18 +65,16 @@
 			emailSending = false;
 		}
 	}
-	$: githubIdentity = identities.find((identity) => identity.provider === 'github');
-	$: microsoftIdentity = identities.find((identity) => identity.provider === 'azure');
-	$: usableIdentityCount = identities.filter((identity) =>
-		['email', 'github', 'azure'].includes(identity.provider)
+	$: oauthMethods = OAUTH_PROVIDERS.map((provider) => ({
+		provider: provider.id,
+		label: provider.label,
+		identity: identities.find((identity) => identity.provider === provider.id)
+	}));
+	$: usableIdentityCount = identities.filter(
+		(identity) =>
+			identity.provider === 'email' ||
+			(OAUTH_PROVIDER_IDS as readonly string[]).includes(identity.provider)
 	).length;
-
-	function getProviderName(provider: string) {
-		if (provider === 'azure') return 'Microsoft';
-		if (provider === 'email') return 'Email';
-		if (provider === 'github') return 'GitHub';
-		return provider.slice(0, 1).toUpperCase() + provider.slice(1);
-	}
 </script>
 
 <Modal title="Profile" {onClose}>
@@ -104,11 +107,7 @@
 			>{/if}
 	</section>
 	{#if showUsername}<section class="profile-section" aria-labelledby="username-heading">
-			<h3 id="username-heading">Public username</h3>
-			<p class="status">
-				Used in public page URLs. Usernames are globally unique; changing yours changes your public
-				page URLs.
-			</p>
+			<h3 id="username-heading">Username</h3>
 			<input
 				id="account-username"
 				aria-labelledby="username-heading"
@@ -118,7 +117,6 @@
 				disabled={loading || usernameSaving || usernameLoadFailed}
 				oninput={(event) => onUsernameInput(event.currentTarget.value)}
 			/>
-			{#if usernameSlug}<p class="status">Your public URL prefix is /{usernameSlug}/</p>{/if}
 			{#if usernameError}<p class="error" role="alert">{usernameError}</p>{/if}
 			{#if usernameLoadFailed}<Button size="sm" disabled={loading} onclick={onRetry}>Retry</Button
 				>{/if}
@@ -129,8 +127,8 @@
 					usernameLoadFailed ||
 					!usernameDraft.trim() ||
 					usernameDraft.trim() === username}
-				onclick={onSaveUsername}
-				>{usernameSaving ? 'Saving…' : username ? 'Change username' : 'Claim username'}</Button
+				onclick={() => (confirmUsernameChange = true)}
+				>{usernameSaving ? 'Saving…' : 'Change username'}</Button
 			>
 		</section>{/if}
 	<section class="methods-section" aria-labelledby="login-methods-heading">
@@ -156,7 +154,7 @@
 					{primaryEmail ? 'Change' : 'Connect'}
 				</Button>
 			</li>
-			{#each [{ provider: 'github' as const, label: 'GitHub', identity: githubIdentity }, { provider: 'azure' as const, label: 'Microsoft', identity: microsoftIdentity }] as method (method.provider)}
+			{#each oauthMethods as method (method.provider)}
 				<li>
 					<div class="identity-copy"><strong>{method.label}</strong></div>
 					{#if method.identity}
@@ -259,9 +257,22 @@
 	</Modal>
 {/if}
 
+{#if confirmUsernameChange}
+	<ConfirmModal
+		title="Change username?"
+		message="This will change all public page URLs."
+		actionLabel="Change username"
+		onCancel={() => (confirmUsernameChange = false)}
+		onConfirm={() => {
+			confirmUsernameChange = false;
+			onSaveUsername();
+		}}
+	/>
+{/if}
+
 {#if pendingUnlink}
 	<ConfirmModal
-		title={`Disconnect ${getProviderName(pendingUnlink.provider)}?`}
+		title={`Disconnect ${getAuthProviderLabel(pendingUnlink.provider)}?`}
 		message="This login method will be removed from this account everywhere. You can still sign in with another login method."
 		actionLabel="Disconnect"
 		danger

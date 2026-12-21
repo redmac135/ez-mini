@@ -1,4 +1,14 @@
 import * as Y from 'yjs';
+import { ANONYMOUS_FRUITS } from '../../../../packages/editor/src/basic/anonymous-author.ts';
+import {
+	derivePageTitle,
+	MAX_TITLE_LENGTH
+} from '../../../../packages/editor/src/basic/page-title.ts';
+
+export {
+	derivePageTitle,
+	UNTITLED_PAGE
+} from '../../../../packages/editor/src/basic/page-title.ts';
 import { ApiError } from '../http/errors.ts';
 import { readJson } from '../http/json.ts';
 import { requireActiveSession } from '../auth/session-store.ts';
@@ -9,17 +19,15 @@ import { notifyLiveRoom } from './live.ts';
 import { bindClientIds, clientIdAuthor, inspectUpdate } from './client-ids.ts';
 
 // A page document holds two Y.Text values. `content` is the page text. `title` is a
-// custom title, or empty while the title follows the first line of the text.
+// custom title, or empty while the title follows the first meaningful line of the text.
 export const DOC_CONTENT = 'content';
 export const DOC_TITLE = 'title';
-export const UNTITLED_PAGE = 'Untitled';
 
 const PAGE_DOC_PATH = /^\/pages\/([^/]+)\/doc(?:\/(topic))?$/;
 // Large enough for a whole page in any script, so a page can be created in one update.
 const MAX_UPDATE_BYTES = 4 * 1024 * 1024;
 const MAX_UPDATE_BASE64 = Math.ceil(MAX_UPDATE_BYTES / 3) * 4;
 const MAX_PAGE_TEXT_LENGTH = 1_000_000;
-const MAX_TITLE_LENGTH = 48;
 const COMPACT_UPDATE_COUNT = 200;
 const COMPACT_LOG_BYTES = 256 * 1024;
 const PROJECTION_ATTEMPTS = 4;
@@ -144,8 +152,15 @@ export async function handlePageLinkDocs(
 	// The role comes from the database's answer for this key, never from the request.
 	if (current.role !== 'edit') throw new ApiError(403, 'This page link is view only.');
 	const label = request.headers.get('x-ez-author-label') ?? 'Anonymous';
-	if (label.length > 48 || !/^[A-Za-z][A-Za-z -]*$/.test(label))
+	if (
+		label !== 'Anonymous' &&
+		label !== 'Account user' &&
+		!(ANONYMOUS_FRUITS as readonly string[]).includes(label)
+	) {
 		throw new ApiError(400, 'Invalid anonymous author name.');
+	}
+	const anonymousLabel =
+		label === 'Anonymous' || label === 'Account user' ? 'Anonymous' : `Anonymous ${label}`;
 	const doc = decodePageDoc(current);
 	const findings = inspectUpdate(doc, update);
 	applyUpdate(doc, update);
@@ -169,7 +184,7 @@ export async function handlePageLinkDocs(
 				...linkTargetParams(link),
 				p_update_base64: encodeBase64(update),
 				p_client_id: clientId,
-				p_author_label: label,
+				p_author_label: anonymousLabel,
 				p_worker_key: workerKey
 			}
 		}
@@ -544,15 +559,6 @@ function assertPageSize(doc: Y.Doc) {
 	) {
 		throw new ApiError(413, 'Page is too large to sync.');
 	}
-}
-
-/** Mirrors ez-blank's derivePageTitle, so server and client agree on automatic titles. */
-export function derivePageTitle(content: string) {
-	const firstLine = content
-		.split('\n')
-		.map((line) => line.trim())
-		.find((line) => line.length > 0);
-	return firstLine ? firstLine.replace(/\s+/g, ' ').slice(0, MAX_TITLE_LENGTH) : UNTITLED_PAGE;
 }
 
 export function projectedTitle(customTitle: string, content: string) {

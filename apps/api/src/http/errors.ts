@@ -9,3 +9,21 @@ export class ApiError extends Error {
 		this.details = details;
 	}
 }
+
+export class UpstreamError extends ApiError {
+	readonly publicMessage: string;
+
+	constructor(status: number, message: string, publicMessage: string) {
+		super(status, message);
+		this.publicMessage = publicMessage;
+	}
+}
+
+export function publicErrorMessage(
+	error: unknown,
+	fallback = 'An unexpected error occurred. Please try again.'
+) {
+	if (error instanceof UpstreamError) return error.publicMessage;
+	if (error instanceof ApiError) return error.message;
+	return fallback;
+}

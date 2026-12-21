@@ -165,13 +165,19 @@ export class BlankDevice {
 
 	/**
 	 * Pages of an account holding changes the server does not have: unsent edits, or a delete
-	 * not sent yet. Signing out removes them from the device.
+	 * not sent yet. `sharedOnly` counts just the pages with a public link. Signing out removes them from the device.
 	 */
-	async unsyncedPages(scope: string) {
+	async unsyncedPages(scope: string, options: { sharedOnly?: boolean } = {}) {
 		if (scope === this.scope) await this.workspace.flush();
 		const pending = new Set(await this.options.store.pendingPageIds(scope));
-		for (const meta of await this.options.store.listPages(scope)) {
+		const metas = await this.options.store.listPages(scope);
+		for (const meta of metas) {
 			if (meta.deletedAt !== null && meta.remote) pending.add(meta.id);
+		}
+		// Signed out, private pages stay pending for good: only pages opened through a public URL are sent.
+		if (options.sharedOnly) {
+			return metas.filter((meta) => meta.link && meta.deletedAt === null && pending.has(meta.id))
+				.length;
 		}
 		return pending.size;
 	}
@@ -217,25 +223,34 @@ export class BlankDevice {
 
 	/** Keeps a page opened through a public URL and loads it from the server. */
 	async addLinkPage(meta: Omit<PageMeta, 'scope' | 'deletedAt' | 'remote' | 'serverSeq'>) {
-		const scope = this.scope;
-		const existing = await this.options.store.getMeta(scope, meta.id);
-		if (existing && !existing.link) return existing;
-		await this.options.store.putMeta({
-			...meta,
-			scope,
-			deletedAt: null,
-			remote: true,
-			serverSeq: existing?.serverSeq ?? '0'
-		});
-		this.options.bus.post({ type: 'page', scope, pageId: meta.id, from: this.options.tabId });
-		this.workspace.receive({
-			type: 'page',
-			scope,
-			pageId: meta.id,
-			from: `${this.options.tabId}:link`
-		});
-		await this.sync(scope)?.pullPage(meta.id);
-		return this.options.store.getMeta(scope, meta.id);
+		while (true) {
+			const workspace = this.workspace;
+			const scope = workspace.scope;
+			try {
+				const existing = await this.options.store.getMeta(scope, meta.id);
+				if (!existing || existing.link) {
+					await this.options.store.putMeta({
+						...meta,
+						scope,
+						deletedAt: null,
+						remote: true,
+						serverSeq: existing?.serverSeq ?? '0'
+					});
+					this.options.bus.post({ type: 'page', scope, pageId: meta.id, from: this.options.tabId });
+					workspace.receive({
+						type: 'page',
+						scope,
+						pageId: meta.id,
+						from: `${this.options.tabId}:link`
+					});
+					await this.sync(scope)?.pullPage(meta.id);
+				}
+				const result = await this.options.store.getMeta(scope, meta.id);
+				if (workspace === this.workspace) return result;
+			} catch (error) {
+				if (workspace === this.workspace) throw error;
+			}
+		}
 	}
 
 	destroy() {

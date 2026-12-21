@@ -8,6 +8,7 @@ const chromiumPath = findChromiumExecutable();
 export default defineConfig({
 	testDir: './apps',
 	testMatch: '**/e2e/**/*.spec.ts',
+	globalSetup: './e2e-warmup.ts',
 	fullyParallel: true,
 	forbidOnly: Boolean(process.env.CI),
 	retries: process.env.CI ? 1 : 0,
@@ -38,6 +39,13 @@ export default defineConfig({
 			command: '../../node_modules/.bin/vite dev --host 127.0.0.1 --port 1353 --strictPort',
 			cwd: 'apps/ez-journey',
 			url: 'http://127.0.0.1:1353',
+			reuseExistingServer: !process.env.CI,
+			timeout: 120_000
+		},
+		{
+			command: '../../node_modules/.bin/vite dev --host 127.0.0.1 --port 1355 --strictPort',
+			cwd: 'apps/ez-connect',
+			url: 'http://127.0.0.1:1355',
 			reuseExistingServer: !process.env.CI,
 			timeout: 120_000
 		}

@@ -57,7 +57,7 @@ Sending one page's edits and fetching one page take only that page's lock, so th
 
 Offline, nothing is sent and everything keeps working on the device, including other tabs merging live. A revoked page stays readable on a device until it syncs; that is accepted. Changing who has access is not queued offline: sharing calls the API directly and needs a connection.
 
-Passes run at start-up, every 30 seconds for the account on screen and every 2 minutes for other signed-in accounts (skipped when another tab just ran one), and when the device comes online, a tab is shown, a live room reports a change of access, or `Ctrl+Shift+S` asks.
+Passes run at start-up, every 30 seconds for the account on screen and every 2 minutes for other signed-in accounts (skipped when another tab just ran one), and when the device comes online, a tab is shown, a live room reports a change of access, or `Ctrl+S` (`Cmd+S`, or `Ctrl+Shift+S`) asks.
 
 ## Live editing
 
@@ -78,7 +78,7 @@ While online and signed in, the open page joins its live room ([live-collaborati
 
 The app warns only when it is true:
 
-- **Signed out** (a status, shown once pages have text): the pages reach no account and are kept only in this browser; clearing site data deletes them. It can be dismissed for the tab and offers sign-in.
+- Signed out shows no standing warning. Private pages stay in this browser while storage works, and the other cases below still warn; pages opened through a public or unlisted link can reach the server.
 - This device could not write to its own storage (the last save failed): the latest changes exist only in the tab. A retry button saves again.
 - The browser offers no IndexedDB at all: what is written is lost when the tab closes.
 - Saved pages are still being read, and text has been typed: it is in memory until that finishes.
@@ -93,7 +93,7 @@ Blank 4 stores pages in a new IndexedDB database (`blank-pages`) and never chang
 
 When a new worker activates and finds an older version's cache, it looks at every open window. It never reloads a tab someone may be using.
 
-- **A visible tab is left alone.** A tab of this version shows "A new version of Blank is ready" with a Reload button, and Reload first saves what the tab holds and refuses if the device refused a save. A tab of the deployed version has only its toast.
+- **A visible tab is left alone.** A tab of this version shows "A newer version of the app is available, reload now?" with a Reload button, and Reload first saves what the tab holds and refuses if the device refused a save. A tab of the deployed version has only its toast.
 - **A hidden tab is reloaded** once it has stayed hidden for 2.5 seconds, its page has said nothing it holds is unsaved, and it is still hidden. The worker asks in two steps. A page of this version acknowledges at once (within 1.5 seconds, `ANSWER_WAIT_MS`), finishes the saves it still has running, and then gives its final answer; the worker waits up to 30 seconds (`FINAL_ANSWER_WAIT_MS`) for it and reloads only on a final "ready". A page that acknowledged and then says it is not ready, or gives no final answer in that time, is not reloaded. A deployed older page cannot acknowledge or answer; its silence is taken to mean nothing is pending, so it is reloaded after the quiet period without any confirmation. A hidden tab receives no typing, and the page writes each change to IndexedDB as it is made, so a slow save is waited for rather than cut off.
 - **A tab of this version that was visible when the update arrived keeps its notice until Reload is clicked.** It never reloads itself, however long it is later hidden.
 - **A first visit is not an update.** With no older cache, nothing is announced and nothing is reloaded.

@@ -6,8 +6,9 @@
 // commit it adds on top of prod is one of:
 //   - a commit on dev;
 //   - a cherry-pick of a commit on dev (the same change, by `git patch-id --stable`);
-//   - a release commit that only bumps the release version and edits docs/releases.md.
-// Merge commits pass only when they are on dev. See docs/releases.md for cherry-picked releases.
+//   - a release commit that only bumps the release version and edits docs/releases.md;
+//   - a merge of dev that takes dev's files exactly (its tree is the tree of a parent on dev).
+// Any other merge commit fails. See docs/releases.md for cherry-picked releases.
 
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -76,7 +77,7 @@ export function checkProdSource({ base, head, dev, cwd }) {
 	const results = [];
 	for (const commit of list(`${base}..${head}`)) {
 		const subject = run(['log', '-1', '--format=%s', commit]).trim();
-		const parents = run(['rev-list', '--parents', '-n', '1', commit]).trim().split(' ').length - 1;
+		const parents = run(['rev-list', '--parents', '-n', '1', commit]).trim().split(' ').slice(1);
 		let onDev = true;
 		try {
 			run(['merge-base', '--is-ancestor', commit, dev], { stdio: 'ignore' });
@@ -85,7 +86,8 @@ export function checkProdSource({ base, head, dev, cwd }) {
 		}
 		let reason = null;
 		if (onDev) reason = 'on dev';
-		else if (parents > 1) reason = null;
+		else if (parents.length > 1)
+			reason = takesDevTree(run, commit, parents, dev) ? 'merge that takes dev as is' : null;
 		else if (devPatchIds.has(patchId(cwd, commit))) reason = 'cherry-pick of a dev commit';
 		else if (isReleaseOnlyDiff(run(['diff', '--no-color', `${commit}^`, commit])))
 			reason = 'release version and notes only';
@@ -93,6 +95,20 @@ export function checkProdSource({ base, head, dev, cwd }) {
 		if (!reason) failures.push({ commit, subject });
 	}
 	return { results, failures };
+}
+
+/** Whether a merge commit's files are exactly those of one of its parents that is on dev. */
+function takesDevTree(run, commit, parents, dev) {
+	const tree = run(['rev-parse', `${commit}^{tree}`]).trim();
+	return parents.some((parent) => {
+		if (run(['rev-parse', `${parent}^{tree}`]).trim() !== tree) return false;
+		try {
+			run(['merge-base', '--is-ancestor', parent, dev], { stdio: 'ignore' });
+			return true;
+		} catch {
+			return false;
+		}
+	});
 }
 
 function patchId(cwd, commit) {

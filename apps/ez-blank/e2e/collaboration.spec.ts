@@ -183,20 +183,16 @@ test('deleting a page removes it from every tab, and a stale tab cannot bring it
 	}
 });
 
-test('signed out, pages stay in this browser, never reach the API, and say so', async ({
-	browser
-}) => {
+test('signed out, pages stay in this browser and never reach the API', async ({ browser }) => {
 	const requests: string[] = [];
 	const context = await browser.newContext();
 	await signedOut(context, requests);
 	const page = await open(context);
 	await editorOf(page).pressSequentially('Only here');
-	await expect(
-		page.getByRole('status').filter({ hasText: 'Not saved to an account' })
-	).toBeVisible();
 	await expect
 		.poll(async () => (await readStored(page)).map((entry) => entry.content))
 		.toEqual(['Only here']);
+	await expect(page.getByText('Not saved to an account')).toHaveCount(0);
 	expect(requests.filter((entry) => !entry.includes('/auth/'))).toEqual([]);
 
 	const other = await browser.newContext();
@@ -322,6 +318,10 @@ test('revoked access removes the page on the next sync, with unsent edits; a re-
 	await setOnline([page], false, server);
 	await typeAtEnd(page, ', edited offline');
 	server.unshare(pageId, accountB);
+	// Each keystroke is its own queued IndexedDB write; reloading before the last lands keeps only a prefix.
+	await expect
+		.poll(async () => (await readStored(page)).find((entry) => entry.id === pageId)?.content)
+		.toBe('Trip plans, edited offline');
 	await page.reload();
 	await expect(editorOf(page)).toHaveText('Trip plans, edited offline', { timeout: 10000 });
 
@@ -398,4 +398,34 @@ test('signing out sends unsent work first, and offline it asks before removing a
 	await expect
 		.poll(async () => (await readStored(page)).filter((entry) => entry.scope === accountA.userId))
 		.toEqual([]);
+});
+
+// Issue #49: Ctrl+S always answers, even when everything is already synced.
+test('Ctrl+S signed in with nothing pending reports Sync complete', async ({ context }) => {
+	const server = new FakeServer();
+	await server.attach(context, [accountA]);
+	await rememberSignIn(context, accountA);
+	const page = await open(context);
+	await editorOf(page).pressSequentially('Already synced');
+	await expect.poll(() => server.text([...server.pages.keys()][0] ?? '')).toBe('Already synced');
+	await expect
+		.poll(async () => (await readStored(page)).map((entry) => entry.pending))
+		.toEqual([false]);
+	const before = server.requests.length;
+	// Hold the sync pass open to see the shortcut answer before it finishes.
+	let release!: () => void;
+	const held = new Promise<void>((resolve) => (release = resolve));
+	await page.route('**/v1/pages/feed**', async (route) => {
+		await held;
+		await route.fallback();
+	});
+	await page.keyboard.press('Control+s');
+	await expect(page.getByText('Syncing…')).toBeVisible();
+	await expect(page.getByText('Sync complete')).toHaveCount(0);
+	release();
+	await expect(page.getByText('Sync complete')).toBeVisible();
+	// The shortcut starts a full pass of its own: the server sees a fresh feed request.
+	expect(server.requests.slice(before).some((request) => request.path === '/pages/feed')).toBe(
+		true
+	);
 });

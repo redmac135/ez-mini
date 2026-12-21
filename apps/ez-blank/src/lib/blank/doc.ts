@@ -1,14 +1,22 @@
 import * as Y from 'yjs';
+import {
+	derivePageTitle,
+	MAX_TITLE_LENGTH
+} from '../../../../../packages/editor/src/basic/page-title.ts';
+
+export {
+	derivePageTitle,
+	MAX_TITLE_LENGTH,
+	UNTITLED_PAGE
+} from '../../../../../packages/editor/src/basic/page-title.ts';
 
 /**
  * A page is one Yjs document with two texts. `content` is the page text. `title` is a custom
- * title, or empty while the title follows the first line of the text. The Worker validates the
+ * title, or empty while the title follows the first meaningful line of the text. The Worker validates the
  * same shape (apps/api/src/pages/crdt.ts), so nothing else may be added to the document.
  */
 export const DOC_CONTENT = 'content';
 export const DOC_TITLE = 'title';
-export const UNTITLED_PAGE = 'Untitled';
-export const MAX_TITLE_LENGTH = 48;
 
 export interface PageText {
 	title: string;
@@ -45,14 +53,6 @@ export function newPageDoc(): Y.Doc {
 	return new Y.Doc({ gc: true });
 }
 
-export function derivePageTitle(content: string): string {
-	const firstLine = content
-		.split('\n')
-		.map((line) => line.trim())
-		.find((line) => line.length > 0);
-	return firstLine ? firstLine.replace(/\s+/g, ' ').slice(0, MAX_TITLE_LENGTH) : UNTITLED_PAGE;
-}
-
 export function readPageText(doc: Y.Doc): PageText {
 	const content = doc.getText(DOC_CONTENT).toString();
 	const customTitle = doc.getText(DOC_TITLE).toString().trim();
@@ -64,7 +64,7 @@ export function setPageContent(doc: Y.Doc, content: string, origin: unknown) {
 	doc.transact(() => applyTextDiff(doc.getText(DOC_CONTENT), content), origin);
 }
 
-/** Sets a custom title, or clears it when the title is what the first line would give. */
+/** Sets a custom title, or clears it when it matches the derived title. */
 export function setPageTitle(doc: Y.Doc, title: string, origin: unknown) {
 	const content = doc.getText(DOC_CONTENT).toString();
 	const trimmed = title.trim().slice(0, MAX_TITLE_LENGTH);

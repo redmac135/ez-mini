@@ -1,5 +1,6 @@
 import { readJson } from '../http/json.ts';
 import { ApiError } from '../http/errors.ts';
+import { limitLoginEmail } from '../http/rate-limit.ts';
 import { supabaseAuth } from '../supabase/client.ts';
 import type { Env, RequestContext, StoredSession, SupabaseSessionResponse } from '../types.ts';
 import { getInitialUsername, persistInitialDisplayName } from './profile.ts';
@@ -22,6 +23,7 @@ export async function login(request: Request, env: Env) {
 		throw new ApiError(400, 'Email is required.');
 	}
 
+	await limitLoginEmail(email, env);
 	await supabaseAuth(env, '/otp', {
 		method: 'POST',
 		body: {

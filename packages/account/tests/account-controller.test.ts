@@ -1965,3 +1965,67 @@ test("two offline Blank tabs both follow another app's later switch once back on
 	first.destroy();
 	second.destroy();
 });
+
+test('Google sign-in and connection go to the provider only while online', async () => {
+	const originalWindow = globalThis.window;
+	const assigned: string[] = [];
+	Object.defineProperty(globalThis, 'window', {
+		configurable: true,
+		value: {
+			location: {
+				href: 'https://app.example.test/',
+				assign: (url: string) => assigned.push(url)
+			},
+			history: { state: null, replaceState() {} },
+			addEventListener() {},
+			removeEventListener() {}
+		}
+	});
+	let online = false;
+	const started: string[] = [];
+	const linked: string[] = [];
+	const notices: string[] = [];
+	const auth = createAuthClient({ activeSession: userA, sessions: [userA] });
+	auth.getOAuthStartUrl = (provider) => {
+		started.push(provider);
+		return `https://api.example.test/oauth/${provider}`;
+	};
+	auth.beginOAuthLink = async (provider) => {
+		linked.push(provider);
+		return { authorizationUrl: `https://accounts.google.test/${provider}` };
+	};
+	const account = createAccountDataController({
+		authClient: auth,
+		adapter: createDataAdapter(),
+		isOnline: () => online,
+		onNotice: (message) => notices.push(message),
+		channelName: 'account-controller-google'
+	});
+
+	try {
+		await account.initialize({ initialUser: userA });
+		account.startOAuthSignIn('google');
+		assert.equal(
+			account.getState().authMessage,
+			"You're offline. Connect to the internet to continue."
+		);
+		account.connectOAuthProvider('google');
+		assert.deepEqual(notices, ["You're offline. Connect to the internet to continue."]);
+		assert.deepEqual([started, linked, assigned], [[], [], []]);
+
+		online = true;
+		account.startOAuthSignIn('google');
+		assert.equal(account.getState().oauthBusyProvider, 'google');
+		account.connectOAuthProvider('google');
+		await waitFor(() => assigned.length === 2);
+		assert.deepEqual(started, ['google']);
+		assert.deepEqual(linked, ['google']);
+		assert.deepEqual(assigned, [
+			'https://api.example.test/oauth/google',
+			'https://accounts.google.test/google'
+		]);
+	} finally {
+		account.destroy();
+		Object.defineProperty(globalThis, 'window', { configurable: true, value: originalWindow });
+	}
+});

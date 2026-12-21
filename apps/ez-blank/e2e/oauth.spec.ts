@@ -59,6 +59,27 @@ const identities = [
 	}
 ];
 
+test('mock provider navigation is intercepted after the start page', async ({ page }) => {
+	await mockApi(page);
+	const start = page.waitForResponse((response) =>
+		response.url().includes('/auth/oauth/start?provider=github')
+	);
+	const provider = page.waitForResponse((response) =>
+		response.url().includes('/mock-oauth?provider=github')
+	);
+
+	await page.goto('http://localhost:1350/v1/auth/oauth/start?provider=github', {
+		waitUntil: 'commit'
+	});
+	const startResponse = await start;
+	expect(startResponse.status()).toBe(200);
+	const providerResponse = await provider;
+	expect(providerResponse.status()).toBe(200);
+	expect(providerResponse.request().isNavigationRequest()).toBe(true);
+	await expect(page).toHaveURL(/mock-oauth\?provider=github/);
+	await expect(page.getByRole('heading', { name: 'Mock provider authorization' })).toBeVisible();
+});
+
 test('login dialog starts a provider sign-in redirect', async ({ page }) => {
 	await mockApi(page);
 	await page.goto('/');
@@ -73,7 +94,7 @@ test('login dialog starts a provider sign-in redirect', async ({ page }) => {
 	await expect(page).toHaveURL(/mock-oauth\?provider=github/);
 });
 
-test('new users can start email, GitHub, or Microsoft sign-in', async ({ page }) => {
+test('new users can start email, Google, GitHub, or Microsoft sign-in', async ({ page }) => {
 	await mockApi(page);
 	await page.goto('/');
 	await expect(page.getByRole('textbox', { name: 'Markdown editor' })).toBeVisible();
@@ -81,9 +102,22 @@ test('new users can start email, GitHub, or Microsoft sign-in', async ({ page })
 	await page.getByRole('button', { name: 'Login' }).click();
 	const dialog = page.getByRole('dialog', { name: 'Login' });
 	await expect(dialog.getByLabel('Email')).toBeVisible();
+	await expect(dialog.getByRole('button', { name: 'Google' })).toBeVisible();
 	await expect(dialog.getByRole('button', { name: 'GitHub' })).toBeVisible();
 	await dialog.getByRole('button', { name: 'Microsoft' }).click();
 	await expect(page).toHaveURL(/mock-oauth\?provider=azure/);
+});
+
+test('login dialog starts a Google sign-in redirect', async ({ page }) => {
+	await mockApi(page);
+	await page.goto('/');
+	await expect(page.getByRole('textbox', { name: 'Markdown editor' })).toBeVisible();
+	await page.getByRole('button', { name: 'Open editor settings' }).click();
+	await page.getByRole('button', { name: 'Login' }).click();
+	await page.getByRole('dialog', { name: 'Login' }).getByRole('button', { name: 'Google' }).click();
+
+	await expect(page.getByRole('heading', { name: 'Mock provider authorization' })).toBeVisible();
+	await expect(page).toHaveURL(/mock-oauth\?provider=google/);
 });
 
 test('cold offline startup renders the editor and login stays local until reconnect', async ({
@@ -113,6 +147,7 @@ test('cold offline startup renders the editor and login stays local until reconn
 		login.getByText("You're offline. Connect to the internet to continue.")
 	).toBeVisible();
 	await login.getByRole('button', { name: 'GitHub' }).click();
+	await login.getByRole('button', { name: 'Google' }).click();
 	await expect(login).toBeVisible();
 	await expect(page).not.toHaveURL(/mock-oauth/);
 	await expect.poll(() => [sessionRequests, accountRequests, oauthRequests]).toEqual([0, 0, 0]);
@@ -553,6 +588,13 @@ for (const width of [375, 1024]) {
 		const connected = [
 			...identities,
 			{
+				id: 'google-identity',
+				provider: 'google',
+				displayName: 'Taylor',
+				email: 'taylor@example.com',
+				createdAt: null
+			},
+			{
 				id: 'microsoft-identity',
 				provider: 'azure',
 				displayName: null,
@@ -581,7 +623,7 @@ for (const width of [375, 1024]) {
 		await expect(
 			profile.locator('li').filter({ hasText: 'Email' }).getByRole('button', { name: 'Change' })
 		).toBeVisible();
-		for (const name of ['GitHub', 'Microsoft'])
+		for (const name of ['Google', 'GitHub', 'Microsoft'])
 			await expect(
 				profile.locator('li').filter({ hasText: name }).getByRole('button', { name: 'Disconnect' })
 			).toBeVisible();
@@ -803,10 +845,10 @@ test('profile display-name settings remain separate and cancel closes without sa
 	await expect(page.locator('.menu-stat')).toContainText('Taylor Chen');
 });
 
-test('Profile claims a unique public username separately from the display name', async ({
+test('issue #73: changing a username warns about public URLs and preserves the display name', async ({
 	page
 }) => {
-	let savedUsername: string | null = null;
+	let savedUsername: string | null = 'taylor-chen';
 	const usernameWrites: unknown[] = [];
 	await mockApi(
 		page,
@@ -856,12 +898,19 @@ test('Profile claims a unique public username separately from the display name',
 	await page.getByRole('button', { name: 'Profile' }).click();
 	const profile = page.getByRole('dialog', { name: 'Profile' });
 	const displayName = profile.getByRole('textbox', { name: 'Display name' });
-	const username = profile.getByRole('textbox', { name: 'Public username' });
+	const username = profile.getByRole('textbox', { name: 'Username' });
 	await expect(displayName).toHaveValue('Taylor Chen');
-	await expect(username).toHaveValue('');
+	await expect(username).toHaveValue('taylor-chen');
+	await expect(profile.getByText('Used in public page URLs.', { exact: false })).toHaveCount(0);
+	await expect(profile.getByText('Your public URL prefix', { exact: false })).toHaveCount(0);
 	await username.fill('Bob Marley');
-	await profile.getByRole('button', { name: 'Claim username' }).click();
-	await expect(profile.getByText('Your public URL prefix is /bob-marley/')).toBeVisible();
+	await profile.getByRole('button', { name: 'Change username' }).click();
+	const confirmation = page.getByRole('dialog', { name: 'Change username?' });
+	await expect(confirmation).toContainText('This will change all public page URLs.');
+	await confirmation.getByRole('button', { name: 'Cancel' }).click();
+	await expect(usernameWrites).toEqual([]);
+	await profile.getByRole('button', { name: 'Change username' }).click();
+	await confirmation.getByRole('button', { name: 'Change username' }).click();
 	await expect(displayName).toHaveValue('Taylor Chen');
 	await expect(usernameWrites).toEqual([{ username: 'Bob Marley' }]);
 	await profile.getByRole('button', { name: 'Done' }).click();
@@ -909,9 +958,12 @@ async function mockApi(
 		}
 		if (route.request().url().includes('/auth/oauth/start?')) {
 			const provider = new URL(route.request().url()).searchParams.get('provider');
+			const target = new URL('http://localhost:1350/v1/mock-oauth');
+			target.searchParams.set('provider', provider ?? '');
+			// Some Playwright runners do not route a request following a fulfilled 302.
 			await route.fulfill({
-				status: 302,
-				headers: { location: `http://localhost:1350/v1/mock-oauth?provider=${provider}` }
+				contentType: 'text/html',
+				body: `<script>window.location.replace(${JSON.stringify(target.href)})</script>`
 			});
 			return;
 		}

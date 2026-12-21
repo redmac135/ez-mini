@@ -13,7 +13,11 @@ export function parseCookies(header: string | null) {
 		if (!name) {
 			continue;
 		}
-		cookies.set(name, decodeURIComponent(valueParts.join('=')));
+		try {
+			cookies.set(name, decodeURIComponent(valueParts.join('=')));
+		} catch {
+			// A malformed cookie must not prevent unrelated cookies from being read.
+		}
 	}
 
 	return cookies;
@@ -27,20 +31,27 @@ export function setCookie(headers: Headers, name: string, value: string, env: En
 		'SameSite=Lax',
 		`Max-Age=${COOKIE_MAX_AGE_SECONDS}`
 	];
-	if (env.COOKIE_DOMAIN) {
-		parts.push(`Domain=${env.COOKIE_DOMAIN}`);
-		parts.push('Secure');
-	}
-
+	appendCookieScope(parts, env);
 	headers.append('set-cookie', parts.join('; '));
 }
 
 export function clearCookie(headers: Headers, name: string, env: Env) {
 	const parts = [`${name}=`, 'Path=/', 'HttpOnly', 'SameSite=Lax', 'Max-Age=0'];
-	if (env.COOKIE_DOMAIN) {
-		parts.push(`Domain=${env.COOKIE_DOMAIN}`);
-		parts.push('Secure');
-	}
-
+	appendCookieScope(parts, env);
 	headers.append('set-cookie', parts.join('; '));
+}
+
+function appendCookieScope(parts: string[], env: Env) {
+	if (env.COOKIE_DOMAIN) parts.push(`Domain=${env.COOKIE_DOMAIN}`);
+	let localHttp = false;
+	try {
+		const url = new URL(env.API_PUBLIC_URL ?? '');
+		localHttp =
+			env.ENVIRONMENT !== 'production' &&
+			url.protocol === 'http:' &&
+			['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+	} catch {
+		// Unknown configuration must not weaken the cookie's transport protection.
+	}
+	if (env.COOKIE_DOMAIN || !localHttp) parts.push('Secure');
 }

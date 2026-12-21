@@ -15,8 +15,9 @@ import { getProfile, updateProfile } from './auth/profile.ts';
 import { getUsername, updateUsername } from './auth/username.ts';
 import { beginEmailChange, completeEmailChange } from './auth/email-change.ts';
 import { getCorsHeaders, stripApiPrefix } from './http/cors.ts';
-import { ApiError } from './http/errors.ts';
+import { ApiError, publicErrorMessage } from './http/errors.ts';
 import { assertStateChangingRequestAllowed } from './http/guard.ts';
+import { limitRequest, RequestRateLimitError } from './http/rate-limit.ts';
 import { json } from './http/json.ts';
 import {
 	VERSION_PATH,
@@ -34,6 +35,7 @@ import {
 } from './pages/links.ts';
 import { handlePageShares, isPageSharePath } from './pages/shares.ts';
 import { handlePageLive, isPageLivePath, liveVersionHeaders } from './pages/live.ts';
+import { handleConnect } from './connect/routes.ts';
 import { handleJourney } from './journey/routes.ts';
 import { handleRepeat } from './repeat/routes.ts';
 import { handleSettings } from './settings/routes.ts';
@@ -46,7 +48,7 @@ export type { Env } from './types.ts';
 
 export default {
 	async fetch(request: Request, env: Env): Promise<Response> {
-		return handleRequest(request, env);
+		return handleRequest(request, { ...env, ENVIRONMENT: env.ENVIRONMENT ?? 'production' });
 	}
 };
 
@@ -76,6 +78,7 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
 		}
 
 		assertStateChangingRequestAllowed(request, env);
+		await limitRequest(request, env, path);
 		const context = await getRequestContext(request, env, responseHeaders);
 		if (request.method === 'GET' && path === '/auth/oauth/start') {
 			return await startOAuth(request, env, context, responseHeaders, 'sign-in');
@@ -179,11 +182,15 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
 		if (path === '/repeat/habits' || path === '/repeat/completions') {
 			return json(await handleRepeat(request, env, context, path), { headers: responseHeaders });
 		}
+		if (path === '/connect/records') {
+			return json(await handleConnect(request, env, context, path), { headers: responseHeaders });
+		}
 
 		return json({ error: 'Not found' }, { status: 404, headers: responseHeaders });
 	} catch (error) {
 		const status = error instanceof ApiError ? error.status : 500;
-		const message = error instanceof Error ? error.message : 'Unexpected error';
+		if (error instanceof RequestRateLimitError) responseHeaders.set('retry-after', '60');
+		const message = publicErrorMessage(error);
 		const details = error instanceof ApiError ? error.details : undefined;
 		return json({ ...details, error: message }, { status, headers: responseHeaders });
 	}
@@ -197,6 +204,7 @@ function isSyncPath(path: string) {
 		path.startsWith('/links/') ||
 		path === '/settings' ||
 		path.startsWith('/journey/') ||
-		path.startsWith('/repeat/')
+		path.startsWith('/repeat/') ||
+		path.startsWith('/connect/')
 	);
 }

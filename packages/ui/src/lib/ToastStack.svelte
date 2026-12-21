@@ -26,7 +26,8 @@
 			calc(env(safe-area-inset-top) + var(--space-7))
 		);
 		right: max(var(--space-4), env(safe-area-inset-right));
-		z-index: 40;
+		/* Above full-screen dialogs such as Search (1000), so a notice raised under one is seen. */
+		z-index: 1100;
 		display: flex;
 		flex-direction: column;
 		align-items: flex-end;

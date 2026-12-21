@@ -4,7 +4,7 @@
 	import ConnectedAccountsModal from './ConnectedAccountsModal.svelte';
 	import LoginModal from './LoginModal.svelte';
 	import Modal from './Modal.svelte';
-	type OAuthProvider = 'github' | 'azure';
+	import type { OAuthProvider } from '@ez/auth/providers';
 	type AuthIdentity = {
 		id: string;
 		provider: string;
@@ -190,7 +190,6 @@
 		displayNameSaving={state.displayNameSaving}
 		showUsername={state.usernameEnabled}
 		username={state.username}
-		usernameSlug={state.usernameSlug}
 		usernameDraft={state.usernameDraft}
 		usernameSaving={state.usernameSaving}
 		usernameError={state.usernameError}
