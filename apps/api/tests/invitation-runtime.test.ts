@@ -54,6 +54,7 @@ async function invite(
 			IDENTITY_UNLINKER: { className: 'IdentityUnlinkCoordinator', useSQLite: true }
 		},
 		bindings: {
+			ENVIRONMENT: 'test',
 			SUPABASE_URL: 'https://supabase.example.test',
 			SUPABASE_PUBLISHABLE_KEY: 'publishable',
 			CORS_ORIGINS: 'https://blank.ethanzhao.ca',

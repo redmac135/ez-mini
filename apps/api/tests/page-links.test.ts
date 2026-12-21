@@ -383,7 +383,7 @@ test('an edit grant is validated, appended and projected with the key hash and f
 		]
 	);
 	assert.equal(calls[2]?.authorization, 'Bearer publishable');
-	assert.equal(calls[2]?.body.p_author_label, 'Mango');
+	assert.equal(calls[2]?.body.p_author_label, 'Anonymous Mango');
 	assert.equal(calls[2]?.body.p_worker_key, 'worker-secret');
 	assert.equal('p_token' in (calls[2]?.body ?? {}), false);
 	assert.equal(calls[3]?.body.p_worker_key, 'worker-secret');
@@ -393,6 +393,45 @@ test('an edit grant is validated, appended and projected with the key hash and f
 		assert.equal(call.body.p_page_slug, 'trip-plans');
 		assert.equal(call.body.p_key_hash, hash);
 	}
+});
+
+test('security review: a signed-in visitor can edit a link without claiming an arbitrary author name', async () => {
+	await signInOwner();
+	const calls = mockSupabase(({ rpc }) => {
+		if (rpc === 'get_page_link_doc') return documentRecord('edit');
+		return { seq: '1', revision: 2 };
+	});
+	const response = await request(`/links/${PAGE_ID}/doc?username=bob-marley&page=trip-plans`, {
+		method: 'POST',
+		author: 'Account user',
+		linkKey: KEY,
+		session: true,
+		body: { update: editUpdate(), client_id: 55 }
+	});
+	assert.equal(response.status, 200);
+	assert.equal(
+		calls.find(({ rpc }) => rpc === 'append_page_link_update')?.body.p_author_label,
+		'Anonymous'
+	);
+});
+
+test('security review: anonymous link edits cannot claim an arbitrary author name', async () => {
+	const calls = mockSupabase(({ rpc }) => {
+		if (rpc === 'get_page_link_doc') return documentRecord('edit');
+		return { seq: '1', revision: 2 };
+	});
+	const response = await request(`/links/${PAGE_ID}/doc?username=bob-marley&page=trip-plans`, {
+		method: 'POST',
+		author: 'Bob Marley',
+		linkKey: KEY,
+		body: { update: editUpdate(), client_id: 55 }
+	});
+	assert.equal(response.status, 400);
+	assert.deepEqual(await response.json(), { error: 'Invalid anonymous author name.' });
+	assert.equal(
+		calls.some(({ rpc }) => rpc === 'append_page_link_update'),
+		false
+	);
 });
 
 test('a revoked or wrong key gets the database not-found answer, the same as no access', async () => {

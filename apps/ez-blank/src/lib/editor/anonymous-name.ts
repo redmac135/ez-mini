@@ -1,34 +1,6 @@
+import { ANONYMOUS_FRUITS } from '../../../../../packages/editor/src/basic/anonymous-author.ts';
+
 const STORAGE_KEY = 'ez.blank.anonymous-fruit-name.v1';
-const FRUITS = [
-	'Apple',
-	'Apricot',
-	'Banana',
-	'Blueberry',
-	'Cherry',
-	'Clementine',
-	'Coconut',
-	'Date',
-	'Fig',
-	'Grape',
-	'Guava',
-	'Kiwi',
-	'Lemon',
-	'Lime',
-	'Mango',
-	'Melon',
-	'Olive',
-	'Orange',
-	'Papaya',
-	'Peach',
-	'Pear',
-	'Pineapple',
-	'Plum',
-	'Pomegranate',
-	'Raspberry',
-	'Strawberry',
-	'Tangerine',
-	'Watermelon'
-] as const;
 
 export interface NameStorage {
 	getItem(key: string): string | null;
@@ -38,10 +10,10 @@ export interface NameStorage {
 /** Stable per-browser anonymous identity; it is a label, never an authentication credential. */
 export function getAnonymousFruitName(storage: NameStorage, random = crypto): string {
 	const existing = storage.getItem(STORAGE_KEY);
-	if (existing && (FRUITS as readonly string[]).includes(existing)) return existing;
+	if (existing && (ANONYMOUS_FRUITS as readonly string[]).includes(existing)) return existing;
 	const value = new Uint32Array(1);
 	random.getRandomValues(value);
-	const name = FRUITS[value[0]! % FRUITS.length]!;
+	const name = ANONYMOUS_FRUITS[value[0]! % ANONYMOUS_FRUITS.length]!;
 	storage.setItem(STORAGE_KEY, name);
 	return name;
 }

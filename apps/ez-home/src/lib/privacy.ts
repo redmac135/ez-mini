@@ -18,9 +18,9 @@ export const PRIVACY_SECTIONS: readonly Section[] = [
 		blocks: [
 			{
 				paragraph: [
-					'ez-mini is a set of small apps, Blank, Repeat and Journey among them, made by Ethan Zhao. ' +
-						'This policy covers the apps, this site at mini.ethanzhao.ca and the API at ' +
-						'mini.api.ethanzhao.ca. "We" means Ethan Zhao.'
+					'ez-mini is a set of small apps, Blank, Repeat, Journey and ez-connect among them, made by ' +
+						'Ethan Zhao. This policy covers the apps, this site at mini.ethanzhao.ca and the API ' +
+						'at mini.api.ethanzhao.ca. "We" means Ethan Zhao.'
 				]
 			}
 		]
@@ -79,7 +79,12 @@ export const PRIVACY_SECTIONS: readonly Section[] = [
 							'had open.'
 					],
 					[{ strong: 'Repeat:' }, ' your habits and the days you completed them.'],
-					[{ strong: 'Journey:' }, ' your journal entries.']
+					[{ strong: 'Journey:' }, ' your journal entries.'],
+					[
+						{ strong: 'ez-connect:' },
+						' the people you add (names, ways to reach them, birthdays, cities, time zones and ' +
+							'notes), how often you want to keep in touch, and the check-ins and meetups you log.'
+					]
 				]
 			},
 			{

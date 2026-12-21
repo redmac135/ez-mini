@@ -1,8 +1,14 @@
+import type { OAuthProvider } from '@ez/auth/providers';
+
 export interface Env {
 	SESSIONS: KVNamespace;
 	IDENTITY_UNLINKER: DurableObjectNamespace;
 	/** Each device's sign-in sessions; see auth/device-sessions.ts. */
 	DEVICE_SESSIONS: DurableObjectNamespace;
+	DEVICE_REQUEST_LIMIT?: RateLimit;
+	LOGIN_REQUEST_LIMIT?: RateLimit;
+	LOGIN_EMAIL_LIMIT?: RateLimit;
+	LINK_WRITE_LIMIT?: RateLimit;
 	SUPABASE_URL: string;
 	SUPABASE_PUBLISHABLE_KEY: string;
 	RESEND_API_KEY?: string;
@@ -83,7 +89,7 @@ export interface SupabaseUserProfile {
 export interface OAuthFlow {
 	flowId: string;
 	deviceId: string;
-	provider: 'github' | 'azure';
+	provider: OAuthProvider;
 	intent: 'sign-in' | 'link';
 	codeVerifier: string;
 	returnTo: string;
@@ -117,6 +123,17 @@ export interface RemoteJourneyEntry {
 	id: string;
 	user_id: string;
 	text: string;
+	created_at: string;
+	updated_at: string;
+	sync_updated_at: string;
+	deleted_at: string | null;
+}
+
+export interface RemoteConnectRecord {
+	id: string;
+	user_id: string;
+	kind: 'contact' | 'interaction';
+	data: Record<string, unknown>;
 	created_at: string;
 	updated_at: string;
 	sync_updated_at: string;

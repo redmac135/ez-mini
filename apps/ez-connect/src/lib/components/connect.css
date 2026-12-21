@@ -1,0 +1,271 @@
+/* Shared pieces of the ez-connect screens. Built from @ez/design tokens. */
+
+.ec-screen {
+	box-sizing: border-box;
+	width: min(100%, 40rem);
+	min-height: 100dvh;
+	margin: 0 auto;
+	padding-top: env(safe-area-inset-top);
+	padding-bottom: calc(env(safe-area-inset-bottom) + var(--space-6));
+	font-size: var(--font-size-md);
+}
+
+.ec-header {
+	position: sticky;
+	top: 0;
+	z-index: 5;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-2);
+	min-height: 3.5rem;
+	padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4);
+	background: var(--color-bg);
+}
+
+.ec-header h1 {
+	margin: 0;
+	font-size: 1rem;
+	font-weight: var(--font-weight-bold);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.ec-header.form-header {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+	padding: var(--space-2) var(--space-4);
+	border-bottom: 1px solid var(--color-border);
+}
+
+.ec-header.form-header h1 {
+	font-size: var(--font-size-xl);
+	text-align: center;
+}
+
+.ec-header.form-header > :last-child {
+	justify-self: end;
+}
+
+.ec-icon-button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex: none;
+	width: 2.5rem;
+	height: 2.5rem;
+	padding: 0;
+	border: 0;
+	border-radius: var(--radius-1);
+	background: transparent;
+	color: inherit;
+	cursor: pointer;
+}
+
+.ec-icon-button:hover,
+.ec-row:hover,
+.ec-secondary:hover:not(:disabled) {
+	background: var(--color-hover);
+}
+
+.ec-text-button {
+	padding: var(--space-2) var(--space-1);
+	border: 0;
+	background: transparent;
+	color: var(--color-muted);
+	font: inherit;
+	cursor: pointer;
+}
+
+.ec-primary,
+.ec-secondary {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: var(--space-2);
+	box-sizing: border-box;
+	min-height: 2.75rem;
+	padding: 0 var(--space-4);
+	border: 1px solid var(--color-fg);
+	border-radius: var(--radius-2);
+	background: var(--color-fg);
+	color: var(--color-bg);
+	font: inherit;
+	font-weight: 500;
+	text-decoration: none;
+	cursor: pointer;
+}
+
+.ec-secondary {
+	border-color: var(--color-border);
+	background: transparent;
+	color: var(--color-fg);
+	font-weight: var(--font-weight-normal);
+}
+
+.ec-primary:disabled {
+	border-color: transparent;
+	background: var(--color-subtle);
+	cursor: default;
+}
+
+.ec-primary.small,
+.ec-secondary.small {
+	min-height: 2.25rem;
+	padding: 0 var(--space-3);
+	border-radius: var(--radius-1);
+	font-size: var(--font-size-sm);
+}
+
+.ec-section-label {
+	margin: 0;
+	padding: var(--space-5) var(--space-4) var(--space-2);
+	color: var(--color-subtle);
+	font-size: var(--font-size-2xs);
+	font-weight: var(--font-weight-normal);
+	letter-spacing: var(--letter-spacing-count);
+	text-transform: uppercase;
+}
+
+.ec-field {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	color: var(--color-subtle);
+	font-size: var(--font-size-2xs);
+	letter-spacing: var(--letter-spacing-count);
+	text-transform: uppercase;
+}
+
+.ec-field > :not(span) {
+	text-transform: none;
+	letter-spacing: 0;
+}
+
+.ec-input {
+	box-sizing: border-box;
+	width: 100%;
+	min-height: 2.75rem;
+	padding: var(--space-3);
+	border: 1px solid var(--color-border);
+	border-radius: var(--radius-2);
+	background: transparent;
+	color: var(--color-fg);
+	font: inherit;
+	font-size: 16px;
+	letter-spacing: 0;
+	text-transform: none;
+}
+
+.ec-input:focus {
+	border-color: var(--color-fg);
+	outline: none;
+}
+
+.ec-hint {
+	color: var(--color-muted);
+	font-size: var(--font-size-sm);
+	letter-spacing: 0;
+	text-transform: none;
+}
+
+.ec-chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+}
+
+.ec-chip {
+	min-height: 2.25rem;
+	padding: var(--space-2) var(--space-3);
+	border: 1px solid var(--color-border);
+	border-radius: var(--radius-round);
+	background: transparent;
+	color: var(--color-muted);
+	font: inherit;
+	font-size: var(--font-size-sm);
+	white-space: nowrap;
+	cursor: pointer;
+}
+
+.ec-chip:hover {
+	background: var(--color-hover);
+	color: var(--color-fg);
+}
+
+.ec-chip[aria-pressed='true'] {
+	border-color: var(--color-fg);
+	background: var(--color-fg);
+	color: var(--color-bg);
+}
+
+.ec-avatar {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex: none;
+	box-sizing: border-box;
+	width: 2.25rem;
+	height: 2.25rem;
+	border: 1px solid var(--color-border);
+	border-radius: var(--radius-round);
+	color: var(--color-muted);
+	font-size: var(--font-size-2xs);
+}
+
+.ec-dot {
+	display: inline-block;
+	flex: none;
+	width: 0.5rem;
+	height: 0.5rem;
+	border-radius: var(--radius-round);
+	background: var(--color-warning);
+}
+
+.ec-warning-text {
+	color: var(--color-warning);
+}
+
+.ec-muted {
+	color: var(--color-muted);
+}
+
+.ec-bottom-bar {
+	position: fixed;
+	right: 0;
+	bottom: 0;
+	left: 0;
+	z-index: 6;
+	display: flex;
+	justify-content: center;
+	padding: var(--space-3) var(--space-4) calc(var(--space-3) + env(safe-area-inset-bottom));
+	border-top: 1px solid var(--color-border);
+	background: var(--color-bg);
+}
+
+.ec-bottom-bar > div {
+	display: flex;
+	gap: var(--space-2);
+	width: min(100%, 38rem);
+}
+
+.ec-bottom-bar .ec-primary {
+	flex: 1;
+	min-height: 3rem;
+}
+
+.ec-bottom-bar .ec-secondary {
+	width: 3rem;
+	min-height: 3rem;
+	padding: 0;
+}
+
+.ec-visually-hidden {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip: rect(0 0 0 0);
+	white-space: nowrap;
+}

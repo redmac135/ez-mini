@@ -16,6 +16,7 @@
 		consumeQueuedAppUpdatedNotice
 	} from '$lib/pwa-update-notice';
 	import { downloadPdf } from '$lib/editor/pdf-download';
+	import { appShortcutFor } from '$lib/editor/shortcuts';
 	import {
 		clearCachedAuthSessionForUser as clearCachedAuthSessionForUserInStorage,
 		readCachedAuthSession as readCachedAuthSessionFromStorage,
@@ -412,7 +413,9 @@
 	$: activePage =
 		workspace && hydrated ? (pages.find((page) => page.id === activePageId) ?? null) : null;
 	/** What the editor shows: the page, or before IndexedDB answers, its picture. */
-	$: shownPage = activePage ?? placeholderPage(snapshot, preHydration);
+	// activePageId is passed in, not read inside, so the reactive statement reruns when it changes:
+	// otherwise the pre-hydration editor is keyed '' and remounts, dropping typing, once the id is set.
+	$: shownPage = activePage ?? placeholderPage(snapshot, preHydration, activePageId);
 	$: visiblePages = pages;
 	$: activeText = shownPage.content;
 	$: hasDocumentContent = activeText.length > 0;
@@ -432,9 +435,13 @@
 	$: editingBlocked = loadFailed && !hydrated;
 	$: readOnly = editingBlocked || shownPage.access === 'view';
 
-	function placeholderPage(picture: PageSnapshot | null, typed: typeof preHydration): PageView {
+	function placeholderPage(
+		picture: PageSnapshot | null,
+		typed: typeof preHydration,
+		activeId: string
+	): PageView {
 		const content = typed?.text ?? picture?.content ?? '';
-		const pageId = typed?.pageId ?? picture?.pageId ?? activePageId;
+		const pageId = typed?.pageId ?? picture?.pageId ?? activeId;
 		return {
 			id: pageId,
 			title: picture?.title ?? 'Untitled',
@@ -605,18 +612,47 @@
 	}
 
 	function requestImmediateSync(options: { showSuccessNotice?: boolean } = {}) {
-		if (!device || !authUser) return;
+		const notify = !!options.showSuccessNotice;
+		if (!device) return;
+		// Signed out, only pages opened through a public link ever reach a server.
+		const syncable = !!authUser || !!shownPage.link;
 		if (!isBrowserOnline()) {
-			appSyncStatus = 'offline';
+			if (authUser) appSyncStatus = 'offline';
+			if (notify) {
+				showStatusNotice(
+					syncable
+						? 'Offline. Changes will sync when you reconnect.'
+						: 'Offline. Sign in to sync pages across devices.'
+				);
+			}
 			return;
 		}
+		if (!authUser && !notify) return;
 		const scope = currentScope();
-		void device.syncNow(scope).then((state) => {
-			if (!options.showSuccessNotice || scope !== currentScope()) return;
-			showStatusNotice(
-				state?.error ? getErrorMessage(state.error, 'Unable to sync pages.') : 'Sync complete'
-			);
-		});
+		const target = device;
+		// A stalled request or lock must not leave the shortcut silent.
+		if (notify) showStatusNotice('Syncing…');
+		void (async () => {
+			// Sync reads what is on the device, so edits still being written go first.
+			await workspace?.flush().catch(() => {});
+			const state = await target.syncNow(scope);
+			if (!notify || scope !== currentScope()) return;
+			if (state?.error) {
+				showStatusNotice(getErrorMessage(state.error, 'Unable to sync pages.'));
+			} else if (localSaveFailed || savingBlocked) {
+				showStatusNotice('Some edits are not saved on this device yet, so sync is incomplete.');
+			} else if ((await target.unsyncedPages(scope, { sharedOnly: !authUser })) > 0) {
+				showStatusNotice('Sync finished, but some changes are still pending.');
+			} else if (!authUser) {
+				showStatusNotice(
+					visiblePages.some((page) => page.link)
+						? 'Shared pages synced. Sign in to sync your other pages across devices.'
+						: 'Sign in to sync pages across devices.'
+				);
+			} else {
+				showStatusNotice('Sync complete');
+			}
+		})();
 	}
 
 	// Accounts that are signed in but not shown keep syncing, and say so when they cannot.
@@ -725,6 +761,61 @@
 		selectPage(pageId);
 		searchOpen = false;
 		searchQuery = '';
+	}
+
+	let pageAddressRequest: AbortController | null = null;
+	let managedPageAddress = '';
+	let addressContext = '';
+	$: {
+		const nextAddressContext = JSON.stringify([
+			authUser?.userId,
+			authUser?.sessionId,
+			workspace?.scope,
+			activePageId,
+			hydrated,
+			pendingPublicLink ? linkState : null
+		]);
+		if (nextAddressContext !== addressContext) {
+			addressContext = nextAddressContext;
+			if (!pendingPublicLink || linkState === 'ready') void updatePageAddress(activePageId);
+		}
+	}
+
+	async function updatePageAddress(pageId: string) {
+		pageAddressRequest?.abort();
+		if (browser && managedPageAddress && window.location.pathname === managedPageAddress) {
+			const url = new URL(
+				`/${window.location.search}${window.location.hash}`,
+				window.location.href
+			);
+			replaceState(resolve(appRouteFor(url)), appPage.state);
+		}
+		managedPageAddress = '';
+		if (!browser || !workspace || !authUser || !hydrated || !isBrowserOnline()) return;
+		if (device?.scope !== authUser.userId || window.location.search || window.location.hash) return;
+		const page = workspace.page(pageId);
+		if (!page || page.access !== 'owner' || page.draft || page.link) return;
+		const accountId = authUser.userId;
+		const controller = new AbortController();
+		pageAddressRequest = controller;
+		const [settings, address] = await Promise.allSettled([
+			pageLinkSharingApi.listLinks(pageId, controller.signal),
+			pageLinkSharingApi.getPageSlug(pageId, controller.signal)
+		]);
+		if (
+			controller.signal.aborted ||
+			activePageId !== pageId ||
+			authUser?.userId !== accountId ||
+			device?.scope !== accountId ||
+			window.location.search ||
+			window.location.hash
+		)
+			return;
+		if (settings.status !== 'fulfilled' || address.status !== 'fulfilled') return;
+		if (settings.value.public === 'private' || !address.value.username_slug || !address.value.slug)
+			return;
+		managedPageAddress = `/${address.value.username_slug}/${address.value.slug}`;
+		replaceState(resolve(managedPageAddress as `/${string}`), appPage.state);
 	}
 
 	function selectPage(pageId: string, options: { quiet?: boolean } = {}) {
@@ -868,32 +959,6 @@
 		if (addToAccount && ids.length > 0) await device.importAnonymous(scope, ids);
 	}
 
-	// Signed out, nothing reaches an account: the pages live only in this browser, and a
-	// private window or cleared site data takes them. Said while that is true.
-	let anonymousNoticeDismissed = false;
-	if (browser) {
-		try {
-			anonymousNoticeDismissed = sessionStorage.getItem('blank-anonymous-notice') === 'dismissed';
-		} catch {
-			anonymousNoticeDismissed = false;
-		}
-	}
-	$: anonymousUnsaved =
-		hydrated &&
-		!authUser &&
-		!accountState.contextTransition &&
-		!anonymousNoticeDismissed &&
-		pages.some((page) => !page.draft && !page.link && page.content.trim() !== '');
-
-	function dismissAnonymousNotice() {
-		anonymousNoticeDismissed = true;
-		try {
-			sessionStorage.setItem('blank-anonymous-notice', 'dismissed');
-		} catch {
-			// The notice stays dismissed for this page load.
-		}
-	}
-
 	function retryLocalSave() {
 		void workspace?.retrySaves();
 	}
@@ -1026,25 +1091,24 @@
 				linkState = 'ready';
 				return;
 			}
-			const existing = workspace.page(resolved.page_id);
-			if (existing && !existing.link) {
-				// Never replace an owned or account-shared page with a public-link copy.
-				selectPage(existing.id);
-				linkState = 'ready';
-				return;
-			}
 			const now = new Date().toISOString();
-			const meta = await device.addLinkPage({
-				id: resolved.page_id,
-				access: resolved.role,
-				link,
-				createdAt: now,
-				updatedAt: resolved.updated_at || now
-			});
-			if (!meta) throw new Error('This page is unavailable. Ask the owner to try again.');
-			await workspace.refresh();
-			selectPage(resolved.page_id);
-			linkState = 'ready';
+			while (true) {
+				const meta = await device.addLinkPage({
+					id: resolved.page_id,
+					access: resolved.role,
+					link,
+					createdAt: now,
+					updatedAt: resolved.updated_at || now
+				});
+				if (!meta) throw new Error('This page is unavailable. Ask the owner to try again.');
+				const current: PageWorkspace | null = workspace;
+				if (!current || current.scope !== meta.scope) continue;
+				await current.refresh();
+				if (workspace !== current) continue;
+				selectPage(resolved.page_id);
+				linkState = 'ready';
+				break;
+			}
 		} catch (error) {
 			linkState = isBrowserOnline() ? 'error' : 'offline';
 			linkLoadError = getErrorMessage(error, 'Could not open this page link. Retry when online.');
@@ -1105,6 +1169,7 @@
 	}
 
 	function closeShare(restoreFocus = true) {
+		if (shareContext?.mode === 'owner') void updatePageAddress(shareContext.pageId);
 		shareContext = null;
 		if (restoreFocus) shareButton?.focus();
 		scheduleChromeHide();
@@ -1317,6 +1382,21 @@
 	}
 
 	function handleWindowKeydown(event: KeyboardEvent) {
+		// These work under every dialog and always replace the browser's own save and print.
+		const shortcut = appShortcutFor(event);
+		if (shortcut === 'sync') {
+			event.preventDefault();
+			requestImmediateSync({ showSuccessNotice: true });
+			return;
+		}
+		if (shortcut === 'export-pdf') {
+			event.preventDefault();
+			if (shareContext || exportOpen) return;
+			searchOpen = false;
+			searchQuery = '';
+			void openExport();
+			return;
+		}
 		if (shareContext) return;
 		if (exportOpen) {
 			if (event.key === 'Escape') {
@@ -1354,12 +1434,6 @@
 		if (isCtrlShiftShortcut && event.key.toLowerCase() === 'n') {
 			event.preventDefault();
 			addPage();
-			return;
-		}
-
-		if (isCtrlShiftShortcut && event.key.toLowerCase() === 's') {
-			event.preventDefault();
-			requestImmediateSync({ showSuccessNotice: true });
 			return;
 		}
 
@@ -1866,7 +1940,7 @@
 		</Navbar>
 	</div>
 
-	{#if localSaveFailed || savingBlocked || inactiveUnsynced.length > 0 || anonymousUnsaved || updateAvailable || !storeDurable}
+	{#if localSaveFailed || savingBlocked || inactiveUnsynced.length > 0 || updateAvailable || !storeDurable}
 		<div class="save-warnings">
 			{#if localSaveFailed}
 				<div class="save-warning" role="alert">
@@ -1888,18 +1962,8 @@
 			{#if updateAvailable}
 				<!-- A status, not an alert: nothing is wrong, and nothing is lost by waiting. -->
 				<div class="save-warning" role="status">
-					A new version of Blank is ready. This tab keeps running the version it loaded, and your
-					pages are saved on this device. Reload to update.
+					A newer version of the app is available, reload now?
 					<Button size="sm" onclick={() => void reloadToUpdate()}>Reload</Button>
-				</div>
-			{/if}
-			{#if anonymousUnsaved}
-				<!-- A standing notice, not an interruption: a status, where the rest are alerts. -->
-				<div class="save-warning" role="status">
-					Not saved to an account. You are signed out, so these pages are kept only in this browser;
-					clearing site data or closing a private window deletes them.
-					<Button size="sm" onclick={() => void openLoginOrAccountList()}>Sign in</Button>
-					<Button size="sm" onclick={dismissAnonymousNotice}>Dismiss</Button>
 				</div>
 			{/if}
 			{#if inactiveUnsynced.length > 0}

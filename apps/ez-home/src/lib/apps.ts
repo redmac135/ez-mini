@@ -22,8 +22,9 @@ export const MINI_APPS: readonly MiniApp[] = [
 		url: 'https://journey.ethanzhao.ca'
 	},
 	{
-		name: 'Connect',
-		description: 'Keep in touch with the people who matter.'
+		name: 'ez-connect',
+		description: 'Keep in touch with the people who matter.',
+		url: 'https://connect.ethanzhao.ca'
 	}
 ];
 

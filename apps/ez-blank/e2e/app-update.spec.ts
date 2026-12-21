@@ -69,7 +69,9 @@ async function openWithText(context: Parameters<typeof mockAnonymous>[0], text: 
 }
 
 const updateNotice = (page: Page) =>
-	page.getByRole('status').filter({ hasText: 'A new version of Blank is ready' });
+	page
+		.getByRole('status')
+		.filter({ hasText: 'A newer version of the app is available, reload now?' });
 
 test.describe('a newer version of the app takes over', () => {
 	test('a visible tab is told, keeps running, and reloads only when asked', async ({ context }) => {
@@ -78,6 +80,10 @@ test.describe('a newer version of the app takes over', () => {
 		await tellUpdateReady(page);
 
 		await expect(updateNotice(page)).toBeVisible();
+		// Issue #71 requires the concise update prompt while preserving the Reload action.
+		await expect(updateNotice(page)).toHaveText(
+			'A newer version of the app is available, reload now? Reload'
+		);
 		await page.waitForTimeout(3500);
 		expect(await isSamePage(page), 'a visible tab is not reloaded by itself').toBe(true);
 		await expect(editorOf(page)).toContainText('before the update');
