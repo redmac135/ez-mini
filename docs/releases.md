@@ -6,6 +6,21 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 `pnpm release:check` fails when the newest section below does not match the code.
 
+## v0.2.1
+
+| Component          | Version                                |
+| ------------------ | -------------------------------------- |
+| Apps               | 0.2.1                                  |
+| API Worker         | 0.2.1                                  |
+| Sync protocol      | 2 (oldest supported: 1)                |
+| Database migration | `20261216000000_blank_page_client_ids` |
+| Local data         | Blank 1, Repeat 3, Journey 3           |
+
+- Home: [mini.ethanzhao.ca](https://mini.ethanzhao.ca) lists Blank, Repeat and Journey, and holds the privacy policy at `/privacy` that Google's OAuth consent screen links to. It is a static site with no API calls, deployed to the Cloudflare Pages project `ez-home`.
+- Releases: a pull request into `prod` may also be a cherry-pick of `dev` commits plus a release version bump; **Require source branch dev** checks each commit (`scripts/prod-pr-source.mjs`).
+
+Deploy notes: cherry-picked from `dev` onto v0.2.0, so the Worker and the other apps redeploy unchanged apart from the version, and no migration runs. The release that `dev` was preparing as v0.2.1 becomes v0.2.2.
+
 ## v0.2.0
 
 | Component          | Version                                |
