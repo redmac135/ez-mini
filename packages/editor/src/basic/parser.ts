@@ -69,7 +69,31 @@ export function normalizeText(rawText: string): string {
 	return rawText.replace(/\r\n?/g, '\n');
 }
 
+/**
+ * A picture on a line of its own: `![caption](src)`. The line keeps its text, so offsets,
+ * undo and sync are unchanged; the editor draws the picture above it and asks the host to
+ * turn `src` (such as `photo:<id>`) into a URL it can show.
+ */
+export const IMAGE_LINE_PATTERN = /^!\[([^\]\n]*)\]\(([^()\s]+)\)[ \t]*$/;
+
+export function parseImageLine(raw: string): { alt: string; src: string } | null {
+	const match = IMAGE_LINE_PATTERN.exec(raw);
+	return match ? { alt: match[1], src: match[2] } : null;
+}
+
 export function renderEditorLine(line: EditorLine): string {
+	const image = line.kind === 'paragraph' ? parseImageLine(line.raw) : null;
+	if (image) {
+		const altEnd = 2 + image.alt.length;
+		const source =
+			`<span class="syntax-marker">![</span>${renderEditorText(image.alt)}` +
+			`<span class="syntax-marker image-target">${escapeHtml(line.raw.slice(altEnd))}</span>`;
+		return (
+			`<div class="line image" data-line-id="${line.id}">` +
+			`<span class="image-frame" contenteditable="false"><img data-src="${escapeAttribute(image.src)}" alt="${escapeAttribute(image.alt)}" draggable="false"></span>` +
+			`<span class="image-source">${source}</span></div>`
+		);
+	}
 	const prefix = line.prefixRange ? renderEditorText(line.prefix) : '';
 	const content = line.kind.startsWith('code_')
 		? renderEditorText(line.raw.slice(line.prefix.length))
@@ -724,6 +748,10 @@ function renderEditorText(text: string): string {
 
 function escapeHtml(text: string): string {
 	return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function escapeAttribute(text: string): string {
+	return escapeHtml(text).replace(/"/g, '&quot;');
 }
 
 function escapeHtmlForClipboard(text: string): string {

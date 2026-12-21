@@ -234,6 +234,9 @@ importers:
       '@ez/editor':
         specifier: workspace:*
         version: link:../../packages/editor
+      '@ez/media':
+        specifier: workspace:*
+        version: link:../../packages/media
       '@ez/sync':
         specifier: workspace:*
         version: link:../../packages/sync
@@ -360,6 +363,8 @@ importers:
       svelte:
         specifier: ^5.0.0
         version: 5.55.5(@typescript-eslint/types@8.59.1)
+
+  packages/media: {}
 
   packages/sync: {}
 

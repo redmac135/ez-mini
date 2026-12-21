@@ -10,7 +10,12 @@ const STATE_CHANGING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
  * a foreign Origin is refused, and so is any body that is not JSON (a form post cannot send
  * JSON without a preflight). Placing it in the router covers routes added later.
  */
-export function assertStateChangingRequestAllowed(request: Request, env: Env) {
+export function assertStateChangingRequestAllowed(
+	request: Request,
+	env: Env,
+	/** A photo upload, whose body is the image; its Origin is still checked. */
+	allowImageBody = false
+) {
 	if (!STATE_CHANGING.has(request.method)) return;
 
 	if (request.headers.has('origin')) {
@@ -26,7 +31,7 @@ export function assertStateChangingRequestAllowed(request: Request, env: Env) {
 		}
 	}
 
-	if (hasBody(request)) {
+	if (hasBody(request) && !allowImageBody) {
 		const contentType = request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
 		if (contentType !== 'application/json') throw new ApiError(415, 'Expected a JSON request.');
 	}

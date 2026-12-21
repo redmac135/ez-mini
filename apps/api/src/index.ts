@@ -39,6 +39,7 @@ import { handleConnect } from './connect/routes.ts';
 import { handleJourney } from './journey/routes.ts';
 import { handleRepeat } from './repeat/routes.ts';
 import { handleSettings } from './settings/routes.ts';
+import { handlePhoto, isPhotoPath, isPhotoUpload } from './photos/routes.ts';
 import type { Env } from './types.ts';
 export { DeviceSessions } from './auth/device-sessions.ts';
 export { IdentityUnlinkCoordinator } from './auth/identity-unlink-coordinator.ts';
@@ -77,7 +78,7 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
 			);
 		}
 
-		assertStateChangingRequestAllowed(request, env);
+		assertStateChangingRequestAllowed(request, env, isPhotoUpload(request, path));
 		await limitRequest(request, env, path);
 		const context = await getRequestContext(request, env, responseHeaders);
 		if (request.method === 'GET' && path === '/auth/oauth/start') {
@@ -184,6 +185,9 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
 		}
 		if (path === '/connect/records') {
 			return json(await handleConnect(request, env, context, path), { headers: responseHeaders });
+		}
+		if (isPhotoPath(path)) {
+			return await handlePhoto(request, env, context, path, responseHeaders);
 		}
 
 		return json({ error: 'Not found' }, { status: 404, headers: responseHeaders });

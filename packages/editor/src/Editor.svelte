@@ -37,6 +37,13 @@
 		remoteCursors?: RemoteCursor[];
 		/** Take the caret when the editor appears. Off when the page changed without the person asking. */
 		autofocus?: boolean;
+		/**
+		 * Turns a picture line's source, such as `photo:<id>`, into a URL to show. Without it,
+		 * picture lines show only their Markdown. A null answer shows the picture as missing.
+		 */
+		resolveImage?: (src: string) => Promise<string | null> | string | null;
+		/** Image files pasted or dropped into the editor. The host stores them and calls `insertLines`. */
+		onImageFiles?: (files: File[]) => void;
 	};
 
 	let {
@@ -49,7 +56,9 @@
 		readOnly = false,
 		resetHistoryOnExternalText = false,
 		remoteCursors = [],
-		autofocus = true
+		autofocus = true,
+		resolveImage,
+		onImageFiles
 	}: Props = $props();
 
 	let text = $state('');
@@ -98,6 +107,7 @@
 		documentModel = nextDocument;
 		onDocumentChange(nextDocument);
 		syncEditorDom(editor, previousDocument, nextDocument);
+		hydrateImages();
 
 		const start = Math.max(0, Math.min(nextSelectionStart ?? 0, nextDocument.text.length));
 		const end = Math.max(0, Math.min(nextSelectionEnd ?? start, nextDocument.text.length));
@@ -113,6 +123,7 @@
 			documentModel = nextDocument;
 			onDocumentChange(nextDocument);
 			syncEditorDom(editor, null, nextDocument);
+			hydrateImages();
 			if (restoreSelection) {
 				restoreTextOffset(editor, documentModel, state.selectionStart, state.selectionEnd);
 			}
@@ -225,10 +236,72 @@
 		emitState(change.selectionStart, change.selectionEnd);
 	}
 
+	/** Asks the host for each picture line's URL once; lines re-rendered later ask again. */
+	function hydrateImages() {
+		if (!editor) return;
+		for (const image of editor.querySelectorAll<HTMLImageElement>('.image-frame img[data-src]')) {
+			if (image.dataset.state) continue;
+			const source = image.dataset.src ?? '';
+			if (!resolveImage) {
+				image.dataset.state = 'missing';
+				continue;
+			}
+			image.dataset.state = 'loading';
+			Promise.resolve(resolveImage(source))
+				.then((url) => {
+					if (url) {
+						image.src = url;
+						image.dataset.state = 'ready';
+					} else {
+						image.dataset.state = 'missing';
+					}
+				})
+				.catch(() => (image.dataset.state = 'missing'));
+		}
+	}
+
+	/**
+	 * Puts whole lines, such as a photo's Markdown, at the caret (or where it last was), each on a
+	 * line of its own, as one undoable step. Leaves the caret after them.
+	 */
+	export function insertLines(lines: string[]) {
+		if (readOnly || lines.length === 0) return;
+		finishComposition();
+		const start = Math.min(selectionStart, selectionEnd, text.length);
+		const end = Math.min(Math.max(selectionStart, selectionEnd), text.length);
+		const before = text.slice(0, start);
+		const after = text.slice(end);
+		const lead = before.length === 0 || before.endsWith('\n') ? '' : '\n';
+		const tail = after.startsWith('\n') ? '' : '\n';
+		const inserted = lead + lines.join('\n') + tail;
+		editorHistory.push({ text, selectionStart: start, selectionEnd: end });
+		const caret = before.length + inserted.length;
+		applyControlledEdit(before + inserted + after, caret);
+	}
+
+	function imageFilesFrom(data: DataTransfer | null) {
+		return Array.from(data?.files ?? []).filter((file) => file.type.startsWith('image/'));
+	}
+
+	function onDrop(event: DragEvent) {
+		if (readOnly || !onImageFiles) return;
+		const files = imageFilesFrom(event.dataTransfer);
+		if (files.length === 0) return;
+		event.preventDefault();
+		reportSelection();
+		onImageFiles(files);
+	}
+
 	function onPaste(event: ClipboardEvent) {
 		event.preventDefault();
 		finishComposition();
 		if (readOnly) return;
+		const images = onImageFiles ? imageFilesFrom(event.clipboardData) : [];
+		if (images.length > 0) {
+			reportSelection();
+			onImageFiles?.(images);
+			return;
+		}
 		const pasted = event.clipboardData?.getData('text/plain') ?? '';
 		if (!pasted) return;
 
@@ -434,6 +507,7 @@
 		oncopy={onCopy}
 		oncut={onCut}
 		onpaste={onPaste}
+		ondrop={onDrop}
 		onmouseup={reportSelection}
 		onkeyup={reportSelection}
 		onfocusin={onFocusIn}
@@ -587,6 +661,36 @@
 	:global(.editable .line.list) {
 		padding-left: calc(var(--prefix-width) * 1ch + var(--list-level) * 4ch);
 		text-indent: calc(-1 * (var(--prefix-width) * 1ch + var(--list-level) * 4ch));
+	}
+
+	:global(.editable .line.image) {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-1);
+		margin: var(--space-2) 0;
+	}
+
+	:global(.editable .image-frame) {
+		display: block;
+		user-select: none;
+	}
+
+	:global(.editable .image-frame img) {
+		display: block;
+		max-width: 100%;
+		max-height: 70vh;
+		border-radius: var(--radius-1);
+		background: var(--color-code);
+	}
+
+	:global(.editable .image-frame img:not([src])) {
+		width: 100%;
+		aspect-ratio: 4 / 3;
+	}
+
+	:global(.editable .image-source) {
+		font-size: 0.78em;
+		color: var(--editor-muted-color);
 	}
 
 	:global(.editable .line.heading) {
