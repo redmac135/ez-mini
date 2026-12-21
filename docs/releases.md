@@ -6,12 +6,12 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 `pnpm release:check` fails when the newest section below does not match the code.
 
-## v0.2.1
+## v0.2.2
 
 | Component          | Version                                    |
 | ------------------ | ------------------------------------------ |
-| Apps               | 0.2.1                                      |
-| API Worker         | 0.2.1                                      |
+| Apps               | 0.2.2                                      |
+| API Worker         | 0.2.2                                      |
 | Sync protocol      | 2 (oldest supported: 1)                    |
 | Database migration | `20261221000000_connect_records`           |
 | Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1 |
@@ -21,10 +21,25 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 - Blank: reserved usernames are reported as taken. Usernames released after the reservation migration stay reserved for their original owner and cannot be reused after account deletion. Usernames released before the migration cannot be recovered from current records.
 - Blank: newly synced pages can be shared by public link, and compacting a page's document keeps its snapshot.
 - API: malformed cookies no longer break requests, HTTPS cookies use Secure, and upstream errors are not returned verbatim. New anonymous link edits store an explicitly anonymous fruit label; older labels are unchanged.
-- Blank, Repeat, and Journey: Google sign-in, next to email, GitHub and Microsoft. Profile can connect and disconnect a Google login method. The provider list is shared from `@ez/auth/providers`.
+- Blank, Repeat, Journey and ez-connect: Google sign-in, next to email, GitHub and Microsoft. Profile can connect and disconnect a Google login method. The provider list is shared from `@ez/auth/providers`.
 - API: per-source limits protect request handling, anonymous link writes and sign-in emails; sign-in email addresses have their own limit. Cloudflare's limits are approximate and apply separately by location.
 
-Deploy notes: after approval, the `migrate-expand` CI job exports the database and applies the default-username, document-row, username-reservation and Connect records migrations before the Worker and apps deploy. Before this release: create the Cloudflare Pages project `ez-connect` with the custom domain `connect.ethanzhao.ca` (the deploy job deploys every app and fails on a missing project), and add `connect` to Supabase's **Exposed schemas** once its migration is applied (until then ez-connect keeps everything on the device and shows a sync error). The database export covers the `blank` schema only, so ez-connect records, like Journey entries, are not in the migration backups. The default-username migration preserves existing claims and gives other accounts defaults. The document-row migration backfills a snapshot row for every page that lacks one. The reservation migration records current usernames before protecting later changes. The earlier username migration's deployment order and Worker pairing have not been rehearsed end to end. Host-only cookies remain host-only unless `COOKIE_DOMAIN` is configured; local HTTP development remains supported. Turn on the Google provider in production Supabase Auth before this release deploys; until then the Google button returns to the app with "Unable to start provider sign-in."
+Deploy notes: after approval, the `migrate-expand` CI job exports the database and applies the default-username, document-row, username-reservation and ez-connect records migrations before the Worker and apps deploy. The Cloudflare Pages project `ez-connect` with the custom domain `connect.ethanzhao.ca` exists. Add `connect` to Supabase's **Exposed schemas** once its migration is applied (until then ez-connect keeps everything on the device and shows a sync error). The database export covers the `blank` schema only, so ez-connect records, like Journey entries, are not in the migration backups. The default-username migration preserves existing claims and gives other accounts defaults. The document-row migration backfills a snapshot row for every page that lacks one. The reservation migration records current usernames before protecting later changes. The earlier username migration's deployment order and Worker pairing have not been rehearsed end to end. Host-only cookies remain host-only unless `COOKIE_DOMAIN` is configured; local HTTP development remains supported. Turn on the Google provider in production Supabase Auth before this release deploys; until then the Google button returns to the app with "Unable to start provider sign-in."
+
+## v0.2.1
+
+| Component          | Version                                |
+| ------------------ | -------------------------------------- |
+| Apps               | 0.2.1                                  |
+| API Worker         | 0.2.1                                  |
+| Sync protocol      | 2 (oldest supported: 1)                |
+| Database migration | `20261216000000_blank_page_client_ids` |
+| Local data         | Blank 1, Repeat 3, Journey 3           |
+
+- Home: [mini.ethanzhao.ca](https://mini.ethanzhao.ca) lists Blank, Repeat and Journey, and holds the privacy policy at `/privacy` that Google's OAuth consent screen links to. It is a static site with no API calls, deployed to the Cloudflare Pages project `ez-home`.
+- Releases: a pull request into `prod` may also be a cherry-pick of `dev` commits plus a release version bump; **Require source branch dev** checks each commit (`scripts/prod-pr-source.mjs`).
+
+Deploy notes: cherry-picked from `dev` onto v0.2.0, so the Worker and the other apps redeploy unchanged apart from the version, and no migration runs. The release that `dev` was preparing as v0.2.1 becomes v0.2.2.
 
 ## v0.2.0
 
