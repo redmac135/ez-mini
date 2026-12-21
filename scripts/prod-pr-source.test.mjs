@@ -160,3 +160,42 @@ test('dev itself passes and a change that is not on dev fails', async () => {
 		await repo.cleanup();
 	}
 });
+
+test('a merge of dev that takes dev as is passes, and any other merge fails', async () => {
+	const repo = await makeRepo();
+	try {
+		// prod and dev both changed apps/a.txt, so the merge conflicts and is resolved to dev's files.
+		await repo.commit('prod: hotfix a', { 'apps/a.txt': 'hotfix\n' });
+		const prodTip = repo.git('rev-parse', 'HEAD');
+		repo.git('checkout', '-q', '-b', 'release');
+		try {
+			repo.git('merge', '-q', '--no-ff', '--no-commit', 'dev');
+		} catch {
+			// conflict expected
+		}
+		repo.git('read-tree', '--reset', '-u', 'dev');
+		repo.git('commit', '-q', '-m', 'merge dev into release');
+		const head = repo.git('rev-parse', 'HEAD');
+		const taken = checkProdSource({ base: prodTip, head, dev: 'dev', cwd: repo.dir });
+		assert.deepEqual(taken.failures, []);
+		assert.equal(taken.results.at(-1).reason, 'merge that takes dev as is');
+
+		repo.git('checkout', '-q', '-b', 'mixed', prodTip);
+		try {
+			repo.git('merge', '-q', '--no-ff', '--no-commit', 'dev');
+		} catch {
+			// conflict expected
+		}
+		repo.git('read-tree', '--reset', '-u', 'dev');
+		await repo.commit('merge dev with an extra change', { 'apps/b.txt': 'extra\n' });
+		const mixedHead = repo.git('rev-parse', 'HEAD');
+		assert.equal(repo.git('rev-list', '--parents', '-n', '1', mixedHead).split(' ').length, 3);
+		const mixed = checkProdSource({ base: prodTip, head: mixedHead, dev: 'dev', cwd: repo.dir });
+		assert.deepEqual(
+			mixed.failures.map((f) => f.subject),
+			['merge dev with an extra change']
+		);
+	} finally {
+		await repo.cleanup();
+	}
+});
