@@ -1,6 +1,6 @@
 # Releases
 
-Every production release, newest first. Each release is tagged `v<version>` in GitHub, published on the repository's Releases page with its section below once it is live, and deploys the Blank, Repeat, Journey and ez-connect apps together with the API Worker. [versioning.md](versioning.md) explains what each version means and how to cut a release.
+Every production release, newest first. Each release deploys from a pull request into `prod`, merges once it is live, is tagged `v<version>` in GitHub and published on the repository's Releases page with its section below, and deploys the Blank, Repeat, Journey and ez-connect apps together with the API Worker. [versioning.md](versioning.md) explains what each version means and how to cut a release.
 
 The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1/version` and in the `x-ez-api-version` header of every API response. Cloudflare also lists each Worker deployment with its `v<version>` tag.
 

@@ -1,0 +1,56 @@
+name: Checks
+
+# The full test suite. ci.yml runs it for pushes to dev and pull requests into dev; release.yml
+# runs it on a release pull request's head before anything deploys.
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to check out. Empty checks out the event's own commit.
+        type: string
+        default: ''
+      cache:
+        description: Restore and save the pnpm store cache.
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: ${{ inputs.cache && 'pnpm' || '' }}
+      - run: pnpm install --frozen-lockfile
+      - name: Check release version and notes
+        run: pnpm release:check
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Test account switching and auth regressions
+        run: pnpm test:account-flow
+      - run: pnpm test
+      - run: pnpm test-storybook
+      - run: pnpm test:e2e
+      - run: pnpm check
+      - run: pnpm lint
+      - run: pnpm build
+      - run: pnpm build-storybook
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-traces
+          path: test-results/
+          if-no-files-found: ignore
