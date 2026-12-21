@@ -1,24 +1,31 @@
 <script lang="ts">
+	import { FloatingMenu } from '@ez/ui';
+	import { describeCadence } from '../connect/cadence.ts';
 	import {
 		channelActionLabel,
 		channelHref,
 		channelLabel,
-		interactionChannelLabel,
-		pinnedChannel
+		interactionChannelLabel
 	} from '../connect/channels.ts';
 	import {
 		daysBetween,
 		formatBirthday,
 		formatDay,
-		formatInterval,
 		formatSpan,
 		type DayKey
 	} from '../connect/dates.ts';
-	import { displayName, initials, type ContactStatus, type GoalState } from '../connect/model.ts';
-	import { describeOffset, isTimeZone, localTimeIn } from '../connect/timezones.ts';
+	import {
+		displayName,
+		initials,
+		orderedChannels,
+		type ContactStatus,
+		type GoalState
+	} from '../connect/model.ts';
+	import { isTimeZone, localTimeIn } from '../connect/timezones.ts';
 	import type { Channel, StoredContact, StoredInteraction } from '../connect/types.ts';
 	import ConnectIcon from './ConnectIcon.svelte';
 	import ContactTimeline from './ContactTimeline.svelte';
+	import ServiceIcon from './ServiceIcon.svelte';
 
 	let {
 		status,
@@ -28,9 +35,9 @@
 		now,
 		onBack,
 		onEdit,
+		onDelete,
 		onLogCheckIn,
 		onLogMeetup,
-		onPin,
 		onCopy,
 		onDeleteInteraction
 	}: {
@@ -42,16 +49,18 @@
 		now: Date;
 		onBack: () => void;
 		onEdit: () => void;
+		onDelete: () => void;
 		onLogCheckIn: () => void;
 		onLogMeetup: () => void;
-		onPin: (channelId: string) => void;
 		onCopy: (text: string, label: string) => void;
 		onDeleteInteraction: (interaction: StoredInteraction) => void;
 	} = $props();
 
 	const data = $derived(status.contact.data);
 	const currentYear = $derived(Number(today.slice(0, 4)));
-	const pinned = $derived(pinnedChannel(data));
+	const channels = $derived(orderedChannels(data));
+	const usual = $derived(channels[0] ?? null);
+	let menuOpen = $state(false);
 	const zone = $derived(isTimeZone(data.timeZone) ? data.timeZone : null);
 	const overdueLabel = $derived.by(() => {
 		if (status.snoozed || !status.overdue) return '';
@@ -83,14 +92,14 @@
 		} else {
 			parts.push('Nothing logged yet');
 		}
-		if (goal.dueOn) {
-			parts.push(
-				goal.overdue
-					? `was due ${formatDay(goal.dueOn, currentYear)}`
-					: `next by ${formatDay(goal.dueOn, currentYear)}`
-			);
-		}
 		return parts.join(' · ');
+	}
+
+	/** "19d over", "by Aug 14", or "" when the goal is off. */
+	function goalRight(goal: GoalState) {
+		if (!goal.dueOn || goal.daysLeft === null) return '';
+		if (goal.overdue && !status.snoozed) return `${formatSpan(goal.daysLeft)} over`;
+		return `by ${formatDay(goal.dueOn, currentYear)}`;
 	}
 
 	function birthdayLine() {
@@ -113,14 +122,45 @@
 		<button type="button" class="ec-icon-button" aria-label="Back to contacts" onclick={onBack}>
 			<ConnectIcon name="back" />
 		</button>
-		<button type="button" class="ec-icon-button" aria-label="Edit contact" onclick={onEdit}>
-			<ConnectIcon name="edit" size={18} />
-		</button>
+		<div class="anchor">
+			<button
+				type="button"
+				class="ec-icon-button"
+				aria-label="Contact menu"
+				aria-haspopup="menu"
+				aria-expanded={menuOpen}
+				onclick={() => (menuOpen = !menuOpen)}
+			>
+				<ConnectIcon name="more" />
+			</button>
+			{#if menuOpen}
+				<FloatingMenu label="Contact menu" onDismiss={() => (menuOpen = false)}>
+					<button
+						type="button"
+						role="menuitem"
+						onclick={() => {
+							menuOpen = false;
+							onEdit();
+						}}>Edit contact</button
+					>
+					<button
+						type="button"
+						role="menuitem"
+						class="danger"
+						onclick={() => {
+							menuOpen = false;
+							onDelete();
+						}}>Delete contact</button
+					>
+				</FloatingMenu>
+			{/if}
+		</div>
 	</header>
 
 	<div class="hero">
 		<span class="ec-avatar big">{initials(data)}</span>
 		<h1>{displayName(data)}</h1>
+		{#if data.company?.trim()}<p class="ec-muted">{data.company}</p>{/if}
 		{#if data.city || zone}
 			<p class="ec-muted">
 				{[data.city, zone ? `${localTimeIn(zone, now)} there` : ''].filter(Boolean).join(' · ')}
@@ -133,40 +173,31 @@
 	</div>
 
 	<div class="actions">
-		{#if pinned}
-			<button type="button" class="ec-primary main-action" onclick={() => openChannel(pinned)}>
-				<ConnectIcon name="message" size={18} />
-				<span class="grow">{channelActionLabel(pinned)}</span>
-				{#if data.pinnedChannelId === pinned.id}<span class="tag">PINNED</span>{/if}
+		{#if usual}
+			<button type="button" class="ec-primary main-action" onclick={() => openChannel(usual)}>
+				<span class="tile on-dark"><ServiceIcon kind={usual.type} size={16} /></span>
+				<span class="grow">{channelActionLabel(usual)}</span>
 			</button>
 		{/if}
 		<div class="row-actions">
-			<button type="button" class="ec-secondary" onclick={onLogCheckIn}>Log check-in</button>
-			<button type="button" class="ec-secondary" onclick={onLogMeetup}>Log meetup</button>
+			<button type="button" class="ec-secondary" onclick={onLogCheckIn}>
+				<ConnectIcon name="check" size={16} />Check in
+			</button>
+			<button type="button" class="ec-secondary" onclick={onLogMeetup}>
+				<ConnectIcon name="people" size={16} />Meetup
+			</button>
 		</div>
 	</div>
 
-	{#if data.channels.length}
+	{#if channels.length}
 		<h2 class="ec-section-label">Channels</h2>
 		<ul class="channels">
-			{#each data.channels as channel (channel.id)}
-				{@const isPinned = data.pinnedChannelId === channel.id}
+			{#each channels as channel (channel.id)}
 				<li>
-					<span class="channel-kind">{channelLabel(channel)}</span>
-					<button type="button" class="channel-value" onclick={() => openChannel(channel)}>
-						{channel.value}
-					</button>
-					<button
-						type="button"
-						class="ec-icon-button pin"
-						class:pinned={isPinned}
-						aria-label={isPinned
-							? 'Usual channel'
-							: `Make ${channelLabel(channel)} the usual channel`}
-						aria-pressed={isPinned}
-						onclick={() => onPin(channel.id)}
-					>
-						<ConnectIcon name="pin" size={16} filled={isPinned} />
+					<button type="button" class="channel" onclick={() => openChannel(channel)}>
+						<span class="tile"><ServiceIcon kind={channel.type} size={16} /></span>
+						<span class="channel-value">{channel.value}</span>
+						<span class="channel-kind">{channelLabel(channel)}</span>
 					</button>
 				</li>
 			{/each}
@@ -176,12 +207,15 @@
 	<h2 class="ec-section-label">Keep in touch</h2>
 	<div class="goals">
 		{#each [{ label: 'Check in', goal: status.checkIn, kind: 'checkin' as const }, { label: 'Meet up', goal: status.meetup, kind: 'meetup' as const }] as item (item.kind)}
+			{@const late = item.goal.overdue && !status.snoozed}
 			<div class="goal">
 				<div class="goal-head">
-					<span class="goal-name">{item.label}</span>
-					<span class="ec-muted"
-						>{item.goal.intervalDays ? formatInterval(item.goal.intervalDays) : 'off'}</span
+					<span
+						>{item.label} · {item.goal.intervalDays
+							? describeCadence(item.goal.intervalDays)
+							: 'off'}</span
 					>
+					<span class="goal-right" class:ec-warning-text={late}>{goalRight(item.goal)}</span>
 				</div>
 				{#if item.goal.intervalDays}
 					<div
@@ -192,33 +226,24 @@
 						aria-valuemax="100"
 						aria-valuenow={Math.round(progress(item.goal))}
 					>
-						<div
-							class:overdue={item.goal.overdue && !status.snoozed}
-							style:width={`${progress(item.goal)}%`}
-						></div>
+						<div class:overdue={late} style:width={`${progress(item.goal)}%`}></div>
 					</div>
 				{/if}
-				<span class="goal-line" class:ec-warning-text={item.goal.overdue && !status.snoozed}
-					>{lastLine(item.goal, item.kind)}</span
-				>
+				<span class="goal-line">{lastLine(item.goal, item.kind)}</span>
 			</div>
 		{/each}
 	</div>
 
-	{#if data.birthday || data.city || zone || data.notes}
-		<h2 class="ec-section-label">Details</h2>
+	{#if data.howWeMet?.trim() || data.birthday || data.notes}
+		<h2 class="ec-section-label">About</h2>
 		<dl class="details">
+			{#if data.howWeMet?.trim()}<div>
+					<dt>Met</dt>
+					<dd>{data.howWeMet}</dd>
+				</div>{/if}
 			{#if data.birthday}<div>
 					<dt>Birthday</dt>
 					<dd>{birthdayLine()}</dd>
-				</div>{/if}
-			{#if data.city}<div>
-					<dt>City</dt>
-					<dd>{data.city}</dd>
-				</div>{/if}
-			{#if zone}<div>
-					<dt>Time zone</dt>
-					<dd>{zone} · {describeOffset(zone, now)}</dd>
 				</div>{/if}
 			{#if data.notes}<div>
 					<dt>Notes</dt>
@@ -295,11 +320,6 @@
 		text-align: left;
 	}
 
-	.tag {
-		font-size: var(--font-size-2xs);
-		opacity: 0.8;
-	}
-
 	.row-actions {
 		display: flex;
 		gap: var(--space-2);
@@ -315,42 +335,67 @@
 		list-style: none;
 	}
 
-	.channels li {
+	.channel {
 		display: flex;
 		align-items: center;
 		gap: var(--space-3);
+		box-sizing: border-box;
+		width: 100%;
 		min-height: 3rem;
-		padding: 0 var(--space-2) 0 var(--space-4);
+		padding: var(--space-1) var(--space-4);
+		border: 0;
+		background: transparent;
+		color: inherit;
+		font: inherit;
+		text-align: left;
+		cursor: pointer;
 	}
 
-	.channel-kind {
-		flex: none;
-		width: 5.5rem;
-		color: var(--color-subtle);
-		font-size: var(--font-size-sm);
+	.channel:hover {
+		background: var(--color-hover);
 	}
 
 	.channel-value {
 		flex: 1;
 		min-width: 0;
 		overflow: hidden;
-		padding: var(--space-2) 0;
-		border: 0;
-		background: transparent;
-		color: inherit;
-		font: inherit;
-		text-align: left;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		cursor: pointer;
 	}
 
-	.pin {
+	.channel-kind {
+		flex: none;
 		color: var(--color-subtle);
+		font-size: var(--font-size-sm);
 	}
 
-	.pin.pinned {
-		color: var(--color-fg);
+	.tile {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		flex: none;
+		box-sizing: border-box;
+		width: 2rem;
+		height: 2rem;
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-2);
+	}
+
+	.tile.on-dark {
+		border-color: color-mix(in srgb, var(--color-bg) 35%, transparent);
+	}
+
+	.anchor {
+		position: relative;
+	}
+
+	:global(.floating-menu button.danger) {
+		color: var(--color-danger);
+	}
+
+	.goal-right {
+		color: var(--color-subtle);
+		font-size: var(--font-size-sm);
 	}
 
 	.goals {
@@ -369,10 +414,6 @@
 	.goal-head {
 		display: flex;
 		justify-content: space-between;
-	}
-
-	.goal-name {
-		font-weight: 500;
 	}
 
 	.bar {
@@ -394,10 +435,6 @@
 	.goal-line {
 		color: var(--color-muted);
 		font-size: var(--font-size-sm);
-	}
-
-	.goal-line.ec-warning-text {
-		color: var(--color-warning);
 	}
 
 	.details {

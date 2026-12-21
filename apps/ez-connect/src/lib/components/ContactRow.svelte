@@ -5,10 +5,20 @@
 	let {
 		status,
 		showDue = false,
+		showCity = true,
 		onOpen
-	}: { status: ContactStatus; showDue?: boolean; onOpen: (id: string) => void } = $props();
+	}: {
+		status: ContactStatus;
+		showDue?: boolean;
+		/** Off when the list is already grouped by city. */
+		showCity?: boolean;
+		onOpen: (id: string) => void;
+	} = $props();
 
 	const data = $derived(status.contact.data);
+	const sub = $derived(
+		[showCity ? data.city.trim() : '', data.company?.trim() ?? ''].filter(Boolean).join(' · ')
+	);
 	const when = $derived.by(() => {
 		if (status.snoozed) return 'snoozed';
 		const days = status.nextDaysLeft;
@@ -27,7 +37,7 @@
 			{#if data.lastName}<b>{data.lastName}</b>{/if}
 			{#if !data.firstName && !data.lastName}No name{/if}
 		</span>
-		{#if data.city}<span class="sub">{data.city}</span>{/if}
+		{#if sub}<span class="sub">{sub}</span>{/if}
 	</span>
 	{#if showDue && when}
 		<span class="when" class:ec-warning-text={status.overdue}>{when}</span>

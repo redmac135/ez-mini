@@ -37,14 +37,15 @@
 	});
 
 	function kindLabel(interaction: StoredInteraction) {
-		if (interaction.data.type === 'meetup') return 'Meetup';
-		return interactionChannelLabel(interaction.data.channel) || 'Check-in';
+		return interaction.data.type === 'meetup' ? 'Meetup' : 'Check-in';
 	}
 
 	function meta(interaction: StoredInteraction) {
 		const parts = [formatDay(interaction.data.date, currentYear)];
-		if (interaction.data.type === 'meetup' && interaction.data.place) {
-			parts.push(interaction.data.place);
+		if (interaction.data.type === 'meetup') {
+			if (interaction.data.place) parts.push(interaction.data.place);
+		} else if (interaction.data.channel) {
+			parts.push(interactionChannelLabel(interaction.data.channel));
 		}
 		return parts.join(' · ');
 	}

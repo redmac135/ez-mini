@@ -194,7 +194,8 @@
 	color: var(--color-fg);
 }
 
-.ec-chip[aria-pressed='true'] {
+.ec-chip[aria-pressed='true'],
+.ec-chip[role='radio'][aria-checked='true'] {
 	border-color: var(--color-fg);
 	background: var(--color-fg);
 	color: var(--color-bg);

@@ -14,9 +14,13 @@ import {
 	contactStatus,
 	contactStatuses,
 	countedInteractions,
+	distanceSections,
 	initials,
 	matchesQuery,
+	matchingGroups,
 	nextUpSections,
+	orderedChannels,
+	parseContactSort,
 	searchCompanions,
 	sectionLetter,
 	splitName,
@@ -230,7 +234,7 @@ test('Next up lists overdue people first, most overdue on top, then by soonest d
 		]),
 		[
 			['Overdue', ['Priya', 'Maya']],
-			['Next', ['Hana']],
+			['Coming up', ['Hana']],
 			['Later', ['Off']]
 		]
 	);
@@ -279,6 +283,80 @@ test('search matches the start of any name word or the city, ignoring accents', 
 	assert.equal(matchesQuery(tomas, 'paulo'), true);
 	assert.equal(matchesQuery(tomas, 'mas'), false);
 	assert.equal(matchesQuery(tomas, 'tomás sil'), true);
+});
+
+test('search can look in names, cities or companies only', () => {
+	const maya = contact('Maya', 'Okafor', { city: 'Lisbon, Portugal', company: 'Studio Norte' });
+	assert.equal(matchesQuery(maya, 'studio'), true);
+	assert.equal(matchesQuery(maya, 'norte'), true);
+	assert.equal(matchesQuery(maya, 'studio', 'name'), false);
+	assert.equal(matchesQuery(maya, 'studio', 'company'), true);
+	assert.equal(matchesQuery(maya, 'lis', 'city'), true);
+	assert.equal(matchesQuery(maya, 'lis', 'company'), false);
+	assert.equal(matchesQuery(maya, 'oka', 'name'), true);
+	assert.equal(matchesQuery(maya, 'portugal', 'city'), true);
+	// Contacts saved before companies existed still match by name.
+	const older = contact('Leo', 'Brandt', { company: undefined });
+	assert.equal(matchesQuery(older, 'leo'), true);
+	assert.equal(matchesQuery(older, 'halden', 'company'), false);
+});
+
+test('matching cities and companies come with how many people each has', () => {
+	const people = [
+		contact('Ravi', 'Mehta', { city: 'London, UK', company: 'Longbow' }),
+		contact('Arjun', 'Patel', { city: 'London, UK', company: 'Northwind' }),
+		contact('Lonnie', 'Shaw', { city: 'Toronto, Canada', company: 'Mapleworks' }),
+		contact('Chloe', 'Martin', { city: 'london, uk', company: 'Northwind' })
+	];
+	assert.deepEqual(matchingGroups(people, 'city', 'lon'), [{ name: 'London, UK', count: 3 }]);
+	assert.deepEqual(matchingGroups(people, 'company', 'n'), [{ name: 'Northwind', count: 2 }]);
+	assert.deepEqual(matchingGroups(people, 'city', ''), []);
+});
+
+test('distance sort groups people by city, nearest first, unknown places last', () => {
+	const here = { lat: 43.7, lon: -79.42 };
+	const daniel = contact('Daniel', 'Reyes', {
+		city: 'Toronto',
+		location: { lat: 43.7, lon: -79.4 }
+	});
+	const ravi = contact('Ravi', 'Mehta', { city: 'London', location: { lat: 51.5, lon: -0.12 } });
+	const jonah = contact('Jonah', 'Feld', {
+		city: 'New York',
+		location: { lat: 40.75, lon: -73.98 }
+	});
+	const nobody = contact('An', 'Nguyen');
+	const sections = distanceSections(
+		contactStatuses([ravi, nobody, daniel, jonah], '2026-12-21'),
+		here,
+		(item) => item.data.location ?? null
+	);
+	assert.deepEqual(
+		sections.map((section) => [section.label, section.items.map((s) => s.contact.data.firstName)]),
+		[
+			['Toronto · near you', ['Daniel']],
+			['New York · 550 km', ['Jonah']],
+			['London · 5,700 km', ['Ravi']],
+			['No city', ['An']]
+		]
+	);
+});
+
+test('the usual channel comes first, and old sort names still load', () => {
+	const data = {
+		channels: [
+			{ id: 'a', type: 'email' as const, value: 'maya@example.com' },
+			{ id: 'b', type: 'whatsapp' as const, value: '+351 912 000 000' }
+		],
+		pinnedChannelId: 'b'
+	};
+	assert.deepEqual(
+		orderedChannels(data).map((channel) => channel.id),
+		['b', 'a']
+	);
+	assert.equal(parseContactSort('next'), 'due');
+	assert.equal(parseContactSort('distance'), 'distance');
+	assert.equal(parseContactSort(null), 'az');
+	assert.equal(parseContactSort('bogus'), 'az');
 });
 
 test('coming up lists birthdays and goals due soon, soonest first', () => {

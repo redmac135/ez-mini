@@ -32,11 +32,19 @@ export type Channel = {
 	label?: string;
 };
 
+/** A point on the map, in degrees. */
+export type LatLon = { lat: number; lon: number };
+
 export type ContactData = {
 	firstName: string;
 	lastName: string;
+	/** Where they work. Added in round 3, so older records may not have it. */
+	company?: string;
+	/** A line on how you met, such as "HBA, 2024. Intro from Daniel." */
+	howWeMet?: string;
+	/** In the order the person set; the first one is the usual way to reach them. */
 	channels: Channel[];
-	/** The usual way to reach them; an id from `channels`. */
+	/** The usual way to reach them; an id from `channels`. Kept equal to the first channel. */
 	pinnedChannelId: string | null;
 	/** Days between check-ins, or null when off. */
 	checkInDays: number | null;
@@ -45,6 +53,8 @@ export type ContactData = {
 	/** `MM-DD` or `YYYY-MM-DD`. */
 	birthday: string | null;
 	city: string;
+	/** Where `city` is, when it was picked from the city list; null for a typed city. */
+	location?: LatLon | null;
 	/** IANA time zone, such as `Europe/Lisbon`. */
 	timeZone: string | null;
 	notes: string;
@@ -91,31 +101,32 @@ export type RecordKind = StoredConnectRecord['kind'];
 export const DEFAULT_CHECK_IN_DAYS = 90;
 export const DEFAULT_MEETUP_DAYS = 365;
 
-export const CHECK_IN_OPTIONS: Array<{ label: string; days: number | null }> = [
-	{ label: '2 weeks', days: 14 },
+/** The three quick choices for each goal. Anything else is "Other: every N weeks, months or years". */
+export const CHECK_IN_PRESETS: Array<{ label: string; days: number }> = [
 	{ label: '1 month', days: 30 },
 	{ label: '3 months', days: 90 },
-	{ label: '6 months', days: 182 },
-	{ label: 'Off', days: null }
+	{ label: '6 months', days: 182 }
 ];
 
-export const MEETUP_OPTIONS: Array<{ label: string; days: number | null }> = [
-	{ label: '3 months', days: 90 },
+export const MEETUP_PRESETS: Array<{ label: string; days: number }> = [
 	{ label: '6 months', days: 182 },
 	{ label: '1 year', days: 365 },
-	{ label: 'Off', days: null }
+	{ label: '2 years', days: 730 }
 ];
 
 export function emptyContactData(): ContactData {
 	return {
 		firstName: '',
 		lastName: '',
+		company: '',
+		howWeMet: '',
 		channels: [],
 		pinnedChannelId: null,
 		checkInDays: DEFAULT_CHECK_IN_DAYS,
 		meetupDays: DEFAULT_MEETUP_DAYS,
 		birthday: null,
 		city: '',
+		location: null,
 		timeZone: null,
 		notes: '',
 		snoozedUntil: null
@@ -128,5 +139,14 @@ export type MeetupDraft = {
 	newPeople: Array<{ firstName: string; lastName: string }>;
 	date: string;
 	place: string;
+	note: string;
+};
+
+/** What the check-in screen hands back: one or more contacts, how, when and a note. */
+export type CheckInDraft = {
+	contactIds: string[];
+	/** A channel type, or "call", "video call", "in person". */
+	channel: string;
+	date: string;
 	note: string;
 };

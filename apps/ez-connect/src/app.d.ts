@@ -7,6 +7,8 @@ declare global {
 				| { name: 'contact'; id: string }
 				| { name: 'edit'; id: string | null }
 				| { name: 'meetup'; ids: string[] }
+				| { name: 'checkin'; ids: string[] }
+				| { name: 'search' }
 				| { name: 'catchup' };
 		}
 	}
