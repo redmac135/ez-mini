@@ -298,3 +298,28 @@ test('auth client starts and links Google through the API', async () => {
 		returnTo: 'https://blank.example.test/'
 	});
 });
+
+test('authFetch sends a JSON string body as application/json unless the caller set a type', async () => {
+	// Connect, Journey and Repeat post JSON.stringify(...) through authFetch with no headers.
+	// Without a type the browser labels the body text/plain and the API answers 415.
+	const requests: Request[] = [];
+	const client = createAuthClient({
+		apiUrl: 'https://api.example.test/v1',
+		fetch: async (input, init) => {
+			requests.push(new Request(input, init));
+			return Response.json({ sent: true });
+		}
+	});
+
+	await client.authFetch('/connect/records', { method: 'POST', body: JSON.stringify({ id: 'a' }) });
+	await client.authFetch('/pages/sync', {
+		method: 'POST',
+		headers: { 'content-type': 'application/octet-stream' },
+		body: 'raw'
+	});
+	await client.authFetch('/connect/records');
+
+	assert.equal(requests[0]?.headers.get('content-type'), 'application/json');
+	assert.equal(requests[1]?.headers.get('content-type'), 'application/octet-stream');
+	assert.equal(requests[2]?.headers.get('content-type'), null);
+});

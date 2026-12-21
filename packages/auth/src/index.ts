@@ -126,14 +126,18 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
 		return fetcher(url, {
 			...init,
 			credentials: 'include',
-			headers: withDefaultHeaders(init.headers)
+			headers: withDefaultHeaders(init.headers, init.body)
 		});
 	}
 
-	function withDefaultHeaders(headers: HeadersInit | undefined) {
-		if (!options.headers) return headers;
+	function withDefaultHeaders(headers: HeadersInit | undefined, body: RequestInit['body']) {
 		const merged = new Headers(headers);
-		for (const [name, value] of Object.entries(options.headers)) {
+		// Every API body is JSON. A string body sent without a type goes out as text/plain,
+		// which the API refuses with 415, so callers that pass JSON.stringify(...) are covered.
+		if (typeof body === 'string' && !merged.has('content-type')) {
+			merged.set('content-type', 'application/json');
+		}
+		for (const [name, value] of Object.entries(options.headers ?? {})) {
 			if (!merged.has(name)) merged.set(name, value);
 		}
 		return merged;
