@@ -19,7 +19,7 @@ Blank's Profile includes **Export data**, which downloads JSON containing only t
 - `apps/ez-repeat` - SvelteKit habit tracker.
 - `apps/ez-journey` - SvelteKit local-first journaling app.
 - `apps/ez-connect` - SvelteKit local-first contacts app for keeping in touch (port 1355).
-- `apps/ez-home` - static landing page and privacy policy at mini.ethanzhao.ca.
+- `apps/home` - static landing page and privacy policy at mini.ethanzhao.ca.
 - `apps/api` - Cloudflare Worker API for auth, sessions, and app data sync.
 - `packages/design` - shared CSS tokens only.
 - `packages/ui` - small Svelte primitives.

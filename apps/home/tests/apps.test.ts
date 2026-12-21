@@ -15,10 +15,12 @@ test('every live app links to its own https address on ethanzhao.ca', () => {
 	assert.equal(new Set(hosts).size, hosts.length);
 });
 
-test('the app list names Blank, Repeat and Journey once each', () => {
+test('the app list names blank, repeat, journey and connect once each, in lowercase', () => {
 	const names = MINI_APPS.map((app) => app.name);
 	assert.equal(new Set(names).size, names.length);
-	for (const name of ['Blank', 'Repeat', 'Journey']) assert.ok(names.includes(name), name);
+	const expected = ['blank', 'repeat', 'journey', 'connect'];
+	for (const name of expected) assert.ok(names.includes(name), name);
+	for (const name of names) assert.equal(name, name.toLowerCase(), name);
 	for (const app of MINI_APPS) assert.ok(app.description.trim().length > 0, app.name);
 });
 

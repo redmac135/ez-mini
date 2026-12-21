@@ -1,4 +1,5 @@
 export type MiniApp = {
+	/** Shown in lowercase on the home page, like the site's own name. */
 	name: string;
 	description: string;
 	/** The app's production address. An app without one is listed as coming soon. */
@@ -7,22 +8,22 @@ export type MiniApp = {
 
 export const MINI_APPS: readonly MiniApp[] = [
 	{
-		name: 'Blank',
+		name: 'blank',
 		description: 'Markdown pages that work offline and sync.',
 		url: 'https://blank.ethanzhao.ca'
 	},
 	{
-		name: 'Repeat',
+		name: 'repeat',
 		description: 'A habit tracker with a calendar.',
 		url: 'https://repeat.ethanzhao.ca'
 	},
 	{
-		name: 'Journey',
+		name: 'journey',
 		description: 'A journal with a calendar and a timeline.',
 		url: 'https://journey.ethanzhao.ca'
 	},
 	{
-		name: 'ez-connect',
+		name: 'connect',
 		description: 'Keep in touch with the people who matter.',
 		url: 'https://connect.ethanzhao.ca'
 	}
