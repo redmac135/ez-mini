@@ -293,6 +293,10 @@ jobs:
       pull-requests: write
       statuses: write
     steps:
+      # prod requires Release deployed, so it has to be green for the merge to go through. It only
+      # stays green once the merge has: a failed merge turns it red again here, and a cancel or
+      # failure before the merge turns it red in rollback, so the pull request can't be merged by
+      # hand with code that isn't live.
       - name: Mark the deployed commit and merge the pull request
         env:
           GH_TOKEN: ${{ github.token }}
@@ -301,8 +305,13 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           VERSION: ${{ needs.source.outputs.version }}
         run: |
-          gh api "repos/$REPOSITORY/statuses/$HEAD_SHA" -f state=success -f context="Release deployed" -f description="v$VERSION is live"
-          gh api -X PUT "repos/$REPOSITORY/pulls/$PR_NUMBER/merge" -f merge_method=merge -f sha="$HEAD_SHA" -f commit_title="Release v$VERSION (#$PR_NUMBER)"
+          gh api "repos/$REPOSITORY/statuses/$HEAD_SHA" -f state=success -f context="Release deployed" -f description="v$VERSION is live; merging into prod"
+          if ! gh api -X PUT "repos/$REPOSITORY/pulls/$PR_NUMBER/merge" -f merge_method=merge -f sha="$HEAD_SHA" -f commit_title="Release v$VERSION (#$PR_NUMBER)"; then
+            gh api "repos/$REPOSITORY/statuses/$HEAD_SHA" -f state=failure -f context="Release deployed" -f description="v$VERSION did not merge into prod"
+            echo "::error::v$VERSION is live but did not merge into prod. Rollback restores prod."
+            exit 1
+          fi
+          gh api "repos/$REPOSITORY/statuses/$HEAD_SHA" -f state=success -f context="Release deployed" -f description="v$VERSION is live and merged into prod"
 
   tag:
     name: Tag and publish the release
@@ -425,6 +434,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      statuses: write
     steps:
       - name: Skip when the pull request was merged after all
         id: merged
@@ -438,6 +448,16 @@ jobs:
           if [ "$MERGED" = "true" ]; then
             echo "The pull request is merged, so prod already holds what is live. Nothing to restore."
           fi
+      - name: Turn Release deployed red, so the pull request can't be merged by hand
+        if: steps.merged.outputs.merged != 'true'
+        # Restoring prod matters more; a failure here is reported but doesn't stop it.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          gh api "repos/$REPOSITORY/statuses/$HEAD_SHA" -f state=failure -f context="Release deployed" -f description="Not merged; prod restored to the last live release"
       - uses: actions/checkout@v4
         if: steps.merged.outputs.merged != 'true'
         with:

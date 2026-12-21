@@ -116,7 +116,7 @@ A pull request into `prod` is a release. `.github/workflows/release.yml` runs on
 3. `approve` (environment `production-database`) waits for approval in GitHub's **Review deployments** dialog. Once approved, it checks again that the version is untagged, the merge is clean and the pull request is still open at the same commit, then exports the database, checks the backup budget, stores the encrypted export in the private R2 bucket and applies the `expand` migrations, if there are any.
 4. `deploy` deploys the head commit: the Worker, then the apps.
 5. `verify-live` polls `GET /v1/version` for up to 10 minutes until `worker` equals the release version.
-6. `promote` sets the **Release deployed** status on the head commit and merges the pull request into `prod`, pinned to that commit. It checks out no code.
+6. `promote` sets the **Release deployed** status on the head commit and merges the pull request into `prod`, pinned to that commit. It checks out no code. The status has to be green first, because the `prod` ruleset requires it for the merge; if the merge fails, `promote` turns it red again, and so does `rollback` after a failure or cancel before the merge. It only stays green once the pull request is merged.
 7. `tag` tags the deployed commit `v<version>`, with its `releases.md` section as the message, and publishes the GitHub release for that tag (`gh release create --verify-tag`, so it never creates or moves a tag).
 8. `migrate-contract` (same environment, so a second approval) exports again, checks the budget, stores the export, then applies the `contract` migrations. It is skipped when there are none.
 
