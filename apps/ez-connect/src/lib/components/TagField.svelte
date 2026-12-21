@@ -94,8 +94,7 @@
 
 <div class="tag-field">
 	<label class="label" for="contact-tags">Tags</label>
-	<!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
-	<div class="box" class:focused={open} onclick={() => input?.focus()}>
+	<div class="box" class:focused={open}>
 		{#each tags as tag (tag)}
 			<span class="chip">
 				{tag}
@@ -185,7 +184,6 @@
 		padding: 6px;
 		border: 1px solid var(--color-border);
 		border-radius: var(--radius-2);
-		cursor: text;
 	}
 
 	.box.focused {

@@ -117,13 +117,13 @@ test('suggestions put tags that start with what was typed first', () => {
 		{ name: 'close friends', count: 3 },
 		{ name: 'climbing', count: 2 }
 	];
-	assert.deepEqual(
-		suggestTags(known, [], 'cl').map((tag) => tag.name),
-		['close friends', 'climbing']
-	);
+	assert.deepEqual(suggestTags(known, [], 'cl').map((tag) => tag.name), [
+		'close friends',
+		'climbing'
+	]);
 	assert.deepEqual(suggestTags(known, [], 'b').map((tag) => tag.name), ['hba', 'climbing']);
-	assert.deepEqual(
-		suggestTags(known, ['hba'], '').map((tag) => tag.name),
-		['close friends', 'climbing']
-	);
+	assert.deepEqual(suggestTags(known, ['hba'], '').map((tag) => tag.name), [
+		'close friends',
+		'climbing'
+	]);
 });
