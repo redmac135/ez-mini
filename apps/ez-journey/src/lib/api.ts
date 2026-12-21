@@ -1,11 +1,7 @@
 import { env } from '$env/dynamic/public';
 import { createApiError, createAuthClient, type AuthClient } from '@ez/auth';
-import {
-	createApiPhotoTransport,
-	createPhotoLibrary,
-	PHOTO_SCHEME,
-	photoMarkdown
-} from '@ez/media';
+import { createApiPhotoTransport } from '@ez/media';
+import { photoLibrary, setPhotoTransport } from '$lib/journey/photos';
 import { clientVersionHeaders } from '@ez/version';
 import type { JourneyApi, RemoteJourneyEntry } from '$lib/journey/sync';
 import type {
@@ -63,13 +59,13 @@ export function setPhotoUploadsAllowed(allowed: boolean) {
 	if (allowed) void photoLibrary.uploadPending().catch(() => {});
 }
 
-export const photoLibrary = createPhotoLibrary({
-	dbName: 'ez-journey-photos',
-	transport: () =>
-		auth && photoUploadsAllowed && typeof navigator !== 'undefined' && navigator.onLine
-			? createApiPhotoTransport(auth.authFetch)
-			: null
-});
+setPhotoTransport(() =>
+	auth && photoUploadsAllowed && typeof navigator !== 'undefined' && navigator.onLine
+		? createApiPhotoTransport(auth.authFetch)
+		: null
+);
+
+export { addJourneyPhotos, photoLibrary, resolveJourneyImage } from '$lib/journey/photos';
 
 /** What repeat and connect recorded, for the timeline's rows. Read-only. */
 export async function fetchLifeLog(signal?: AbortSignal): Promise<LifeLogSnapshot | null> {
@@ -115,15 +111,3 @@ async function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit = {}
 }
 
 export type { RemoteJourneyEntry };
-
-/** Gives the editor a URL for `photo:<id>`; other image sources are not loaded. */
-export function resolveJourneyImage(src: string) {
-	return src.startsWith(PHOTO_SCHEME) ? photoLibrary.url(src.slice(PHOTO_SCHEME.length)) : null;
-}
-
-/** Stores picked photos and returns their Markdown lines, in order. */
-export async function addJourneyPhotos(files: File[]) {
-	const lines: string[] = [];
-	for (const file of files) lines.push(photoMarkdown((await photoLibrary.add(file)).id));
-	return lines;
-}

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
 	import { Editor, type EditorState } from '@ez/editor';
-	import { addJourneyPhotos, resolveJourneyImage } from './api';
+	import { addJourneyPhotos, resolveJourneyImage } from './journey/photos';
 	import { animateBounds, clearFixedBounds, readBounds, setFixedBounds } from './journey';
 	import type { ElementBounds, JourneyEntry } from './journey';
 

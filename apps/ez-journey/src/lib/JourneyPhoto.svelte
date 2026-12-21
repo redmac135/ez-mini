@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { photoLibrary } from './api';
+	import { photoLibrary } from './journey/photos';
 
 	let {
 		id,
