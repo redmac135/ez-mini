@@ -1,6 +1,6 @@
 {
-	"name": "ez-connect",
-	"short_name": "ez-connect",
+	"name": "connect",
+	"short_name": "connect",
 	"description": "Keep in touch with the people you care about.",
 	"start_url": "/",
 	"scope": "/",

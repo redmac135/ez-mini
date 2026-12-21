@@ -16,9 +16,10 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 | Database migration | `20261221000000_connect_records`           |
 | Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1 |
 
-- Home: mini.ethanzhao.ca lists the apps in lowercase as blank, repeat, journey and connect. The home site's code moves from `apps/ez-home` to `apps/home`; it still deploys to the Cloudflare Pages project `ez-home`.
+- Home: mini.ethanzhao.ca lists the apps in lowercase as blank, repeat, journey and connect, and the privacy policy names them the same way. The home site's code moves from `apps/ez-home` to `apps/home`; it still deploys to the Cloudflare Pages project `ez-home`.
+- ez-connect: its page title and installed (home-screen) name are now connect. Saved settings keep their existing keys.
 
-Deploy notes: no migration runs. The Worker and the other apps redeploy unchanged apart from the version.
+Deploy notes: no migration runs. The Worker, Blank, Repeat and Journey redeploy unchanged apart from the version.
 
 ## v0.2.2
 
