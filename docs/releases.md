@@ -6,6 +6,22 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 `pnpm release:check` fails when the newest section below does not match the code.
 
+## v0.2.5
+
+| Component          | Version                                    |
+| ------------------ | ------------------------------------------ |
+| Apps               | 0.2.5                                      |
+| API Worker         | 0.2.5                                      |
+| Sync protocol      | 2 (oldest supported: 1)                    |
+| Database migration | `20261221000000_connect_records`           |
+| Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1 |
+
+- connect: the new contact, check-in and meetup screens close with an X at the top left instead of a Cancel button.
+- connect: an empty contact list says only "No contacts yet."; the Add button at the bottom covers adding.
+- connect: the map's bottom panel opens only when you tap a city. On the map, one finger drags and two fingers pinch to zoom (ctrl or ⌘ with the wheel on a computer), so the page itself no longer zooms.
+
+Deploy notes: no migration runs. The Worker, Blank, Repeat, Journey and home redeploy unchanged apart from the version.
+
 ## v0.2.4
 
 | Component          | Version                                    |
