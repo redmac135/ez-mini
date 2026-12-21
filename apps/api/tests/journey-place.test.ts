@@ -1,0 +1,46 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { normalizeJourneyEntryPayload } from '../src/journey/routes.ts';
+import { ApiError } from '../src/http/errors.ts';
+
+// Intent: a journey entry can carry a place and, when written for an earlier day, when it was
+// really written; an older client that sends neither must not wipe what another device set.
+
+const base = {
+	id: '57b177d2-4a84-42df-873d-dbb8e45def49',
+	text: 'Walk',
+	created_at: '2026-12-19T15:00:00.000Z',
+	updated_at: '2026-12-21T15:00:00.000Z',
+	deleted_at: null
+};
+
+test('place and written_at pass through, trimmed', () => {
+	const entry = normalizeJourneyEntryPayload(
+		{ ...base, place: '  Harbourfront ', written_at: '2026-12-21T15:00:00.000Z' },
+		'user-a'
+	);
+	assert.equal(entry.place, 'Harbourfront');
+	assert.equal(entry.written_at, '2026-12-21T15:00:00.000Z');
+});
+
+test('an empty place is stored as none', () => {
+	assert.equal(normalizeJourneyEntryPayload({ ...base, place: '   ' }, 'user-a').place, null);
+});
+
+test('a payload without the fields leaves them out, so a PATCH keeps them', () => {
+	const entry = normalizeJourneyEntryPayload(base, 'user-a');
+	assert.ok(!('place' in entry));
+	assert.ok(!('written_at' in entry));
+});
+
+test('bad values are refused', () => {
+	assert.throws(() => normalizeJourneyEntryPayload({ ...base, place: 4 }, 'user-a'), ApiError);
+	assert.throws(
+		() => normalizeJourneyEntryPayload({ ...base, place: 'x'.repeat(201) }, 'user-a'),
+		ApiError
+	);
+	assert.throws(
+		() => normalizeJourneyEntryPayload({ ...base, written_at: 'yesterday' }, 'user-a'),
+		ApiError
+	);
+});

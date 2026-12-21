@@ -27,7 +27,34 @@
 		ToastStack,
 		createToastController
 	} from '@ez/ui';
-	import { auth, journeyApi } from '$lib/api';
+	import {
+		addJourneyPhotos,
+		auth,
+		fetchLifeLog,
+		journeyApi,
+		photoLibrary,
+		resolveJourneyImage,
+		setPhotoUploadsAllowed
+	} from '$lib/api';
+	import { photoMarkdown } from '@ez/media';
+	import JourneyGallery from '../lib/JourneyGallery.svelte';
+	import JourneyMemory from '../lib/JourneyMemory.svelte';
+	import JourneyQuickPhoto from '../lib/JourneyQuickPhoto.svelte';
+	import JourneyTimelineSettings from '../lib/JourneyTimelineSettings.svelte';
+	import JourneyTodayPanel from '../lib/JourneyTodayPanel.svelte';
+	import {
+		buildLifeLog,
+		habitChoices,
+		type LifeLogSnapshot,
+		type TimelineSources
+	} from '../lib/journey/life-log';
+	import {
+		readLifeLogSnapshot,
+		readTimelineSources,
+		writeLifeLogSnapshot,
+		writeTimelineSources
+	} from '../lib/journey/life-log-store';
+	import { onThisDay } from '../lib/journey/memories';
 	import JourneyEntryEditor from '../lib/JourneyEntryEditor.svelte';
 	import JourneyTimeline from '../lib/JourneyTimeline.svelte';
 	import JourneyCalendar from '../lib/JourneyCalendar.svelte';
@@ -94,6 +121,10 @@
 				newerEntryCursor = null;
 				anonymousImportOpen = Boolean(user && data.promptAnonymousImport);
 				if (user && !data.initialSyncCompleted) queueMicrotask(requestImmediateSync);
+				setPhotoUploadsAllowed(Boolean(user));
+				lifeLog = user ? readLifeLogSnapshot(user.userId) : null;
+				if (user) queueMicrotask(() => void refreshLifeLog());
+				queueMicrotask(() => void refreshSavedEntries());
 			}
 		},
 		getErrorMessage: (error, fallback) => (error instanceof Error ? error.message : fallback),
@@ -152,6 +183,65 @@
 	let anonymousImportError = $state('');
 	let entrySaveError = $state('');
 	let syncStatus = $state<AppSyncStatus>('synced');
+	let now = $state(new Date());
+	let todayKey = $derived(journeyDateKey(now));
+	let composerPlace = $state('');
+	let entryPlace = $state('');
+	let daySheetOpen = $state(false);
+	let galleryOpen = $state(false);
+	let sourcesOpen = $state(false);
+	let quickPhotoFile = $state<File | null>(null);
+	let quickPhotoBusy = $state(false);
+	let quickPhotoError = $state('');
+	let lifeLog = $state<LifeLogSnapshot | null>(null);
+	let timelineSources = $state<TimelineSources>(readTimelineSources());
+	let composerEditor = $state<{ insertLines(lines: string[]): void }>();
+	let composerPhotoInput = $state<HTMLInputElement>();
+	let cameraInput = $state<HTMLInputElement>();
+	let lifeLogRequest = 0;
+	const dayFormat = new Intl.DateTimeFormat(undefined, {
+		weekday: 'short',
+		month: 'short',
+		day: 'numeric'
+	});
+	let composerDateLabel = $derived(
+		selectedDate === todayKey
+			? 'Today'
+			: selectedDate === journeyDateKey(new Date(now.getTime() - 86_400_000))
+				? 'Yesterday'
+				: dayFormat.format(new Date(`${selectedDate}T12:00:00`))
+	);
+	let lifeLogItems = $derived(lifeLog ? buildLifeLog(lifeLog, timelineSources) : []);
+	/** Rows from repeat and connect, kept to the stretch of days the loaded entries cover. */
+	let timelineLogs = $derived.by(() => {
+		const oldest = nextEntryCursor ? submittedEntries.at(-1)?.createdAt : undefined;
+		const newest = newerEntryCursor ? submittedEntries[0]?.createdAt : undefined;
+		return lifeLogItems.filter(
+			(item) => (!oldest || item.at >= oldest) && (!newest || item.at <= newest)
+		);
+	});
+	let memories = $derived(
+		onThisDay(
+			savedEntries.filter((entry) => !entry.deletedAt),
+			now
+		)
+	);
+	let todayHabits = $derived.by(() => {
+		if (!lifeLog) return [];
+		const counts = new Map(
+			lifeLog.completions
+				.filter((completion) => completion.completed_on === todayKey)
+				.map((completion) => [completion.habit_id, completion.count])
+		);
+		return habitChoices(lifeLog.habits).map((habit) => ({
+			...habit,
+			count: counts.get(habit.id) ?? 0,
+			target: lifeLog?.habits.find((item) => item.id === habit.id)?.target_count ?? 1
+		}));
+	});
+	let todayPeople = $derived(
+		lifeLogItems.filter((item) => item.date === todayKey && item.kind !== 'habit')
+	);
 	let syncStatusLabel = $derived(getSyncStatusLabel(syncStatus));
 
 	onMount(() => {
@@ -180,10 +270,12 @@
 		if (newerLoadSentinel) pageObserver.observe(newerLoadSentinel);
 		window.addEventListener('online', handleOnline);
 		window.addEventListener('offline', handleOffline);
+		const clock = window.setInterval(() => (now = new Date()), 60_000);
 
 		return () => {
 			window.removeEventListener('online', handleOnline);
 			window.removeEventListener('offline', handleOffline);
+			window.clearInterval(clock);
 			pageObserver.disconnect();
 			unsubscribeAccount();
 			account.destroy();
@@ -300,13 +392,16 @@
 			now.getMilliseconds()
 		);
 		const timestamp = timestampDate.toISOString();
+		const backdated = selectedDate !== journeyDateKey(now);
 		const entry: StoredJourneyEntry = {
 			id: crypto.randomUUID(),
 			userId: accountState.user?.userId ?? 'anonymous',
 			text,
 			createdAt: timestamp,
-			updatedAt: timestamp,
+			updatedAt: backdated ? now.toISOString() : timestamp,
 			deletedAt: null,
+			place: composerPlace.trim() || null,
+			writtenAt: backdated ? now.toISOString() : null,
 			lastSyncedAt: null,
 			lastRemoteChangeAt: null
 		};
@@ -320,9 +415,88 @@
 			return;
 		}
 		editorState = EMPTY_STATE;
+		composerPlace = '';
+		selectedDate = journeyDateKey(new Date());
 		overExpandThreshold = false;
 		setExpanded(false);
 		editorInstance += 1;
+		void refreshSavedEntries();
+	}
+
+	/** Picks the day the composer writes for, keeping what is already typed. */
+	function setComposerDate(date: string) {
+		if (!date || date > journeyDateKey(new Date())) return;
+		selectedDate = date;
+		daySheetOpen = false;
+	}
+
+	async function addComposerPhotos(files: File[]) {
+		if (files.length === 0) return;
+		try {
+			composerEditor?.insertLines(await addJourneyPhotos(files));
+		} catch (error) {
+			showStatusNotice(error instanceof Error ? error.message : 'Could not add that photo.');
+		}
+	}
+
+	async function saveQuickPhoto(details: {
+		caption: string;
+		place: string;
+		takenAt: string | null;
+	}) {
+		const file = quickPhotoFile;
+		if (!file || quickPhotoBusy) return;
+		quickPhotoBusy = true;
+		quickPhotoError = '';
+		try {
+			const photo = await photoLibrary.add(file);
+			const current = new Date();
+			const taken = details.takenAt ? new Date(details.takenAt) : current;
+			const createdAt = Number.isNaN(taken.getTime()) ? current : taken;
+			const backdated = journeyDateKey(createdAt) !== journeyDateKey(current);
+			const entry: StoredJourneyEntry = {
+				id: crypto.randomUUID(),
+				userId: accountState.user?.userId ?? 'anonymous',
+				text: photoMarkdown(photo.id, details.caption),
+				createdAt: createdAt.toISOString(),
+				updatedAt: current.toISOString(),
+				deletedAt: null,
+				place: details.place.trim() || null,
+				writtenAt: backdated ? current.toISOString() : null,
+				lastSyncedAt: null,
+				lastRemoteChangeAt: null
+			};
+			await JourneyStorage.saveEntries([entry]);
+			submittedEntries = [entry, ...submittedEntries].sort(
+				(a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)
+			);
+			quickPhotoFile = null;
+			scheduleSync();
+			void refreshSavedEntries();
+		} catch (error) {
+			quickPhotoError = error instanceof Error ? error.message : 'Could not save this photo.';
+		} finally {
+			quickPhotoBusy = false;
+		}
+	}
+
+	async function refreshLifeLog() {
+		const userId = accountState.user?.userId;
+		if (!userId || !navigator.onLine) return;
+		const request = ++lifeLogRequest;
+		try {
+			const snapshot = await fetchLifeLog();
+			if (!snapshot || request !== lifeLogRequest || accountState.user?.userId !== userId) return;
+			lifeLog = snapshot;
+			writeLifeLogSnapshot(userId, snapshot);
+		} catch {
+			// Keep the last rows; they refresh on the next sync.
+		}
+	}
+
+	function updateTimelineSources(next: TimelineSources) {
+		timelineSources = next;
+		writeTimelineSources(next);
 	}
 
 	function openEntry(entry: JourneyEntry, source: HTMLElement) {
@@ -334,12 +508,17 @@
 			selectionEnd: entry.text.length
 		};
 		entryEditorClosing = false;
+		entryPlace = entry.place ?? '';
 		menuOpen = false;
+		galleryOpen = false;
 	}
 
 	function requestCloseEntry() {
 		if (entryBeingEdited) {
-			if (entryEditorState.text !== entryBeingEdited.text) {
+			if (
+				entryEditorState.text !== entryBeingEdited.text ||
+				entryPlace.trim() !== (entryBeingEdited.place ?? '')
+			) {
 				discardEntryConfirmationOpen = true;
 				return;
 			}
@@ -366,6 +545,7 @@
 				const updated = {
 					...existing,
 					text,
+					place: entryPlace.trim() || null,
 					updatedAt: new Date().toISOString(),
 					lastSyncedAt: existing.lastSyncedAt,
 					lastRemoteChangeAt: existing.lastRemoteChangeAt
@@ -381,6 +561,7 @@
 				);
 				entrySaveError = '';
 				scheduleSync();
+				void refreshSavedEntries();
 			}
 			beginCloseEntry();
 			return;
@@ -444,6 +625,8 @@
 					? { createdAt: last.createdAt, id: last.id }
 					: null;
 			syncStatus = navigator.onLine ? 'synced' : 'offline';
+			savedEntries = result.items;
+			void refreshLifeLog();
 		} catch (error) {
 			if (accountState.user?.userId !== userId) return;
 			if (await account.handleAuthFailure(error)) {
@@ -459,6 +642,7 @@
 	function handleOnline() {
 		syncStatus = 'saved_locally';
 		requestImmediateSync();
+		void photoLibrary.uploadPending().catch(() => {});
 	}
 
 	function handleOffline() {
@@ -683,6 +867,28 @@
 	<Navbar visible>
 		<div class="navbar-content">
 			<div class="navbar-start">
+				{#if !expanded && !entryBeingEdited}
+					<span class="narrow-only">
+						<Button
+							size="icon"
+							ariaLabel="Open photos"
+							ariaExpanded={galleryOpen}
+							onclick={() => {
+								galleryOpen = !galleryOpen;
+								if (galleryOpen) void refreshSavedEntries();
+							}}
+							><svg viewBox="0 0 24 24" aria-hidden="true"
+								><path
+									d="M4 7h16M4 12h16M4 17h16"
+									fill="none"
+									stroke="currentColor"
+									stroke-width="1.7"
+									stroke-linecap="round"
+								/></svg
+							></Button
+						>
+					</span>
+				{/if}
 				{#if expanded || entryBeingEdited}
 					<Button
 						size="icon"
@@ -766,6 +972,14 @@
 									<button type="button" role="menuitem" onclick={toggleTheme}>
 										{theme === 'dark' ? 'Light mode' : 'Dark mode'}
 									</button>
+									<button
+										type="button"
+										role="menuitem"
+										onclick={() => {
+											menuOpen = false;
+											sourcesOpen = true;
+										}}>On your timeline</button
+									>
 									{#if accountState.user}
 										<button
 											type="button"
@@ -858,6 +1072,9 @@
 				<div class="editor-wrap">
 					{#key editorInstance}
 						<Editor
+							bind:this={composerEditor}
+							resolveImage={resolveJourneyImage}
+							onImageFiles={(files) => void addComposerPhotos(files)}
 							initialState={editorState}
 							placeholder="What’s on your mind?"
 							onChange={handleEditorChange}
@@ -865,23 +1082,131 @@
 						/>
 					{/key}
 				</div>
-				{#if !expanded}
-					<div class="composer-footer">
-						<div class="composer-divider"></div>
-						<div class="composer-actions">
+				<div class="composer-footer" class:expanded-tools={expanded}>
+					<div class="composer-divider"></div>
+					<div class="composer-actions">
+						<div class="composer-tools">
+							<div class="day-control">
+								<button
+									type="button"
+									class="composer-pill"
+									class:past={selectedDate !== todayKey}
+									aria-haspopup="dialog"
+									aria-expanded={daySheetOpen}
+									aria-label={`Writing for ${composerDateLabel}. Change the day`}
+									onclick={() => (daySheetOpen = !daySheetOpen)}
+								>
+									<Icon name="calendar-days" />{composerDateLabel}
+								</button>
+								{#if daySheetOpen}
+									<div class="day-sheet" role="dialog" aria-label="Write for">
+										<button type="button" onclick={() => setComposerDate(todayKey)}>Today</button>
+										<button
+											type="button"
+											onclick={() =>
+												setComposerDate(journeyDateKey(new Date(now.getTime() - 86_400_000)))}
+											>Yesterday</button
+										>
+										<label>
+											<span>Another day</span>
+											<input
+												type="date"
+												max={todayKey}
+												value={selectedDate}
+												onchange={(event) => setComposerDate(event.currentTarget.value)}
+											/>
+										</label>
+									</div>
+								{/if}
+							</div>
+							<label class="composer-pill place-pill" class:filled={composerPlace.trim()}>
+								<svg viewBox="0 0 24 24" aria-hidden="true"
+									><path
+										d="M12 21s-6-5.6-6-11a6 6 0 0112 0c0 5.4-6 11-6 11z"
+										fill="none"
+										stroke="currentColor"
+										stroke-width="1.8"
+										stroke-linejoin="round"
+									/><circle
+										cx="12"
+										cy="10"
+										r="2.2"
+										fill="none"
+										stroke="currentColor"
+										stroke-width="1.8"
+									/></svg
+								>
+								<input
+									bind:value={composerPlace}
+									maxlength="200"
+									placeholder="Place"
+									aria-label="Place for this entry"
+								/>
+							</label>
+							<Button
+								size="icon"
+								ariaLabel="Add photos"
+								onclick={() => composerPhotoInput?.click()}
+							>
+								<svg viewBox="0 0 24 24" aria-hidden="true"
+									><rect
+										x="4"
+										y="5"
+										width="16"
+										height="14"
+										rx="2"
+										fill="none"
+										stroke="currentColor"
+										stroke-width="1.6"
+									/><circle
+										cx="9"
+										cy="10"
+										r="1.5"
+										fill="none"
+										stroke="currentColor"
+										stroke-width="1.6"
+									/><path
+										d="M20 15l-5-5-9 9"
+										fill="none"
+										stroke="currentColor"
+										stroke-width="1.6"
+										stroke-linecap="round"
+										stroke-linejoin="round"
+									/></svg
+								>
+							</Button>
+							<input
+								bind:this={composerPhotoInput}
+								type="file"
+								accept="image/*"
+								multiple
+								hidden
+								onchange={(event) => {
+									const input = event.currentTarget;
+									void addComposerPhotos(Array.from(input.files ?? []));
+									input.value = '';
+								}}
+							/>
+						</div>
+						{#if !expanded}
 							<Button variant="primary" disabled={!editorState.text.trim()} onclick={submitEntry}
 								>Save</Button
 							>
-						</div>
+						{/if}
 					</div>
-				{/if}
+				</div>
 				{#if entrySaveError}<p class="save-error" role="alert">{entrySaveError}</p>{/if}
 			</section>
 		</div>
 
 		<div class="timeline-scroll" bind:this={timelineScroll} onscroll={handleTimelineScroll}>
 			<div class="timeline-sentinel" bind:this={newerLoadSentinel} aria-hidden="true"></div>
-			<JourneyTimeline entries={submittedEntries} onOpen={openEntry} />
+			{#if memories.length && !newerEntryCursor}
+				<div class="memory-slot narrow-only">
+					<JourneyMemory entry={memories[0]} today={now} onOpen={openEntry} />
+				</div>
+			{/if}
+			<JourneyTimeline entries={submittedEntries} logs={timelineLogs} onOpen={openEntry} />
 			<div class="timeline-sentinel" bind:this={loadSentinel} aria-hidden="true"></div>
 			{#if loadingOlderEntries}<p class="timeline-loading" aria-live="polite">
 					Loading entries…
@@ -889,13 +1214,104 @@
 		</div>
 	</Workspace>
 
+	<aside class="side-gallery" aria-label="Photos sidebar">
+		<JourneyGallery entries={savedEntries.filter((entry) => !entry.deletedAt)} onOpen={openEntry} />
+	</aside>
+	<aside class="side-today">
+		<JourneyTodayPanel
+			habits={todayHabits}
+			people={todayPeople}
+			{memories}
+			signedIn={Boolean(accountState.user)}
+			today={now}
+			onOpen={openEntry}
+		/>
+	</aside>
+	{#if galleryOpen}
+		<button
+			type="button"
+			class="drawer-scrim"
+			aria-label="Close photos"
+			onclick={() => (galleryOpen = false)}
+		></button>
+		<aside class="gallery-drawer" aria-label="Photos">
+			<JourneyGallery
+				entries={savedEntries.filter((entry) => !entry.deletedAt)}
+				onOpen={openEntry}
+			/>
+		</aside>
+	{/if}
+
+	{#if !expanded && !entryBeingEdited}
+		<button
+			type="button"
+			class="camera-button"
+			aria-label="Take a photo"
+			onclick={() => cameraInput?.click()}
+		>
+			<svg viewBox="0 0 24 24" aria-hidden="true"
+				><path
+					d="M4 8h3l2-2.5h6L17 8h3v11H4z"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="1.6"
+					stroke-linejoin="round"
+				/><circle
+					cx="12"
+					cy="13.5"
+					r="3.5"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="1.6"
+				/></svg
+			>
+		</button>
+	{/if}
+	<input
+		bind:this={cameraInput}
+		type="file"
+		accept="image/*"
+		capture="environment"
+		hidden
+		onchange={(event) => {
+			const input = event.currentTarget;
+			const file = input.files?.[0] ?? null;
+			input.value = '';
+			if (file) {
+				quickPhotoError = '';
+				quickPhotoFile = file;
+			}
+		}}
+	/>
+	{#if quickPhotoFile}
+		<JourneyQuickPhoto
+			file={quickPhotoFile}
+			busy={quickPhotoBusy}
+			error={quickPhotoError}
+			onSave={(details) => void saveQuickPhoto(details)}
+			onCancel={() => (quickPhotoFile = null)}
+		/>
+	{/if}
+	{#if sourcesOpen}
+		<JourneyTimelineSettings
+			sources={timelineSources}
+			habits={lifeLog ? habitChoices(lifeLog.habits) : []}
+			signedIn={Boolean(accountState.user)}
+			onChange={updateTimelineSources}
+			onClose={() => (sourcesOpen = false)}
+		/>
+	{/if}
+
 	{#if entryBeingEdited && entrySourceBounds}
 		<JourneyEntryEditor
 			entry={entryBeingEdited}
 			sourceBounds={entrySourceBounds}
 			editorState={entryEditorState}
+			place={entryPlace}
 			closing={entryEditorClosing}
 			onChange={(state) => (entryEditorState = state)}
+			onPlaceChange={(next) => (entryPlace = next)}
+			onPhotoError={showStatusNotice}
 			onClosed={finishEditingEntry}
 		/>
 	{/if}
@@ -1155,7 +1571,220 @@
 		margin: 0 auto;
 		display: flex;
 		align-items: center;
-		justify-content: flex-end;
+		justify-content: space-between;
+		gap: var(--space-2);
+	}
+
+	.composer-tools {
+		display: flex;
+		flex: 1;
+		align-items: center;
+		gap: var(--space-2);
+		min-width: 0;
+	}
+
+	.composer-pill {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-1);
+		height: 1.9rem;
+		padding: 0 var(--space-2);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-round);
+		background: var(--color-bg);
+		color: var(--color-fg);
+		font: inherit;
+		font-size: var(--font-size-xs);
+		white-space: nowrap;
+		cursor: pointer;
+	}
+
+	.composer-pill :global(svg) {
+		flex: none;
+		width: 0.9rem;
+		height: 0.9rem;
+	}
+
+	.composer-pill.past {
+		border-color: transparent;
+		background: var(--color-warning-surface);
+		color: var(--color-warning);
+	}
+
+	.place-pill {
+		flex: 0 1 9rem;
+		min-width: 4.5rem;
+		border-style: dashed;
+		color: var(--color-subtle);
+		cursor: text;
+	}
+
+	.place-pill.filled,
+	.place-pill:focus-within {
+		border-style: solid;
+		color: var(--color-fg);
+	}
+
+	.place-pill input {
+		width: 100%;
+		min-width: 0;
+		border: 0;
+		padding: 0;
+		background: transparent;
+		color: inherit;
+		font: inherit;
+		outline: none;
+	}
+
+	.place-pill input::placeholder {
+		color: var(--color-subtle);
+	}
+
+	.day-control {
+		position: relative;
+		flex: none;
+	}
+
+	.day-sheet {
+		position: absolute;
+		bottom: calc(100% + var(--space-2));
+		left: 0;
+		z-index: 20;
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-1);
+		width: 13rem;
+		padding: var(--space-2);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-2);
+		background: var(--color-panel);
+		box-shadow: 0 12px 30px var(--color-shadow);
+	}
+
+	.day-sheet button {
+		padding: var(--space-2);
+		border: 0;
+		border-radius: var(--radius-1);
+		background: transparent;
+		color: inherit;
+		font: inherit;
+		text-align: left;
+		cursor: pointer;
+	}
+
+	.day-sheet button:hover {
+		background: var(--color-hover);
+	}
+
+	.day-sheet label {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-1);
+		padding: var(--space-2);
+		color: var(--color-subtle);
+		font-size: var(--font-size-xs);
+	}
+
+	.day-sheet input {
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-1);
+		padding: var(--space-1) var(--space-2);
+		background: var(--color-bg);
+		color: var(--color-fg);
+		font: inherit;
+	}
+
+	.composer.expanded .composer-footer {
+		position: fixed;
+	}
+
+	.composer.expanded .editor-wrap :global(.editable) {
+		padding-bottom: calc(var(--composer-footer-height) + var(--space-6));
+	}
+
+	.memory-slot {
+		margin: var(--space-3) 0 var(--space-2);
+	}
+
+	.side-gallery,
+	.side-today {
+		position: fixed;
+		top: calc(max(var(--space-3), env(safe-area-inset-top)) + 2rem + var(--space-3));
+		bottom: 0;
+		z-index: 1;
+		display: none;
+		box-sizing: border-box;
+		overflow-y: auto;
+		padding: var(--space-3) var(--space-5) var(--space-6);
+	}
+
+	.side-gallery {
+		left: 0;
+		width: 18rem;
+		border-right: 1px solid var(--color-border);
+	}
+
+	.side-today {
+		right: 0;
+		width: 17rem;
+		border-left: 1px solid var(--color-border);
+	}
+
+	@media (min-width: 1320px) {
+		.side-gallery,
+		.side-today {
+			display: block;
+		}
+
+		.narrow-only {
+			display: none;
+		}
+	}
+
+	.drawer-scrim {
+		position: fixed;
+		inset: 0;
+		z-index: 25;
+		border: 0;
+		background: var(--color-scrim);
+	}
+
+	.gallery-drawer {
+		position: fixed;
+		top: 0;
+		bottom: 0;
+		left: 0;
+		z-index: 26;
+		width: min(20.5rem, 86vw);
+		box-sizing: border-box;
+		overflow-y: auto;
+		padding: calc(max(var(--space-3), env(safe-area-inset-top)) + var(--space-3)) var(--space-4)
+			var(--space-6);
+		border-right: 1px solid var(--color-border);
+		background: var(--color-bg);
+	}
+
+	.camera-button {
+		position: fixed;
+		right: max(var(--space-5), env(safe-area-inset-right));
+		bottom: max(var(--space-5), env(safe-area-inset-bottom));
+		z-index: 5;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		width: 3.5rem;
+		height: 3.5rem;
+		border: 0;
+		border-radius: var(--radius-round);
+		background: var(--color-fg);
+		color: var(--color-bg);
+		box-shadow: 0 6px 18px var(--color-shadow);
+		cursor: pointer;
+	}
+
+	.camera-button svg {
+		width: 1.5rem;
+		height: 1.5rem;
 	}
 
 	.composer.expanded .editor-wrap {

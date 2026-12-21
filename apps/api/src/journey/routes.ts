@@ -5,7 +5,9 @@ import { supabaseRest } from '../supabase/client.ts';
 import type { Env, RemoteJourneyEntry, RequestContext } from '../types.ts';
 
 const SINCE_BUFFER_MS = 5000;
-const ENTRY_COLUMNS = 'id,user_id,text,created_at,updated_at,sync_updated_at,deleted_at';
+const ENTRY_COLUMNS =
+	'id,user_id,text,created_at,updated_at,sync_updated_at,deleted_at,place,written_at';
+export const MAX_PLACE_LENGTH = 200;
 const DEFAULT_PAGE_SIZE = 100;
 const MAX_PAGE_SIZE = 200;
 
@@ -173,7 +175,7 @@ export function normalizeJourneyEntryPayload(
 		(typeof deletedAt !== 'string' || !Number.isFinite(Date.parse(deletedAt)))
 	)
 		throw new ApiError(400, 'Invalid deleted_at timestamp.');
-	return {
+	const entry: Omit<RemoteJourneyEntry, 'sync_updated_at'> = {
 		id,
 		user_id: userId,
 		text,
@@ -181,6 +183,29 @@ export function normalizeJourneyEntryPayload(
 		updated_at: updatedAt,
 		deleted_at: deletedAt
 	};
+	// Older clients send neither field; leaving them out keeps a place another device set.
+	if ('place' in payload) {
+		const place = payload.place;
+		if (place !== null && typeof place !== 'string') {
+			throw new ApiError(400, 'Entry place must be a string or null.');
+		}
+		const trimmed = typeof place === 'string' ? place.trim() : '';
+		if (trimmed.length > MAX_PLACE_LENGTH) {
+			throw new ApiError(400, `Entry place must be at most ${MAX_PLACE_LENGTH} characters.`);
+		}
+		entry.place = trimmed || null;
+	}
+	if ('written_at' in payload) {
+		const writtenAt = payload.written_at;
+		if (
+			writtenAt !== null &&
+			(typeof writtenAt !== 'string' || !Number.isFinite(Date.parse(writtenAt)))
+		) {
+			throw new ApiError(400, 'Invalid written_at timestamp.');
+		}
+		entry.written_at = writtenAt;
+	}
+	return entry;
 }
 
 function isUuid(value: string) {

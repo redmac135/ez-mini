@@ -1,5 +1,6 @@
 import { PUBLIC_EZ_API_URL } from '$env/static/public';
 import { configureAuth, createApiError } from '@ez/auth';
+import { createApiPhotoTransport, createPhotoLibrary } from '@ez/media';
 import { CLIENT_HEADER, CLIENT_PROTOCOL_HEADER, clientVersionHeaders } from '@ez/version';
 import type { PageLinkSharingApi, PageSharingApi } from '$lib/editor/sharing';
 import type { PageLink } from '$lib/blank/local-store';
@@ -276,3 +277,12 @@ async function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit = {}
 	const signal = init.signal ? AbortSignal.any([init.signal, timeoutSignal]) : timeoutSignal;
 	return fetch(input, { ...init, signal });
 }
+
+/** Photos pasted, dropped or added to a page; kept on this device first, then uploaded. */
+export const photoLibrary = createPhotoLibrary({
+	dbName: 'ez-blank-photos',
+	transport: () =>
+		typeof navigator !== 'undefined' && navigator.onLine
+			? createApiPhotoTransport(auth.authFetch, () => sessionHeaders(activeSessionId))
+			: null
+});

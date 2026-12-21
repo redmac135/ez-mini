@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { splitPhotoText } from '@ez/media';
+	import JourneyPhoto from './JourneyPhoto.svelte';
 	import type { JourneyEntry } from './journey';
 
 	let {
@@ -13,8 +15,33 @@
 		hour: 'numeric',
 		minute: '2-digit'
 	});
+	const writtenFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
+
 	let source: HTMLButtonElement;
 	let createdAt = $derived(new Date(entry.createdAt));
+	let meta = $derived(
+		[
+			entry.writtenAt
+				? `written ${writtenFormat.format(new Date(entry.writtenAt))}`
+				: timeFormat.format(createdAt),
+			entry.place ?? ''
+		]
+			.filter(Boolean)
+			.join(' · ')
+	);
+	/** Text runs, with photos that sit next to each other gathered into one grid. */
+	let blocks = $derived.by(() => {
+		const result: Array<
+			{ type: 'text'; text: string } | { type: 'photos'; photos: { id: string; caption: string }[] }
+		> = [];
+		for (const part of splitPhotoText(entry.text)) {
+			const last = result.at(-1);
+			if (part.type === 'text') result.push(part);
+			else if (last?.type === 'photos') last.photos.push(part);
+			else result.push({ type: 'photos', photos: [part] });
+		}
+		return result;
+	});
 </script>
 
 <button
@@ -25,10 +52,21 @@
 	aria-label={`Open journal entry from ${timeFormat.format(createdAt)}`}
 	onclick={() => onOpen(entry, source)}
 >
-	<time class="entry-time" datetime={entry.createdAt}>
-		{timeFormat.format(createdAt)}
-	</time>
-	<span class="entry-text">{entry.text}</span>
+	<time class="entry-time" datetime={entry.createdAt}>{meta}</time>
+	{#each blocks as block, index (index)}
+		{#if block.type === 'text'}
+			<span class="entry-text">{block.text}</span>
+		{:else}
+			<span class="entry-photos" style={`--columns: ${Math.min(block.photos.length, 3)}`}>
+				{#each block.photos as photo (photo.id)}
+					<JourneyPhoto id={photo.id} caption={photo.caption} square={block.photos.length > 1} />
+				{/each}
+			</span>
+			{#if block.photos.length === 1 && block.photos[0].caption}
+				<span class="entry-caption">{block.photos[0].caption}</span>
+			{/if}
+		{/if}
+	{/each}
 </button>
 
 <style>
@@ -71,5 +109,17 @@
 	.entry-text {
 		white-space: pre-wrap;
 		line-height: 1.7;
+	}
+
+	.entry-photos {
+		display: grid;
+		grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
+		gap: var(--space-1);
+	}
+
+	.entry-caption {
+		color: var(--color-muted);
+		font-size: var(--font-size-sm);
+		line-height: 1.5;
 	}
 </style>

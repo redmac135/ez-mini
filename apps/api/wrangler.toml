@@ -87,6 +87,10 @@ binding = "SESSIONS"
 id = "7adae932d172450a87b4157b40a58c5f"
 preview_id = "0a2b6ee740ed46bcae3beb226d77cc3e"
 
+[[env.development.r2_buckets]]
+binding = "PHOTOS"
+bucket_name = "ez-mini-photos-dev"
+
 [[env.development.durable_objects.bindings]]
 name = "IDENTITY_UNLINKER"
 class_name = "IdentityUnlinkCoordinator"
@@ -117,6 +121,11 @@ invocation_logs = true
 enabled = false
 persist = true
 head_sampling_rate = 1
+
+# Photos in entries and pages (photos/routes.ts). The bucket must exist before a deploy.
+[[r2_buckets]]
+binding = "PHOTOS"
+bucket_name = "ez-mini-photos"
 
 [[kv_namespaces]]
 binding = "SESSIONS"

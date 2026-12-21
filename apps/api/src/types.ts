@@ -24,6 +24,8 @@ export interface Env {
 	CLIENT_ID_BINDING?: string;
 	/** Per-page live editing rooms. Without it, pages sync on the usual triggers only. */
 	PAGE_LIVE?: DurableObjectNamespace;
+	/** Photos in entries and pages; see photos/routes.ts. Without it, photo uploads answer 503. */
+	PHOTOS?: R2Bucket;
 }
 
 export interface StoredSession {
@@ -127,6 +129,8 @@ export interface RemoteJourneyEntry {
 	updated_at: string;
 	sync_updated_at: string;
 	deleted_at: string | null;
+	place?: string | null;
+	written_at?: string | null;
 }
 
 export interface RemoteConnectRecord {

@@ -57,8 +57,10 @@
 		pageLinkSharingApi,
 		pageLiveUrl,
 		pageSharingApi,
+		photoLibrary,
 		setActiveSession
 	} from '$lib/api';
+	import { photoMarkdown, PHOTO_SCHEME } from '@ez/media';
 	import { PUBLIC_SUPABASE_PUBLISHABLE_KEY, PUBLIC_SUPABASE_URL } from '$env/static/public';
 	import { listenForUpdate, safeToReload } from '$lib/pwa/update-listener';
 	import ShareModal from '$lib/ShareModal.svelte';
@@ -1275,6 +1277,24 @@
 		});
 	}
 
+	let pageEditor: { insertLines(lines: string[]): void } | undefined;
+	let photoInput: HTMLInputElement | undefined;
+
+	function resolvePageImage(src: string) {
+		return src.startsWith(PHOTO_SCHEME) ? photoLibrary.url(src.slice(PHOTO_SCHEME.length)) : null;
+	}
+
+	async function addPagePhotos(files: File[]) {
+		if (readOnly || files.length === 0) return;
+		try {
+			const lines: string[] = [];
+			for (const file of files) lines.push(photoMarkdown((await photoLibrary.add(file)).id));
+			pageEditor?.insertLines(lines);
+		} catch (error) {
+			showStatusNotice(getErrorMessage(error, 'Could not add that photo.'));
+		}
+	}
+
 	function toggleSpellcheck() {
 		updatePreferences({
 			...preferences,
@@ -1571,6 +1591,7 @@
 		device?.requestSync(undefined, 0);
 		liveRoom.retry();
 		if (linkState === 'offline') retryPageLink();
+		void photoLibrary.uploadPending().catch(() => {});
 		updateSyncStatus();
 	}
 
@@ -1889,6 +1910,14 @@
 						<button type="button" disabled={!hydrated} on:click={toggleThemeMode}>
 							{preferences.themeMode === 'dark' ? 'Light mode' : 'Dark mode'}
 						</button>
+						<button
+							type="button"
+							disabled={!hydrated || readOnly}
+							on:click={() => {
+								settingsMenuOpen = false;
+								photoInput?.click();
+							}}>Add photo</button
+						>
 						<button type="button" disabled={!hydrated} on:click={toggleSpellcheck}>
 							{preferences.spellcheckEnabled ? 'Spellcheck on' : 'Spellcheck off'}
 						</button>
@@ -2222,6 +2251,19 @@
 	</Sidebar>
 
 	<section class="workspace" bind:this={workspaceSection} tabindex="-1">
+		<input
+			bind:this={photoInput}
+			class="photo-input"
+			type="file"
+			accept="image/*"
+			multiple
+			hidden
+			on:change={(event) => {
+				const input = event.currentTarget;
+				void addPagePhotos(Array.from(input.files ?? []));
+				input.value = '';
+			}}
+		/>
 		<Workspace maxWidth="calc(680px + var(--space-5) + var(--space-5))" topPadding="none">
 			{#if editingBlocked}
 				<p class="local-read-status" role="alert">
@@ -2235,6 +2277,9 @@
 					<p class="view-only" role="status">View only</p>
 				{/if}
 				<Editor
+					bind:this={pageEditor}
+					resolveImage={resolvePageImage}
+					onImageFiles={(files) => void addPagePhotos(files)}
 					autofocus={!suppressEditorFocus}
 					{readOnly}
 					resetHistoryOnExternalText

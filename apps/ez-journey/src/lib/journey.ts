@@ -1,7 +1,12 @@
 export type JourneyEntry = {
 	id: string;
 	text: string;
+	/** When the entry happened: now, or a time on the day it was written for. */
 	createdAt: string;
+	/** Where it happened, as typed; null or missing when untagged. */
+	place?: string | null;
+	/** When it was actually written, only for an entry written for an earlier day. */
+	writtenAt?: string | null;
 };
 
 export type StoredJourneyEntry = JourneyEntry & {
@@ -11,6 +16,11 @@ export type StoredJourneyEntry = JourneyEntry & {
 	lastSyncedAt: string | null;
 	lastRemoteChangeAt?: string | null;
 };
+
+/** One row of the timeline: something written here, or a row from repeat or connect. */
+export type TimelineItem =
+	| { kind: 'entry'; at: string; entry: JourneyEntry }
+	| { kind: 'log'; at: string; log: import('./journey/life-log').LifeLogItem };
 
 export const ANONYMOUS_USER_ID = 'anonymous';
 

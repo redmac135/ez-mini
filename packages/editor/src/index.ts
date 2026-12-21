@@ -1,5 +1,10 @@
 export { default as Editor } from './Editor.svelte';
-export { buildDocument, type EditorDocument } from './basic/parser';
+export {
+	buildDocument,
+	IMAGE_LINE_PATTERN,
+	parseImageLine,
+	type EditorDocument
+} from './basic/parser';
 export type { BlockNode, InlineNode } from './basic/ast';
 export { renderExportContent, type ExportMode } from './basic/export';
 export type { EditorState } from './basic/history';

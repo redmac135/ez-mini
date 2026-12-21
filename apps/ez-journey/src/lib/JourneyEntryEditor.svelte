@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
 	import { Editor, type EditorState } from '@ez/editor';
+	import { addJourneyPhotos, resolveJourneyImage } from './journey/photos';
 	import { animateBounds, clearFixedBounds, readBounds, setFixedBounds } from './journey';
 	import type { ElementBounds, JourneyEntry } from './journey';
 
@@ -8,17 +9,35 @@
 		entry,
 		sourceBounds,
 		editorState,
+		place = '',
 		closing = false,
 		onChange = () => {},
+		onPlaceChange = () => {},
+		onPhotoError = () => {},
 		onClosed = () => {}
 	}: {
 		entry: JourneyEntry;
 		sourceBounds: ElementBounds;
 		editorState: EditorState;
+		place?: string;
 		closing?: boolean;
 		onChange?: (state: EditorState) => void;
+		onPlaceChange?: (place: string) => void;
+		onPhotoError?: (message: string) => void;
 		onClosed?: () => void;
 	} = $props();
+
+	let editorRef = $state<{ insertLines(lines: string[]): void }>();
+	let photoInput = $state<HTMLInputElement>();
+
+	async function addPhotos(files: File[]) {
+		if (files.length === 0) return;
+		try {
+			editorRef?.insertLines(await addJourneyPhotos(files));
+		} catch (error) {
+			onPhotoError(error instanceof Error ? error.message : 'Could not add that photo.');
+		}
+	}
 
 	let surface: HTMLElement;
 	let fullscreen = $state(false);
@@ -83,8 +102,38 @@
 	<div class="entry-content">
 		<header class="entry-meta">
 			<time datetime={entry.createdAt}>{dateLabel} · {timeLabel}</time>
+			<input
+				class="entry-place"
+				value={place}
+				maxlength="200"
+				placeholder="Add place"
+				aria-label="Place"
+				oninput={(event) => onPlaceChange(event.currentTarget.value)}
+			/>
+			<button type="button" class="entry-photo-button" onclick={() => photoInput?.click()}
+				>Add photo</button
+			>
+			<input
+				bind:this={photoInput}
+				type="file"
+				accept="image/*"
+				multiple
+				hidden
+				onchange={(event) => {
+					const input = event.currentTarget;
+					void addPhotos(Array.from(input.files ?? []));
+					input.value = '';
+				}}
+			/>
 		</header>
-		<Editor initialState={editorState} placeholder="Write your entry..." {onChange} />
+		<Editor
+			bind:this={editorRef}
+			initialState={editorState}
+			placeholder="Write your entry..."
+			resolveImage={resolveJourneyImage}
+			onImageFiles={(files) => void addPhotos(files)}
+			{onChange}
+		/>
 	</div>
 </section>
 
@@ -144,9 +193,40 @@
 	}
 
 	.entry-meta {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: var(--space-2) var(--space-3);
 		padding: var(--space-4) var(--space-5) var(--space-3);
 		color: var(--color-subtle);
 		font-size: var(--font-size-xs);
+	}
+
+	.entry-place {
+		flex: 1 1 8rem;
+		min-width: 0;
+		border: 0;
+		border-bottom: 1px dashed var(--color-border);
+		padding: var(--space-1) 0;
+		background: transparent;
+		color: var(--color-fg);
+		font: inherit;
+		outline: none;
+	}
+
+	.entry-place:focus {
+		border-bottom-style: solid;
+		border-bottom-color: var(--color-fg);
+	}
+
+	.entry-photo-button {
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-round);
+		padding: var(--space-1) var(--space-3);
+		background: transparent;
+		color: var(--color-fg);
+		font: inherit;
+		cursor: pointer;
 	}
 
 	.entry-editor.fullscreen .entry-meta {
