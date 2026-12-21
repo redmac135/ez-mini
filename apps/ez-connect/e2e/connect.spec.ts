@@ -188,6 +188,8 @@ test('tags, a spaced phone number and an iMessage picked from it, then the list 
 }) => {
 	await mockSignedOut(page);
 	await page.goto('/');
+	// Wait for the app to start, so the Add button works.
+	await expect(page.getByText('No contacts yet.')).toBeVisible();
 	await page.getByRole('button', { name: 'Add', exact: true }).click();
 	await page.getByRole('menuitem', { name: 'New contact' }).click();
 	await page.getByLabel('First name').fill('Maya');
