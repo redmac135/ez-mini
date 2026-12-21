@@ -3,6 +3,7 @@
 	import { parseBirthday } from '../connect/dates.ts';
 	import { orderedChannels } from '../connect/model.ts';
 	import type { Place } from '../connect/places.ts';
+	import type { TagCount } from '../connect/tags.ts';
 	import { guessTimeZone, isTimeZone } from '../connect/timezones.ts';
 	import {
 		CHECK_IN_PRESETS,
@@ -13,15 +14,19 @@
 	import CadencePicker from './CadencePicker.svelte';
 	import ChannelEditor from './ChannelEditor.svelte';
 	import CityField from './CityField.svelte';
+	import TagField from './TagField.svelte';
 	import TimeZonePicker from './TimeZonePicker.svelte';
 
 	let {
 		initial = null,
+		knownTags = [],
 		onCancel,
 		onSave,
 		onDelete
 	}: {
 		initial?: ContactData | null;
+		/** Every tag already in use, for suggestions. */
+		knownTags?: TagCount[];
 		onCancel: () => void;
 		onSave: (data: ContactData) => void;
 		onDelete?: () => void;
@@ -46,11 +51,12 @@
 	// svelte-ignore state_referenced_locally
 	const start = structuredClone($state.snapshot(initial) ?? emptyContactData()) as ContactData;
 	start.channels = orderedChannels(start);
-	let draft = $state<ContactData>({
+	let draft = $state<ContactData & { tags: string[] }>({
 		...emptyContactData(),
 		...start,
 		company: start.company ?? '',
 		howWeMet: start.howWeMet ?? '',
+		tags: Array.isArray(start.tags) ? start.tags : [],
 		location: start.location ?? null
 	});
 	const startBirthday = parseBirthday(start.birthday);
@@ -120,6 +126,7 @@
 			lastName: data.lastName.trim(),
 			company: data.company?.trim() ?? '',
 			howWeMet: data.howWeMet?.trim() ?? '',
+			tags: data.tags ?? [],
 			city: data.city.trim(),
 			channels,
 			// The first channel is the usual one.
@@ -173,6 +180,8 @@
 				autocapitalize="words"
 			/></label
 		>
+
+		<TagField bind:tags={draft.tags} known={knownTags} />
 
 		<div class="ec-field">
 			<span>City</span>

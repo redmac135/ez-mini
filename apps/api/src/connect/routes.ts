@@ -226,6 +226,7 @@ function normalizeContactData(value: unknown) {
 		lastName: text(value.lastName, 'Last name', 200),
 		company: text(value.company, 'Company', 200),
 		howWeMet: text(value.howWeMet, 'How you met', 500),
+		tags: tags(value.tags),
 		channels,
 		pinnedChannelId: pinned,
 		checkInDays: days(value.checkInDays, 'checkInDays'),
@@ -296,6 +297,23 @@ function days(value: unknown, name: string) {
 }
 
 /** Where the contact's city is, as `{ lat, lon }` in degrees, or null. */
+/** Up to 20 short labels; repeats that differ only in case are dropped. */
+function tags(value: unknown) {
+	if (value === undefined || value === null) return [];
+	if (!Array.isArray(value) || value.length > 20) {
+		throw new ApiError(400, 'Contact tags must be a list of at most 20.');
+	}
+	const seen = new Set<string>();
+	const out: string[] = [];
+	for (const item of value) {
+		const tag = text(item, 'Tag', 40).trim().replace(/\s+/g, ' ');
+		if (!tag || seen.has(tag.toLowerCase())) continue;
+		seen.add(tag.toLowerCase());
+		out.push(tag);
+	}
+	return out;
+}
+
 function location(value: unknown) {
 	if (value === undefined || value === null) return null;
 	if (

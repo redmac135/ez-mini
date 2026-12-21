@@ -13,8 +13,7 @@ async function readWorkflow(name) {
 const ci = await readWorkflow('ci.yml');
 const checksWorkflow = await readWorkflow('checks.yml');
 const release = await readWorkflow('release.yml');
-const cutRelease = await readWorkflow('cut-release.yml');
-const HEAD_SHA = '${{ github.event.pull_request.head.sha }}';
+const HEAD_SHA = '${{ needs.cut.outputs.sha }}';
 
 function job(workflow, name) {
 	const value = workflow.jobs[name];
@@ -124,51 +123,67 @@ test('the shared checks run the release check and the whole suite', () => {
 	assert.doesNotMatch(JSON.stringify(checksWorkflow), /secrets\./);
 });
 
-test('a release runs only for pull requests into prod, from the default branch', () => {
-	assert.deepEqual(release.on, { pull_request_target: { branches: ['prod'] } });
+test('a release is a manual run, never pull_request_target', () => {
+	assert.deepEqual(Object.keys(release.on), ['workflow_dispatch']);
+	assert.deepEqual(Object.keys(release.on.workflow_dispatch.inputs), ['branch']);
 	assert.deepEqual(release.permissions, { contents: 'read' });
+	assert.doesNotMatch(JSON.stringify(release), /github\.event\.pull_request|pull_request_target/);
 });
 
-test('the release source refuses forks and other branches before checking out any code', () => {
-	const source = releaseJob('source');
-	assert.deepEqual(needs(source), []);
-	assert.equal(source.steps[0].uses, undefined);
-	assert.match(source.steps[0].run, /PR_HEAD_REPOSITORY" != "\$BASE_REPOSITORY/);
-	assert.match(source.steps[0].run, /release\/\*\)/);
-	assert.ok(checkouts(source).length > 0);
-	assertCommandOrder(
-		source,
-		'node scripts/prod-pr-source.mjs',
-		'node scripts/release.mjs check-merge --prod origin/prod --head "$HEAD_SHA"',
+test('cut runs only from dev, checks the release, then creates the branch and its pull request', () => {
+	const cut = releaseJob('cut');
+	assert.deepEqual(needs(cut), []);
+	assert.equal(cut.steps[0].uses, undefined);
+	assert.match(cut.steps[0].run, /"\$GITHUB_REF" != "refs\/heads\/dev"/);
+	assert.deepEqual(cut.permissions, { contents: 'write', 'pull-requests': 'write' });
+	const [checkout] = checkouts(cut);
+	assert.equal(checkout.with.ref, 'dev');
+	const [, , , , push, list, create] = assertCommandOrder(
+		cut,
 		'node scripts/release.mjs check',
-		'node scripts/release.mjs check-tag --unreleased'
+		'node scripts/release.mjs check-tag --unreleased',
+		'node scripts/prod-pr-source.mjs --head-ref "$BRANCH" --base origin/prod --head "$SHA"',
+		'node scripts/release.mjs check-merge --prod origin/prod --head "$SHA"',
+		'git push origin "$SHA:refs/heads/$BRANCH"',
+		'PR="$(gh api "repos/$REPOSITORY/pulls?state=open&base=prod&head=$OWNER:$BRANCH"',
+		'PR="$(gh api "repos/$REPOSITORY/pulls" -f title="Release v$VERSION"'
 	);
-	assert.equal(source.concurrency['cancel-in-progress'], true);
+	assert.doesNotMatch(push.line, /\s(--force|-f)(\s|$)|\s\+/);
+	assert.equal(list.step, create.step);
+	assert.match(create.line, /-f base=prod/);
+	assert.match(
+		JSON.stringify(cut),
+		/BRANCH=\\"release\/v\$\(node scripts\/release\.mjs version\)\\"/
+	);
+	assert.deepEqual(Object.keys(cut.outputs).sort(), ['branch', 'pr', 'sha', 'version']);
 });
 
-test('every release job builds the pull request head, and only rollback checks out prod', () => {
+test('every release job builds the cut commit; cut reads dev and rollback reads prod', () => {
+	const refs = { cut: 'dev', rollback: 'prod' };
 	for (const [name, value] of Object.entries(release.jobs)) {
 		for (const checkout of checkouts(value)) {
-			assert.equal(checkout.with.ref, name === 'rollback' ? 'prod' : HEAD_SHA, name);
+			assert.equal(checkout.with.ref, refs[name] ?? HEAD_SHA, name);
 			assert.equal(checkout.with['fetch-depth'], 0, name);
-			if (name !== 'tag') assert.equal(checkout.with['persist-credentials'], false, name);
+			if (!['cut', 'tag'].includes(name)) {
+				assert.equal(checkout.with['persist-credentials'], false, name);
+			}
 		}
 	}
 	const checks = releaseJob('checks');
 	assert.equal(checks.uses, './.github/workflows/checks.yml');
 	assert.deepEqual(checks.with, { ref: HEAD_SHA, cache: false });
-	assert.deepEqual(needs(checks), ['source']);
+	assert.deepEqual(needs(checks), ['cut']);
 });
 
 test('the release jobs run in order, each waiting for what it depends on', () => {
-	assert.deepEqual(needs(releaseJob('plan')), ['source']);
-	assert.deepEqual(needs(releaseJob('approve')), ['source', 'checks', 'plan']);
-	assert.deepEqual(needs(releaseJob('deploy')), ['source', 'approve']);
-	assert.deepEqual(needs(releaseJob('verify-live')), ['source', 'deploy']);
-	assert.deepEqual(needs(releaseJob('promote')), ['source', 'verify-live']);
-	assert.deepEqual(needs(releaseJob('tag')), ['source', 'promote']);
-	assert.deepEqual(needs(releaseJob('migrate-contract')), ['plan', 'promote']);
-	assert.deepEqual(needs(releaseJob('rollback')), ['deploy', 'verify-live', 'promote']);
+	assert.deepEqual(needs(releaseJob('plan')), ['cut']);
+	assert.deepEqual(needs(releaseJob('approve')), ['cut', 'checks', 'plan']);
+	assert.deepEqual(needs(releaseJob('deploy')), ['cut', 'approve']);
+	assert.deepEqual(needs(releaseJob('verify-live')), ['cut', 'deploy']);
+	assert.deepEqual(needs(releaseJob('promote')), ['cut', 'verify-live']);
+	assert.deepEqual(needs(releaseJob('tag')), ['cut', 'promote']);
+	assert.deepEqual(needs(releaseJob('migrate-contract')), ['cut', 'plan', 'promote']);
+	assert.deepEqual(needs(releaseJob('rollback')), ['cut', 'deploy', 'verify-live', 'promote']);
 });
 
 test('approval comes first, then a recheck, then the expand migrations', () => {
@@ -213,8 +228,8 @@ test('verify-live polls /v1/version for up to ten minutes', () => {
 	assert.match(text, /DEADLINE=\$\(\(SECONDS \+ 600\)\)/);
 });
 
-test('only promote, tag and rollback can write, and promote runs no code from the pull request', () => {
-	assert.deepEqual(writers(release), ['promote', 'tag', 'rollback']);
+test('only cut, promote, tag and rollback can write, and promote runs no code', () => {
+	assert.deepEqual(writers(release), ['cut', 'promote', 'tag', 'rollback']);
 	assert.deepEqual(releaseJob('rollback').permissions, {
 		contents: 'read',
 		'pull-requests': 'read',
@@ -324,7 +339,7 @@ test('SUPABASE_DB_URL appears only in the two approval jobs, in export and apply
 			assert.match(step.run, /scripts\/(db-export|migrate)\.mjs/);
 		}
 	}
-	for (const name of ['source', 'plan']) {
+	for (const name of ['cut', 'plan']) {
 		assert.doesNotMatch(JSON.stringify(releaseJob(name)), /secrets\./, name);
 	}
 });
@@ -335,29 +350,6 @@ test('a pull request touching migrations rehearses them on a disposable database
 	assert.ok(rehearsal.steps.every((step) => !JSON.stringify(step).includes('secrets.')));
 	find(commands(rehearsal), 'node scripts/migrate.mjs plan');
 	find(commands(rehearsal), 'node --test scripts/migrate-runner.test.mjs');
-});
-
-test('cutting a release is a manual run that checks dev, then only creates release/v<version>', () => {
-	assert.deepEqual(Object.keys(cutRelease.on), ['workflow_dispatch']);
-	assert.deepEqual(cutRelease.permissions, { contents: 'read' });
-	assert.deepEqual(writers(cutRelease), ['cut']);
-	const cut = job(cutRelease, 'cut');
-	assert.deepEqual(cut.permissions, { contents: 'write' });
-	const [checkout] = checkouts(cut);
-	assert.equal(checkout.with.ref, 'dev');
-	assert.equal(checkout.with['fetch-depth'], 0);
-	const [, , , push] = assertCommandOrder(
-		cut,
-		'node scripts/release.mjs check',
-		'node scripts/release.mjs check-tag --unreleased',
-		'node scripts/release.mjs check-merge --prod origin/prod --head "$SHA"',
-		'git push origin "$SHA:refs/heads/$BRANCH"'
-	);
-	assert.doesNotMatch(push.line, /\s(--force|-f)(\s|$)|\s\+/);
-	const pushes = commands(cut).filter(({ line }) => /^git push\b/.test(line));
-	assert.equal(pushes.length, 1);
-	assert.match(JSON.stringify(cut), /BRANCH=\\"release\/v\$VERSION\\"/);
-	assert.doesNotMatch(JSON.stringify(cutRelease), /secrets\.|gh pr create|\/pulls/);
 });
 
 /**
