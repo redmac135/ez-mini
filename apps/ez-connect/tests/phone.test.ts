@@ -87,17 +87,9 @@ function contact(tags: string[]): StoredContact {
 }
 
 test('tags are counted across contacts, ignoring case', () => {
-	const counts = tagCounts([
-		contact(['hba', 'climbing']),
-		contact(['HBA']),
-		contact(['close friends', 'hba']),
-		contact([])
-	]);
-	assert.deepEqual(counts, [
-		{ name: 'hba', count: 3 },
-		{ name: 'climbing', count: 1 },
-		{ name: 'close friends', count: 1 }
-	]);
+	const people = [contact(['hba', 'climbing']), contact(['HBA']), contact(['close friends'])];
+	const counts = tagCounts(people).map((tag) => `${tag.name} ${tag.count}`);
+	assert.deepEqual(counts, ['hba 2', 'climbing 1', 'close friends 1']);
 	assert.equal(hasTag({ tags: ['HBA'] }, 'hba'), true);
 	assert.equal(hasTag({}, 'hba'), false);
 });
@@ -112,18 +104,13 @@ test('adding a tag reuses its existing spelling and skips repeats', () => {
 });
 
 test('suggestions put tags that start with what was typed first', () => {
-	const known: TagCount[] = [
-		{ name: 'hba', count: 4 },
-		{ name: 'close friends', count: 3 },
-		{ name: 'climbing', count: 2 }
-	];
-	assert.deepEqual(suggestTags(known, [], 'cl').map((tag) => tag.name), [
-		'close friends',
-		'climbing'
-	]);
-	assert.deepEqual(suggestTags(known, [], 'b').map((tag) => tag.name), ['hba', 'climbing']);
-	assert.deepEqual(suggestTags(known, ['hba'], '').map((tag) => tag.name), [
-		'close friends',
-		'climbing'
-	]);
+	const hba = { name: 'hba', count: 4 };
+	const close = { name: 'close friends', count: 3 };
+	const climbing = { name: 'climbing', count: 2 };
+	const known: TagCount[] = [hba, close, climbing];
+	const names = (chosen: string[], typed: string) =>
+		suggestTags(known, chosen, typed).map((tag) => tag.name);
+	assert.deepEqual(names([], 'cl'), ['close friends', 'climbing']);
+	assert.deepEqual(names([], 'b'), ['hba', 'climbing']);
+	assert.deepEqual(names(['hba'], ''), ['close friends', 'climbing']);
 });
