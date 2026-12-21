@@ -5,20 +5,33 @@ on:
     branches:
       - prod
 
-permissions: {}
+permissions:
+  contents: read
 
 jobs:
   require-dev-source:
     name: Require source branch dev
     runs-on: ubuntu-latest
     steps:
-      - name: Check PR source branch
+      - name: Require a branch of this repository
         env:
-          PR_HEAD_REF: ${{ github.head_ref }}
           PR_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
           BASE_REPOSITORY: ${{ github.repository }}
         run: |
-          if [ "$PR_HEAD_REF" != "dev" ] || [ "$PR_HEAD_REPOSITORY" != "$BASE_REPOSITORY" ]; then
-            echo "::error::Pull requests targeting prod must come from the repository's dev branch."
+          if [ "$PR_HEAD_REPOSITORY" != "$BASE_REPOSITORY" ]; then
+            echo "::error::Pull requests targeting prod must come from a branch of this repository."
             exit 1
           fi
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Require dev, or only commits from dev
+        env:
+          PR_HEAD_REF: ${{ github.head_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          node scripts/prod-pr-source.mjs --head-ref "$PR_HEAD_REF" --base "$BASE_SHA" --head "$HEAD_SHA" --dev origin/dev
