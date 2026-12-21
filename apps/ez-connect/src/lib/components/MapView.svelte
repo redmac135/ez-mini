@@ -25,11 +25,14 @@
 	let {
 		statuses,
 		locate,
+		ready,
 		here = null,
 		onOpen
 	}: {
 		statuses: ContactStatus[];
 		locate: (contact: StoredContact) => LatLon | null;
+		/** False until the city list has loaded, for contacts saved with a typed city. */
+		ready: boolean;
 		here?: { label: string; location: LatLon } | null;
 		onOpen: (id: string) => void;
 	} = $props();
@@ -272,6 +275,13 @@
 		</div>
 	</div>
 
+	{#if ready && located.nowhere.length}
+		<p class="nowhere">
+			{located.nowhere.length}
+			{located.nowhere.length === 1 ? 'person has' : 'people have'} no location
+		</p>
+	{/if}
+
 	<div class="zoom">
 		<button
 			type="button"
@@ -431,6 +441,20 @@
 		background: var(--color-bg);
 	}
 
+	.nowhere {
+		position: absolute;
+		top: var(--space-2);
+		left: var(--space-2);
+		margin: 0;
+		padding: var(--space-1) var(--space-3);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-round);
+		background: var(--color-bg);
+		color: var(--color-muted);
+		font-size: var(--font-size-sm);
+		pointer-events: none;
+	}
+
 	.zoom button:disabled {
 		color: var(--color-border);
 		cursor: default;
@@ -444,7 +468,7 @@
 		overflow-y: auto;
 		border-top: 1px solid var(--color-border);
 		border-radius: 12px 12px 0 0;
-		background: var(--color-bg);
+		background: var(--ec-surface);
 		box-shadow: 0 -8px 24px var(--color-shadow);
 	}
 

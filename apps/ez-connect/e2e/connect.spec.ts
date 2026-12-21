@@ -200,6 +200,10 @@ test('channels reorder by dragging, and dropping one on the remove zone removes 
 	await page.reload();
 	await page.getByRole('button', { name: /Hana\s+Kim/ }).click();
 	await expect(page.getByRole('heading', { name: 'Hana Kim' })).toBeVisible();
+	// Nothing logged yet: just the goals, no timeline.
+	await expect(page.getByText('Check in · every 3 months')).toBeVisible();
+	await expect(page.getByText('Nothing logged yet')).toHaveCount(0);
+	await expect(page.getByRole('heading', { name: 'Timeline' })).toHaveCount(0);
 	await page.getByRole('button', { name: 'Contact menu' }).click();
 	await page.getByRole('menuitem', { name: 'Edit contact' }).click();
 
@@ -268,7 +272,8 @@ test('press Add, slide to Log a meetup and let go; the meetup suggests who comes
 	await expect(page.getByRole('button', { name: /1 to catch up with/ })).toBeVisible();
 	await page.getByRole('button', { name: /Daniel\s+Reyes/ }).click();
 	await expect(page.getByText('Dinner with friends. With Priya Raman.')).toBeVisible();
-	await expect(page.getByText(/Last .* in Toronto/).first()).toBeVisible();
+	await expect(page.getByText(/· Toronto$/).first()).toBeVisible();
+	await expect(page.getByRole('heading', { name: 'Timeline' })).toBeVisible();
 });
 
 test('the sort menu puts overdue people first, and Catch up can mark them done', async ({
@@ -420,6 +425,8 @@ test('the map shows a pin per city and lists who lives there', async ({ page }) 
 	await page.getByRole('button', { name: /^Map/ }).click();
 	await expect(page.getByRole('button', { name: 'London, UK, 2 people' })).toBeVisible();
 	await expect(page.getByRole('button', { name: 'Lisbon, Portugal, 1 person' })).toBeVisible();
+
+	await expect(page.getByText('1 person has no location')).toBeVisible();
 
 	// The panel stays closed until a city is tapped.
 	await expect(page.getByRole('region', { name: /^People in/ })).toHaveCount(0);
