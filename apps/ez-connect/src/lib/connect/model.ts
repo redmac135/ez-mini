@@ -1,6 +1,9 @@
 import { addDays, dayKeyOfTimestamp, daysBetween, nextBirthday, type DayKey } from './dates.ts';
+import { distanceKm, fold, formatDistance } from './places.ts';
 import type {
+	Channel,
 	ContactData,
+	LatLon,
 	StoredConnectRecord,
 	StoredContact,
 	StoredInteraction
@@ -152,8 +155,20 @@ export function sectionLetter(data: ContactData) {
 	return /^[A-Z]$/.test(first) ? first : '#';
 }
 
-/** The two orders of the contact list. */
-export type ContactSort = 'az' | 'next';
+/** The orders of the contact list: A–Z by last name, by when they're due, or by distance. */
+export type ContactSort = 'az' | 'due' | 'distance';
+
+export const CONTACT_SORTS: Array<{ id: ContactSort; label: string }> = [
+	{ id: 'due', label: 'Due date' },
+	{ id: 'distance', label: 'Distance from you' },
+	{ id: 'az', label: 'A–Z, last name' }
+];
+
+/** Reads a saved sort; the old "Next up" is now "Due date". */
+export function parseContactSort(value: string | null): ContactSort {
+	if (value === 'next') return 'due';
+	return value === 'due' || value === 'distance' || value === 'az' ? value : 'az';
+}
 
 export type ContactSection = { label: string; items: ContactStatus[] };
 
@@ -186,7 +201,7 @@ export function nextUpSections(statuses: ContactStatus[]): ContactSection[] {
 		.sort((a, b) => compareByLastName(a.contact, b.contact));
 	return [
 		{ label: 'Overdue', items: overdue },
-		{ label: 'Next', items: upcoming },
+		{ label: 'Coming up', items: upcoming },
 		{ label: 'Later', items: rest }
 	].filter((section) => section.items.length > 0);
 }
@@ -239,15 +254,57 @@ function normalizeForSearch(value: string) {
 		.toLowerCase();
 }
 
-/** Matches any word of the name (or the city) that starts with the query. */
-export function matchesQuery(contact: StoredContact, query: string) {
+/** True when any word of `value`, or the whole of it, starts with the query. */
+function startsAnyWord(value: string, needle: string) {
+	const folded = normalizeForSearch(value);
+	return (
+		folded.startsWith(needle) || folded.split(/[\s,.()-]+/).some((word) => word.startsWith(needle))
+	);
+}
+
+/** Where a search looks: everywhere, or only names, cities or companies. */
+export type SearchField = 'all' | 'name' | 'city' | 'company';
+
+/** Matches a word of the name, city or company (or only the field asked for) that starts with the query. */
+export function matchesQuery(contact: StoredContact, query: string, field: SearchField = 'all') {
 	const needle = normalizeForSearch(query.trim());
 	if (!needle) return true;
-	const haystack = normalizeForSearch(
-		`${contact.data.firstName} ${contact.data.lastName} ${contact.data.city}`
-	);
-	if (haystack.split(/\s+/).some((word) => word.startsWith(needle))) return true;
-	return normalizeForSearch(displayName(contact.data)).startsWith(needle);
+	const { data } = contact;
+	if (field === 'all' || field === 'name') {
+		if (startsAnyWord(data.firstName, needle) || startsAnyWord(data.lastName, needle)) return true;
+		if (normalizeForSearch(displayName(data)).startsWith(needle)) return true;
+	}
+	if ((field === 'all' || field === 'city') && startsAnyWord(data.city, needle)) return true;
+	if ((field === 'all' || field === 'company') && startsAnyWord(data.company ?? '', needle))
+		return true;
+	return false;
+}
+
+export type SearchGroup = { name: string; count: number };
+
+/** Cities or companies that match the query, with how many contacts each has, most first. */
+export function matchingGroups(
+	contacts: StoredContact[],
+	key: 'city' | 'company',
+	query: string
+): SearchGroup[] {
+	const needle = normalizeForSearch(query.trim());
+	if (!needle) return [];
+	const counts = new Map<string, { name: string; count: number }>();
+	for (const contact of contacts) {
+		const name = (contact.data[key] ?? '').trim();
+		if (!name || !startsAnyWord(name, needle)) continue;
+		const id = fold(name);
+		const entry = counts.get(id) ?? { name, count: 0 };
+		entry.count += 1;
+		counts.set(id, entry);
+	}
+	return [...counts.values()].sort((a, b) => b.count - a.count || collator.compare(a.name, b.name));
+}
+
+/** Same city or company, ignoring case and accents. */
+export function sameName(a: string | undefined, b: string) {
+	return fold(a ?? '') === fold(b);
 }
 
 /** Name autocomplete for logging a meetup: matching names, people seen with the chosen ranked up. */
@@ -293,4 +350,97 @@ export function upcomingItems(statuses: ContactStatus[], today: DayKey, withinDa
 		}
 	}
 	return items.sort((a, b) => a.on.localeCompare(b.on) || compareByLastName(a.contact, b.contact));
+}
+
+/** The contact's channels with the usual one first, for older records saved with a pin. */
+export function orderedChannels(
+	data: Pick<ContactData, 'channels' | 'pinnedChannelId'>
+): Channel[] {
+	const pinned = data.channels.find((channel) => channel.id === data.pinnedChannelId);
+	return pinned
+		? [pinned, ...data.channels.filter((channel) => channel !== pinned)]
+		: data.channels;
+}
+
+/**
+ * Grouped by city, nearest first, with how far each city is ("Toronto · near you").
+ * `locate` gives a contact's place; people without one come last under "No city".
+ */
+export function distanceSections(
+	statuses: ContactStatus[],
+	here: LatLon,
+	locate: (contact: StoredContact) => LatLon | null
+): ContactSection[] {
+	const groups = new Map<string, { label: string; km: number; items: ContactStatus[] }>();
+	const unknown: ContactStatus[] = [];
+	for (const status of statuses) {
+		const where = locate(status.contact);
+		if (!where) {
+			unknown.push(status);
+			continue;
+		}
+		const city = status.contact.data.city.trim() || 'Unnamed place';
+		const key = fold(city);
+		const group = groups.get(key) ?? { label: city, km: distanceKm(here, where), items: [] };
+		group.items.push(status);
+		groups.set(key, group);
+	}
+	const byName = (a: ContactStatus, b: ContactStatus) => compareByLastName(a.contact, b.contact);
+	const sections = [...groups.values()]
+		.sort((a, b) => a.km - b.km || collator.compare(a.label, b.label))
+		.map((group) => ({
+			label: `${group.label} · ${formatDistance(group.km)}`,
+			items: group.items.sort(byName)
+		}));
+	if (unknown.length) sections.push({ label: 'No city', items: unknown.sort(byName) });
+	return sections;
+}
+
+/**
+ * Each contact's place: saved with the city when it was picked from the list, else looked up
+ * from the typed city name once the city list has loaded (`lookup` is null until then).
+ */
+export function contactLocations(
+	contacts: StoredContact[],
+	lookup: ((city: string) => LatLon | null) | null
+) {
+	const locations = new Map<string, LatLon | null>();
+	for (const contact of contacts) {
+		const saved = contact.data.location;
+		const city = contact.data.city.trim();
+		locations.set(contact.id, saved ?? (lookup && city ? lookup(city) : null));
+	}
+	return locations;
+}
+
+export type CityGroup = {
+	/** The folded city name, so "london, uk" and "London, UK" are one city. */
+	key: string;
+	name: string;
+	where: LatLon;
+	people: ContactStatus[];
+	overdue: boolean;
+};
+
+/** People grouped by city for the map, and those with no known place. */
+export function groupByCity(
+	statuses: ContactStatus[],
+	locate: (contact: StoredContact) => LatLon | null
+) {
+	const groups = new Map<string, CityGroup>();
+	const nowhere: ContactStatus[] = [];
+	for (const status of statuses) {
+		const where = locate(status.contact);
+		if (!where) {
+			nowhere.push(status);
+			continue;
+		}
+		const name = status.contact.data.city.trim() || 'Unnamed place';
+		const key = fold(name);
+		const group = groups.get(key) ?? { key, name, where, people: [], overdue: false };
+		group.people.push(status);
+		group.overdue ||= status.overdue;
+		groups.set(key, group);
+	}
+	return { groups: [...groups.values()], nowhere };
 }

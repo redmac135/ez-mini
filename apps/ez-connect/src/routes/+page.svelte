@@ -22,23 +22,33 @@
 	} from '@ez/ui';
 	import { onMount } from 'svelte';
 	import { auth, connectApi } from '$lib/api';
+	import AddButton, { type AddChoice } from '$lib/components/AddButton.svelte';
 	import CatchUp from '$lib/components/CatchUp.svelte';
-	import CheckInDialog from '$lib/components/CheckInDialog.svelte';
+	import CheckInScreen from '$lib/components/CheckInScreen.svelte';
+	import CityField from '$lib/components/CityField.svelte';
 	import ConnectIcon from '$lib/components/ConnectIcon.svelte';
 	import ContactEditor from '$lib/components/ContactEditor.svelte';
 	import ContactList from '$lib/components/ContactList.svelte';
 	import ContactPage from '$lib/components/ContactPage.svelte';
+	import MapView from '$lib/components/MapView.svelte';
 	import MeetupLogger from '$lib/components/MeetupLogger.svelte';
+	import SearchScreen from '$lib/components/SearchScreen.svelte';
+	import TopBar from '$lib/components/TopBar.svelte';
+	import ViewsPanel, { type ConnectView } from '$lib/components/ViewsPanel.svelte';
 	import { todayKey } from '$lib/connect/dates';
 	import {
+		contactLocations,
 		contactStatus,
 		countedInteractions,
+		groupByCity,
 		displayName,
 		interactionsFor,
 		liveContacts,
+		parseContactSort,
 		type ContactSort,
 		type ContactStatus
 	} from '$lib/connect/model';
+	import { distanceKm, findPlace, loadPlaces, loadedPlaces, type Place } from '$lib/connect/places';
 	import {
 		createContact,
 		createInteraction,
@@ -51,7 +61,9 @@
 	import { syncConnectRecords } from '$lib/connect/sync';
 	import {
 		emptyContactData,
+		type CheckInDraft,
 		type ContactData,
+		type LatLon,
 		type MeetupDraft,
 		type StoredConnectRecord,
 		type StoredContact,
@@ -63,8 +75,13 @@
 		consumeQueuedAppUpdatedNotice
 	} from '$lib/pwa-update-notice';
 
+	// Storage keys keep their ez-connect prefix so saved settings survive the rename.
 	const THEME_KEY = 'ez-connect-theme';
 	const SORT_KEY = 'ez-connect-sort';
+	const VIEW_KEY = 'ez-connect-view';
+	const HERE_KEY = 'ez-connect-here';
+
+	type Here = { label: string; location: LatLon };
 
 	type LoadedRecords = {
 		records: StoredConnectRecord[];
@@ -132,6 +149,14 @@
 	let now = $state(new Date());
 	let today = $derived(todayKey(now));
 	let sort = $state<ContactSort>('az');
+	let view = $state<ConnectView>('contacts');
+	let viewsOpen = $state(false);
+	let places = $state<Place[] | null>(loadedPlaces());
+	let here = $state<Here | null>(null);
+	let locating = $state(false);
+	let herePickerOpen = $state(false);
+	let hereQuery = $state('');
+	let hereError = $state('');
 	let theme = $state<'light' | 'dark'>('light');
 	let menuOpen = $state(false);
 	let syncBusy = $state(false);
@@ -140,7 +165,6 @@
 	let anonymousImportOpen = $state(false);
 	let anonymousImportBusy = $state(false);
 	let anonymousImportError = $state('');
-	let checkInFor = $state<string | null>(null);
 	let confirmDeleteContact = $state<StoredContact | null>(null);
 	let confirmDeleteInteraction = $state<StoredInteraction | null>(null);
 	let catchUpNotice = $state('');
@@ -162,7 +186,14 @@
 	const editingContact = $derived(
 		screen?.name === 'edit' && screen.id ? (contactsById.get(screen.id) ?? null) : null
 	);
-	const checkInContact = $derived(checkInFor ? (contactsById.get(checkInFor) ?? null) : null);
+	const locations = $derived(
+		contactLocations(contacts, places ? (city) => findPlace(places!, city) : null)
+	);
+	const cityCount = $derived.by(() => {
+		const count = groupByCity(statuses, locate).groups.length;
+		return places || count ? count : null;
+	});
+	const locate = (contact: StoredContact) => locations.get(contact.id) ?? null;
 
 	onMount(() => {
 		const savedTheme = window.localStorage.getItem(THEME_KEY);
@@ -173,8 +204,9 @@
 					? 'dark'
 					: 'light';
 		document.body.dataset.theme = theme;
-		const savedSort = window.localStorage.getItem(SORT_KEY);
-		if (savedSort === 'az' || savedSort === 'next') sort = savedSort;
+		sort = parseContactSort(window.localStorage.getItem(SORT_KEY));
+		if (window.localStorage.getItem(VIEW_KEY) === 'map') view = 'map';
+		here = readHere();
 
 		const unsubscribeAccount = account.subscribe((state) => (accountState = state));
 		const initialUser = readCachedAuthSession(window.localStorage, AUTH_SESSION_CACHE_KEY);
@@ -204,6 +236,102 @@
 	$effect(() => {
 		window.localStorage.setItem(SORT_KEY, sort);
 	});
+
+	$effect(() => {
+		window.localStorage.setItem(VIEW_KEY, view);
+	});
+
+	// The city list loads in the background once the map or distance sort needs it.
+	$effect(() => {
+		if (places || (view !== 'map' && sort !== 'distance')) return;
+		loadPlaces().then(
+			(list) => (places = list),
+			() => toastController.show('Could not load the city list. Try again when online.')
+		);
+	});
+
+	function readHere(): Here | null {
+		try {
+			const saved = JSON.parse(window.localStorage.getItem(HERE_KEY) ?? 'null');
+			if (
+				saved &&
+				typeof saved.label === 'string' &&
+				Number.isFinite(saved.location?.lat) &&
+				Number.isFinite(saved.location?.lon)
+			) {
+				return saved as Here;
+			}
+		} catch {
+			// A broken saved value is the same as none.
+		}
+		return null;
+	}
+
+	function setHere(next: Here) {
+		here = next;
+		herePickerOpen = false;
+		hereError = '';
+		window.localStorage.setItem(HERE_KEY, JSON.stringify(next));
+	}
+
+	function nearestLabel(location: LatLon) {
+		if (!places?.length) return 'your location';
+		let best = places[0]!;
+		let bestKm = Infinity;
+		for (const place of places) {
+			const km = distanceKm(location, place);
+			if (km < bestKm) {
+				best = place;
+				bestKm = km;
+			}
+		}
+		return bestKm < 60 ? best.label : 'your location';
+	}
+
+	/** Asks the browser where you are; if that's refused or fails, you pick a city instead. */
+	function findHere() {
+		hereError = '';
+		if (!('geolocation' in navigator)) {
+			herePickerOpen = true;
+			return;
+		}
+		locating = true;
+		navigator.geolocation.getCurrentPosition(
+			async (position) => {
+				const location = { lat: position.coords.latitude, lon: position.coords.longitude };
+				try {
+					places ??= await loadPlaces();
+				} catch {
+					// The label falls back to "your location".
+				}
+				locating = false;
+				setHere({ label: nearestLabel(location), location });
+			},
+			() => {
+				locating = false;
+				hereError = "Couldn't get your location. Pick your city instead.";
+				herePickerOpen = true;
+			},
+			{ timeout: 10_000, maximumAge: 30 * 60_000 }
+		);
+	}
+
+	function pickSort(next: ContactSort) {
+		sort = next;
+		if (next === 'distance' && !here) findHere();
+	}
+
+	function pickView(next: ConnectView) {
+		view = next;
+		viewsOpen = false;
+		window.scrollTo({ top: 0 });
+	}
+
+	function pickAdd(choice: AddChoice) {
+		if (choice === 'checkin') open({ name: 'checkin', ids: [] });
+		else if (choice === 'meetup') open({ name: 'meetup', ids: [] });
+		else open({ name: 'edit', id: null });
+	}
 
 	function showQueuedAppUpdatedNotice() {
 		try {
@@ -374,33 +502,29 @@
 		back();
 	}
 
-	async function saveCheckIn(
-		contact: StoredContact,
-		checkIn: { channel: string | null; date: string; note: string }
-	) {
-		checkInFor = null;
+	async function saveCheckIn(draft: CheckInDraft) {
 		const record = createInteraction(userId, {
 			type: 'checkin',
-			contactIds: [contact.id],
-			date: checkIn.date,
-			channel: checkIn.channel,
+			contactIds: draft.contactIds,
+			date: draft.date,
+			channel: draft.channel,
 			place: '',
-			note: checkIn.note
+			note: draft.note
 		});
-		if (await persist([record])) {
-			toastController.show(
-				`Logged a check-in with ${contact.data.firstName || displayName(contact.data)}`
-			);
-		}
+		if (!(await persist([record]))) return;
+		const first = contactsById.get(draft.contactIds[0] ?? '');
+		const name = first ? first.data.firstName || displayName(first.data) : 'them';
+		toastController.show(
+			draft.contactIds.length > 1
+				? `Logged a check-in with ${name} and ${draft.contactIds.length - 1} more`
+				: `Logged a check-in with ${name}`
+		);
+		back();
 	}
 
 	async function deleteInteraction(interaction: StoredInteraction) {
 		confirmDeleteInteraction = null;
 		await persist([deleteRecord(interaction)]);
-	}
-
-	async function pinChannel(contact: StoredContact, channelId: string) {
-		await persist([updateContact(contact, { ...contact.data, pinnedChannelId: channelId })]);
 	}
 
 	async function copyText(text: string, label: string) {
@@ -489,9 +613,9 @@
 			{now}
 			onBack={back}
 			onEdit={() => open({ name: 'edit', id: openStatus.contact.id })}
-			onLogCheckIn={() => (checkInFor = openStatus.contact.id)}
+			onDelete={() => (confirmDeleteContact = openStatus.contact)}
+			onLogCheckIn={() => open({ name: 'checkin', ids: [openStatus.contact.id] })}
 			onLogMeetup={() => open({ name: 'meetup', ids: [openStatus.contact.id] })}
-			onPin={(channelId) => pinChannel(openStatus.contact, channelId)}
 			onCopy={copyText}
 			onDeleteInteraction={(interaction) => (confirmDeleteInteraction = interaction)}
 		/>
@@ -513,6 +637,17 @@
 			onCancel={back}
 			onSave={saveMeetup}
 		/>
+	{:else if screen?.name === 'checkin'}
+		<CheckInScreen
+			{contacts}
+			{interactions}
+			{today}
+			preselected={screen.ids}
+			onCancel={back}
+			onSave={saveCheckIn}
+		/>
+	{:else if screen?.name === 'search'}
+		<SearchScreen {statuses} onBack={back} onOpen={(id) => open({ name: 'contact', id })} />
 	{:else if screen?.name === 'catchup'}
 		<CatchUp
 			{statuses}
@@ -530,14 +665,12 @@
 			onCopy={copyText}
 		/>
 	{:else}
-		<ContactList
-			{statuses}
-			{loaded}
-			bind:sort
-			onOpen={(id) => open({ name: 'contact', id })}
-			onLogMeetup={() => open({ name: 'meetup', ids: [] })}
-			onNewContact={() => open({ name: 'edit', id: null })}
-			onCatchUp={() => open({ name: 'catchup' })}
+		<TopBar
+			{viewsOpen}
+			sort={view === 'contacts' ? sort : undefined}
+			onViews={() => (viewsOpen = true)}
+			onSearch={() => open({ name: 'search' })}
+			onSort={pickSort}
 		>
 			{#snippet menu()}
 				<div class="menu-control">
@@ -549,7 +682,7 @@
 						aria-expanded={menuOpen}
 						onclick={() => (menuOpen = !menuOpen)}
 					>
-						<ConnectIcon name="menu" />
+						<ConnectIcon name="more" />
 					</button>
 					{#if menuOpen}
 						<FloatingMenu label="App menu" onDismiss={() => (menuOpen = false)}>
@@ -606,17 +739,79 @@
 					{/if}
 				</div>
 			{/snippet}
-		</ContactList>
+		</TopBar>
+		{#if view === 'map'}
+			<MapView
+				{statuses}
+				{locate}
+				ready={Boolean(places)}
+				{here}
+				onOpen={(id) => open({ name: 'contact', id })}
+			/>
+		{:else}
+			<ContactList
+				{statuses}
+				{loaded}
+				{sort}
+				{here}
+				{locate}
+				{locating}
+				onChangeHere={() => (herePickerOpen = true)}
+				onOpen={(id) => open({ name: 'contact', id })}
+				onNewContact={() => open({ name: 'edit', id: null })}
+				onCatchUp={() => open({ name: 'catchup' })}
+			/>
+		{/if}
+		<AddButton onPick={pickAdd} />
+		<ViewsPanel
+			open={viewsOpen}
+			{view}
+			contactCount={contacts.length}
+			{cityCount}
+			onPick={pickView}
+			onClose={() => (viewsOpen = false)}
+		/>
 	{/if}
 </div>
 
-{#if checkInContact}
-	<CheckInDialog
-		contact={checkInContact}
-		{today}
-		onCancel={() => (checkInFor = null)}
-		onSave={(checkIn) => saveCheckIn(checkInContact, checkIn)}
-	/>
+{#if herePickerOpen}
+	<Modal
+		title="Where are you?"
+		onClose={() => {
+			herePickerOpen = false;
+			hereError = '';
+		}}
+	>
+		<p class="ec-muted here-note">Distances are measured from here.</p>
+		{#if hereError}<p role="alert" class="here-error">{hereError}</p>{/if}
+		<CityField
+			value={hereQuery}
+			label="Your city"
+			placeholder="Toronto, Canada"
+			autofocus
+			onType={(text) => (hereQuery = text)}
+			onPick={(place) => {
+				hereQuery = '';
+				setHere({ label: place.label, location: { lat: place.lat, lon: place.lon } });
+			}}
+		/>
+		<svelte:fragment slot="actions">
+			<Button
+				onclick={() => {
+					herePickerOpen = false;
+					hereError = '';
+				}}>Cancel</Button
+			>
+			<Button
+				variant="primary"
+				disabled={locating}
+				onclick={() => {
+					herePickerOpen = false;
+					findHere();
+				}}>Use my location</Button
+			>
+		</svelte:fragment>
+	</Modal>
 {/if}
 
 {#if confirmDeleteContact}
@@ -686,6 +881,15 @@
 
 	.menu-control {
 		position: relative;
+	}
+
+	.here-note,
+	.here-error {
+		margin: 0 0 var(--space-3);
+	}
+
+	.here-error {
+		color: var(--color-danger);
 	}
 
 	.menu-stat {

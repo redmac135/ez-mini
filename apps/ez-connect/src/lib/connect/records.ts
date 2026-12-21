@@ -29,7 +29,10 @@ export function cleanContactData(data: ContactData): ContactData {
 		...data,
 		firstName: data.firstName.trim(),
 		lastName: data.lastName.trim(),
+		company: (data.company ?? '').trim(),
+		howWeMet: (data.howWeMet ?? '').trim(),
 		city: data.city.trim(),
+		location: data.location ?? null,
 		notes: data.notes.trim(),
 		channels,
 		pinnedChannelId

@@ -224,12 +224,15 @@ function normalizeContactData(value: unknown) {
 	return {
 		firstName: text(value.firstName, 'First name', 200),
 		lastName: text(value.lastName, 'Last name', 200),
+		company: text(value.company, 'Company', 200),
+		howWeMet: text(value.howWeMet, 'How you met', 500),
 		channels,
 		pinnedChannelId: pinned,
 		checkInDays: days(value.checkInDays, 'checkInDays'),
 		meetupDays: days(value.meetupDays, 'meetupDays'),
 		birthday: optionalPattern(value.birthday, /^(\d{4}-)?\d{2}-\d{2}$/, 'birthday'),
 		city: text(value.city, 'City', 200),
+		location: location(value.location),
 		timeZone: optionalPattern(value.timeZone, /^[A-Za-z0-9_+\-/]{1,64}$/, 'timeZone'),
 		notes: text(value.notes, 'Notes', 5000),
 		snoozedUntil: optionalPattern(value.snoozedUntil, /^\d{4}-\d{2}-\d{2}$/, 'snoozedUntil')
@@ -290,6 +293,23 @@ function days(value: unknown, name: string) {
 		throw new ApiError(400, `${name} must be a whole number of days from 1 to 3650, or null.`);
 	}
 	return value;
+}
+
+/** Where the contact's city is, as `{ lat, lon }` in degrees, or null. */
+function location(value: unknown) {
+	if (value === undefined || value === null) return null;
+	if (
+		!isObject(value) ||
+		typeof value.lat !== 'number' ||
+		typeof value.lon !== 'number' ||
+		!Number.isFinite(value.lat) ||
+		!Number.isFinite(value.lon) ||
+		Math.abs(value.lat) > 90 ||
+		Math.abs(value.lon) > 180
+	) {
+		throw new ApiError(400, 'location must be { lat, lon } in degrees, or null.');
+	}
+	return { lat: value.lat, lon: value.lon };
 }
 
 function optionalPattern(value: unknown, pattern: RegExp, name: string) {
