@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { OAUTH_PROVIDERS } from '@ez/auth/providers';
 import { handleRequest, type Env } from '../src/index.ts';
 import { IdentityUnlinkCoordinator } from '../src/auth/identity-unlink-coordinator.ts';
 import { legacySessionKey } from '../src/auth/device-sessions.ts';
@@ -982,6 +983,239 @@ function createUnlinkNamespace(env: Env) {
 		}
 	} as unknown as DurableObjectNamespace;
 }
+
+test('OAuth start asks Supabase for every shared provider with its scopes', async () => {
+	const expectedScopes: Record<string, string> = {
+		google: 'email profile',
+		github: 'read:user user:email',
+		azure: 'email'
+	};
+	assert.deepEqual(
+		OAUTH_PROVIDERS.map((provider) => provider.id),
+		Object.keys(expectedScopes)
+	);
+	for (const { id } of OAUTH_PROVIDERS) {
+		let authorizeUrl: URL | null = null;
+		mockFetch(async (request) => {
+			authorizeUrl = new URL(request.url);
+			return new Response(null, {
+				status: 302,
+				headers: { location: `https://provider.example.test/${id}` }
+			});
+		});
+		const response = await handleRequest(
+			new Request(
+				`https://mini.api.ethanzhao.ca/v1/auth/oauth/start?provider=${id}&return_to=${encodeURIComponent('https://blank.ethanzhao.ca/')}`
+			),
+			env
+		);
+		const url = authorizeUrl as URL | null;
+		assert.equal(response.status, 302, id);
+		assert.equal(response.headers.get('location'), `https://provider.example.test/${id}`);
+		assert.equal(url?.pathname, '/auth/v1/authorize');
+		assert.equal(url?.searchParams.get('provider'), id);
+		assert.equal(url?.searchParams.get('scopes'), expectedScopes[id]);
+	}
+});
+
+test('OAuth start rejects providers outside the shared list', async () => {
+	let providerRequestMade = false;
+	mockFetch(async () => {
+		providerRequestMade = true;
+		return new Response(null, { status: 302, headers: { location: 'https://example.test/' } });
+	});
+	for (const provider of ['facebook', 'GOOGLE', '']) {
+		const response = await handleRequest(
+			new Request(
+				`https://mini.api.ethanzhao.ca/v1/auth/oauth/start?provider=${provider}&return_to=${encodeURIComponent('https://blank.ethanzhao.ca/')}`
+			),
+			env
+		);
+		assert.equal(response.status, 400, provider);
+		assert.deepEqual(await response.json(), { error: 'Unsupported sign-in provider.' });
+	}
+	assert.equal(providerRequestMade, false);
+});
+
+test('Google sign-in creates a device session named from the Google profile', async () => {
+	let callbackUrl = '';
+	const displayNameWrites: unknown[] = [];
+	mockFetch(async (request) => {
+		const url = new URL(request.url);
+		if (url.pathname === '/auth/v1/authorize') {
+			assert.equal(url.searchParams.get('provider'), 'google');
+			callbackUrl = url.searchParams.get('redirect_to') ?? '';
+			return new Response(null, {
+				status: 302,
+				headers: { location: 'https://accounts.google.com/o/oauth2/v2/auth' }
+			});
+		}
+		if (url.pathname === '/auth/v1/token') {
+			return Response.json({
+				access_token: 'access-google-user',
+				refresh_token: 'refresh-google-user',
+				expires_at: Math.floor(Date.now() / 1000) + 3600,
+				user: {
+					id: 'google-user',
+					email: 'taylor@gmail.example.test',
+					identities: [
+						{
+							identity_id: 'google-identity',
+							provider: 'google',
+							identity_data: {
+								email: 'taylor@gmail.example.test',
+								full_name: 'Taylor Zhao',
+								name: 'Taylor Zhao'
+							}
+						}
+					]
+				}
+			});
+		}
+		if (url.pathname === '/auth/v1/user' && request.method === 'PUT') {
+			const body = (await request.json()) as { data: { display_name: string } };
+			displayNameWrites.push(body.data.display_name);
+			return Response.json({ user_metadata: { display_name: body.data.display_name } });
+		}
+		throw new Error(`Unexpected Supabase request: ${request.url}`);
+	});
+	const deviceId = 'google-device';
+	const cookie = `ez_mini_device_id=${deviceId}`;
+	const start = await handleRequest(
+		new Request(
+			`https://mini.api.ethanzhao.ca/v1/auth/oauth/start?provider=google&return_to=${encodeURIComponent('https://blank.ethanzhao.ca/')}`,
+			{ headers: { cookie } }
+		),
+		env
+	);
+	assert.equal(start.status, 302);
+	assert.equal(start.headers.get('location'), 'https://accounts.google.com/o/oauth2/v2/auth');
+	const flowId = new URL(callbackUrl).searchParams.get('flow');
+	assert.ok(flowId);
+
+	const callback = await handleRequest(
+		new Request(
+			`https://mini.api.ethanzhao.ca/v1/auth/oauth/callback?flow=${flowId}&code=google-code`,
+			{ headers: { cookie } }
+		),
+		env
+	);
+	const returnUrl = new URL(callback.headers.get('location') ?? '');
+	const [stored] = await listDeviceSessions(env, deviceId);
+
+	assert.equal(callback.status, 302);
+	assert.equal(returnUrl.searchParams.get('oauth'), 'success');
+	assert.equal(returnUrl.searchParams.get('oauth_reason'), 'sign-in');
+	assert.deepEqual(displayNameWrites, ['Taylor Zhao']);
+	assert.equal(stored?.userId, 'google-user');
+	assert.equal(stored?.email, 'taylor@gmail.example.test');
+	assert.equal(stored?.displayName, 'Taylor Zhao');
+});
+
+test('Google can be linked to the signed-in account and appears in its identities', async () => {
+	const deviceId = 'google-link-device';
+	const sessionId = 'google-link-session';
+	await env.SESSIONS.put(
+		legacySessionKey(deviceId, sessionId),
+		JSON.stringify({
+			sessionId,
+			deviceId,
+			userId: 'user-a',
+			email: 'a@example.com',
+			supabaseAccessToken: 'access-user-a',
+			supabaseRefreshToken: 'refresh-user-a',
+			expiresAt: Math.floor(Date.now() / 1000) + 3600,
+			createdAt: 1,
+			lastUsedAt: 1
+		})
+	);
+	let callbackUrl = '';
+	mockFetch(async (request) => {
+		const url = new URL(request.url);
+		if (url.pathname === '/auth/v1/user/identities/authorize') {
+			assert.equal(url.searchParams.get('provider'), 'google');
+			assert.equal(url.searchParams.get('scopes'), 'email profile');
+			assert.equal(request.headers.get('authorization'), 'Bearer access-user-a');
+			callbackUrl = url.searchParams.get('redirect_to') ?? '';
+			return new Response(null, {
+				status: 302,
+				headers: { location: 'https://accounts.google.com/o/oauth2/v2/auth' }
+			});
+		}
+		if (url.pathname === '/auth/v1/token') {
+			return Response.json({
+				access_token: 'access-user-a-2',
+				refresh_token: 'refresh-user-a-2',
+				expires_at: Math.floor(Date.now() / 1000) + 3600,
+				user: { id: 'user-a', email: 'a@example.com' }
+			});
+		}
+		if (url.pathname === '/auth/v1/user' && request.method === 'GET') {
+			assert.equal(request.headers.get('authorization'), 'Bearer access-user-a-2');
+			return Response.json({
+				identities: [
+					{
+						identity_id: 'email-identity',
+						provider: 'email',
+						identity_data: { email: 'a@example.com' }
+					},
+					{
+						identity_id: 'google-identity',
+						provider: 'google',
+						identity_data: { full_name: 'Taylor Zhao', email: 'taylor@gmail.example.test' },
+						created_at: '2026-12-21T00:00:00.000Z'
+					}
+				]
+			});
+		}
+		throw new Error(`Unexpected Supabase request: ${request.method} ${request.url}`);
+	});
+	const cookie = `ez_mini_device_id=${deviceId}; ez_mini_active_session_id=${sessionId}`;
+	const start = await handleRequest(
+		new Request('https://mini.api.ethanzhao.ca/v1/auth/oauth/link', {
+			method: 'POST',
+			headers: {
+				'content-type': 'application/json',
+				origin: 'https://blank.ethanzhao.ca',
+				cookie
+			},
+			body: JSON.stringify({ provider: 'google', returnTo: 'https://blank.ethanzhao.ca/' })
+		}),
+		env
+	);
+	assert.equal(start.status, 200);
+	assert.deepEqual(await start.json(), {
+		authorizationUrl: 'https://accounts.google.com/o/oauth2/v2/auth'
+	});
+	const flowId = new URL(callbackUrl).searchParams.get('flow');
+	assert.ok(flowId);
+
+	const callback = await handleRequest(
+		new Request(
+			`https://mini.api.ethanzhao.ca/v1/auth/oauth/callback?flow=${flowId}&code=google-code`,
+			{ headers: { cookie } }
+		),
+		env
+	);
+	const returnUrl = new URL(callback.headers.get('location') ?? '');
+	assert.equal(returnUrl.searchParams.get('oauth'), 'success');
+	assert.equal(returnUrl.searchParams.get('oauth_reason'), 'link');
+	assert.equal(returnUrl.searchParams.get('oauth_intent'), 'link');
+
+	const identities = await handleRequest(
+		new Request('https://mini.api.ethanzhao.ca/v1/auth/identities', { headers: { cookie } }),
+		env
+	);
+	assert.equal(identities.status, 200);
+	const body = (await identities.json()) as { identities: Array<Record<string, unknown>> };
+	assert.deepEqual(body.identities[1], {
+		id: 'google-identity',
+		provider: 'google',
+		displayName: 'Taylor Zhao',
+		email: 'taylor@gmail.example.test',
+		createdAt: '2026-12-21T00:00:00.000Z'
+	});
+});
 
 function mockFetch(handler: (request: Request) => Promise<Response> | Response) {
 	globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>

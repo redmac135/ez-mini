@@ -1,3 +1,5 @@
+import type { OAuthProvider } from '@ez/auth/providers';
+
 export interface Env {
 	SESSIONS: KVNamespace;
 	IDENTITY_UNLINKER: DurableObjectNamespace;
@@ -87,7 +89,7 @@ export interface SupabaseUserProfile {
 export interface OAuthFlow {
 	flowId: string;
 	deviceId: string;
-	provider: 'github' | 'azure';
+	provider: OAuthProvider;
 	intent: 'sign-in' | 'link';
 	codeVerifier: string;
 	returnTo: string;

@@ -4,7 +4,7 @@
 	import ConnectedAccountsModal from './ConnectedAccountsModal.svelte';
 	import LoginModal from './LoginModal.svelte';
 	import Modal from './Modal.svelte';
-	type OAuthProvider = 'github' | 'azure';
+	import type { OAuthProvider } from '@ez/auth/providers';
 	type AuthIdentity = {
 		id: string;
 		provider: string;

@@ -1,6 +1,7 @@
 <script module lang="ts">
 	import { defineMeta } from '@storybook/addon-svelte-csf';
 	import { expect } from 'storybook/test';
+	import { getAuthProviderLabel } from '@ez/auth/providers';
 	import LoginModal from './LoginModal.svelte';
 	const { Story } = defineMeta({ title: 'Components/Patterns/Login Modal', component: LoginModal });
 </script>
@@ -49,9 +50,55 @@
 		/>
 		<p aria-live="polite">
 			{selectedProvider
-				? `Starting ${selectedProvider === 'azure' ? 'Microsoft' : 'GitHub'} sign-in`
+				? `Starting ${getAuthProviderLabel(selectedProvider)} sign-in`
 				: 'No provider selected'}
 		</p>
+	{/snippet}
+</Story>
+
+<Story
+	name="Starts Google sign-in"
+	args={{ step: 'email', email: '' }}
+	play={async ({ canvas, userEvent }) => {
+		const buttons = canvas
+			.getAllByRole('button')
+			.filter((button) => button.classList.contains('provider-button'));
+		await expect(buttons.map((button) => button.textContent?.trim())).toEqual([
+			'Google',
+			'GitHub',
+			'Microsoft'
+		]);
+		const google = canvas.getByRole('button', { name: 'Google' });
+		const github = canvas.getByRole('button', { name: 'GitHub' });
+		const microsoft = canvas.getByRole('button', { name: 'Microsoft' });
+		// Google has a row of its own; GitHub and Microsoft share the next one.
+		expect(github.getBoundingClientRect().top).toBeGreaterThan(google.getBoundingClientRect().top);
+		expect(microsoft.getBoundingClientRect().top).toBe(github.getBoundingClientRect().top);
+		const logo = google.querySelector('svg');
+		expect(logo).not.toBeNull();
+		expect(logo!.getBoundingClientRect().width).toBe(logo!.getBoundingClientRect().height);
+		await userEvent.click(google);
+		await expect(canvas.getByText('Starting Google sign-in')).toBeVisible();
+	}}
+>
+	{#snippet template(args)}
+		<LoginModal
+			{...args}
+			onClose={() => {}}
+			onSubmitEmail={() => {}}
+			onOAuthSignIn={(provider) => (selectedProvider = provider)}
+		/>
+		<p aria-live="polite">
+			{selectedProvider
+				? `Starting ${getAuthProviderLabel(selectedProvider)} sign-in`
+				: 'No provider selected'}
+		</p>
+	{/snippet}
+</Story>
+
+<Story name="Google sign-in in progress" args={{ step: 'email', oauthBusyProvider: 'google' }}>
+	{#snippet template(args)}
+		<LoginModal {...args} onClose={() => {}} onSubmitEmail={() => {}} />
 	{/snippet}
 </Story>
 

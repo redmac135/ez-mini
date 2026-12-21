@@ -1,3 +1,4 @@
+import { isOAuthProvider, type OAuthProvider } from '@ez/auth/providers';
 import { ApiError } from '../http/errors.ts';
 import { readJson } from '../http/json.ts';
 import type {
@@ -21,7 +22,12 @@ import {
 
 const OAUTH_FLOW_TTL_SECONDS = 10 * 60;
 const OAUTH_FLOW_RECOVERY_TTL_SECONDS = 30 * 60;
-const OAUTH_PROVIDERS = new Set(['github', 'azure']);
+/** Scopes asked of each provider on top of Supabase's defaults. */
+const OAUTH_PROVIDER_SCOPES: Record<OAuthProvider, string> = {
+	google: 'email profile',
+	github: 'read:user user:email',
+	azure: 'email'
+};
 
 interface OAuthFlowRecovery {
 	flowId: string;
@@ -48,7 +54,7 @@ export async function startOAuth(
 				? body.provider
 				: ''
 			: (url.searchParams.get('provider') ?? '');
-	if (!OAUTH_PROVIDERS.has(provider)) throw new ApiError(400, 'Unsupported sign-in provider.');
+	if (!isOAuthProvider(provider)) throw new ApiError(400, 'Unsupported sign-in provider.');
 	const returnTo = validateReturnTo(
 		intent === 'link'
 			? typeof body?.returnTo === 'string'
@@ -68,7 +74,7 @@ export async function startOAuth(
 	const flow: OAuthFlow = {
 		flowId: crypto.randomUUID(),
 		deviceId: context.deviceId,
-		provider: provider as OAuthFlow['provider'],
+		provider,
 		intent,
 		codeVerifier: verifier,
 		returnTo,
@@ -98,7 +104,7 @@ export async function startOAuth(
 	authUrl.searchParams.set('redirect_to', oauthCallbackUrl(env, flow.flowId));
 	authUrl.searchParams.set('code_challenge', challenge);
 	authUrl.searchParams.set('code_challenge_method', 's256');
-	authUrl.searchParams.set('scopes', provider === 'azure' ? 'email' : 'read:user user:email');
+	authUrl.searchParams.set('scopes', OAUTH_PROVIDER_SCOPES[flow.provider]);
 
 	let response: Response;
 	try {
@@ -417,7 +423,7 @@ function isOAuthFlow(value: unknown): value is OAuthFlow {
 	return (
 		typeof flow.flowId === 'string' &&
 		typeof flow.deviceId === 'string' &&
-		(flow.provider === 'github' || flow.provider === 'azure') &&
+		isOAuthProvider(flow.provider) &&
 		(flow.intent === 'sign-in' || flow.intent === 'link') &&
 		typeof flow.codeVerifier === 'string' &&
 		typeof flow.returnTo === 'string' &&
