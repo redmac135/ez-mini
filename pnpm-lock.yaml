@@ -191,6 +191,9 @@ importers:
 
   apps/api:
     dependencies:
+      '@ez/auth':
+        specifier: workspace:*
+        version: link:../../packages/auth
       '@ez/version':
         specifier: workspace:*
         version: link:../../packages/version
@@ -327,6 +330,9 @@ importers:
 
   packages/ui:
     dependencies:
+      '@ez/auth':
+        specifier: workspace:*
+        version: link:../auth
       svelte:
         specifier: ^5.0.0
         version: 5.55.5(@typescript-eslint/types@8.59.1)

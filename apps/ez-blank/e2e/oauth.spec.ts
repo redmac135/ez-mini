@@ -94,7 +94,7 @@ test('login dialog starts a provider sign-in redirect', async ({ page }) => {
 	await expect(page).toHaveURL(/mock-oauth\?provider=github/);
 });
 
-test('new users can start email, GitHub, or Microsoft sign-in', async ({ page }) => {
+test('new users can start email, Google, GitHub, or Microsoft sign-in', async ({ page }) => {
 	await mockApi(page);
 	await page.goto('/');
 	await expect(page.getByRole('textbox', { name: 'Markdown editor' })).toBeVisible();
@@ -102,9 +102,22 @@ test('new users can start email, GitHub, or Microsoft sign-in', async ({ page })
 	await page.getByRole('button', { name: 'Login' }).click();
 	const dialog = page.getByRole('dialog', { name: 'Login' });
 	await expect(dialog.getByLabel('Email')).toBeVisible();
+	await expect(dialog.getByRole('button', { name: 'Google' })).toBeVisible();
 	await expect(dialog.getByRole('button', { name: 'GitHub' })).toBeVisible();
 	await dialog.getByRole('button', { name: 'Microsoft' }).click();
 	await expect(page).toHaveURL(/mock-oauth\?provider=azure/);
+});
+
+test('login dialog starts a Google sign-in redirect', async ({ page }) => {
+	await mockApi(page);
+	await page.goto('/');
+	await expect(page.getByRole('textbox', { name: 'Markdown editor' })).toBeVisible();
+	await page.getByRole('button', { name: 'Open editor settings' }).click();
+	await page.getByRole('button', { name: 'Login' }).click();
+	await page.getByRole('dialog', { name: 'Login' }).getByRole('button', { name: 'Google' }).click();
+
+	await expect(page.getByRole('heading', { name: 'Mock provider authorization' })).toBeVisible();
+	await expect(page).toHaveURL(/mock-oauth\?provider=google/);
 });
 
 test('cold offline startup renders the editor and login stays local until reconnect', async ({
@@ -134,6 +147,7 @@ test('cold offline startup renders the editor and login stays local until reconn
 		login.getByText("You're offline. Connect to the internet to continue.")
 	).toBeVisible();
 	await login.getByRole('button', { name: 'GitHub' }).click();
+	await login.getByRole('button', { name: 'Google' }).click();
 	await expect(login).toBeVisible();
 	await expect(page).not.toHaveURL(/mock-oauth/);
 	await expect.poll(() => [sessionRequests, accountRequests, oauthRequests]).toEqual([0, 0, 0]);
@@ -574,6 +588,13 @@ for (const width of [375, 1024]) {
 		const connected = [
 			...identities,
 			{
+				id: 'google-identity',
+				provider: 'google',
+				displayName: 'Taylor',
+				email: 'taylor@example.com',
+				createdAt: null
+			},
+			{
 				id: 'microsoft-identity',
 				provider: 'azure',
 				displayName: null,
@@ -602,7 +623,7 @@ for (const width of [375, 1024]) {
 		await expect(
 			profile.locator('li').filter({ hasText: 'Email' }).getByRole('button', { name: 'Change' })
 		).toBeVisible();
-		for (const name of ['GitHub', 'Microsoft'])
+		for (const name of ['Google', 'GitHub', 'Microsoft'])
 			await expect(
 				profile.locator('li').filter({ hasText: name }).getByRole('button', { name: 'Disconnect' })
 			).toBeVisible();
