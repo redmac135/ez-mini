@@ -2,8 +2,10 @@ export type ShrunkPhoto = { blob: Blob; width: number; height: number; contentTy
 
 /**
  * Resizes a picked or captured image on the device, so uploads stay small and the original
- * (with its location data) never leaves it. The longest side becomes at most `maxEdge`;
- * the result is a JPEG, which every browser can encode.
+ * (with its EXIF, including location) never leaves it: re-drawing on a canvas keeps only the
+ * pixels. The longest side becomes at most `maxEdge`, encoded as WebP where the browser can
+ * (about a quarter smaller), else JPEG. HEIC works where the browser can decode it; iOS hands
+ * pages a JPEG copy anyway.
  */
 export async function shrinkPhoto(
 	file: Blob,
@@ -11,7 +13,9 @@ export async function shrinkPhoto(
 ): Promise<ShrunkPhoto> {
 	const maxEdge = options.maxEdge ?? 2048;
 	const quality = options.quality ?? 0.82;
-	const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+	const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() => {
+		throw new Error('This browser can’t open that photo. Try a JPEG or PNG.');
+	});
 	try {
 		const scale = Math.min(1, maxEdge / Math.max(bitmap.width, bitmap.height));
 		const width = Math.max(1, Math.round(bitmap.width * scale));
@@ -22,6 +26,11 @@ export async function shrinkPhoto(
 			const context = canvas.getContext('2d');
 			if (!context) throw new Error('This browser cannot resize photos.');
 			context.drawImage(bitmap, 0, 0, width, height);
+			// Browsers that can't write WebP quietly hand back PNG; fall back to JPEG then.
+			const webp = await canvas.convertToBlob({ type: 'image/webp', quality });
+			if (webp.type === 'image/webp') {
+				return { blob: webp, width, height, contentType: 'image/webp' };
+			}
 			return {
 				blob: await canvas.convertToBlob({ type: contentType, quality }),
 				width,
