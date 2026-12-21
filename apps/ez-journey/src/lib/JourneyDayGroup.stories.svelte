@@ -2,7 +2,7 @@
 	import { defineMeta } from '@storybook/addon-svelte-csf';
 	import { expect } from 'storybook/test';
 	import JourneyDayGroup from './JourneyDayGroup.svelte';
-	import type { JourneyEntry } from './journey';
+	import type { JourneyEntry, TimelineItem } from './journey';
 
 	const { Story } = defineMeta({
 		title: 'Apps/Journey/Timeline Day',
@@ -21,6 +21,23 @@
 			createdAt: '2026-10-14T12:35:00.000Z'
 		}
 	];
+
+	const items: TimelineItem[] = [
+		...entries.map((entry) => ({ kind: 'entry' as const, at: entry.createdAt, entry })),
+		{
+			kind: 'log',
+			at: '2026-10-14T07:00:00.000Z',
+			log: {
+				id: 'habit:gym:2026-10-14',
+				kind: 'habit',
+				date: '2026-10-14',
+				at: '2026-10-14T07:00:00.000Z',
+				title: 'Gym +1',
+				detail: '',
+				sourceId: 'gym'
+			}
+		}
+	];
 </script>
 
 <script lang="ts">
@@ -32,6 +49,7 @@
 	play={async ({ canvas, userEvent }) => {
 		await expect(canvas.getByRole('heading', { name: 'Wed, October 14, 2026' })).toBeVisible();
 		await expect(canvas.getAllByRole('button', { name: /open journal entry/i })).toHaveLength(2);
+		await expect(canvas.getByText('Gym +1')).toBeVisible();
 		await userEvent.click(canvas.getByRole('button', { name: /open journal entry from 8:20/i }));
 		await expect(canvas.getByText('Opened morning')).toBeInTheDocument();
 	}}
@@ -40,7 +58,8 @@
 		<div class="frame">
 			<JourneyDayGroup
 				label="Wed, October 14, 2026"
-				{entries}
+				date="2026-10-14"
+				{items}
 				onOpen={(entry) => (openedId = entry.id)}
 			/>
 			{#if openedId}<p>Opened {openedId}</p>{/if}

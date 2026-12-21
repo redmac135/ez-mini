@@ -1,13 +1,18 @@
 <script lang="ts">
 	import { SvelteMap } from 'svelte/reactivity';
 	import JourneyDayGroup from './JourneyDayGroup.svelte';
-	import type { JourneyEntry } from './journey';
+	import type { JourneyEntry, TimelineItem } from './journey';
+	import type { LifeLogItem } from './journey/life-log';
+	import { journeyDateKey } from './journey/navigation';
 
 	let {
 		entries = [],
+		logs = [],
 		onOpen = () => {}
 	}: {
 		entries?: JourneyEntry[];
+		/** Rows from repeat and connect, already limited to the days the entries cover. */
+		logs?: LifeLogItem[];
 		onOpen?: (entry: JourneyEntry, source: HTMLElement) => void;
 	} = $props();
 
@@ -17,27 +22,32 @@
 		day: 'numeric',
 		year: 'numeric'
 	});
+
 	const groups = $derived.by(() => {
-		const sorted = [...entries].sort(
-			(a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-		);
-		const grouped = new SvelteMap<string, { label: string; entries: JourneyEntry[] }>();
-		for (const entry of sorted) {
-			const date = new Date(entry.createdAt);
-			const key = `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
-			const group = grouped.get(key) ?? { label: dateFormat.format(date), entries: [] };
-			group.entries.push(entry);
+		const items: TimelineItem[] = [
+			...entries.map((entry) => ({ kind: 'entry' as const, at: entry.createdAt, entry })),
+			...logs.map((log) => ({ kind: 'log' as const, at: log.at, log }))
+		].sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime());
+		const grouped = new SvelteMap<string, { key: string; label: string; items: TimelineItem[] }>();
+		for (const item of items) {
+			const key = item.kind === 'log' ? item.log.date : journeyDateKey(new Date(item.at));
+			const group = grouped.get(key) ?? {
+				key,
+				label: dateFormat.format(new Date(`${key}T12:00:00`)),
+				items: []
+			};
+			group.items.push(item);
 			grouped.set(key, group);
 		}
-		return [...grouped.values()];
+		return [...grouped.values()].sort((a, b) => b.key.localeCompare(a.key));
 	});
 </script>
 
 <section class="timeline" aria-label="Journal entries by date">
 	{#if groups.length}
 		<div class="timeline-groups">
-			{#each groups as group (group.label)}
-				<JourneyDayGroup label={group.label} entries={group.entries} {onOpen} />
+			{#each groups as group (group.key)}
+				<JourneyDayGroup label={group.label} date={group.key} items={group.items} {onOpen} />
 			{/each}
 		</div>
 	{/if}
