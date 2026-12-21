@@ -6,6 +6,23 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 `pnpm release:check` fails when the newest section below does not match the code.
 
+## v0.2.8
+
+| Component          | Version                                    |
+| ------------------ | ------------------------------------------ |
+| Apps               | 0.2.8                                      |
+| API Worker         | 0.2.8                                      |
+| Sync protocol      | 2 (oldest supported: 1)                    |
+| Database migration | `20261221000000_connect_records`           |
+| Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1 |
+
+- connect: contacts have tags with autocomplete, and the side panel filters the list and the map by tag. The API keeps at most 20 tags of up to 40 characters per contact.
+- connect: Phone and WhatsApp numbers have a country code button and are spaced as you type. The iMessage field suggests the contact's numbers and emails.
+- connect: Check in offers 1 week as well as 1, 3 and 6 months.
+- Releases: a release is one run of **Actions > Release** from `dev`, which cuts the release branch and opens its pull request into `prod` itself.
+
+Deploy notes: no migration runs. Tags are stored in the contact's existing data, and older contacts read as having none. The Worker redeploys with tag normalising; Blank, Repeat, Journey and home redeploy unchanged apart from the version.
+
 ## v0.2.7
 
 | Component          | Version                                    |
