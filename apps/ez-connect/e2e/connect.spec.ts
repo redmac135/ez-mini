@@ -371,6 +371,8 @@ test('search finds people by city or company and can narrow to one city', async 
 		contact('Chloe', 'Martin', added, { city: 'Vancouver, Canada', company: 'Northwind' })
 	]);
 	await page.reload();
+	// Local records render once the app has started, so the buttons work from here.
+	await expect(page.getByRole('button', { name: /Ravi\s+Mehta/ })).toBeVisible();
 
 	await page.getByRole('button', { name: 'Search contacts' }).click();
 	await page.getByRole('searchbox', { name: 'Search contacts' }).fill('lon');
@@ -410,6 +412,7 @@ test('the map shows a pin per city and lists who lives there', async ({ page }) 
 		contact('An', 'Nguyen', added)
 	]);
 	await page.reload();
+	await expect(page.getByRole('button', { name: /An\s+Nguyen/ })).toBeVisible();
 
 	await page.getByRole('button', { name: 'Open views' }).click();
 	await page.getByRole('button', { name: /^Map/ }).click();
@@ -449,6 +452,7 @@ test('distance sort measures from the city you pick', async ({ page }) => {
 		contact('Jonah', 'Feld', added, { city: 'New York, USA' })
 	]);
 	await page.reload();
+	await expect(page.getByRole('button', { name: /Jonah\s+Feld/ })).toBeVisible();
 
 	await page.getByRole('button', { name: 'Sort contacts' }).click();
 	await page.getByRole('menuitemradio', { name: 'Distance from you' }).click();
