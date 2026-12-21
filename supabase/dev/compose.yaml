@@ -44,6 +44,14 @@ services:
       GOTRUE_JWT_EXP: '3600'
       GOTRUE_JWT_SECRET: local-development-jwt-secret-with-at-least-32-characters
       GOTRUE_EXTERNAL_EMAIL_ENABLED: 'true'
+      # Optional real Google sign-in for local work: set EZ_GOOGLE_OAUTH_ENABLED=true and the client
+      # ID and secret before `pnpm dev:supabase`, and register
+      # http://127.0.0.1:54321/auth/v1/callback with the Google OAuth client.
+      GOTRUE_EXTERNAL_GOOGLE_ENABLED: ${EZ_GOOGLE_OAUTH_ENABLED:-false}
+      GOTRUE_EXTERNAL_GOOGLE_CLIENT_ID: ${EZ_GOOGLE_OAUTH_CLIENT_ID:-}
+      GOTRUE_EXTERNAL_GOOGLE_SECRET: ${EZ_GOOGLE_OAUTH_SECRET:-}
+      GOTRUE_EXTERNAL_GOOGLE_REDIRECT_URI: http://127.0.0.1:54321/auth/v1/callback
+      GOTRUE_SECURITY_MANUAL_LINKING_ENABLED: 'true'
       GOTRUE_MAILER_AUTOCONFIRM: 'false'
       GOTRUE_MAILER_OTP_LENGTH: '8'
       GOTRUE_SMTP_HOST: mail

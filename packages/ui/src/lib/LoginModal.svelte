@@ -2,8 +2,9 @@
 	import Button from './Button.svelte';
 	import Modal from './Modal.svelte';
 	import OtpInput from './OtpInput.svelte';
+	import ProviderIcon from './ProviderIcon.svelte';
 	import TextInput from './TextInput.svelte';
-	type OAuthProvider = 'github' | 'azure';
+	import { OAUTH_PROVIDERS, type OAuthProvider } from '@ez/auth/providers';
 
 	export let step: 'email' | 'otp' = 'email';
 	export let embedded = false;
@@ -42,33 +43,18 @@
 		</label>
 		<div class="provider-options" aria-label="Other sign-in options">
 			<div class="provider-divider"><span>or continue with</span></div>
-			<button
-				class="provider-button"
-				type="button"
-				disabled={loginSubmitting || oauthBusyProvider !== null}
-				on:click={() => onOAuthSignIn('github')}
-			>
-				<svg viewBox="0 0 24 24" aria-hidden="true"
-					><path
-						d="M12 .9a11.1 11.1 0 0 0-3.51 21.63c.55.1.76-.24.76-.54v-2.1c-3.1.68-3.76-1.32-3.76-1.32-.5-1.28-1.23-1.62-1.23-1.62-1.01-.69.08-.68.08-.68 1.12.08 1.71 1.15 1.71 1.15 1 .1 1.76-.27 2.18-.7.1-.72.39-1.2.71-1.48-2.48-.28-5.1-1.24-5.1-5.52 0-1.22.44-2.22 1.15-3-.12-.28-.5-1.42.11-2.96 0 0 .94-.3 3.05 1.14a10.6 10.6 0 0 1 5.55 0c2.12-1.44 3.05-1.14 3.05-1.14.61 1.54.23 2.68.11 2.96.72.78 1.15 1.78 1.15 3 0 4.29-2.63 5.24-5.13 5.51.4.35.76 1.02.76 2.06v3.05c0 .3.2.65.77.54A11.1 11.1 0 0 0 12 .9Z"
-					/></svg
+			{#each OAUTH_PROVIDERS as provider, index (provider.id)}
+				<button
+					class="provider-button"
+					class:wide={index === 0 && OAUTH_PROVIDERS.length % 2 === 1}
+					type="button"
+					disabled={loginSubmitting || oauthBusyProvider !== null}
+					on:click={() => onOAuthSignIn(provider.id)}
 				>
-				{oauthBusyProvider === 'github' ? 'Connecting…' : 'GitHub'}
-			</button>
-			<button
-				class="provider-button"
-				type="button"
-				disabled={loginSubmitting || oauthBusyProvider !== null}
-				on:click={() => onOAuthSignIn('azure')}
-			>
-				<svg viewBox="0 0 24 24" aria-hidden="true"
-					><path fill="#f25022" d="M1 1h10v10H1z" /><path fill="#7fba00" d="M13 1h10v10H13z" /><path
-						fill="#00a4ef"
-						d="M1 13h10v10H1z"
-					/><path fill="#ffb900" d="M13 13h10v10H13z" /></svg
-				>
-				{oauthBusyProvider === 'azure' ? 'Connecting…' : 'Microsoft'}
-			</button>
+					<ProviderIcon provider={provider.id} />
+					{oauthBusyProvider === provider.id ? 'Connecting…' : provider.label}
+				</button>
+			{/each}
 		</div>
 	{:else}
 		<div class="auth-field">
@@ -169,6 +155,11 @@
 		cursor: pointer;
 	}
 
+	/* With an odd number of providers, the first takes a row of its own. */
+	.provider-button.wide {
+		grid-column: 1 / -1;
+	}
+
 	.provider-button:hover:not(:disabled) {
 		background: var(--color-hover);
 	}
@@ -176,7 +167,7 @@
 		cursor: wait;
 		opacity: 0.6;
 	}
-	.provider-button svg {
+	.provider-button :global(svg) {
 		display: block;
 		flex: 0 0 1rem;
 		width: 1rem;

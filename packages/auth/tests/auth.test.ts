@@ -5,8 +5,11 @@ import {
 	authFetch,
 	configureAuth,
 	createAuthClient,
+	getAuthProviderLabel,
 	getSession,
-	isUnauthorizedError
+	isOAuthProvider,
+	isUnauthorizedError,
+	OAUTH_PROVIDERS
 } from '../src/index.ts';
 
 test('auth client sends credentials and normalizes API URL', async () => {
@@ -251,4 +254,47 @@ test('auth client adds its default headers to every request without overriding c
 	assert.equal(requests[0]?.headers.get('content-type'), 'application/json');
 	assert.equal(requests[1]?.headers.get('x-ez-client'), 'blank@1.2.3');
 	assert.equal(requests[1]?.headers.get('x-ez-sync-protocol'), '9');
+});
+
+test('shared provider list offers Google, GitHub and Microsoft with their labels', () => {
+	assert.deepEqual(
+		OAUTH_PROVIDERS.map(({ id, label }) => [id, label]),
+		[
+			['google', 'Google'],
+			['github', 'GitHub'],
+			['azure', 'Microsoft']
+		]
+	);
+	assert.equal(isOAuthProvider('google'), true);
+	assert.equal(isOAuthProvider('azure'), true);
+	assert.equal(isOAuthProvider('Google'), false);
+	assert.equal(isOAuthProvider('facebook'), false);
+	assert.equal(isOAuthProvider(undefined), false);
+	assert.equal(getAuthProviderLabel('google'), 'Google');
+	assert.equal(getAuthProviderLabel('azure'), 'Microsoft');
+	assert.equal(getAuthProviderLabel('email'), 'Email');
+	assert.equal(getAuthProviderLabel('apple'), 'Apple');
+});
+
+test('auth client starts and links Google through the API', async () => {
+	const requests: Request[] = [];
+	const client = createAuthClient({
+		apiUrl: 'https://api.example.test/v1',
+		fetch: async (input, init) => {
+			const request = new Request(input, init);
+			requests.push(request);
+			return Response.json({ authorizationUrl: 'https://accounts.google.com/o/oauth2/v2/auth' });
+		}
+	});
+
+	const signInUrl = new URL(
+		client.getOAuthStartUrl?.('google', 'https://blank.example.test/') ?? ''
+	);
+	assert.equal(signInUrl.searchParams.get('provider'), 'google');
+	const link = await client.beginOAuthLink?.('google', 'https://blank.example.test/');
+	assert.equal(link?.authorizationUrl, 'https://accounts.google.com/o/oauth2/v2/auth');
+	assert.deepEqual(await requests[0]?.json(), {
+		provider: 'google',
+		returnTo: 'https://blank.example.test/'
+	});
 });

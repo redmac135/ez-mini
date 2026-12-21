@@ -1,3 +1,5 @@
+import type { OAuthProvider } from './providers.ts';
+
 export interface AuthSessionSummary {
 	sessionId: string;
 	userId: string;
@@ -24,7 +26,13 @@ export {
 	type AuthSessionCacheStorage
 } from './session-cache.ts';
 
-export type OAuthProvider = 'github' | 'azure';
+export {
+	OAUTH_PROVIDERS,
+	OAUTH_PROVIDER_IDS,
+	getAuthProviderLabel,
+	isOAuthProvider,
+	type OAuthProvider
+} from './providers.ts';
 
 export interface AuthIdentity {
 	id: string;
