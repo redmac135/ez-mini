@@ -327,7 +327,8 @@
 <style>
 	.map-view {
 		position: fixed;
-		top: calc(3.5rem + env(safe-area-inset-top));
+		/* Below the top bar, and the tag filter bar when one is showing. */
+		top: calc(var(--ec-map-top, 3.5rem) + env(safe-area-inset-top));
 		right: 0;
 		bottom: 0;
 		left: 0;

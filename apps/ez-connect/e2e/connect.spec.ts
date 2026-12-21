@@ -163,7 +163,7 @@ test('add a contact with a city from the list, a company and a usual channel', a
 
 	await page.getByRole('button', { name: '+ Add channel' }).click();
 	await page.getByRole('menuitemradio', { name: 'WhatsApp' }).click();
-	await page.getByLabel('WhatsApp handle').fill('+351 912 000 000');
+	await page.getByLabel('WhatsApp number').fill('+351 912 000 000');
 	await page.getByRole('button', { name: '1 month' }).click();
 	await page.getByRole('button', { name: 'Save' }).click();
 
@@ -181,6 +181,50 @@ test('add a contact with a city from the list, a company and a usual channel', a
 
 	await page.reload();
 	await expect(page.getByRole('button', { name: /Maya\s+Okafor/ })).toBeVisible();
+});
+
+test('tags, a spaced phone number and an iMessage picked from it, then the list by tag', async ({
+	page
+}) => {
+	await mockSignedOut(page);
+	await page.goto('/');
+	// Wait for the app to start, so the Add button works.
+	await expect(page.getByText('No contacts yet.')).toBeVisible();
+	await page.getByRole('button', { name: 'Add', exact: true }).click();
+	await page.getByRole('menuitem', { name: 'New contact' }).click();
+	await page.getByLabel('First name').fill('Maya');
+	await page.getByLabel('Last name').fill('Okafor');
+
+	const tags = page.getByRole('combobox', { name: 'Tags' });
+	await tags.fill('hba');
+	await tags.press('Enter');
+	await expect(page.getByRole('button', { name: 'Remove tag hba' })).toBeVisible();
+	await expect(tags).toHaveValue('');
+
+	await page.getByRole('button', { name: '+ Add channel' }).click();
+	await page.getByRole('menuitemradio', { name: 'Phone' }).click();
+	await page.getByLabel('Phone number').fill('6475550142');
+	await expect(page.getByLabel('Phone number')).toHaveValue('(647) 555-0142');
+
+	await page.getByRole('button', { name: '+ Add channel' }).click();
+	await page.getByRole('menuitemradio', { name: 'iMessage' }).click();
+	const imessage = page.getByLabel('iMessage phone or email');
+	await imessage.click();
+	await page.getByRole('option', { name: /\+1 \(647\) 555-0142/ }).click();
+	await expect(imessage).toHaveValue('+1 (647) 555-0142');
+
+	await page.getByRole('button', { name: '1 week' }).click();
+	await page.getByRole('button', { name: 'Save' }).click();
+
+	await expect(page.getByRole('heading', { name: 'Maya Okafor' })).toBeVisible();
+	await expect(page.getByText('+1 (647) 555-0142')).toHaveCount(2);
+	await expect(page.getByText('Check in · weekly')).toBeVisible();
+	await page.getByRole('button', { name: 'Show everyone tagged hba' }).click();
+	await expect(page.getByRole('button', { name: 'Show everyone, not only hba' })).toBeVisible();
+	await expect(page.getByText('1 person')).toBeVisible();
+	await expect(page.getByRole('button', { name: /Maya\s+Okafor/ })).toBeVisible();
+	await page.getByRole('button', { name: 'Show everyone, not only hba' }).click();
+	await expect(page.getByText('1 person')).toHaveCount(0);
 });
 
 test('channels reorder by dragging, and dropping one on the remove zone removes it', async ({

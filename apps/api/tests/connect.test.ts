@@ -307,6 +307,25 @@ test('contacts keep their company, how you met and city location', () => {
 	assert.equal(older.data.location, null);
 });
 
+test('contacts keep their tags, without repeats or blanks', () => {
+	const payload = normalizeConnectRecordPayload(
+		contactBody({
+			data: { ...contactBody().data, tags: ['hba', ' close   friends ', 'HBA', ''] }
+		}),
+		'user-a'
+	);
+	assert.deepEqual(payload.data.tags, ['hba', 'close friends']);
+	assert.deepEqual(normalizeConnectRecordPayload(contactBody(), 'user-a').data.tags, []);
+	assert.throws(
+		() =>
+			normalizeConnectRecordPayload(
+				contactBody({ data: { ...contactBody().data, tags: 'hba' } }),
+				'user-a'
+			),
+		/tags must be a list/
+	);
+});
+
 test('auto-detected interactions keep their source and status for a later confirm', () => {
 	const payload = normalizeConnectRecordPayload(
 		{

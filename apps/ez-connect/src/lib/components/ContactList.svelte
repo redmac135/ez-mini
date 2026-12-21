@@ -19,6 +19,7 @@
 		here = null,
 		locate,
 		locating = false,
+		filtered = false,
 		onChangeHere,
 		onOpen,
 		onCatchUp
@@ -32,6 +33,8 @@
 		locate: (contact: StoredContact) => LatLon | null;
 		/** True while finding where you are or loading the city list. */
 		locating?: boolean;
+		/** True while a tag narrows the list: no catch-up card or A to Z strip then. */
+		filtered?: boolean;
 		onChangeHere: () => void;
 		onOpen: (id: string) => void;
 		onCatchUp: () => void;
@@ -44,7 +47,7 @@
 		if (sort === 'distance' && here) return distanceSections(statuses, here.location, locate);
 		return alphabeticalSections(statuses);
 	});
-	const showAz = $derived(sort === 'az' || (sort === 'distance' && !here));
+	const showAz = $derived(!filtered && (sort === 'az' || (sort === 'distance' && !here)));
 	const overdue = $derived(
 		nextUpSections(statuses).find((section) => section.label === 'Overdue')?.items ?? []
 	);
@@ -65,7 +68,7 @@
 </script>
 
 <section class="list-screen" aria-label="Contacts">
-	{#if overdue.length}
+	{#if overdue.length && !filtered}
 		<button type="button" class="catch-up" onclick={onCatchUp}>
 			<span class="ec-dot"></span>
 			<span class="catch-up-text">

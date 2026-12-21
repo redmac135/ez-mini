@@ -3,6 +3,7 @@
 </script>
 
 <script lang="ts">
+	import { sameTag, type TagCount } from '../connect/tags.ts';
 	import ConnectIcon from './ConnectIcon.svelte';
 
 	let {
@@ -10,14 +11,23 @@
 		view,
 		contactCount,
 		cityCount,
+		tags = [],
+		tag = null,
 		onPick,
+		onPickTag,
 		onClose
 	}: {
 		open: boolean;
 		view: ConnectView;
 		contactCount: number;
 		cityCount: number | null;
+		/** Every tag in use, most used first. */
+		tags?: TagCount[];
+		/** The tag the list and map are showing, if any. */
+		tag?: string | null;
 		onPick: (view: ConnectView) => void;
+		/** Shows only people with this tag; null shows everyone. */
+		onPickTag?: (tag: string | null) => void;
 		onClose: () => void;
 	} = $props();
 </script>
@@ -60,6 +70,25 @@
 			{/if}
 		</button>
 	</nav>
+	{#if tags.length && onPickTag}
+		<h2 class="tags-label">Tags</h2>
+		<div class="tags" role="radiogroup" aria-label="Show people tagged">
+			{#each tags as item (item.name)}
+				{@const on = tag !== null && sameTag(tag, item.name)}
+				<button
+					type="button"
+					role="radio"
+					class="view"
+					aria-checked={on}
+					onclick={() => onPickTag?.(on ? null : item.name)}
+				>
+					<ConnectIcon name="tag" size={18} />
+					<span class="grow">{item.name}</span>
+					<span class="count">{item.count}</span>
+				</button>
+			{/each}
+		</div>
+	{/if}
 </aside>
 
 <style>
@@ -79,6 +108,8 @@
 		left: 0;
 		z-index: 25;
 		box-sizing: border-box;
+		display: flex;
+		flex-direction: column;
 		width: min(18rem, 82vw);
 		padding: calc(env(safe-area-inset-top) + var(--space-2)) var(--space-2) var(--space-4);
 		border-right: 1px solid var(--color-border);
@@ -115,8 +146,29 @@
 	}
 
 	.view:hover,
-	.view[aria-current='page'] {
+	.view[aria-current='page'],
+	.view[aria-checked='true'] {
 		background: var(--color-hover);
+	}
+
+	.tags-label {
+		margin: var(--space-5) 0 0;
+		padding: var(--space-3) var(--space-5) var(--space-2);
+		border-top: 1px solid var(--color-border);
+		color: var(--color-subtle);
+		font-size: var(--font-size-2xs);
+		font-weight: var(--font-weight-normal);
+		letter-spacing: var(--letter-spacing-count);
+		text-transform: uppercase;
+	}
+
+	.tags {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		min-height: 0;
+		overflow-y: auto;
+		padding: 0 var(--space-2);
 	}
 
 	.grow {
