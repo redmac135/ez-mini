@@ -1,18 +1,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { load } from 'js-yaml';
 
-const workflow = load(
-	await readFile(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8')
-);
-const PROD_PUSH = "github.event_name == 'push' && github.ref == 'refs/heads/prod'";
+async function readWorkflow(name) {
+	return load(await readFile(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8'));
+}
 
-function job(name) {
+const ci = await readWorkflow('ci.yml');
+const checksWorkflow = await readWorkflow('checks.yml');
+const release = await readWorkflow('release.yml');
+const cutRelease = await readWorkflow('cut-release.yml');
+const HEAD_SHA = '${{ github.event.pull_request.head.sha }}';
+
+function job(workflow, name) {
 	const value = workflow.jobs[name];
 	assert.ok(value, `missing job ${name}`);
 	return value;
 }
+
+const releaseJob = (name) => job(release, name);
 
 function needs(value) {
 	return [value.needs ?? []].flat();
@@ -50,93 +60,28 @@ function assertCommandOrder(value, ...prefixes) {
 	return positions.map((position) => list[position]);
 }
 
-function checksOutAllTags(value) {
-	return value.steps.some(
-		(step) => step.uses?.startsWith('actions/checkout@') && step.with?.['fetch-depth'] === 0
-	);
+function checkouts(value) {
+	return (value.steps ?? []).filter((step) => step.uses?.startsWith('actions/checkout@'));
 }
 
-test('every CI run checks the release version and notes', () => {
-	const checks = job('checks');
-	assert.equal(checks.if, undefined);
-	find(commands(checks), 'pnpm release:check');
-});
-
-test('pull requests to prod must carry an untagged release version', () => {
-	const prCheck = job('release-unreleased');
-	assert.equal(prCheck.if, "github.event_name == 'pull_request' && github.base_ref == 'prod'");
-	assert.ok(checksOutAllTags(prCheck));
-	assertCommandOrder(
-		prCheck,
-		'node scripts/release.mjs check',
-		'node scripts/release.mjs check-tag --unreleased'
-	);
-});
-
-test('only the tag job can write to the repository', () => {
-	assert.deepEqual(workflow.permissions, { contents: 'read' });
-	const writers = Object.entries(workflow.jobs)
+function writers(workflow) {
+	return Object.entries(workflow.jobs)
 		.filter(([, { permissions = {} }]) =>
 			typeof permissions === 'string'
 				? permissions === 'write-all'
 				: Object.values(permissions).includes('write')
 		)
 		.map(([name]) => name);
-	assert.deepEqual(writers, ['tag-release']);
-	assert.deepEqual(job('deploy').permissions, { contents: 'read' });
-});
-
-test('production pushes claim the release tag without force before anything deploys', () => {
-	const tag = job('tag-release');
-	assert.equal(tag.if, PROD_PUSH);
-	assert.deepEqual(needs(tag), ['checks']);
-	assert.equal(tag.concurrency['cancel-in-progress'], false);
-	assert.ok(checksOutAllTags(tag));
-	assert.ok(tag.steps.every((step) => step.env === undefined));
-	assertCommandOrder(
-		tag,
-		'node scripts/release.mjs check',
-		'node scripts/release.mjs check-tag --commit "$GITHUB_SHA"',
-		'git tag -a "v$VERSION" "$GITHUB_SHA"',
-		'git push origin "refs/tags/v$VERSION"'
-	);
-	for (const { line } of commands(tag).filter(({ line }) => /^git (tag|push)\b/.test(line))) {
-		assert.doesNotMatch(line, /\s(--force|-f)(\s|$)|\s\+refs\//);
-	}
-});
-
-test('production deploys wait for the tag, recheck it, then deploy the Worker before the apps', () => {
-	const deploy = job('deploy');
-	assert.ok(needs(deploy).includes('checks'));
-	assert.ok(needs(deploy).includes('tag-release'));
-	assert.deepEqual(deploy.concurrency, {
-		group: 'production-release',
-		'cancel-in-progress': false
-	});
-	assert.ok(checksOutAllTags(deploy));
-	const [checkTag, worker, apps] = assertCommandOrder(
-		deploy,
-		'node scripts/release.mjs check-tag --commit "$GITHUB_SHA"',
-		'pnpm --filter @ez/apps-api exec wrangler deploy --tag "v$VERSION"',
-		"pnpm exec turbo run deploy --filter='./apps/*' --filter='!@ez/apps-api'"
-	);
-	assert.ok(checkTag.step < worker.step);
-	assert.equal(worker.step, apps.step);
-	const deployStep = deploy.steps[worker.step];
-	assert.equal(deployStep.env.CLOUDFLARE_API_TOKEN, '${{ secrets.CLOUDFLARE_API_TOKEN }}');
-	assert.equal(deploy.steps[checkTag.step].env, undefined);
-});
+}
 
 /**
- * Evaluates a job's `if:` the way Actions does for the constructs ci.yml uses, so the test reads
- * the real expression instead of a copy of it.
+ * Evaluates a job's `if:` the way Actions does for the constructs release.yml uses, so the test
+ * reads the real expression instead of a copy of it.
  */
-function evaluateIf(expression, { results = {}, outputs = {}, cancelled = false, push = true }) {
+function evaluateIf(expression, { results = {}, outputs = {} }) {
 	const js = expression
 		.replace(/\s+/g, ' ')
-		.replace(/!cancelled\(\)/g, () => String(!cancelled))
-		.replace(/github\.event_name/g, () => JSON.stringify(push ? 'push' : 'pull_request'))
-		.replace(/github\.ref/g, () => JSON.stringify(push ? 'refs/heads/prod' : 'refs/heads/dev'))
+		.replace(/always\(\)/g, 'true')
 		.replace(/needs\.([\w-]+)\.result/g, (_, name) => JSON.stringify(results[name] ?? 'skipped'))
 		.replace(/needs\.([\w-]+)\.outputs\.(\w+)/g, (_, name, key) =>
 			JSON.stringify(outputs[`${name}.${key}`] ?? '')
@@ -145,122 +90,336 @@ function evaluateIf(expression, { results = {}, outputs = {}, cancelled = false,
 	return Function(`return (${js});`)();
 }
 
-const ALL_SUCCEEDED = { checks: 'success', 'tag-release': 'success', plan: 'success' };
-
-test('the production jobs run in this order, each waiting for what it depends on', () => {
-	assert.deepEqual(needs(job('plan')), ['checks', 'tag-release']);
-	assert.deepEqual(needs(job('migrate-expand')), ['checks', 'tag-release', 'plan']);
-	assert.deepEqual(needs(job('deploy')), ['checks', 'tag-release', 'plan', 'migrate-expand']);
-	assert.deepEqual(needs(job('verify-live')), ['deploy']);
-	assert.deepEqual(needs(job('migrate-contract')), ['plan', 'deploy', 'verify-live']);
+test('CI checks dev and pull requests, and runs nothing for prod', () => {
+	assert.deepEqual(ci.on, {
+		pull_request: { 'branches-ignore': ['prod'] },
+		push: { branches: ['dev'] }
+	});
+	assert.deepEqual(ci.permissions, { contents: 'read' });
+	assert.equal(job(ci, 'checks').uses, './.github/workflows/checks.yml');
+	assert.deepEqual(writers(ci), []);
+	assert.doesNotMatch(JSON.stringify(ci), /secrets\.|refs\/heads\/prod/);
 });
 
-test('deploy runs after a skipped migrate-expand but never after a failure or a cancel', () => {
-	const { if: condition } = job('deploy');
-	const run = (overrides, options = {}) =>
-		evaluateIf(condition, { results: { ...ALL_SUCCEEDED, ...overrides }, ...options });
-	assert.equal(run({ 'migrate-expand': 'success' }), true);
-	assert.equal(run({ 'migrate-expand': 'skipped' }), true);
-	assert.equal(run({ 'migrate-expand': 'failure' }), false);
-	assert.equal(run({ 'migrate-expand': 'cancelled' }), false);
-	assert.equal(run({ 'migrate-expand': 'success' }, { cancelled: true }), false);
-	assert.equal(run({ 'migrate-expand': 'skipped', plan: 'failure' }), false);
-	assert.equal(run({ 'migrate-expand': 'skipped', plan: 'skipped' }), false);
-	assert.equal(run({ 'migrate-expand': 'skipped', 'tag-release': 'failure' }), false);
-	assert.equal(run({ 'migrate-expand': 'skipped', checks: 'failure' }), false);
-	assert.equal(run({ 'migrate-expand': 'success' }, { push: false }), false);
+test('the shared checks run the release check and the whole suite', () => {
+	assert.ok(checksWorkflow.on.workflow_call);
+	const checks = job(checksWorkflow, 'checks');
+	assert.deepEqual(checks.permissions, { contents: 'read' });
+	const [checkout] = checkouts(checks);
+	assert.equal(checkout.with.ref, '${{ inputs.ref }}');
+	assert.equal(checkout.with['persist-credentials'], false);
+	assertCommandOrder(
+		checks,
+		'pnpm install --frozen-lockfile',
+		'pnpm release:check',
+		'pnpm test:account-flow',
+		'pnpm test',
+		'pnpm test-storybook',
+		'pnpm test:e2e',
+		'pnpm check',
+		'pnpm lint',
+		'pnpm build',
+		'pnpm build-storybook'
+	);
+	assert.doesNotMatch(JSON.stringify(checksWorkflow), /secrets\./);
 });
 
-test('the migration jobs are skipped when the plan finds none for their phase', () => {
-	for (const [name, phase] of [
-		['migrate-expand', 'expand'],
-		['migrate-contract', 'contract']
-	]) {
-		const { if: condition } = job(name);
-		const results = { ...ALL_SUCCEEDED, deploy: 'success', 'verify-live': 'success' };
-		assert.equal(evaluateIf(condition, { results, outputs: { [`plan.${phase}`]: '2' } }), true);
-		assert.equal(evaluateIf(condition, { results, outputs: { [`plan.${phase}`]: '0' } }), false);
+test('a release runs only for pull requests into prod, from the default branch', () => {
+	assert.deepEqual(release.on, { pull_request_target: { branches: ['prod'] } });
+	assert.deepEqual(release.permissions, { contents: 'read' });
+});
+
+test('the release source refuses forks and other branches before checking out any code', () => {
+	const source = releaseJob('source');
+	assert.deepEqual(needs(source), []);
+	assert.equal(source.steps[0].uses, undefined);
+	assert.match(source.steps[0].run, /PR_HEAD_REPOSITORY" != "\$BASE_REPOSITORY/);
+	assert.match(source.steps[0].run, /release\/\*\)/);
+	assert.ok(checkouts(source).length > 0);
+	assertCommandOrder(
+		source,
+		'node scripts/prod-pr-source.mjs',
+		'node scripts/release.mjs check-merge --prod origin/prod --head "$HEAD_SHA"',
+		'node scripts/release.mjs check',
+		'node scripts/release.mjs check-tag --unreleased'
+	);
+	assert.equal(source.concurrency['cancel-in-progress'], true);
+});
+
+test('every release job builds the pull request head, and only rollback checks out prod', () => {
+	for (const [name, value] of Object.entries(release.jobs)) {
+		for (const checkout of checkouts(value)) {
+			assert.equal(checkout.with.ref, name === 'rollback' ? 'prod' : HEAD_SHA, name);
+			assert.equal(checkout.with['fetch-depth'], 0, name);
+			if (name !== 'tag') assert.equal(checkout.with['persist-credentials'], false, name);
+		}
 	}
-	assert.deepEqual(Object.keys(job('plan').outputs).sort(), ['contract', 'expand']);
+	const checks = releaseJob('checks');
+	assert.equal(checks.uses, './.github/workflows/checks.yml');
+	assert.deepEqual(checks.with, { ref: HEAD_SHA, cache: false });
+	assert.deepEqual(needs(checks), ['source']);
 });
 
-test('both migration jobs use the approval environment and one shared non-cancelling concurrency group', () => {
-	for (const name of ['migrate-expand', 'migrate-contract']) {
-		assert.equal(job(name).environment, 'production-database');
-	}
-	const group = { group: 'production-release', 'cancel-in-progress': false };
-	for (const name of ['migrate-expand', 'deploy', 'verify-live', 'migrate-contract']) {
-		assert.deepEqual(job(name).concurrency, group, name);
+test('the release jobs run in order, each waiting for what it depends on', () => {
+	assert.deepEqual(needs(releaseJob('plan')), ['source']);
+	assert.deepEqual(needs(releaseJob('approve')), ['source', 'checks', 'plan']);
+	assert.deepEqual(needs(releaseJob('deploy')), ['source', 'approve']);
+	assert.deepEqual(needs(releaseJob('verify-live')), ['source', 'deploy']);
+	assert.deepEqual(needs(releaseJob('promote')), ['source', 'verify-live']);
+	assert.deepEqual(needs(releaseJob('tag')), ['source', 'promote']);
+	assert.deepEqual(needs(releaseJob('migrate-contract')), ['plan', 'promote']);
+	assert.deepEqual(needs(releaseJob('rollback')), ['deploy', 'verify-live', 'promote']);
+});
+
+test('approval comes first, then a recheck, then the expand migrations', () => {
+	const approve = releaseJob('approve');
+	assert.equal(approve.environment, 'production-database');
+	assert.equal(approve.env.PHASE, 'expand');
+	const [recheck, , , migrate] = assertCommandOrder(
+		approve,
+		'node scripts/release.mjs check-tag --unreleased',
+		'node scripts/release.mjs check-merge --prod origin/prod --head "$HEAD_SHA"',
+		'node scripts/db-export.mjs',
+		'node scripts/migrate.mjs apply --phase "$PHASE" --backup-manifest'
+	);
+	assert.ok(recheck.step < migrate.step);
+	assert.match(approve.steps[recheck.step].run, /"open \$HEAD_SHA"/);
+	for (const step of approve.steps.filter((entry) => JSON.stringify(entry).includes('secrets.'))) {
+		assert.equal(step.if, "env.EXPAND != '0'");
 	}
 });
 
-test('plan holds no secret, and permissions stay read-only outside the tag job', () => {
-	const plan = job('plan');
-	assert.ok(plan.steps.every((step) => step.env === undefined));
-	assert.doesNotMatch(JSON.stringify(plan), /secrets\./);
-	for (const name of ['plan', 'migrate-expand', 'deploy', 'verify-live', 'migrate-contract']) {
-		assert.deepEqual(job(name).permissions, { contents: 'read' }, name);
-	}
-	assert.equal(job('migration-rehearsal').permissions, undefined);
+test('the deploy sends the Worker before the apps and holds no database secret', () => {
+	const deploy = releaseJob('deploy');
+	const [worker, apps] = assertCommandOrder(
+		deploy,
+		'pnpm --filter @ez/apps-api exec wrangler deploy --tag "v$VERSION"',
+		"pnpm exec turbo run deploy --filter='./apps/*' --filter='!@ez/apps-api'"
+	);
+	assert.equal(worker.step, apps.step);
+	assert.equal(
+		deploy.steps[worker.step].env.CLOUDFLARE_API_TOKEN,
+		'${{ secrets.CLOUDFLARE_API_TOKEN }}'
+	);
+	assert.deepEqual(deploy.permissions, { contents: 'read' });
+	assert.equal(deploy.if, undefined);
 });
 
-test('SUPABASE_DB_URL appears only in the two environment jobs, in export and apply steps', () => {
-	const holders = Object.entries(workflow.jobs)
-		.filter(([, value]) => JSON.stringify(value).includes('SUPABASE_DB_URL'))
-		.map(([name]) => name);
-	assert.deepEqual(holders, ['migrate-expand', 'migrate-contract']);
-	assert.ok(!JSON.stringify(workflow.env ?? {}).includes('SUPABASE_DB_URL'));
-	for (const name of holders) {
-		const value = job(name);
-		assert.ok(!JSON.stringify(value.env ?? {}).includes('SUPABASE_DB_URL'));
-		const withSecret = value.steps
-			.filter((step) => JSON.stringify(step).includes('SUPABASE_DB_URL'))
-			.map((step) => step.env.DATABASE_URL);
-		assert.deepEqual(withSecret, [
-			'${{ secrets.SUPABASE_DB_URL }}',
-			'${{ secrets.SUPABASE_DB_URL }}'
-		]);
-		for (const step of value.steps.filter((step) => step.env?.DATABASE_URL)) {
-			assert.match(step.run, /scripts\/(db-export|migrate)\.mjs/);
+test('verify-live polls /v1/version for up to ten minutes', () => {
+	const text = releaseJob('verify-live')
+		.steps.map((step) => step.run ?? '')
+		.join('\n');
+	assert.match(text, /\/v1\/version/);
+	assert.match(text, /DEADLINE=\$\(\(SECONDS \+ 600\)\)/);
+});
+
+test('only promote, tag and rollback can write, and promote runs no code from the pull request', () => {
+	assert.deepEqual(writers(release), ['promote', 'tag', 'rollback']);
+	assert.deepEqual(releaseJob('rollback').permissions, {
+		contents: 'read',
+		'pull-requests': 'read',
+		statuses: 'write'
+	});
+	const promote = releaseJob('promote');
+	assert.deepEqual(promote.permissions, {
+		contents: 'write',
+		'pull-requests': 'write',
+		statuses: 'write'
+	});
+	assert.equal(checkouts(promote).length, 0);
+	const [status, merge] = assertCommandOrder(
+		promote,
+		'gh api "repos/$REPOSITORY/statuses/$HEAD_SHA"',
+		'if ! gh api -X PUT "repos/$REPOSITORY/pulls/$PR_NUMBER/merge"'
+	);
+	assert.match(status.line, /context="Release deployed"/);
+	assert.match(merge.line, /merge_method=merge/);
+	assert.match(merge.line, /sha="\$HEAD_SHA"/);
+	assert.deepEqual(releaseJob('tag').permissions, { contents: 'write' });
+});
+
+test('the deployed commit is tagged without force, then published without creating a tag', () => {
+	const tag = releaseJob('tag');
+	const [, , push, create] = assertCommandOrder(
+		tag,
+		'node scripts/release.mjs check-tag --commit "$HEAD_SHA"',
+		'git tag -a "v$VERSION" "$HEAD_SHA"',
+		'git push origin "refs/tags/v$VERSION"',
+		'gh release create "v$VERSION"'
+	);
+	assert.doesNotMatch(push.line, /\s(--force|-f)(\s|$)|\s\+refs\//);
+	assert.match(create.line, /\s--verify-tag(\s|$)/);
+	assert.doesNotMatch(create.line, /\s--target(\s|=)/);
+});
+
+test('contract migrations wait for promote and a second approval, and only when planned', () => {
+	const contract = releaseJob('migrate-contract');
+	assert.equal(contract.environment, 'production-database');
+	assert.equal(contract.env.PHASE, 'contract');
+	const results = { plan: 'success', promote: 'success' };
+	assert.equal(evaluateIf(contract.if, { results, outputs: { 'plan.contract': '1' } }), true);
+	assert.equal(evaluateIf(contract.if, { results, outputs: { 'plan.contract': '0' } }), false);
+	assertCommandOrder(
+		contract,
+		'node scripts/db-export.mjs',
+		'node scripts/r2-backup.mjs store --dir "$RUNNER_TEMP/backup"',
+		'node scripts/migrate.mjs apply --phase "$PHASE" --backup-manifest'
+	);
+});
+
+test('a failed or cancelled deploy, verify or merge restores prod; anything else does not', () => {
+	const { if: condition } = releaseJob('rollback');
+	const run = (results) => evaluateIf(condition, { results });
+	const live = { deploy: 'success', 'verify-live': 'success', promote: 'success' };
+	assert.equal(run(live), false);
+	assert.equal(run({ deploy: 'skipped', 'verify-live': 'skipped', promote: 'skipped' }), false);
+	for (const name of ['deploy', 'verify-live', 'promote']) {
+		for (const result of ['failure', 'cancelled']) {
+			assert.equal(run({ ...live, [name]: result }), true, `${name} ${result}`);
 		}
 	}
 });
 
-test('each phase exports, stores the encrypted export, then applies with that export', () => {
-	for (const [name, phase] of [
-		['migrate-expand', 'expand'],
-		['migrate-contract', 'contract']
+test('rollback skips a merged pull request and redeploys prod apps before its Worker', () => {
+	const rollback = releaseJob('rollback');
+	assert.match(rollback.steps[0].run, /--jq \.merged/);
+	const red = rollback.steps[1];
+	assert.match(red.run, /statuses\/\$HEAD_SHA" -f state=failure -f context="Release deployed"/);
+	assert.equal(red['continue-on-error'], true);
+	for (const step of rollback.steps.slice(1)) {
+		assert.equal(step.if, "steps.merged.outputs.merged != 'true'");
+	}
+	assertCommandOrder(
+		rollback,
+		"pnpm exec turbo run deploy --filter='./apps/*' --filter='!@ez/apps-api'",
+		'pnpm --filter @ez/apps-api exec wrangler deploy --tag "v$VERSION"'
+	);
+	assert.match(JSON.stringify(rollback), /\/v1\/version/);
+});
+
+test('one release at a time: every production job shares a non-cancelling group', () => {
+	const group = { group: 'production-release', 'cancel-in-progress': false };
+	for (const name of [
+		'approve',
+		'deploy',
+		'verify-live',
+		'promote',
+		'migrate-contract',
+		'rollback'
 	]) {
-		const value = job(name);
-		assert.equal(value.env.PHASE, phase);
-		assert.ok(checksOutAllTags(value));
-		assertCommandOrder(
-			value,
-			'node scripts/db-export.mjs',
-			'node scripts/r2-backup.mjs store --dir "$RUNNER_TEMP/backup"',
-			'node scripts/migrate.mjs apply --phase "$PHASE" --backup-manifest'
-		);
-		const storing = value.steps.find((step) => step.run?.includes('r2-backup.mjs store'));
-		assert.equal(storing.env.AWS_ACCESS_KEY_ID, '${{ secrets.R2_ACCESS_KEY_ID }}');
-		assert.equal(storing.env.DATABASE_URL, undefined);
-		assert.ok(!commands(value).some(({ line }) => /^(set -x|env\b|printenv)/.test(line)));
+		assert.deepEqual(releaseJob(name).concurrency, group, name);
 	}
 });
 
-test('verify-live waits for the deploy and polls /v1/version for up to ten minutes', () => {
-	const verify = job('verify-live');
-	assert.equal(verify.if, PROD_PUSH);
-	const text = verify.steps.map((step) => step.run ?? '').join('\n');
-	assert.match(text, /\/v1\/version/);
-	assert.match(text, /DEADLINE=\$\(\(SECONDS \+ 600\)\)/);
-	assert.match(text, /scripts\/release\.mjs version/);
+test('SUPABASE_DB_URL appears only in the two approval jobs, in export and apply steps', () => {
+	const holders = Object.entries(release.jobs)
+		.filter(([, value]) => JSON.stringify(value).includes('SUPABASE_DB_URL'))
+		.map(([name]) => name);
+	assert.deepEqual(holders, ['approve', 'migrate-contract']);
+	for (const name of holders) {
+		const value = releaseJob(name);
+		assert.ok(!JSON.stringify(value.env ?? {}).includes('SUPABASE_DB_URL'));
+		for (const step of value.steps.filter((entry) => entry.env?.DATABASE_URL)) {
+			assert.equal(step.env.DATABASE_URL, '${{ secrets.SUPABASE_DB_URL }}');
+			assert.match(step.run, /scripts\/(db-export|migrate)\.mjs/);
+		}
+	}
+	for (const name of ['source', 'plan']) {
+		assert.doesNotMatch(JSON.stringify(releaseJob(name)), /secrets\./, name);
+	}
 });
 
 test('a pull request touching migrations rehearses them on a disposable database', () => {
-	const rehearsal = job('migration-rehearsal');
+	const rehearsal = job(ci, 'migration-rehearsal');
 	assert.equal(rehearsal.if, "github.event_name == 'pull_request'");
 	assert.ok(rehearsal.steps.every((step) => !JSON.stringify(step).includes('secrets.')));
-	assert.ok(rehearsal.steps.some((step) => step.run?.includes('git diff --quiet')));
 	find(commands(rehearsal), 'node scripts/migrate.mjs plan');
 	find(commands(rehearsal), 'node --test scripts/migrate-runner.test.mjs');
+});
+
+test('cutting a release is a manual run that checks dev, then only creates release/v<version>', () => {
+	assert.deepEqual(Object.keys(cutRelease.on), ['workflow_dispatch']);
+	assert.deepEqual(cutRelease.permissions, { contents: 'read' });
+	assert.deepEqual(writers(cutRelease), ['cut']);
+	const cut = job(cutRelease, 'cut');
+	assert.deepEqual(cut.permissions, { contents: 'write' });
+	const [checkout] = checkouts(cut);
+	assert.equal(checkout.with.ref, 'dev');
+	assert.equal(checkout.with['fetch-depth'], 0);
+	const [, , , push] = assertCommandOrder(
+		cut,
+		'node scripts/release.mjs check',
+		'node scripts/release.mjs check-tag --unreleased',
+		'node scripts/release.mjs check-merge --prod origin/prod --head "$SHA"',
+		'git push origin "$SHA:refs/heads/$BRANCH"'
+	);
+	assert.doesNotMatch(push.line, /\s(--force|-f)(\s|$)|\s\+/);
+	const pushes = commands(cut).filter(({ line }) => /^git push\b/.test(line));
+	assert.equal(pushes.length, 1);
+	assert.match(JSON.stringify(cut), /BRANCH=\\"release\/v\$VERSION\\"/);
+	assert.doesNotMatch(JSON.stringify(cutRelease), /secrets\.|gh pr create|\/pulls/);
+});
+
+/**
+ * Runs the promote job's merge step with bash, as Actions does, against a fake `gh` that logs
+ * every call and fails the merge when MOCK_MERGE_FAILS is set.
+ */
+async function runPromote({ mergeFails }) {
+	const dir = await mkdtemp(join(tmpdir(), 'promote-'));
+	try {
+		const log = join(dir, 'gh.log');
+		const gh = join(dir, 'gh');
+		await writeFile(
+			gh,
+			[
+				'#!/usr/bin/env bash',
+				'printf "%s\\n" "$*" >> "$GH_LOG"',
+				'case "$*" in *"/merge"*) [ -n "$MOCK_MERGE_FAILS" ] && exit 1 ;; esac',
+				'exit 0',
+				''
+			].join('\n')
+		);
+		await chmod(gh, 0o755);
+		const step = releaseJob('promote').steps.find((entry) =>
+			entry.run?.includes('/pulls/$PR_NUMBER/merge')
+		);
+		const result = spawnSync('bash', ['-e', '-c', step.run], {
+			encoding: 'utf8',
+			env: {
+				PATH: `${dir}:${process.env.PATH}`,
+				GH_LOG: log,
+				MOCK_MERGE_FAILS: mergeFails ? '1' : '',
+				REPOSITORY: 'owner/repo',
+				PR_NUMBER: '7',
+				HEAD_SHA: 'abc123',
+				VERSION: '1.2.3'
+			}
+		});
+		const calls = (await readFile(log, 'utf8')).trim().split('\n');
+		return { status: result.status, calls };
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+}
+
+const statusOf = (call) =>
+	/statuses\/abc123/.test(call)
+		? /state=(\w+)/.exec(call)[1]
+		: /\/merge/.test(call)
+			? 'merge'
+			: call;
+
+test('promote: Release deployed ends green only after the merge goes through', async () => {
+	const { status, calls } = await runPromote({ mergeFails: false });
+	assert.equal(status, 0);
+	assert.deepEqual(calls.map(statusOf), ['success', 'merge', 'success']);
+	assert.match(calls[1], /-f sha=abc123/);
+	assert.match(calls[2], /merged into prod/);
+});
+
+test('promote: a merge that fails turns Release deployed red and fails the job', async () => {
+	const { status, calls } = await runPromote({ mergeFails: true });
+	assert.equal(status, 1);
+	assert.deepEqual(calls.map(statusOf), ['success', 'merge', 'failure']);
+	assert.ok(calls.every((call) => /context=Release deployed/.test(call) || /\/merge/.test(call)));
 });

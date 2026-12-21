@@ -6,6 +6,9 @@
 //   node scripts/release.mjs notes                     print this release's notes from docs/releases.md
 //   node scripts/release.mjs check-tag --unreleased    fail if v<version> is already tagged
 //   node scripts/release.mjs check-tag --commit <sha>  fail if v<version> tags a different commit
+//   node scripts/release.mjs check-merge --prod <ref> --head <sha>
+//                                                      fail unless merging <sha> into prod gives
+//                                                      exactly <sha>'s files
 import { execFileSync } from 'node:child_process';
 import { readFile, readdir } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -237,6 +240,32 @@ export function checkReleaseTag({ version, tagCommit, commit, unreleased }) {
 	};
 }
 
+/**
+ * A release deploys its pull request's head commit, then merges it into prod. Prod must end up
+ * holding exactly what was deployed, so merging the head into prod has to give the head's own
+ * files: everything on prod is already in the head, and the merge adds nothing else.
+ */
+export function checkMergeTree({ prod, head, cwd = ROOT }) {
+	const git = (args) =>
+		execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+	let merged;
+	try {
+		merged = git(['merge-tree', '--write-tree', prod, head]).split('\n')[0];
+	} catch {
+		return {
+			ok: false,
+			error: `Merging ${head} into prod conflicts: prod has changes this branch lacks. See "Cherry-picked releases" in docs/versioning.md.`
+		};
+	}
+	if (merged !== git(['rev-parse', `${head}^{tree}`])) {
+		return {
+			ok: false,
+			error: `Merging ${head} into prod would deploy one set of files and leave prod with another, because prod has changes this branch lacks. See "Cherry-picked releases" in docs/versioning.md.`
+		};
+	}
+	return { ok: true };
+}
+
 export async function loadReleaseInput(root = ROOT) {
 	const packageJson = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
 	const versionModule = await import(
@@ -333,9 +362,26 @@ async function main(argv) {
 			);
 			return 0;
 		}
+		case 'check-merge': {
+			const prodIndex = args.indexOf('--prod');
+			const headIndex = args.indexOf('--head');
+			const prod = prodIndex === -1 ? null : args[prodIndex + 1];
+			const head = headIndex === -1 ? null : args[headIndex + 1];
+			if (!prod || !head) {
+				console.error('check-merge needs --prod <ref> and --head <sha>.');
+				return 2;
+			}
+			const result = checkMergeTree({ prod, head });
+			if (!result.ok) {
+				console.error(`release merge: ${result.error}`);
+				return 1;
+			}
+			console.log(`release merge: merging ${head} into ${prod} gives exactly ${head}'s files.`);
+			return 0;
+		}
 		default:
 			console.error(
-				'Usage: release.mjs check | version | notes | check-tag [--unreleased | --commit <sha>]'
+				'Usage: release.mjs check | version | notes | check-tag [--unreleased | --commit <sha>] | check-merge --prod <ref> --head <sha>'
 			);
 			return 2;
 	}

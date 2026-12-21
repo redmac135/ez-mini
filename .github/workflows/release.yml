@@ -1,0 +1,504 @@
+name: Release
+
+# A pull request into prod is a release, and prod only ever holds what is live.
+#
+#   source, checks, plan   check the pull request's head commit (no secrets)
+#   approve                waits for approval in Review deployments, then applies expand migrations
+#   deploy, verify-live    deploy the head commit (Worker, then apps) and wait for /v1/version
+#   promote                marks the head "Release deployed" and merges the pull request into prod
+#   tag                    tags the deployed commit v<version> and publishes the GitHub release
+#   migrate-contract       applies contract migrations after a second approval
+#   rollback               if deploy, verify-live or promote fails, redeploys what prod holds
+#
+# GitHub runs pull_request_target from the default branch (dev), so this file on dev decides how
+# every release runs, whatever the pull request itself changes. Nothing runs on pushes to prod.
+on:
+  pull_request_target:
+    branches:
+      - prod
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    name: Release source
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release-source-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      # Runs before any checkout, so a fork's code never runs here.
+      - name: Require a release branch of this repository
+        env:
+          PR_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPOSITORY: ${{ github.repository }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          if [ "$PR_HEAD_REPOSITORY" != "$BASE_REPOSITORY" ]; then
+            echo "::error::Pull requests into prod must come from a branch of this repository."
+            exit 1
+          fi
+          case "$PR_HEAD_REF" in
+            release/*) ;;
+            *)
+              echo "::error::Release from a release/* branch (for example release/v1.2.3), not $PR_HEAD_REF, so the commit that deploys is the one that merges."
+              exit 1
+              ;;
+          esac
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Require only commits from dev
+        env:
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          node scripts/prod-pr-source.mjs --head-ref "$PR_HEAD_REF" --base "$BASE_SHA" --head "$HEAD_SHA" --dev origin/dev
+      - name: Require that merging into prod gives exactly this commit's files
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          node scripts/release.mjs check-merge --prod origin/prod --head "$HEAD_SHA"
+      - name: Require a new release version and its notes
+        id: version
+        run: |
+          node scripts/release.mjs check
+          node scripts/release.mjs check-tag --unreleased
+          echo "version=$(node scripts/release.mjs version)" >> "$GITHUB_OUTPUT"
+
+  checks:
+    needs: source
+    uses: ./.github/workflows/checks.yml
+    with:
+      ref: ${{ github.event.pull_request.head.sha }}
+      cache: false
+
+  plan:
+    name: Plan database migrations
+    needs: source
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      expand: ${{ steps.plan.outputs.expand }}
+      contract: ${{ steps.plan.outputs.contract }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: List migrations added since the last release tag
+        id: plan
+        run: |
+          node scripts/migrate.mjs plan --json > "$RUNNER_TEMP/plan.json"
+          node -e '
+            const fs = require("node:fs");
+            const plan = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + "/plan.json", "utf8"));
+            const lines = ["## Database migrations since " + (plan.lastReleaseTag ?? "the first release"), ""];
+            for (const phase of ["expand", "contract"]) {
+              lines.push("**" + phase + "** (" + plan[phase].length + ")", "");
+              for (const entry of plan[phase]) lines.push("- `" + entry.file + "`");
+              if (!plan[phase].length) lines.push("- none");
+              lines.push("");
+            }
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+            fs.appendFileSync(
+              process.env.GITHUB_OUTPUT,
+              "expand=" + plan.expand.length + "\ncontract=" + plan.contract.length + "\n"
+            );
+            console.log("expand: " + plan.expand.length + ", contract: " + plan.contract.length);
+          '
+
+  approve:
+    name: Approve the release
+    needs: [source, checks, plan]
+    runs-on: ubuntu-latest
+    environment: production-database
+    concurrency:
+      group: production-release
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: read
+    env:
+      PHASE: expand
+      EXPAND: ${{ needs.plan.outputs.expand }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Recheck the release now that it is approved
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          node scripts/release.mjs check
+          node scripts/release.mjs check-tag --unreleased
+          git fetch --no-tags origin prod
+          node scripts/release.mjs check-merge --prod origin/prod --head "$HEAD_SHA"
+          STATE="$(gh api "repos/$REPOSITORY/pulls/$PR_NUMBER" --jq '.state + " " + .head.sha')"
+          if [ "$STATE" != "open $HEAD_SHA" ]; then
+            echo "::error::The pull request is no longer open at $HEAD_SHA ($STATE). Approve the newest run instead."
+            exit 1
+          fi
+      - name: Approved
+        env:
+          VERSION: ${{ needs.source.outputs.version }}
+        run: |
+          echo "v$VERSION approved. Expand migrations to apply: $EXPAND."
+      - uses: pnpm/action-setup@v4
+        if: env.EXPAND != '0'
+        with:
+          version: 10.33.2
+      - if: env.EXPAND != '0'
+        run: pnpm install --frozen-lockfile
+      - name: Export the database, encrypted
+        if: env.EXPAND != '0'
+        env:
+          DATABASE_URL: ${{ secrets.SUPABASE_DB_URL }}
+          BACKUP_PUBLIC_CERT: ${{ vars.BACKUP_PUBLIC_CERT }}
+          DATABASE_CA_CERT: ${{ vars.SUPABASE_DB_CA_CERT }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/backup"
+          if [ -n "$DATABASE_CA_CERT" ]; then
+            printf '%s\n' "$DATABASE_CA_CERT" > "$RUNNER_TEMP/database-ca.pem"
+            export PGSSLROOTCERT="$RUNNER_TEMP/database-ca.pem"
+          fi
+          node scripts/db-export.mjs --out "$RUNNER_TEMP/backup/$PHASE.cms" --manifest "$RUNNER_TEMP/backup/$PHASE.manifest.json"
+      - name: Check the backup budget and store the encrypted export in the private R2 bucket
+        if: env.EXPAND != '0'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          node scripts/r2-backup.mjs store --dir "$RUNNER_TEMP/backup" --phase "$PHASE" --prefix "migration-backups/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+      - name: Apply the expand migrations
+        if: env.EXPAND != '0'
+        env:
+          DATABASE_URL: ${{ secrets.SUPABASE_DB_URL }}
+          DATABASE_CA_CERT: ${{ vars.SUPABASE_DB_CA_CERT }}
+        run: |
+          if [ -n "$DATABASE_CA_CERT" ]; then
+            printf '%s\n' "$DATABASE_CA_CERT" > "$RUNNER_TEMP/database-ca.pem"
+            export PGSSLROOTCERT="$RUNNER_TEMP/database-ca.pem"
+          fi
+          node scripts/migrate.mjs apply --phase "$PHASE" --backup-manifest "$RUNNER_TEMP/backup/$PHASE.manifest.json" --backup-file "$RUNNER_TEMP/backup/$PHASE.cms"
+
+  deploy:
+    name: Deploy production apps
+    needs: [source, approve]
+    runs-on: ubuntu-latest
+    concurrency:
+      group: production-release
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: pnpm install --frozen-lockfile
+      - name: Deploy all apps to Cloudflare
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "CLOUDFLARE_API_TOKEN repository secret is required to deploy."
+            exit 1
+          fi
+          if [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "CLOUDFLARE_ACCOUNT_ID repository variable is required to deploy."
+            exit 1
+          fi
+          VERSION="$(node scripts/release.mjs version)"
+          # The Worker goes first: it allows the version headers the new apps send.
+          pnpm --filter @ez/apps-api exec wrangler deploy --tag "v$VERSION" --message "Release v$VERSION ($HEAD_SHA)"
+          pnpm exec turbo run deploy --filter='./apps/*' --filter='!@ez/apps-api'
+
+  verify-live:
+    name: Verify the live Worker version
+    needs: [source, deploy]
+    runs-on: ubuntu-latest
+    concurrency:
+      group: production-release
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - name: Wait for GET /v1/version to report the release version
+        env:
+          VERSION: ${{ needs.source.outputs.version }}
+        run: |
+          DEADLINE=$((SECONDS + 600))
+          while true; do
+            LIVE="$(curl -fsS --max-time 10 https://mini.api.ethanzhao.ca/v1/version 2>/dev/null | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{try{process.stdout.write(String(JSON.parse(d).worker??""))}catch{}})' || true)"
+            if [ "$LIVE" = "$VERSION" ]; then
+              echo "The live Worker reports $VERSION."
+              exit 0
+            fi
+            if [ "$SECONDS" -ge "$DEADLINE" ]; then
+              echo "The live Worker did not report $VERSION within 10 minutes (last reading: ${LIVE:-none})."
+              exit 1
+            fi
+            sleep 15
+          done
+
+  promote:
+    name: Merge the release into prod
+    needs: [source, verify-live]
+    runs-on: ubuntu-latest
+    concurrency:
+      group: production-release
+      cancel-in-progress: false
+    # No checkout: no code from the pull request runs with this token.
+    permissions:
+      contents: write
+      pull-requests: write
+      statuses: write
+    steps:
+      # prod requires Release deployed, so it has to be green for the merge to go through. It only
+      # stays green once the merge has: a failed merge turns it red again here, and a cancel or
+      # failure before the merge turns it red in rollback, so the pull request can't be merged by
+      # hand with code that isn't live.
+      - name: Mark the deployed commit and merge the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          VERSION: ${{ needs.source.outputs.version }}
+        run: |
+          gh api "repos/$REPOSITORY/statuses/$HEAD_SHA" -f state=success -f context="Release deployed" -f description="v$VERSION is live; merging into prod"
+          if ! gh api -X PUT "repos/$REPOSITORY/pulls/$PR_NUMBER/merge" -f merge_method=merge -f sha="$HEAD_SHA" -f commit_title="Release v$VERSION (#$PR_NUMBER)"; then
+            gh api "repos/$REPOSITORY/statuses/$HEAD_SHA" -f state=failure -f context="Release deployed" -f description="v$VERSION did not merge into prod"
+            echo "::error::v$VERSION is live but did not merge into prod. Rollback restores prod."
+            exit 1
+          fi
+          gh api "repos/$REPOSITORY/statuses/$HEAD_SHA" -f state=success -f context="Release deployed" -f description="v$VERSION is live and merged into prod"
+
+  tag:
+    name: Tag and publish the release
+    needs: [source, promote]
+    runs-on: ubuntu-latest
+    concurrency:
+      group: production-release-tag
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Tag the deployed commit
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          VERSION="$(node scripts/release.mjs version)"
+          node scripts/release.mjs check-tag --commit "$HEAD_SHA"
+          if git rev-parse --verify --quiet "refs/tags/v$VERSION" >/dev/null; then
+            echo "v$VERSION already tags $HEAD_SHA."
+            exit 0
+          fi
+          { echo "Release v$VERSION"; echo; node scripts/release.mjs notes; } > "$RUNNER_TEMP/tag-message.md"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "v$VERSION" "$HEAD_SHA" -F "$RUNNER_TEMP/tag-message.md"
+          git push origin "refs/tags/v$VERSION"
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="$(node scripts/release.mjs version)"
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "The v$VERSION release is already published."
+            exit 0
+          fi
+          node scripts/release.mjs notes > "$RUNNER_TEMP/release-notes.md"
+          # --verify-tag publishes only for the tag pushed above; it never creates a tag.
+          gh release create "v$VERSION" --verify-tag --title "v$VERSION" --notes-file "$RUNNER_TEMP/release-notes.md"
+
+  migrate-contract:
+    name: Apply contract migrations
+    if: needs.plan.outputs.contract != '0'
+    needs: [plan, promote]
+    runs-on: ubuntu-latest
+    environment: production-database
+    concurrency:
+      group: production-release
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      PHASE: contract
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: pnpm install --frozen-lockfile
+      - name: Export the database, encrypted
+        env:
+          DATABASE_URL: ${{ secrets.SUPABASE_DB_URL }}
+          BACKUP_PUBLIC_CERT: ${{ vars.BACKUP_PUBLIC_CERT }}
+          DATABASE_CA_CERT: ${{ vars.SUPABASE_DB_CA_CERT }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/backup"
+          if [ -n "$DATABASE_CA_CERT" ]; then
+            printf '%s\n' "$DATABASE_CA_CERT" > "$RUNNER_TEMP/database-ca.pem"
+            export PGSSLROOTCERT="$RUNNER_TEMP/database-ca.pem"
+          fi
+          node scripts/db-export.mjs --out "$RUNNER_TEMP/backup/$PHASE.cms" --manifest "$RUNNER_TEMP/backup/$PHASE.manifest.json"
+      - name: Check the backup budget and store the encrypted export in the private R2 bucket
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          node scripts/r2-backup.mjs store --dir "$RUNNER_TEMP/backup" --phase "$PHASE" --prefix "migration-backups/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+      - name: Apply the contract migrations
+        env:
+          DATABASE_URL: ${{ secrets.SUPABASE_DB_URL }}
+          DATABASE_CA_CERT: ${{ vars.SUPABASE_DB_CA_CERT }}
+        run: |
+          if [ -n "$DATABASE_CA_CERT" ]; then
+            printf '%s\n' "$DATABASE_CA_CERT" > "$RUNNER_TEMP/database-ca.pem"
+            export PGSSLROOTCERT="$RUNNER_TEMP/database-ca.pem"
+          fi
+          node scripts/migrate.mjs apply --phase "$PHASE" --backup-manifest "$RUNNER_TEMP/backup/$PHASE.manifest.json" --backup-file "$RUNNER_TEMP/backup/$PHASE.cms"
+
+  rollback:
+    name: Restore the last live release
+    # Expand migrations stay: they are written so the previous release keeps working with them.
+    if: >-
+      always() &&
+      (needs.deploy.result == 'failure' || needs.deploy.result == 'cancelled' ||
+      needs.verify-live.result == 'failure' || needs.verify-live.result == 'cancelled' ||
+      needs.promote.result == 'failure' || needs.promote.result == 'cancelled')
+    needs: [deploy, verify-live, promote]
+    runs-on: ubuntu-latest
+    concurrency:
+      group: production-release
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    steps:
+      - name: Skip when the pull request was merged after all
+        id: merged
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          MERGED="$(gh api "repos/$REPOSITORY/pulls/$PR_NUMBER" --jq .merged)"
+          echo "merged=$MERGED" >> "$GITHUB_OUTPUT"
+          if [ "$MERGED" = "true" ]; then
+            echo "The pull request is merged, so prod already holds what is live. Nothing to restore."
+          fi
+      - name: Turn Release deployed red, so the pull request can't be merged by hand
+        if: steps.merged.outputs.merged != 'true'
+        # Restoring prod matters more; a failure here is reported but doesn't stop it.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          gh api "repos/$REPOSITORY/statuses/$HEAD_SHA" -f state=failure -f context="Release deployed" -f description="Not merged; prod restored to the last live release"
+      - uses: actions/checkout@v4
+        if: steps.merged.outputs.merged != 'true'
+        with:
+          ref: prod
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        if: steps.merged.outputs.merged != 'true'
+        with:
+          version: 10.33.2
+      - uses: actions/setup-node@v4
+        if: steps.merged.outputs.merged != 'true'
+        with:
+          node-version: 22
+      - if: steps.merged.outputs.merged != 'true'
+        run: pnpm install --frozen-lockfile
+      - name: Redeploy prod, apps first, then the Worker
+        if: steps.merged.outputs.merged != 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          VERSION="$(node scripts/release.mjs version)"
+          SHA="$(git rev-parse HEAD)"
+          # The reverse of a release: the older apps go back before the Worker they were built for.
+          pnpm exec turbo run deploy --filter='./apps/*' --filter='!@ez/apps-api'
+          pnpm --filter @ez/apps-api exec wrangler deploy --tag "v$VERSION" --message "Restore v$VERSION ($SHA)"
+      - name: Wait for GET /v1/version to report the restored version
+        if: steps.merged.outputs.merged != 'true'
+        run: |
+          VERSION="$(node scripts/release.mjs version)"
+          DEADLINE=$((SECONDS + 600))
+          while true; do
+            LIVE="$(curl -fsS --max-time 10 https://mini.api.ethanzhao.ca/v1/version 2>/dev/null | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{try{process.stdout.write(String(JSON.parse(d).worker??""))}catch{}})' || true)"
+            if [ "$LIVE" = "$VERSION" ]; then
+              echo "Restored: the live Worker reports $VERSION again."
+              exit 0
+            fi
+            if [ "$SECONDS" -ge "$DEADLINE" ]; then
+              echo "The live Worker did not report $VERSION within 10 minutes (last reading: ${LIVE:-none})."
+              exit 1
+            fi
+            sleep 15
+          done

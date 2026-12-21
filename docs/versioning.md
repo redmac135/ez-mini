@@ -107,29 +107,32 @@ Known export and restore limits:
 
 When you add a migration, set `DATABASE_MIGRATION` in `@ez/version` to the newest migration file name without `.sql`. The Worker reports it at `/v1/version`.
 
-### Migrations in CI
+### Releases in CI
 
-A push to `prod` runs these jobs in `.github/workflows/ci.yml`:
+A pull request into `prod` is a release. `.github/workflows/release.yml` runs on it (`pull_request_target`), and `prod` only changes once the release is live, so `prod` always holds what is deployed. Nothing runs on pushes to `prod`. GitHub runs `pull_request_target` from the default branch, so the `release.yml` on `dev` decides how every release runs, whatever the pull request changes.
 
-1. `plan` lists the migrations added since the last release tag in the run summary. It holds no secret. When there are none, `migrate-expand` and `migrate-contract` are skipped.
-2. `migrate-expand` (environment `production-database`) exports the database, checks the backup budget, stores the encrypted export in the private R2 bucket, then applies the `expand` migrations.
-3. `deploy` runs after `migrate-expand` succeeds or is skipped, never after a failure or a cancel.
-4. `verify-live` polls `GET /v1/version` for up to 10 minutes until `worker` equals the release version.
-5. `migrate-contract` (same environment) exports again, checks the budget, stores the export, then applies the `contract` migrations.
+1. `source` refuses pull requests from forks and from branches not named `release/*` before checking out any code. It then requires that the head brings only commits from `dev` (`scripts/prod-pr-source.mjs`), that merging it into `prod` gives exactly its files (`node scripts/release.mjs check-merge`), and that `v<version>` is not tagged yet.
+2. `checks` runs the full suite (`.github/workflows/checks.yml`) on the head, and `plan` lists the migrations added since the last release tag in the run summary. Neither holds a secret.
+3. `approve` (environment `production-database`) waits for approval in GitHub's **Review deployments** dialog. Once approved, it checks again that the version is untagged, the merge is clean and the pull request is still open at the same commit, then exports the database, checks the backup budget, stores the encrypted export in the private R2 bucket and applies the `expand` migrations, if there are any.
+4. `deploy` deploys the head commit: the Worker, then the apps.
+5. `verify-live` polls `GET /v1/version` for up to 10 minutes until `worker` equals the release version.
+6. `promote` sets the **Release deployed** status on the head commit and merges the pull request into `prod`, pinned to that commit. It checks out no code. The status has to be green first, because the `prod` ruleset requires it for the merge; if the merge fails, `promote` turns it red again, and so does `rollback` after a failure or cancel before the merge. It only stays green once the pull request is merged.
+7. `tag` tags the deployed commit `v<version>`, with its `releases.md` section as the message, and publishes the GitHub release for that tag (`gh release create --verify-tag`, so it never creates or moves a tag).
+8. `migrate-contract` (same environment, so a second approval) exports again, checks the budget, stores the export, then applies the `contract` migrations. It is skipped when there are none.
 
-`migrate-expand`, `deploy`, `verify-live` and `migrate-contract` share the concurrency group `production-release` with `cancel-in-progress: false`. A newer push to `prod` replaces a job still waiting in the group, so a run that waited for approval can be replaced by a newer run; re-run the newer one. Pull requests that change `supabase/migrations/` also run `migration-rehearsal`, which plans, applies, exports and restores on a disposable Postgres with verified TLS.
+If `deploy`, `verify-live` or `promote` fails or is cancelled, `rollback` redeploys what `prod` holds, apps first and then the Worker, and waits for `/v1/version` to report that version again. The pull request stays open and nothing is tagged. The `expand` migrations stay applied: they are written so the previous release keeps working with them. If the pull request was merged after all, `rollback` does nothing.
 
-**Approval.** Each of the two migration jobs waits for the repository owner's approval in GitHub's **Review deployments** dialog. The environment accepts deployments from `prod` only. The plan in the run summary shows what the reviewer approves.
+`approve`, `deploy`, `verify-live`, `promote`, `migrate-contract` and `rollback` share the concurrency group `production-release` with `cancel-in-progress: false`, so one release runs at a time. A newer run replaces a job still waiting in the group. Pushing to a release branch starts a new run; approve the newest one, because an older run stops at its recheck. Pull requests into `dev` that change `supabase/migrations/` also run `migration-rehearsal` (in `ci.yml`), which plans, applies, exports and restores on a disposable Postgres with verified TLS.
 
-**The `prod` branch has no protection.** A direct push to `prod` skips the pull request check, deploys, and starts the migration jobs. The environment approval is the only gate in front of the database. Branch protection is a separate decision and this workflow does not change it.
+**Settings this needs.** The `production-database` environment must accept deployments from `dev`, because `pull_request_target` runs are evaluated against the default branch. The `prod` ruleset should require the **Release deployed** status, so a release pull request can only be merged by `promote`, after its deploy.
 
-**Environment configuration.** In `production-database`: secret `SUPABASE_DB_URL` (the Supabase session pooler connection string for the `postgres` role), variable `BACKUP_PUBLIC_CERT` (the public certificate the exports are encrypted to), and, for the R2 upload, secrets `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` and variable `R2_BUCKET`. The private R2 bucket uses a token limited to that bucket. The repository variable `CLOUDFLARE_ACCOUNT_ID` names the account. If the database's certificate authority is not publicly trusted, add its PEM certificate as variable `SUPABASE_DB_CA_CERT`. Keep the private key for `BACKUP_PUBLIC_CERT` off GitHub. `SUPABASE_DB_URL` exists in these two jobs only. Run logs are public, so the scripts print counts and file names only.
+**Environment configuration.** In `production-database`: secret `SUPABASE_DB_URL` (the Supabase session pooler connection string for the `postgres` role), variable `BACKUP_PUBLIC_CERT` (the public certificate the exports are encrypted to), and, for the R2 upload, secrets `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` and variable `R2_BUCKET`. The private R2 bucket uses a token limited to that bucket. The repository variable `CLOUDFLARE_ACCOUNT_ID` names the account. If the database's certificate authority is not publicly trusted, add its PEM certificate as variable `SUPABASE_DB_CA_CERT`. Keep the private key for `BACKUP_PUBLIC_CERT` off GitHub. `SUPABASE_DB_URL` exists in `approve` and `migrate-contract` only. Run logs are public, so the scripts print counts and file names only.
 
 **If a migration job fails.**
 
 1. Read the failing step's log. A connection or TLS failure stops the job before any change; fix the secret or the CA variable and re-run the job.
 2. A failed migration file rolls back with its ledger row. Earlier files in the same phase stay applied, and the job lists them. Fix forward with a new migration; a released migration file never changes.
-3. If `migrate-expand` failed, `deploy` did not run. If `migrate-contract` failed, the new Worker is already live; fix forward and re-run the job.
+3. If `approve` failed while applying `expand` migrations, `deploy` did not run. If `migrate-contract` failed, the release is already live and merged; fix forward and re-run the job.
 4. To apply by hand instead, run `node scripts/db-export.mjs` and `node scripts/migrate.mjs apply` with `DATABASE_URL` set, as described above, then re-run the workflow; applied files are skipped.
 
 **Restore.** Download `<phase>.cms` and `<phase>.manifest.json` for the run from the R2 bucket (`migration-backups/<run id>-<attempt>/`). Decrypt and load them into an empty disposable database with `node scripts/db-restore.mjs --input <phase>.cms --key-file <private.key>`, then copy the rows needed back. The export is not a `pg_dump`; see the limits above.
@@ -156,12 +159,14 @@ Cloudflare R2's free allowance is 10 GB-month of Standard storage, shared by eve
 1. On `dev`, bump `version` in the root `package.json` and `RELEASE_VERSION` in `packages/version/src/index.ts`.
 2. Add a `## v<version>` section at the top of [releases.md](releases.md) with the component table and what the release contains.
 3. Run `pnpm release:check` and inspect `node scripts/migrate.mjs plan` to review the release's `expand` and `contract` migrations.
-4. Open the pull request from `dev` to `prod`. The **Release version is unreleased** check fails if `v<version>` is already tagged.
-5. Merging runs CI. The tag job checks the version again and pushes the `v<version>` tag for the merged commit. After the environment approval, `migrate-expand` applies the `expand` migrations; then the deploy job deploys the Worker before the apps. The Worker deployment carries the same tag in Cloudflare.
-6. Once the Worker reports the release version, CI applies the `contract` migrations after the environment approval.
+4. Once that commit is on `dev`, run **Actions > Cut release > Run workflow** (`.github/workflows/cut-release.yml`). It runs the same version, tag and merge checks as the release, creates `release/v<version>` at `dev`'s head, and its run summary links to the pull request into `prod`; open it. (By hand: `git push origin <sha>:refs/heads/release/v<version>`, then open the pull request.) A release branch holds still while `dev` moves on, so the commit that deploys is the commit that merges. You open the pull request yourself because one opened with a workflow's own token would not start `release.yml`.
+5. Once the checks pass, approve the release in **Review deployments**. It deploys, and when the Worker reports the version it merges the pull request, tags the commit and publishes the GitHub release. The Worker deployment carries the same tag in Cloudflare.
+6. If the release has `contract` migrations, approve them in **Review deployments** after it merges.
 
-A push to `prod` with a version that is already tagged on another commit stops before deploying. Pushing the tag claims the version: if two pushes to `prod` carry the same version, only the first one to push the tag deploys. If a deploy fails after tagging, re-run it for the same commit, or bump the version to ship a different commit.
+Do not merge a release pull request by hand: it would put code on `prod` that is not deployed. The **Release deployed** status requirement on `prod` stops that.
 
 ### Cherry-picked releases
 
-To ship part of `dev` on its own, branch from `prod`, cherry-pick the commits from `dev` (`git cherry-pick <sha>`), then add one commit that bumps the version and adds its `releases.md` section, and open the pull request into `prod`. The **Require source branch dev** check passes when every commit is on `dev`, has the same change as a commit on `dev` (`git patch-id --stable`), or only changes the release version and `docs/releases.md`. Afterwards, bump the version `dev` was preparing past the one you shipped, and copy the cherry-picked release's section into `dev`'s `releases.md`.
+To ship part of `dev` on its own, create `release/v<version>` from `prod`, cherry-pick the commits from `dev` (`git cherry-pick <sha>`), then add one commit that bumps the version and adds its `releases.md` section, and open the pull request into `prod`. `source` passes when every commit is on `dev`, has the same change as a commit on `dev` (`git patch-id --stable`), or only changes the release version and `docs/releases.md`. Afterwards, bump the version `dev` was preparing past the one you shipped, and copy the cherry-picked release's section into `dev`'s `releases.md`.
+
+`prod` then holds commits that `dev` does not, so the next release from `dev` fails `check-merge`. Once `dev` holds everything the cherry-picked release changed, merge `prod` into the new release branch keeping the branch's files (`git merge -s ours origin/prod`), and push it. `source` accepts that merge because its files are exactly `dev`'s.
