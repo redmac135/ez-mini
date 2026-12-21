@@ -1,48 +1,52 @@
 <script lang="ts">
-	import type { Snippet } from 'svelte';
 	import {
 		alphabeticalSections,
 		displayName,
-		matchesQuery,
+		distanceSections,
 		nextUpSections,
+		type ContactSection,
 		type ContactSort,
 		type ContactStatus
 	} from '../connect/model.ts';
+	import type { LatLon, StoredContact } from '../connect/types.ts';
 	import ConnectIcon from './ConnectIcon.svelte';
 	import ContactRow from './ContactRow.svelte';
 
 	let {
 		statuses,
 		loaded = true,
-		sort = $bindable('az'),
+		sort,
+		here = null,
+		locate,
+		locating = false,
+		onChangeHere,
 		onOpen,
-		onLogMeetup,
 		onNewContact,
-		onCatchUp,
-		menu
+		onCatchUp
 	}: {
 		statuses: ContactStatus[];
 		loaded?: boolean;
-		sort?: ContactSort;
+		sort: ContactSort;
+		/** Where "distance from you" is measured from, once known. */
+		here?: { label: string; location: LatLon } | null;
+		/** A contact's place on the map, or null when unknown. */
+		locate: (contact: StoredContact) => LatLon | null;
+		/** True while finding where you are or loading the city list. */
+		locating?: boolean;
+		onChangeHere: () => void;
 		onOpen: (id: string) => void;
-		onLogMeetup: () => void;
 		onNewContact: () => void;
 		onCatchUp: () => void;
-		menu?: Snippet;
 	} = $props();
 
 	const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ#'.split('');
 
-	let searchOpen = $state(false);
-	let query = $state('');
-	let searchInput = $state<HTMLInputElement>();
-
-	const visible = $derived(
-		query.trim() ? statuses.filter((status) => matchesQuery(status.contact, query)) : statuses
-	);
-	const sections = $derived(
-		sort === 'next' ? nextUpSections(visible) : alphabeticalSections(visible)
-	);
+	const sections = $derived.by((): ContactSection[] => {
+		if (sort === 'due') return nextUpSections(statuses);
+		if (sort === 'distance' && here) return distanceSections(statuses, here.location, locate);
+		return alphabeticalSections(statuses);
+	});
+	const showAz = $derived(sort === 'az' || (sort === 'distance' && !here));
 	const overdue = $derived(
 		nextUpSections(statuses).find((section) => section.label === 'Overdue')?.items ?? []
 	);
@@ -57,81 +61,48 @@
 			: names.join(', ');
 	}
 
-	function toggleSearch() {
-		searchOpen = !searchOpen;
-		if (searchOpen) requestAnimationFrame(() => searchInput?.focus());
-		else query = '';
-	}
-
 	function jumpTo(letter: string) {
 		document.getElementById(`section-${letter}`)?.scrollIntoView({ block: 'start' });
 	}
 </script>
 
-<section class="ec-screen list-screen" aria-label="Contacts">
-	<header class="ec-header">
-		<h1>Contacts</h1>
-		<div class="header-actions">
-			<div class="sort" role="radiogroup" aria-label="Sort contacts">
-				<button
-					type="button"
-					role="radio"
-					aria-checked={sort === 'az'}
-					onclick={() => (sort = 'az')}>A–Z</button
-				>
-				<button
-					type="button"
-					role="radio"
-					aria-checked={sort === 'next'}
-					onclick={() => (sort = 'next')}>Next up</button
-				>
-			</div>
-			<button
-				type="button"
-				class="ec-icon-button"
-				aria-label={searchOpen ? 'Close search' : 'Search contacts'}
-				aria-expanded={searchOpen}
-				onclick={toggleSearch}
-			>
-				<ConnectIcon name={searchOpen ? 'close' : 'search'} />
-			</button>
-			{@render menu?.()}
-		</div>
-	</header>
-
-	{#if searchOpen}
-		<div class="search">
-			<input
-				bind:this={searchInput}
-				bind:value={query}
-				class="ec-input"
-				type="search"
-				placeholder="Search by name or city"
-				aria-label="Search contacts"
-				onkeydown={(event) => {
-					if (event.key === 'Escape') toggleSearch();
-				}}
-			/>
-		</div>
-	{/if}
-
-	{#if overdue.length && !query}
+<section class="list-screen" aria-label="Contacts">
+	{#if overdue.length}
 		<button type="button" class="catch-up" onclick={onCatchUp}>
 			<span class="ec-dot"></span>
 			<span class="catch-up-text">
 				<span class="catch-up-title">{overdue.length} to catch up with</span>
-				<span class="ec-muted">{overdueSummary(overdue)}</span>
+				<span class="ec-muted"> · {overdueSummary(overdue)}</span>
 			</span>
 			<ConnectIcon name="forward" size={16} />
 		</button>
 	{/if}
 
-	<div class="list" class:with-strip={sort === 'az' && !query}>
+	{#if sort === 'distance'}
+		<p class="from">
+			{#if here}
+				Distance from {here.label} ·
+				<button type="button" class="link" onclick={onChangeHere}>change</button>
+			{:else if locating}
+				Finding where you are…
+			{:else}
+				<button type="button" class="link" onclick={onChangeHere}>Set where you are</button> to sort by
+				distance.
+			{/if}
+		</p>
+	{/if}
+
+	<div class="list" class:with-strip={showAz}>
 		{#each sections as section (section.label)}
-			<div class="section" id={sort === 'az' ? `section-${section.label}` : undefined}>
+			<div class="section" id={showAz ? `section-${section.label}` : undefined}>
 				<h2 class="section-label">{section.label}</h2>
 				{#each section.items as status (status.contact.id)}
-					<ContactRow {status} showDue={sort === 'next'} {onOpen} />
+					<ContactRow
+						{status}
+						showDue={sort === 'due'}
+						showCity={!(sort === 'distance' && here)}
+						{onOpen}
+					/>
 				{/each}
 			</div>
 		{/each}
@@ -141,11 +112,9 @@
 				<p>No contacts yet.</p>
 				<button type="button" class="ec-secondary" onclick={onNewContact}>Add someone</button>
 			</div>
-		{:else if loaded && visible.length === 0}
-			<p class="empty ec-muted">No one matches “{query}”.</p>
 		{/if}
 
-		{#if sort === 'az' && !query && statuses.length > 0}
+		{#if showAz && statuses.length > 0}
 			<nav class="jump" aria-label="Jump to letter">
 				{#each LETTERS as letter (letter)}
 					<button
@@ -157,58 +126,15 @@
 			</nav>
 		{/if}
 	</div>
-
-	<div class="ec-bottom-bar">
-		<div>
-			<button type="button" class="ec-primary" onclick={onLogMeetup}>
-				<ConnectIcon name="people" size={18} />Log meetup
-			</button>
-			<button type="button" class="ec-secondary" aria-label="New contact" onclick={onNewContact}>
-				<ConnectIcon name="plus" />
-			</button>
-		</div>
-	</div>
 </section>
 
 <style>
 	.list-screen {
-		padding-bottom: calc(6rem + env(safe-area-inset-bottom));
-	}
-
-	.header-actions {
-		display: flex;
-		align-items: center;
-		gap: var(--space-1);
-	}
-
-	.sort {
-		display: flex;
-		gap: 2px;
-		padding: 2px;
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-2);
-	}
-
-	.sort button {
-		min-height: 2rem;
-		padding: var(--space-1) var(--space-2);
-		border: 0;
-		border-radius: calc(var(--radius-2) - 2px);
-		background: transparent;
-		color: var(--color-muted);
-		font: inherit;
-		font-size: var(--font-size-sm);
-		white-space: nowrap;
-		cursor: pointer;
-	}
-
-	.sort button[aria-checked='true'] {
-		background: var(--color-hover);
-		color: var(--color-fg);
-	}
-
-	.search {
-		padding: 0 var(--space-4) var(--space-2);
+		box-sizing: border-box;
+		width: min(100%, 40rem);
+		margin: 0 auto;
+		padding-bottom: calc(7rem + env(safe-area-inset-bottom));
+		font-size: var(--font-size-md);
 	}
 
 	.catch-up {
@@ -217,7 +143,7 @@
 		gap: var(--space-3);
 		box-sizing: border-box;
 		width: calc(100% - 2 * var(--space-4));
-		margin: var(--space-2) var(--space-4) 0;
+		margin: var(--space-1) var(--space-4) var(--space-2);
 		padding: var(--space-3);
 		border: 1px solid var(--color-border);
 		border-radius: var(--radius-2);
@@ -233,30 +159,48 @@
 	}
 
 	.catch-up-text {
-		display: flex;
 		flex: 1;
-		flex-direction: column;
-		gap: 2px;
 		min-width: 0;
-		font-size: var(--font-size-sm);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
 	.catch-up-title {
-		font-size: var(--font-size-md);
 		font-weight: 500;
+	}
+
+	.from {
+		margin: 0;
+		padding: var(--space-2) var(--space-4) 0;
+		color: var(--color-muted);
+		font-size: var(--font-size-sm);
+	}
+
+	.link {
+		padding: 0;
+		border: 0;
+		background: transparent;
+		color: var(--color-fg);
+		font: inherit;
+		text-decoration: underline;
+		cursor: pointer;
 	}
 
 	.list {
 		position: relative;
-		padding-top: var(--space-2);
+	}
+
+	.list.with-strip :global(.ec-row) {
+		padding-right: 1.75rem;
 	}
 
 	.section-label {
 		position: sticky;
-		top: 3.5rem;
+		top: calc(3.5rem + env(safe-area-inset-top));
 		z-index: 1;
 		margin: 0;
-		padding: var(--space-3) 2rem var(--space-1) var(--space-4);
+		padding: var(--space-4) 1.75rem var(--space-2) var(--space-4);
 		border-bottom: 1px solid var(--color-border);
 		background: var(--color-bg);
 		color: var(--color-subtle);
@@ -267,7 +211,7 @@
 	}
 
 	.section {
-		scroll-margin-top: 3.5rem;
+		scroll-margin-top: calc(3.5rem + env(safe-area-inset-top));
 	}
 
 	.jump {

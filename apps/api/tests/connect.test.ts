@@ -246,6 +246,9 @@ test('record payloads are checked before anything reaches the database', () => {
 	bad(contactBody({ deleted_at: { malformed: true } }), /deleted_at/);
 	bad(contactBody({ data: { ...contactBody().data, checkInDays: 0 } }), /checkInDays/);
 	bad(contactBody({ data: { ...contactBody().data, birthday: 'March 9' } }), /birthday/);
+	bad(contactBody({ data: { ...contactBody().data, location: { lat: 95, lon: 0 } } }), /location/);
+	bad(contactBody({ data: { ...contactBody().data, location: 'Lisbon' } }), /location/);
+	bad(contactBody({ data: { ...contactBody().data, company: 7 } }), /Company must be text/);
 	bad(
 		contactBody({
 			data: { ...contactBody().data, channels: [{ id: 'x', type: 'fax', value: '1' }] }
@@ -281,6 +284,27 @@ test('record payloads are checked before anything reaches the database', () => {
 			),
 		/Notes is longer/
 	);
+});
+
+test('contacts keep their company, how you met and city location', () => {
+	const payload = normalizeConnectRecordPayload(
+		contactBody({
+			data: {
+				...contactBody().data,
+				company: 'Studio Norte',
+				howWeMet: 'HBA, 2024',
+				location: { lat: 38.725, lon: -9.147 }
+			}
+		}),
+		'user-a'
+	);
+	assert.equal(payload.data.company, 'Studio Norte');
+	assert.equal(payload.data.howWeMet, 'HBA, 2024');
+	assert.deepEqual(payload.data.location, { lat: 38.725, lon: -9.147 });
+	// Records saved before round 3 have none of these.
+	const older = normalizeConnectRecordPayload(contactBody(), 'user-a');
+	assert.equal(older.data.company, '');
+	assert.equal(older.data.location, null);
 });
 
 test('auto-detected interactions keep their source and status for a later confirm', () => {
