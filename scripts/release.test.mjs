@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
+	checkMergeTree,
 	checkReleaseTag,
 	loadReleaseInput,
 	parseReleaseNotes,
@@ -230,4 +235,63 @@ test('migrations present at the last release tag cannot be modified or removed',
 		validateRelease({ ...real, migrationFiles: removedFiles }).join('\n'),
 		new RegExp(`${targetFile} was released in ${real.lastReleaseTag} and cannot be removed`)
 	);
+});
+
+test('checkMergeTree passes only when merging the head into prod gives the head exactly', async () => {
+	const cwd = await mkdtemp(join(tmpdir(), 'release-merge-'));
+	try {
+		const git = (...args) =>
+			execFileSync('git', args, {
+				cwd,
+				encoding: 'utf8',
+				env: {
+					...process.env,
+					GIT_AUTHOR_NAME: 'Test',
+					GIT_AUTHOR_EMAIL: 'test@example.com',
+					GIT_COMMITTER_NAME: 'Test',
+					GIT_COMMITTER_EMAIL: 'test@example.com'
+				}
+			}).trim();
+		const commit = async (file, text, message) => {
+			await writeFile(join(cwd, file), text);
+			git('add', file);
+			git('commit', '-q', '-m', message);
+			return git('rev-parse', 'HEAD');
+		};
+		git('init', '-q', '-b', 'prod');
+		await commit('app.txt', 'one\n', 'first release');
+		git('checkout', '-q', '-b', 'dev');
+		const ahead = await commit('app.txt', 'two\n', 'new work');
+		assert.deepEqual(checkMergeTree({ prod: 'prod', head: ahead, cwd }), { ok: true });
+
+		// prod gets a merge commit of the release, as the release workflow makes.
+		git('checkout', '-q', 'prod');
+		git('merge', '-q', '--no-ff', '-m', 'Release', ahead);
+		git('checkout', '-q', 'dev');
+		const next = await commit('other.txt', 'more\n', 'more work');
+		assert.deepEqual(checkMergeTree({ prod: 'prod', head: next, cwd }), { ok: true });
+
+		// A change made only on prod (a cherry-picked release) is missing from dev.
+		git('checkout', '-q', 'prod');
+		await commit('hotfix.txt', 'fix\n', 'hotfix only on prod');
+		const missing = checkMergeTree({ prod: 'prod', head: next, cwd });
+		assert.equal(missing.ok, false);
+		assert.match(missing.error, /Cherry-picked releases/);
+
+		// The same file changed differently on both sides conflicts.
+		await commit('app.txt', 'prod\n', 'prod edit');
+		git('checkout', '-q', 'dev');
+		const clash = await commit('app.txt', 'dev\n', 'dev edit');
+		const conflict = checkMergeTree({ prod: 'prod', head: clash, cwd });
+		assert.equal(conflict.ok, false);
+		assert.match(conflict.error, /conflicts/);
+
+		// The fix: on the release branch, merge prod keeping the branch's own files.
+		git('checkout', '-q', '-b', 'release/v2', next);
+		git('merge', '-q', '-s', 'ours', '-m', 'Merge prod', 'prod');
+		const fixed = git('rev-parse', 'HEAD');
+		assert.deepEqual(checkMergeTree({ prod: 'prod', head: fixed, cwd }), { ok: true });
+	} finally {
+		await rm(cwd, { recursive: true, force: true });
+	}
 });
