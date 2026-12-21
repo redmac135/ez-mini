@@ -1,4 +1,10 @@
+<script lang="ts" module>
+	// Kept between visits, so coming back from a contact shows the same city.
+	const remembered: { selected: string | null } = { selected: null };
+</script>
+
 <script lang="ts">
+	import { flushSync } from 'svelte';
 	import {
 		compareByLastName,
 		groupByCity,
@@ -19,28 +25,26 @@
 	let {
 		statuses,
 		locate,
-		ready,
 		here = null,
 		onOpen
 	}: {
 		statuses: ContactStatus[];
 		locate: (contact: StoredContact) => LatLon | null;
-		/** False until the city list has loaded, for contacts saved with a typed city. */
-		ready: boolean;
 		here?: { label: string; location: LatLon } | null;
 		onOpen: (id: string) => void;
 	} = $props();
 
-	const ZOOMS = [1, 1.8, 3.2];
+	const MAX_ZOOM = 6;
 
 	type Pin = CityGroup & { x: number; y: number };
 
-	let zoomIndex = $state(0);
-	let selected = $state<string | null>(null);
+	let zoom = $state(1);
+	/** Zoomed all the way out, the whole world fits the width of the screen. */
+	let minZoom = $state(0.4);
+	let selected = $state<string | null>(remembered.selected);
 	let scroller = $state<HTMLDivElement>();
 	let centered = false;
 
-	const zoom = $derived(ZOOMS[zoomIndex]!);
 	const width = $derived(MAP_WIDTH * zoom);
 	const height = $derived(MAP_HEIGHT * zoom);
 
@@ -80,16 +84,19 @@
 		return placed;
 	});
 
-	const current = $derived(
-		pins.find((pin) => pin.key === selected) ??
-			[...pins].sort(
-				(a, b) =>
-					Number(b.overdue) - Number(a.overdue) ||
-					b.people.length - a.people.length ||
-					a.name.localeCompare(b.name)
-			)[0] ??
-			null
-	);
+	/** The city whose people show in the panel; the panel stays closed until you tap one. */
+	const current = $derived(pins.find((pin) => pin.key === selected) ?? null);
+	/** Where the map opens: the city you last picked, where you are, or the biggest group. */
+	const focus = $derived.by(() => {
+		if (current) return { x: current.x, y: current.y };
+		if (here) {
+			const point = projectToMap(here.location);
+			return { x: point.x * zoom, y: point.y * zoom };
+		}
+		const biggest = [...pins].sort((a, b) => b.people.length - a.people.length)[0];
+		return biggest ? { x: biggest.x, y: biggest.y } : null;
+	});
+
 	const currentPeople = $derived(
 		current ? [...current.people].sort((a, b) => compareByLastName(a.contact, b.contact)) : []
 	);
@@ -103,25 +110,125 @@
 	$effect(() => {
 		// Start centred on the chosen city, or on where you are.
 		if (centered || !scroller) return;
-		const point = current
-			? { x: current.x, y: current.y }
-			: here
-				? projectToMap(here.location)
-				: null;
-		if (!point) return;
-		centerOn(point.x, point.y);
+		if (!focus) return;
+		centerOn(focus.x, focus.y);
 		centered = true;
 	});
 
-	function setZoom(next: number) {
-		if (!scroller || next < 0 || next >= ZOOMS.length) return;
-		const before = ZOOMS[zoomIndex]!;
-		const after = ZOOMS[next]!;
-		const middleX = (scroller.scrollLeft + scroller.clientWidth / 2) / before;
-		const middleY = (scroller.scrollTop + scroller.clientHeight / 2) / before;
-		zoomIndex = next;
-		requestAnimationFrame(() => centerOn(middleX * after, middleY * after));
+	/** Zooms so the map point under (x, y), in the scroller's own pixels, stays put. */
+	function zoomAround(next: number, x: number, y: number) {
+		if (!scroller) return;
+		const clamped = Math.min(MAX_ZOOM, Math.max(minZoom, next));
+		const pointX = (scroller.scrollLeft + x) / zoom;
+		const pointY = (scroller.scrollTop + y) / zoom;
+		flushSync(() => (zoom = clamped));
+		scroller.scrollLeft = pointX * clamped - x;
+		scroller.scrollTop = pointY * clamped - y;
 	}
+
+	function zoomBy(factor: number) {
+		if (!scroller) return;
+		zoomAround(zoom * factor, scroller.clientWidth / 2, scroller.clientHeight / 2);
+	}
+
+	// Gestures on the map move the map, not the page: one finger (or the mouse) drags it,
+	// two fingers pinch to zoom, and ctrl or ⌘ with the wheel or a trackpad pinch zooms too.
+	// Plain bookkeeping for the gesture; nothing renders from it.
+	// eslint-disable-next-line svelte/prefer-svelte-reactivity
+	const pointers = new Map<number, { x: number; y: number }>();
+	let pinchStart: { distance: number; zoom: number } | null = null;
+	let dragDistance = 0;
+
+	function local(event: { clientX: number; clientY: number }) {
+		const rect = scroller!.getBoundingClientRect();
+		return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+	}
+
+	function pinchState() {
+		const [a, b] = [...pointers.values()];
+		return {
+			distance: Math.hypot(a!.x - b!.x, a!.y - b!.y),
+			middle: { x: (a!.x + b!.x) / 2, y: (a!.y + b!.y) / 2 }
+		};
+	}
+
+	function pointerDown(event: PointerEvent) {
+		if (!scroller || (event.pointerType === 'mouse' && event.button !== 0)) return;
+		pointers.set(event.pointerId, local(event));
+		if (pointers.size === 1) dragDistance = 0;
+		if (pointers.size === 2) pinchStart = { distance: pinchState().distance, zoom };
+	}
+
+	function pointerMove(event: PointerEvent) {
+		const last = pointers.get(event.pointerId);
+		if (!last || !scroller) return;
+		const now = local(event);
+		if (pointers.size >= 2 && pinchStart) {
+			const before = pinchState();
+			pointers.set(event.pointerId, now);
+			const after = pinchState();
+			// Pan with the fingers' midpoint, then zoom around it.
+			scroller.scrollLeft -= after.middle.x - before.middle.x;
+			scroller.scrollTop -= after.middle.y - before.middle.y;
+			zoomAround(
+				pinchStart.zoom * (after.distance / Math.max(pinchStart.distance, 1)),
+				after.middle.x,
+				after.middle.y
+			);
+			dragDistance = Infinity;
+			return;
+		}
+		pointers.set(event.pointerId, now);
+		scroller.scrollLeft -= now.x - last.x;
+		scroller.scrollTop -= now.y - last.y;
+		dragDistance += Math.hypot(now.x - last.x, now.y - last.y);
+	}
+
+	function pointerUp(event: PointerEvent) {
+		pointers.delete(event.pointerId);
+		if (pointers.size < 2) pinchStart = null;
+	}
+
+	function wheel(event: WheelEvent) {
+		if (!event.ctrlKey && !event.metaKey) return;
+		event.preventDefault();
+		const at = local(event);
+		zoomAround(zoom * Math.exp(-event.deltaY / 200), at.x, at.y);
+	}
+
+	function clickCapture(event: MouseEvent) {
+		// A drag that ends on a pin isn't a tap on it.
+		if (dragDistance > 8) {
+			event.preventDefault();
+			event.stopPropagation();
+			return;
+		}
+		// A tap on the map away from the pins closes the panel.
+		if (!(event.target as Element | null)?.closest?.('.pin')) select(null);
+	}
+
+	function select(key: string | null) {
+		selected = key;
+		remembered.selected = key;
+	}
+
+	$effect(() => {
+		if (!scroller) return;
+		const element = scroller;
+		const fit = () => {
+			minZoom = Math.min(1, element.clientWidth / MAP_WIDTH);
+			if (zoom < minZoom) zoom = minZoom;
+		};
+		fit();
+		const observer = new ResizeObserver(fit);
+		observer.observe(element);
+		// Wheel needs a non-passive listener to stop the page zooming.
+		element.addEventListener('wheel', wheel, { passive: false });
+		return () => {
+			observer.disconnect();
+			element.removeEventListener('wheel', wheel);
+		};
+	});
 
 	function cityMeta(pin: Pin) {
 		const count = `${pin.people.length} ${pin.people.length === 1 ? 'person' : 'people'}`;
@@ -130,7 +237,19 @@
 </script>
 
 <section class="map-view" aria-label="Map">
-	<div class="scroller" bind:this={scroller}>
+	<div
+		class="scroller"
+		bind:this={scroller}
+		onpointerdown={pointerDown}
+		onpointermove={pointerMove}
+		onpointerup={pointerUp}
+		onpointercancel={pointerUp}
+		onpointerleave={(event) => {
+			if (event.pointerType === 'mouse') pointerUp(event);
+		}}
+		onclickcapture={clickCapture}
+		role="presentation"
+	>
 		<div class="canvas" style:width={`${width}px`} style:height={`${height}px`}>
 			<img class="land" src="/world-land.svg" alt="" {width} {height} draggable="false" />
 			{#each pins as pin (pin.key)}
@@ -142,7 +261,7 @@
 					style:top={`${pin.y}px`}
 					aria-pressed={current?.key === pin.key}
 					aria-label={`${pin.name}, ${pin.people.length} ${pin.people.length === 1 ? 'person' : 'people'}`}
-					onclick={() => (selected = pin.key)}
+					onclick={() => select(pin.key)}
 				>
 					<span class="count"
 						>{pin.people.length}{#if pin.overdue}<span class="due"></span>{/if}</span
@@ -158,15 +277,15 @@
 			type="button"
 			class="ec-icon-button"
 			aria-label="Zoom in"
-			disabled={zoomIndex === ZOOMS.length - 1}
-			onclick={() => setZoom(zoomIndex + 1)}><ConnectIcon name="plus" size={18} /></button
+			disabled={zoom >= MAX_ZOOM}
+			onclick={() => zoomBy(1.6)}><ConnectIcon name="plus" size={18} /></button
 		>
 		<button
 			type="button"
 			class="ec-icon-button"
 			aria-label="Zoom out"
-			disabled={zoomIndex === 0}
-			onclick={() => setZoom(zoomIndex - 1)}
+			disabled={zoom <= minZoom + 0.001}
+			onclick={() => zoomBy(1 / 1.6)}
 			><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"
 				><path d="M5 12h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"
 				></path></svg
@@ -174,30 +293,25 @@
 		>
 	</div>
 
-	<section class="sheet" aria-label={current ? `People in ${current.name}` : 'People'}>
-		<div class="handle"></div>
-		{#if current}
+	{#if current}
+		<section class="sheet" aria-label={`People in ${current.name}`}>
 			<div class="sheet-head">
 				<h2>{current.name}</h2>
-				<span class="ec-muted small">{cityMeta(current)}</span>
+				<span class="ec-muted small grow">{cityMeta(current)}</span>
+				<button
+					type="button"
+					class="ec-icon-button"
+					aria-label={`Close ${current.name}`}
+					onclick={() => select(null)}
+				>
+					<ConnectIcon name="close" size={18} />
+				</button>
 			</div>
 			{#each currentPeople as status (status.contact.id)}
 				<ContactRow {status} showCity={false} {onOpen} />
 			{/each}
-		{:else if statuses.length === 0}
-			<p class="note ec-muted">Add someone with a city and they show up here.</p>
-		{:else if !ready}
-			<p class="note ec-muted">Loading the map…</p>
-		{:else}
-			<p class="note ec-muted">Nobody has a city yet. Add one on their contact.</p>
-		{/if}
-		{#if located.nowhere.length && ready}
-			<p class="note ec-muted">
-				{located.nowhere.length}
-				{located.nowhere.length === 1 ? 'person has' : 'people have'} no city on the map.
-			</p>
-		{/if}
-	</section>
+		</section>
+	{/if}
 </section>
 
 <style>
@@ -220,6 +334,16 @@
 		overflow: auto;
 		background: var(--color-bg);
 		overscroll-behavior: contain;
+		cursor: grab;
+		/* The map handles its own drag and pinch, so the page never zooms. */
+		touch-action: none;
+		user-select: none;
+		-webkit-user-select: none;
+		scrollbar-width: none;
+	}
+
+	.scroller::-webkit-scrollbar {
+		display: none;
 	}
 
 	.canvas {
@@ -324,20 +448,15 @@
 		box-shadow: 0 -8px 24px var(--color-shadow);
 	}
 
-	.handle {
-		width: 2.25rem;
-		height: 4px;
-		margin: var(--space-2) auto var(--space-1);
-		border-radius: var(--radius-round);
-		background: var(--color-border);
-	}
-
 	.sheet-head {
 		display: flex;
-		align-items: baseline;
-		justify-content: space-between;
+		align-items: center;
 		gap: var(--space-3);
-		padding: var(--space-2) var(--space-4);
+		padding: var(--space-2) var(--space-2) var(--space-1) var(--space-4);
+	}
+
+	.grow {
+		flex: 1;
 	}
 
 	h2 {
@@ -348,9 +467,5 @@
 
 	.small {
 		font-size: var(--font-size-sm);
-	}
-
-	.note {
-		margin: var(--space-2) var(--space-4);
 	}
 </style>

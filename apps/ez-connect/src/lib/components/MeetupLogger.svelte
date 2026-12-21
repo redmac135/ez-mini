@@ -1,4 +1,5 @@
 <script lang="ts">
+	import ConnectIcon from './ConnectIcon.svelte';
 	import type { DayKey } from '../connect/dates.ts';
 	import { displayName, searchCompanions, splitName, suggestCompanions } from '../connect/model.ts';
 	import type { MeetupDraft, StoredContact, StoredInteraction } from '../connect/types.ts';
@@ -116,7 +117,14 @@
 
 <section class="ec-screen meetup" aria-label="Log a meetup">
 	<header class="ec-header form-header">
-		<button type="button" class="ec-text-button" onclick={onCancel}>Cancel</button>
+		<button
+			type="button"
+			class="ec-icon-button"
+			aria-label="Close without logging"
+			onclick={onCancel}
+		>
+			<ConnectIcon name="close" />
+		</button>
 		<h1>Log a meetup</h1>
 		<span></span>
 	</header>

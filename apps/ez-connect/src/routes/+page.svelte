@@ -741,13 +741,7 @@
 			{/snippet}
 		</TopBar>
 		{#if view === 'map'}
-			<MapView
-				{statuses}
-				{locate}
-				ready={Boolean(places)}
-				{here}
-				onOpen={(id) => open({ name: 'contact', id })}
-			/>
+			<MapView {statuses} {locate} {here} onOpen={(id) => open({ name: 'contact', id })} />
 		{:else}
 			<ContactList
 				{statuses}
@@ -758,7 +752,6 @@
 				{locating}
 				onChangeHere={() => (herePickerOpen = true)}
 				onOpen={(id) => open({ name: 'contact', id })}
-				onNewContact={() => open({ name: 'edit', id: null })}
 				onCatchUp={() => open({ name: 'catchup' })}
 			/>
 		{/if}

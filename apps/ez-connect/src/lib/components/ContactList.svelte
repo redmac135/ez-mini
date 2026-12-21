@@ -21,7 +21,6 @@
 		locating = false,
 		onChangeHere,
 		onOpen,
-		onNewContact,
 		onCatchUp
 	}: {
 		statuses: ContactStatus[];
@@ -35,7 +34,6 @@
 		locating?: boolean;
 		onChangeHere: () => void;
 		onOpen: (id: string) => void;
-		onNewContact: () => void;
 		onCatchUp: () => void;
 	} = $props();
 
@@ -108,10 +106,7 @@
 		{/each}
 
 		{#if loaded && statuses.length === 0}
-			<div class="empty">
-				<p>No contacts yet.</p>
-				<button type="button" class="ec-secondary" onclick={onNewContact}>Add someone</button>
-			</div>
+			<p class="empty">No contacts yet.</p>
 		{/if}
 
 		{#if showAz && statuses.length > 0}
@@ -248,14 +243,8 @@
 	}
 
 	.empty {
-		display: flex;
-		flex-direction: column;
-		align-items: flex-start;
-		gap: var(--space-3);
-		padding: var(--space-5) var(--space-4);
-	}
-
-	.empty p {
 		margin: 0;
+		padding: var(--space-5) var(--space-4);
+		color: var(--color-muted);
 	}
 </style>
