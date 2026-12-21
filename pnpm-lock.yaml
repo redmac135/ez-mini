@@ -353,6 +353,8 @@ importers:
 
   packages/auth: {}
 
+  packages/connect-tracker: {}
+
   packages/design: {}
 
   packages/editor:

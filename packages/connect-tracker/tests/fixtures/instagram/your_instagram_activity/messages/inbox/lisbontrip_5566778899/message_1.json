@@ -1,0 +1,27 @@
+{
+	"participants": [
+		{
+			"name": "Maya Okafor"
+		},
+		{
+			"name": "Theo Lindqvist"
+		},
+		{
+			"name": "Alex Rivera"
+		}
+	],
+	"title": "Lisbon trip",
+	"thread_path": "inbox/lisbontrip_5566778899",
+	"messages": [
+		{
+			"sender_name": "Theo Lindqvist",
+			"timestamp_ms": 1797328860000,
+			"content": "ok"
+		},
+		{
+			"sender_name": "Alex Rivera",
+			"timestamp_ms": 1797328800000,
+			"content": "booked"
+		}
+	]
+}

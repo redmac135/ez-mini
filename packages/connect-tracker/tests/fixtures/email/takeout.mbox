@@ -1,0 +1,43 @@
+From 1234@xxx Tue Dec 08 10:00:00 +0000 2026
+From: Alex Rivera <alex.rivera@example.com>
+To: Priya Raman <priya.raman@example.org>
+Subject: =?UTF-8?Q?Caf=C3=A9_on_Friday=3F?=
+Date: Tue, 08 Dec 2026 10:00:00 -0500
+Message-ID: <a1@example.com>
+
+Body text is never read.
+>From the body, escaped.
+
+From 1235@xxx Tue Dec 08 16:00:00 +0000 2026
+From: "Priya Raman" <priya.raman@example.org>
+To: alex.rivera@example.com
+Subject: Re: =?UTF-8?Q?Caf=C3=A9_on_Friday=3F?=
+Date: Tue, 08 Dec 2026 11:00:00 -0500
+
+Sounds good.
+
+From 1236@xxx Wed Dec 09 16:00:00 +0000 2026
+From: Weekly Digest <news@example.net>
+To: alex.rivera@example.com
+List-Unsubscribe: <mailto:unsubscribe@example.net>
+Subject: This week
+Date: Wed, 09 Dec 2026 11:00:00 -0500
+
+Newsletter.
+
+From 1237@xxx Thu Dec 10 16:00:00 +0000 2026
+From: Alex Rivera <alex.rivera@example.com>
+To: priya.raman@example.org,
+ theo@example.com
+Subject: Dinner
+Date: Thu, 10 Dec 2026 11:00:00 -0500
+
+Group mail is skipped.
+
+From 1238@xxx Thu Dec 10 17:00:00 +0000 2026
+From: no-reply@shop.example
+To: alex.rivera@example.com
+Subject: Your order
+Date: Thu, 10 Dec 2026 12:00:00 -0500
+
+Receipt.

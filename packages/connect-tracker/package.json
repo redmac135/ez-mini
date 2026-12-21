@@ -1,0 +1,17 @@
+{
+	"name": "@ez/connect-tracker",
+	"private": true,
+	"version": "0.0.1",
+	"type": "module",
+	"description": "Prototype: turns chat exports and message databases into pending connect check-ins.",
+	"scripts": {
+		"test": "node --test --disable-warning=ExperimentalWarning tests/*.test.ts",
+		"track": "node --disable-warning=ExperimentalWarning src/cli.ts"
+	},
+	"exports": {
+		".": {
+			"types": "./src/index.ts",
+			"default": "./src/index.ts"
+		}
+	}
+}

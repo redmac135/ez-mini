@@ -1,0 +1,24 @@
+{
+	"participants": [
+		{
+			"name": "Priya Ram\u00c3\u00a1n"
+		},
+		{
+			"name": "Alex Rivera"
+		}
+	],
+	"title": "Priya Ram\u00c3\u00a1n",
+	"thread_path": "inbox/priyar_9988776655",
+	"messages": [
+		{
+			"sender_name": "Alex Rivera",
+			"timestamp_ms": 1796220120000,
+			"content": "See you then"
+		},
+		{
+			"sender_name": "Priya Ram\u00c3\u00a1n",
+			"timestamp_ms": 1796220000000,
+			"content": "Caf\u00c3\u00a9 on Friday?"
+		}
+	]
+}

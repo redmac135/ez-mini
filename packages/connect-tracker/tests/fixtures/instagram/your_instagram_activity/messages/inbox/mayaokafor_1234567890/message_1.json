@@ -1,0 +1,42 @@
+{
+	"participants": [
+		{
+			"name": "Maya Okafor"
+		},
+		{
+			"name": "Alex Rivera"
+		}
+	],
+	"title": "Maya Okafor",
+	"thread_path": "inbox/mayaokafor_1234567890",
+	"messages": [
+		{
+			"sender_name": "Maya Okafor",
+			"timestamp_ms": 1796937000000,
+			"content": "that view!!"
+		},
+		{
+			"sender_name": "Alex Rivera",
+			"timestamp_ms": 1796936700000,
+			"content": "Lisbon in December, can't complain"
+		},
+		{
+			"sender_name": "Maya Okafor",
+			"timestamp_ms": 1796936400000,
+			"content": "Replied to your story",
+			"share": {
+				"link": "https://www.instagram.com/stories/alex.rivera/3000000000000000000"
+			}
+		},
+		{
+			"sender_name": "Alex Rivera",
+			"timestamp_ms": 1796486460000,
+			"content": "Liked a message"
+		},
+		{
+			"sender_name": "Maya Okafor",
+			"timestamp_ms": 1796486400000,
+			"content": "Reacted \u00e2\u009d\u00a4 to your story"
+		}
+	]
+}

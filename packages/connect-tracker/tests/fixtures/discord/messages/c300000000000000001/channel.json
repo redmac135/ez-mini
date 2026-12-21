@@ -1,0 +1,9 @@
+{
+	"id": "300000000000000001",
+	"type": "GUILD_TEXT",
+	"name": "general",
+	"guild": {
+		"id": "5",
+		"name": "Climbing Club"
+	}
+}

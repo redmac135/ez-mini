@@ -1,0 +1,26 @@
+[
+	{
+		"ID": 1,
+		"Timestamp": "2026-12-11 19:00:00",
+		"Contents": "gg",
+		"Attachments": ""
+	},
+	{
+		"ID": 2,
+		"Timestamp": "2026-12-11 19:01:00",
+		"Contents": "one more?",
+		"Attachments": ""
+	},
+	{
+		"ID": 3,
+		"Timestamp": "2026-12-11 19:30:00",
+		"Contents": "ok last one",
+		"Attachments": ""
+	},
+	{
+		"ID": 4,
+		"Timestamp": "2026-12-16 12:00:00",
+		"Contents": "lol",
+		"Attachments": ""
+	}
+]
