@@ -1,4 +1,4 @@
-# ez home
+# home
 
 The landing page at [mini.ethanzhao.ca](https://mini.ethanzhao.ca): the `ez-mini` name, a link to each mini app, and the privacy policy at `/privacy` that Google's OAuth consent screen links to.
 
