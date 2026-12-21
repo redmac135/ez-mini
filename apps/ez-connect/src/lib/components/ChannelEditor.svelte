@@ -35,7 +35,7 @@
 
 	/** iMessage can use any phone number or email already on this contact. */
 	const reachable = $derived.by(() => {
-		const seen = new Set<string>();
+		const seen: string[] = [];
 		const out: Array<{ value: string; type: ChannelType; label: string }> = [];
 		for (const channel of channels) {
 			if (channel.type === 'imessage') continue;
@@ -46,8 +46,8 @@
 			if (!isEmail && !isNumber) continue;
 			const value = isNumber ? displayPhone(raw) : raw;
 			const key = isNumber ? value.replace(/\D/g, '') : value.toLowerCase();
-			if (seen.has(key)) continue;
-			seen.add(key);
+			if (seen.includes(key)) continue;
+			seen.push(key);
 			out.push({ value, type: channel.type, label: channelLabel(channel) });
 		}
 		return out;
