@@ -6,6 +6,24 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 `pnpm release:check` fails when the newest section below does not match the code.
 
+## v0.2.9
+
+| Component          | Version                                    |
+| ------------------ | ------------------------------------------ |
+| Apps               | 0.2.9                                      |
+| API Worker         | 0.2.9                                      |
+| Sync protocol      | 2 (oldest supported: 1)                    |
+| Database migration | `20261222000000_journey_entry_place`       |
+| Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1 |
+
+- Photos: journey and Blank can hold photos. A photo is one Markdown line, `![caption](photo:<id>)`, shown as a picture in the editor. It is shrunk on the device (longest side 2,048 px, WebP or JPEG, no location data), kept there until it uploads, then stored privately in the new `ez-mini-photos` R2 bucket under the account. Add one with the photo button, by pasting or by dropping it in; Blank has Add photo in its menu.
+- journey: the timeline shows what you do in the other apps, each as its own row: "Gym +1" for a habit done in repeat, and check-ins, meetups and new people from connect. On your timeline (in the menu) hides a kind of row or a single habit.
+- journey: the box you write in has a day button (Today, Yesterday or any earlier day, amber when it isn't today) and a place. An entry written for an earlier day says when it was written.
+- journey: a camera button takes a photo and saves it with a caption and place as its own entry. A library photo goes on the day it was taken.
+- journey: the menu button opens every photo, by day; wide windows show them in a left column and a Today panel (habits, people, on this day) on the right. On this day also sits above the timeline on phones.
+
+Deploy notes: the expand migration adds `place` and `written_at` to `journey.entries`. The Worker binds the `ez-mini-photos` R2 bucket (created Dec 21), which must exist before it deploys. Photos are readable only by the account that uploaded them, so a Blank page shared with someone else shows its photos only to its owner for now.
+
 ## v0.2.8
 
 | Component          | Version                                    |

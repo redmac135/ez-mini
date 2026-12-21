@@ -1,28 +1,32 @@
 <script lang="ts">
 	import JourneyEntryCard from './JourneyEntryCard.svelte';
-	import type { JourneyEntry } from './journey';
-	import { journeyDateKey } from './journey/navigation';
+	import JourneyLogRow from './JourneyLogRow.svelte';
+	import type { JourneyEntry, TimelineItem } from './journey';
 
 	let {
 		label,
-		entries,
+		date,
+		items,
 		onOpen = () => {}
 	}: {
 		label: string;
-		entries: JourneyEntry[];
+		/** `YYYY-MM-DD`, for jumping to the day. */
+		date: string;
+		items: TimelineItem[];
 		onOpen?: (entry: JourneyEntry, source: HTMLElement) => void;
 	} = $props();
 </script>
 
-<section
-	class="day-group"
-	data-date={entries[0] ? journeyDateKey(new Date(entries[0].createdAt)) : ''}
-	aria-label={label}
->
+<section class="day-group" data-date={date} aria-label={label}>
 	<h2 class="day-heading"><span class="day-dot" aria-hidden="true"></span>{label}</h2>
 	<ol class="day-entries">
-		{#each entries as entry (entry.id)}
-			<li><JourneyEntryCard {entry} {onOpen} /></li>
+		{#each items as item (item.kind === 'entry' ? item.entry.id : item.log.id)}
+			<li>
+				{#if item.kind === 'entry'}<JourneyEntryCard
+						entry={item.entry}
+						{onOpen}
+					/>{:else}<JourneyLogRow item={item.log} />{/if}
+			</li>
 		{/each}
 	</ol>
 </section>

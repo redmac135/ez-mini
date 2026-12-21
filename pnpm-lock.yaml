@@ -299,6 +299,9 @@ importers:
       '@ez/editor':
         specifier: workspace:*
         version: link:../../packages/editor
+      '@ez/media':
+        specifier: workspace:*
+        version: link:../../packages/media
       '@ez/sync':
         specifier: workspace:*
         version: link:../../packages/sync

@@ -129,6 +129,8 @@ export interface RemoteJourneyEntry {
 	updated_at: string;
 	sync_updated_at: string;
 	deleted_at: string | null;
+	place?: string | null;
+	written_at?: string | null;
 }
 
 export interface RemoteConnectRecord {
