@@ -35,7 +35,9 @@ test('a release version bump with notes is release-only', () => {
 
 test('other package.json changes, other files and new files are not release-only', () => {
 	assert.equal(
-		isReleaseOnlyDiff(RELEASE_DIFF.replace('+\t"version": "0.2.1",', '+\t"version": "0.2.1", "x": 1,')),
+		isReleaseOnlyDiff(
+			RELEASE_DIFF.replace('+\t"version": "0.2.1",', '+\t"version": "0.2.1", "x": 1,')
+		),
 		false
 	);
 	assert.equal(
