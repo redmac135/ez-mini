@@ -74,7 +74,7 @@ services:
         condition: service_healthy
     environment:
       PGRST_DB_URI: postgres://authenticator:local-development-password@db:5432/postgres
-      PGRST_DB_SCHEMAS: public,blank,journey
+      PGRST_DB_SCHEMAS: public,blank,journey,connect
       PGRST_DB_ANON_ROLE: anon
       PGRST_JWT_SECRET: local-development-jwt-secret-with-at-least-32-characters
       PGRST_DB_USE_LEGACY_GUCS: 'false'

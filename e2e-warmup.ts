@@ -1,6 +1,11 @@
 import { chromium, type FullConfig } from 'playwright/test';
 
-const appUrls = ['http://127.0.0.1:1351', 'http://127.0.0.1:1352', 'http://127.0.0.1:1353'];
+const appUrls = [
+	'http://127.0.0.1:1351',
+	'http://127.0.0.1:1352',
+	'http://127.0.0.1:1353',
+	'http://127.0.0.1:1355'
+];
 
 /**
  * A Vite dev server answers its readiness probe before it has compiled any app module, so the

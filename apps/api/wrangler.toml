@@ -9,7 +9,7 @@ ENVIRONMENT = "production"
 SUPABASE_URL = "https://nvotqrfyxscapwbqbblv.supabase.co"
 SUPABASE_PUBLISHABLE_KEY = "sb_publishable_RHdoQj-QOBHxKzucL97MMQ_fzxrTl1n"
 API_PUBLIC_URL = "https://mini.api.ethanzhao.ca"
-CORS_ORIGINS = "https://blank.ethanzhao.ca,https://action.ethanzhao.ca,https://repeat.ethanzhao.ca,https://journey.ethanzhao.ca"
+CORS_ORIGINS = "https://blank.ethanzhao.ca,https://action.ethanzhao.ca,https://repeat.ethanzhao.ca,https://journey.ethanzhao.ca,https://connect.ethanzhao.ca"
 
 [[durable_objects.bindings]]
 name = "IDENTITY_UNLINKER"
@@ -60,7 +60,7 @@ ENVIRONMENT = "development"
 SUPABASE_URL = "http://127.0.0.1:54321"
 SUPABASE_PUBLISHABLE_KEY = "local-development-key"
 API_PUBLIC_URL = "http://localhost:1350"
-CORS_ORIGINS = "http://localhost:1351,http://127.0.0.1:1351,http://localhost:1352,http://127.0.0.1:1352,http://localhost:1353,http://127.0.0.1:1353"
+CORS_ORIGINS = "http://localhost:1351,http://127.0.0.1:1351,http://localhost:1352,http://127.0.0.1:1352,http://localhost:1353,http://127.0.0.1:1353,http://localhost:1355,http://127.0.0.1:1355"
 
 [[env.development.ratelimits]]
 name = "DEVICE_REQUEST_LIMIT"

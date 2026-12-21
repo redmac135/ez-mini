@@ -1,6 +1,6 @@
 # Releases
 
-Every production release, newest first. Each release is tagged `v<version>` in GitHub and deploys the Blank, Repeat, and Journey apps together with the API Worker. [versioning.md](versioning.md) explains what each version means and how to cut a release.
+Every production release, newest first. Each release is tagged `v<version>` in GitHub and deploys the Blank, Repeat, Journey and Connect apps together with the API Worker. [versioning.md](versioning.md) explains what each version means and how to cut a release.
 
 The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1/version` and in the `x-ez-api-version` header of every API response. Cloudflare also lists each Worker deployment with its `v<version>` tag.
 
@@ -8,21 +8,22 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 ## v0.2.1
 
-| Component          | Version                                      |
-| ------------------ | -------------------------------------------- |
-| Apps               | 0.2.1                                        |
-| API Worker         | 0.2.1                                        |
-| Sync protocol      | 2 (oldest supported: 1)                      |
-| Database migration | `20261220000000_blank_username_reservations` |
-| Local data         | Blank 1, Repeat 3, Journey 3                 |
+| Component          | Version                                 |
+| ------------------ | --------------------------------------- |
+| Apps               | 0.2.1                                   |
+| API Worker         | 0.2.1                                   |
+| Sync protocol      | 2 (oldest supported: 1)                 |
+| Database migration | `20261221000000_connect_records`        |
+| Local data         | Blank 1, Repeat 3, Journey 3, Connect 1 |
 
+- Connect (new app, `connect.ethanzhao.ca`): a contacts app that helps you keep in touch. Add people by hand with every way to reach them and a pinned usual channel, set how often to check in and meet up (3 months and 1 year by default), and log check-ins and meetups; a meetup counts as a check-in for everyone in it. The list sorts A–Z by last name in letter sections or by who to talk to next, marks overdue people in amber, and a Catch up screen lists them with Done and Snooze. Each contact has a birthday, city, time zone and a timeline. Works offline and installs as a PWA; signed-in records sync through the new `connect.records` table (Connect sync protocol 2, also its minimum).
 - Blank: accounts receive a unique default username. Profile warns that changing it changes public page URLs, and public pages show their address without reloading.
 - Blank: reserved usernames are reported as taken. Usernames released after the reservation migration stay reserved for their original owner and cannot be reused after account deletion. Usernames released before the migration cannot be recovered from current records.
 - Blank: newly synced pages can be shared by public link, and compacting a page's document keeps its snapshot.
 - API: malformed cookies no longer break requests, HTTPS cookies use Secure, and upstream errors are not returned verbatim. New anonymous link edits store an explicitly anonymous fruit label; older labels are unchanged.
 - API: per-source limits protect request handling, anonymous link writes and sign-in emails; sign-in email addresses have their own limit. Cloudflare's limits are approximate and apply separately by location.
 
-Deploy notes: after approval, the `migrate-expand` CI job exports the database and applies the default-username, document-row and username-reservation migrations before the Worker and apps deploy. The default-username migration preserves existing claims and gives other accounts defaults. The document-row migration backfills a snapshot row for every page that lacks one. The reservation migration records current usernames before protecting later changes. The earlier username migration's deployment order and Worker pairing have not been rehearsed end to end. Host-only cookies remain host-only unless `COOKIE_DOMAIN` is configured; local HTTP development remains supported.
+Deploy notes: after approval, the `migrate-expand` CI job exports the database and applies the default-username, document-row, username-reservation and Connect records migrations before the Worker and apps deploy. Before this release: create the Cloudflare Pages project `ez-connect` with the custom domain `connect.ethanzhao.ca` (the deploy job deploys every app and fails on a missing project), and add `connect` to Supabase's **Exposed schemas** once its migration is applied (until then Connect keeps everything on the device and shows a sync error). The database export covers the `blank` schema only, so Connect records, like Journey entries, are not in the migration backups. The default-username migration preserves existing claims and gives other accounts defaults. The document-row migration backfills a snapshot row for every page that lacks one. The reservation migration records current usernames before protecting later changes. The earlier username migration's deployment order and Worker pairing have not been rehearsed end to end. Host-only cookies remain host-only unless `COOKIE_DOMAIN` is configured; local HTTP development remains supported.
 
 ## v0.2.0
 
