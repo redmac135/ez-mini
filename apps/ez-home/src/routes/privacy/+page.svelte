@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { resolve } from '$app/paths';
 	import { PRIVACY_EFFECTIVE_DATE } from '$lib/apps';
 	import { PRIVACY_SECTIONS, type Part } from '$lib/privacy';
 </script>
@@ -12,7 +13,7 @@
 		{:else if 'code' in part}
 			<code>{part.code}</code>
 		{:else}
-			<a href={part.href}>{part.text}</a>
+			<a href={part.href} rel="external">{part.text}</a>
 		{/if}
 	{/each}
 {/snippet}
@@ -22,7 +23,7 @@
 	<meta name="description" content="How ez-mini handles your data." />
 </svelte:head>
 
-<p class="back"><a href="/">ez-mini</a></p>
+<p class="back"><a href={resolve('/')}>ez-mini</a></p>
 
 <article>
 	<h1>Privacy policy</h1>

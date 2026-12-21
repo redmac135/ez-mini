@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { resolve } from '$app/paths';
 	import { MINI_APPS, SOURCE_URL } from '$lib/apps';
 </script>
 
@@ -16,7 +17,7 @@
 	{#each MINI_APPS as app (app.name)}
 		<li>
 			{#if app.url}
-				<a class="app" href={app.url}>
+				<a class="app" href={app.url} rel="external">
 					<span class="name">{app.name}</span>
 					<span class="description">{app.description}</span>
 				</a>
@@ -31,8 +32,8 @@
 </ul>
 
 <footer>
-	<a href="/privacy">Privacy</a>
-	<a href={SOURCE_URL}>Source</a>
+	<a href={resolve('/privacy')}>Privacy</a>
+	<a href={SOURCE_URL} rel="external">Source</a>
 </footer>
 
 <style>
