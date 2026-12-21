@@ -332,7 +332,7 @@
 		padding: var(--space-1);
 		border: 1px solid var(--color-border);
 		border-radius: var(--radius-2);
-		background: var(--color-bg);
+		background: var(--ec-surface);
 		box-shadow: 0 12px 30px var(--color-shadow);
 	}
 

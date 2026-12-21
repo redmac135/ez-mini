@@ -1,5 +1,22 @@
 /* Shared pieces of the ez-connect screens. Built from @ez/design tokens. */
 
+/* Menus, popovers and the map's panel sit on this, a step above the page in dark mode. */
+body {
+	--ec-surface: var(--color-bg);
+}
+
+/*
+ * Dark mode: the shared tokens' hairlines and small grey text are too faint on black in
+ * connect's dense lists, so they are lighter here, and solid white buttons become outlines.
+ */
+body[data-theme='dark'] {
+	--color-border: rgb(255 255 255 / 26%);
+	--color-subtle: rgb(241 241 236 / 68%);
+	--color-muted: rgb(241 241 236 / 82%);
+	--color-hover: rgb(255 255 255 / 9%);
+	--ec-surface: #1a1c1e;
+}
+
 .ec-screen {
 	box-sizing: border-box;
 	width: min(100%, 40rem);
@@ -107,6 +124,13 @@
 	background: transparent;
 	color: var(--color-fg);
 	font-weight: var(--font-weight-normal);
+}
+
+body[data-theme='dark'] .ec-primary:not(:disabled) {
+	border-width: 1.5px;
+	border-color: var(--color-fg);
+	background: transparent;
+	color: var(--color-fg);
 }
 
 .ec-primary:disabled {

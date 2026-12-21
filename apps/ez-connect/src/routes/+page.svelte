@@ -741,7 +741,13 @@
 			{/snippet}
 		</TopBar>
 		{#if view === 'map'}
-			<MapView {statuses} {locate} {here} onOpen={(id) => open({ name: 'contact', id })} />
+			<MapView
+				{statuses}
+				{locate}
+				ready={Boolean(places)}
+				{here}
+				onOpen={(id) => open({ name: 'contact', id })}
+			/>
 		{:else}
 			<ContactList
 				{statuses}

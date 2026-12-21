@@ -1,12 +1,7 @@
 <script lang="ts">
 	import { FloatingMenu } from '@ez/ui';
 	import { describeCadence } from '../connect/cadence.ts';
-	import {
-		channelActionLabel,
-		channelHref,
-		channelLabel,
-		interactionChannelLabel
-	} from '../connect/channels.ts';
+	import { channelActionLabel, channelHref, channelLabel } from '../connect/channels.ts';
 	import {
 		daysBetween,
 		formatBirthday,
@@ -74,25 +69,6 @@
 		if (!goal.intervalDays || goal.daysLeft === null) return 0;
 		const used = goal.intervalDays - goal.daysLeft;
 		return Math.min(100, Math.max(0, (used / goal.intervalDays) * 100));
-	}
-
-	function lastLine(goal: GoalState, kind: 'checkin' | 'meetup') {
-		const last = goal.last;
-		const parts: string[] = [];
-		if (last) {
-			const how =
-				kind === 'meetup' || last.data.type === 'meetup'
-					? last.data.place
-						? `in ${last.data.place}`
-						: 'meetup'
-					: interactionChannelLabel(last.data.channel)
-						? `on ${interactionChannelLabel(last.data.channel)}`
-						: '';
-			parts.push(`Last ${formatDay(last.data.date, currentYear)}${how ? ` ${how}` : ''}`);
-		} else {
-			parts.push('Nothing logged yet');
-		}
-		return parts.join(' · ');
 	}
 
 	/** "19d over", "by Aug 14", or "" when the goal is off. */
@@ -229,7 +205,6 @@
 						<div class:overdue={late} style:width={`${progress(item.goal)}%`}></div>
 					</div>
 				{/if}
-				<span class="goal-line">{lastLine(item.goal, item.kind)}</span>
 			</div>
 		{/each}
 	</div>
@@ -252,14 +227,16 @@
 		</dl>
 	{/if}
 
-	<h2 class="ec-section-label">Timeline</h2>
-	<ContactTimeline
-		contactId={status.contact.id}
-		{interactions}
-		{contactsById}
-		{currentYear}
-		onDelete={onDeleteInteraction}
-	/>
+	{#if interactions.length}
+		<h2 class="ec-section-label">Timeline</h2>
+		<ContactTimeline
+			contactId={status.contact.id}
+			{interactions}
+			{contactsById}
+			{currentYear}
+			onDelete={onDeleteInteraction}
+		/>
+	{/if}
 </section>
 
 <style>
@@ -385,6 +362,10 @@
 		border-color: color-mix(in srgb, var(--color-bg) 35%, transparent);
 	}
 
+	:global(body[data-theme='dark']) .tile.on-dark {
+		border-color: var(--color-border);
+	}
+
 	.anchor {
 		position: relative;
 	}
@@ -430,11 +411,6 @@
 
 	.bar div.overdue {
 		background: var(--color-warning);
-	}
-
-	.goal-line {
-		color: var(--color-muted);
-		font-size: var(--font-size-sm);
 	}
 
 	.details {
