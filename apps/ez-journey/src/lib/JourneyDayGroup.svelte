@@ -25,7 +25,7 @@
 	{#if items.length === 0}
 		<div class="day-empty">
 			<span>Nothing written this day</span>
-			<button type="button" onclick={() => onWriteFor(date)}>Write for it</button>
+			<button type="button" onclick={() => onWriteFor(date)}>Add entry</button>
 		</div>
 	{/if}
 	<ol class="day-entries">

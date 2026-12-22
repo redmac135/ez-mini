@@ -6,7 +6,7 @@
  */
 
 /** Release version of every deployed app and the API Worker. Each release is tagged `v<version>`. */
-export const RELEASE_VERSION = '0.2.10';
+export const RELEASE_VERSION = '0.2.11';
 
 /**
  * Default wire protocol between app clients and the API: what a client that does not name a

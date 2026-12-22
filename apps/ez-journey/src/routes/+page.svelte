@@ -11,6 +11,7 @@
 		type AppSyncStatus
 	} from '@ez/sync';
 	import { onMount } from 'svelte';
+	import { fade } from 'svelte/transition';
 	import { SvelteDate, SvelteMap } from 'svelte/reactivity';
 	import type { EditorState } from '@ez/editor';
 	import {
@@ -142,6 +143,11 @@
 
 	/** The entry screen: a new entry (`entryBeingEdited` null) or one opened from the timeline. */
 	let screenOpen = $state(false);
+	/**
+	 * The screen has finished growing out of what was tapped. Until then the top bar shows
+	 * nothing, so its controls never arrive ahead of the screen they belong to.
+	 */
+	let screenReady = $state(false);
 	let entryBeingEdited = $state<JourneyEntry | null>(null);
 	let entrySourceBounds = $state<ElementBounds | null>(null);
 	let entryEditorState = $state<EditorState>(EMPTY_STATE);
@@ -307,6 +313,7 @@
 		entryPlace = null;
 		entryPlaceAuto = false;
 		screenPhotos = [];
+		screenReady = false;
 		screenOpen = true;
 		menuOpen = false;
 		galleryOpen = false;
@@ -439,6 +446,7 @@
 		entryPlaceAuto = false;
 		entryPlaceTouched = false;
 		screenPhotos = [];
+		screenReady = false;
 		screenOpen = true;
 		menuOpen = false;
 		galleryOpen = false;
@@ -473,7 +481,9 @@
 	}
 
 	function beginCloseEntry() {
-		if (screenOpen) entryEditorClosing = true;
+		if (!screenOpen) return;
+		screenReady = false;
+		entryEditorClosing = true;
 	}
 
 	async function saveCurrentEntry() {
@@ -540,6 +550,7 @@
 
 	function finishEditingEntry() {
 		screenOpen = false;
+		screenReady = false;
 		entryBeingEdited = null;
 		entrySourceBounds = null;
 		entryEditorState = EMPTY_STATE;
@@ -837,7 +848,7 @@
 </script>
 
 <svelte:head>
-	<title>ez journey</title>
+	<title>journey</title>
 	<meta name="description" content="A quiet place to collect moments from your day." />
 </svelte:head>
 
@@ -846,15 +857,19 @@
 		<div class="navbar-content">
 			<div class="navbar-start">
 				{#if screenOpen}
-					<Button
-						size="icon"
-						ariaLabel={entryBeingEdited ? 'Close journal entry' : 'Close new entry'}
-						onclick={requestCloseEntry}
-					>
-						<Icon name="x-mark" />
-					</Button>
+					{#if screenReady}
+						<span class="navbar-fade" transition:fade={{ duration: 160 }}>
+							<Button
+								size="icon"
+								ariaLabel={entryBeingEdited ? 'Close journal entry' : 'Close new entry'}
+								onclick={requestCloseEntry}
+							>
+								<Icon name="x-mark" />
+							</Button>
+						</span>
+					{/if}
 				{:else}
-					<span class="narrow-only">
+					<span class="narrow-only" in:fade={{ duration: 160 }}>
 						<Button
 							size="icon"
 							ariaLabel="Open photos"
@@ -879,21 +894,29 @@
 
 			<div class="navbar-actions">
 				{#if screenOpen}
-					<div class="navbar-tools">
-						<span class="pointer-only">
-							<Button size="icon" ariaLabel="Add a photo" onclick={() => entryScreen?.pickPhotos()}>
-								<Icon name="photo-plus" />
+					{#if screenReady}
+						<div class="navbar-tools" transition:fade={{ duration: 160 }}>
+							<span class="pointer-only">
+								<Button
+									size="icon"
+									ariaLabel="Add a photo"
+									onclick={() => entryScreen?.pickPhotos()}
+								>
+									<Icon name="photo-plus" />
+								</Button>
+							</span>
+							<Button
+								size="icon"
+								ariaLabel="Save journal entry"
+								disabled={!entryEditorState.text.trim()}
+								onclick={saveCurrentEntry}
+							>
+								<Icon name="check" />
 							</Button>
-						</span>
-						<Button
-							variant="primary"
-							ariaLabel="Save journal entry"
-							disabled={!entryEditorState.text.trim()}
-							onclick={saveCurrentEntry}>Save</Button
-						>
-					</div>
+						</div>
+					{/if}
 				{:else}
-					<div class="navbar-tools">
+					<div class="navbar-tools" in:fade={{ duration: 160 }}>
 						<Button
 							size="icon"
 							ariaLabel="Search Journey entries"
@@ -1053,6 +1076,8 @@
 		{#if entrySaveError}<p class="save-error" role="alert">{entrySaveError}</p>{/if}
 	</Workspace>
 
+	<!-- Wide windows: one line across the top marks off the side panels, in place of two side lines. -->
+	<div class="top-rule" aria-hidden="true"></div>
 	<aside class="side-gallery" aria-label="Photos sidebar">
 		<JourneyGallery entries={savedEntries.filter((entry) => !entry.deletedAt)} onOpen={openEntry} />
 	</aside>
@@ -1160,6 +1185,7 @@
 			onPlaceChange={changeEntryPlace}
 			onPhotosAdded={(ids) => (screenPhotos = [...screenPhotos, ...ids])}
 			onPhotoError={showStatusNotice}
+			onOpened={() => (screenReady = true)}
 			onClosed={finishEditingEntry}
 		/>
 	{/if}
@@ -1229,6 +1255,9 @@
 
 	.navbar-tools {
 		gap: var(--space-1);
+	}
+	.navbar-fade {
+		display: inline-flex;
 	}
 	.navbar-tools :global(svg) {
 		width: 1.25rem;
@@ -1352,18 +1381,27 @@
 	.side-gallery {
 		left: 0;
 		width: 18rem;
-		border-right: 1px solid var(--color-border);
 	}
 
 	.side-today {
 		right: 0;
 		width: 17rem;
-		border-left: 1px solid var(--color-border);
+	}
+
+	.top-rule {
+		position: absolute;
+		top: calc(max(var(--space-3), env(safe-area-inset-top)) + 2rem + var(--space-3));
+		right: 0;
+		left: 0;
+		display: none;
+		height: 1px;
+		background: var(--color-border);
 	}
 
 	@media (min-width: 1320px) {
 		.side-gallery,
-		.side-today {
+		.side-today,
+		.top-rule {
 			display: block;
 		}
 
