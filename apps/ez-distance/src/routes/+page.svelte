@@ -196,8 +196,9 @@
 	$effect(() => {
 		const next = net;
 		const key = `${activeId}\n${signature(next)}`;
-		if (!loaded || key === laidOut) return;
+		// A layout still waiting is for text or a page that is no longer on screen.
 		clearTimeout(layoutTimer);
+		if (!loaded || key === laidOut) return;
 		layoutTimer = setTimeout(() => {
 			laidOut = key;
 			relayout(next);
@@ -250,6 +251,7 @@
 		selected = null;
 		focusGroup = null;
 		cancelAnimationFrame(frame);
+		clearTimeout(layoutTimer);
 		if (next) {
 			window.localStorage.setItem(PAGE_KEY, next.id);
 			// Places anyone without a saved spot before the first paint, keeping the rest.

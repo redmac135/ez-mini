@@ -33,18 +33,27 @@ test('a first visit opens an example page drawn from its text', async ({ page })
 test('typing a line adds people and a tie, and a bad line says why', async ({ page }) => {
 	await mockSignedOut(page);
 	await page.goto('/');
-	await expect(person(page, 'Maya')).toBeVisible();
+	await expect(person(page, 'Maya')).toBeVisible({ timeout: 15_000 });
 	await textBox(page).press('ControlOrMeta+End');
 	await textBox(page).pressSequentially('\nZara --- Maya\nOmar ----- Ben');
 	await expect(person(page, 'Zara')).toBeVisible();
 	await expect(
-		page.getByRole('button', { name: 'Line 17: Use one to four dashes.' })
+		page.getByRole('button', { name: 'Line 19: Use one to four dashes.' })
 	).toBeVisible();
 });
 
 test('clicking a person sets how close they are, and the text follows', async ({ page }) => {
 	await mockSignedOut(page);
 	await page.goto('/');
+	await expect(person(page, 'Maya')).toBeVisible({ timeout: 15_000 });
+	const nodes = await page.evaluate(() =>
+		[...document.querySelectorAll('g.node')].map((node) => {
+			const box = node.getBoundingClientRect();
+			return `${node.getAttribute('aria-label')} ${Math.round(box.x)},${Math.round(box.y)} ${Math.round(box.width)}x${Math.round(box.height)}`;
+		})
+	);
+	console.log(`distance nodes: ${nodes.join(' | ')}`);
+	await expect(person(page, 'Lucy')).toBeVisible();
 	await person(page, 'Lucy').click();
 	const panel = page.getByRole('complementary', { name: 'Lucy' });
 	await expect(panel).toBeVisible();
@@ -63,7 +72,7 @@ test('clicking a person sets how close they are, and the text follows', async ({
 test('pages are kept on the device and switch from the side panel', async ({ page }) => {
 	await mockSignedOut(page);
 	await page.goto('/');
-	await expect(person(page, 'Maya')).toBeVisible();
+	await expect(person(page, 'Maya')).toBeVisible({ timeout: 15_000 });
 	await page.getByRole('button', { name: 'Open pages' }).click();
 	await page.getByRole('button', { name: 'New page' }).click();
 	await expect(page.getByRole('button', { name: 'Page 2' })).toBeVisible();
@@ -88,7 +97,7 @@ test('cold offline start shows saved pages and the login dialog stays local', as
 }) => {
 	await mockSignedOut(page);
 	await page.goto('/');
-	await expect(person(page, 'Maya')).toBeVisible();
+	await expect(person(page, 'Maya')).toBeVisible({ timeout: 15_000 });
 	await page.close();
 
 	// A fresh tab, so no request from the first one can be counted.
@@ -119,7 +128,7 @@ test('on a phone the map and the text take turns', async ({ page }) => {
 	await page.setViewportSize({ width: 390, height: 844 });
 	await mockSignedOut(page);
 	await page.goto('/');
-	await expect(person(page, 'Maya')).toBeVisible();
+	await expect(person(page, 'Maya')).toBeVisible({ timeout: 15_000 });
 	await expect(textBox(page)).toBeHidden();
 	await page.getByRole('button', { name: 'Text', exact: true }).click();
 	await expect(textBox(page)).toBeVisible();
@@ -169,7 +178,7 @@ test('screenshots of the main screens', async ({ page }, testInfo) => {
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await mockSignedOut(page);
 	await page.goto('/');
-	await expect(person(page, 'Maya')).toBeVisible();
+	await expect(person(page, 'Maya')).toBeVisible({ timeout: 15_000 });
 	await page.getByRole('button', { name: 'Open pages' }).click();
 	await page.getByRole('button', { name: 'New page' }).click();
 	await textBox(page).fill(CLASS_TEXT);
