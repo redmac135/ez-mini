@@ -497,7 +497,7 @@ test('one undecodable stored update is skipped instead of blocking every append'
 
 test('oversized page text is rejected before append', async () => {
 	const update = editOf(seedState('hello'), (doc) =>
-		doc.getText('title').insert(0, 'x'.repeat(49))
+		doc.getText('title').insert(0, 'x'.repeat(4_097))
 	);
 	const calls = mockSupabase(() => pageDoc());
 	const response = await call(`/pages/${PAGE_ID}/doc`, {
@@ -509,6 +509,36 @@ test('oversized page text is rejected before append', async () => {
 		calls.map((entry) => entry.rpc),
 		['get_page_doc']
 	);
+});
+
+test('issue 69: two people renaming a page at once still sync, with the title clipped', async () => {
+	// Each rename replaces the title text, so concurrent renames merge side by side.
+	const base = seedState('hello');
+	const first = editOf(base, (doc) => {
+		doc.clientID = 1;
+		doc.getText('title').insert(0, 'Quarterly planning notes for the team');
+	});
+	const second = editOf(base, (doc) => {
+		doc.clientID = 2;
+		doc.getText('title').insert(0, 'Planning, second draft from Sam');
+	});
+	const merged = new Y.Doc();
+	Y.applyUpdate(merged, base);
+	Y.applyUpdate(merged, first);
+	const calls = mockSupabase(({ rpc }) => {
+		if (rpc === 'get_page_doc') {
+			return pageDoc({ head_seq: '1', snapshot: b64(Y.encodeStateAsUpdate(merged)) });
+		}
+		if (rpc === 'append_page_update') return { seq: '2', revision: 4 };
+		return { retry: false, head_seq: '2', revision: 5 };
+	});
+	const response = await call(`/pages/${PAGE_ID}/doc`, {
+		method: 'POST',
+		body: { update: b64(second), client_id: 2 }
+	});
+	assert.equal(response.status, 200);
+	const projection = calls.find((entry) => entry.rpc === 'project_page_doc')!;
+	assert.ok(String(projection.body.p_title).length <= 48);
 });
 
 test('the doorbell topic needs a configured secret and read access', async () => {

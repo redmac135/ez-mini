@@ -208,6 +208,57 @@ test('a page written offline is created on the server and reaches the account on
 	phone.closeAll();
 });
 
+test('issue 69: a page the server refuses as too large stays on the device and does not stop the rest', async () => {
+	const server = new FakeBlankServer();
+	server.maxContentLength = 20;
+	const laptop = device(server, 'ann');
+	const tab = laptop.tab();
+	await tab.ws.hydrate();
+	const big = tab.ws.createDraft();
+	type(tab.ws, big, 'a page that is longer than the limit');
+	const small = tab.ws.createDraft();
+	type(tab.ws, small, 'short page');
+	await tab.ws.flush();
+
+	await tab.sync.syncAll();
+	await settle();
+	assert.equal(server.text(small), 'short page', 'the other page still synced');
+	assert.equal(tab.ws.page(big)?.pending, true, 'the long page keeps its edits');
+	assert.deepEqual(tab.sync.state.oversized, [big]);
+	assert.equal(tab.sync.state.error, null, 'the pass itself did not fail');
+
+	// Shortened below the limit, it syncs and is no longer marked.
+	type(tab.ws, big, 'now short');
+	await tab.ws.flush();
+	await tab.sync.pushPage(big);
+	assert.equal(server.text(big), 'now short');
+	assert.deepEqual(tab.sync.state.oversized, []);
+	laptop.closeAll();
+});
+
+test('issue 69: an error from one failed request clears once a later request works', async () => {
+	const server = new FakeBlankServer();
+	const laptop = device(server, 'ann');
+	const tab = laptop.tab();
+	await tab.ws.hydrate();
+	const id = tab.ws.createDraft();
+	type(tab.ws, id, 'first');
+	await tab.ws.flush();
+	await tab.sync.syncAll();
+
+	server.offline = true;
+	type(tab.ws, id, 'first and second');
+	await tab.ws.flush();
+	await tab.sync.syncNow();
+	assert.notEqual(tab.sync.state.error, null);
+
+	server.offline = false;
+	await tab.sync.pushPage(id);
+	assert.equal(tab.sync.state.error, null, 'syncing works again, so no error is shown');
+	assert.equal(server.text(id), 'first and second');
+	laptop.closeAll();
+});
+
 test('edits made offline on two devices merge instead of one replacing the other', async () => {
 	const server = new FakeBlankServer();
 	const laptop = device(server, 'ann');

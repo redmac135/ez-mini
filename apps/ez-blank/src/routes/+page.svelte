@@ -197,6 +197,8 @@
 	const SIDEBAR_SWIPE_MAX_Y = 42;
 	const PREFERENCES_KEY = 'preferences';
 	const PROMPTED_IMPORT_KEY = 'promptedAnonymousImport';
+	const OVERSIZED_PAGE_MESSAGE =
+		'This page is too long to sync, so it is kept on this device. Other pages still sync.';
 
 	// ---------------------------------------------------------------------------------------
 	// Collaborators: other tabs of this browser, and people in the page's live room.
@@ -418,6 +420,8 @@
 	// activePageId is passed in, not read inside, so the reactive statement reruns when it changes:
 	// otherwise the pre-hydration editor is keyed '' and remounts, dropping typing, once the id is set.
 	$: shownPage = activePage ?? placeholderPage(snapshot, preHydration, activePageId);
+	// Whether the page on screen is one the server refused depends on which page that is.
+	$: if (shownPage) updateSyncStatus();
 	$: visiblePages = pages;
 	$: activeText = shownPage.content;
 	$: hasDocumentContent = activeText.length > 0;
@@ -603,13 +607,19 @@
 			appSyncStatus = networkOnline ? 'saved_locally' : 'offline';
 			return;
 		}
+		const oversized = !!state?.oversized.includes(shownPage.id);
 		if (!networkOnline) appSyncStatus = 'offline';
 		else if (state?.updateRequired) appSyncStatus = 'update_required';
 		else if (state?.running) appSyncStatus = 'syncing';
-		else if (state?.error) appSyncStatus = 'error';
+		else if (state?.error || oversized) appSyncStatus = 'error';
 		else appSyncStatus = pendingCount > 0 ? 'saved_locally' : 'synced';
-		authMessage =
-			state?.error && networkOnline ? getErrorMessage(state.error, 'Unable to sync pages.') : '';
+		authMessage = !networkOnline
+			? ''
+			: state?.error
+				? getErrorMessage(state.error, 'Unable to sync pages.')
+				: oversized
+					? OVERSIZED_PAGE_MESSAGE
+					: '';
 		void refreshInactiveUnsynced();
 	}
 
