@@ -364,7 +364,7 @@ test('the calendar only scrolls the timeline, and an empty day offers to write f
 	const emptyDay = page.locator(`.day-group[data-date="${yesterday}"]`);
 	await expect(emptyDay).toContainText('Nothing written this day');
 	await expect(page.getByRole('button', { name: 'Back to today' })).toBeVisible();
-	await emptyDay.getByRole('button', { name: 'Write for it' }).click();
+	await emptyDay.getByRole('button', { name: 'Add entry' }).click();
 	await expect(page.getByRole('button', { name: /^For Yesterday/ })).toBeVisible();
 	await page.getByRole('button', { name: 'Close new entry' }).click();
 	await expect(page.locator('.entry-editor')).toHaveCount(0);

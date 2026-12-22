@@ -30,6 +30,7 @@
 		onPlaceChange = () => {},
 		onPhotosAdded = () => {},
 		onPhotoError = () => {},
+		onOpened = () => {},
 		onClosed = () => {}
 	}: {
 		/** Null for a new entry. */
@@ -51,6 +52,8 @@
 		/** Photo ids added here, so the page can bin any that don't make it into the saved text. */
 		onPhotosAdded?: (ids: string[]) => void;
 		onPhotoError?: (message: string) => void;
+		/** The screen has finished growing; the top bar's controls come in after it. */
+		onOpened?: () => void;
 		onClosed?: () => void;
 	} = $props();
 
@@ -86,6 +89,15 @@
 		await tick();
 		const to = readBounds(surface);
 		animation = animateBounds(surface, from, to);
+		if (animation) {
+			try {
+				await animation.finished;
+			} catch {
+				// Closed before it finished opening.
+				return;
+			}
+		}
+		if (!closeStarted) onOpened();
 	});
 
 	$effect(() => {
