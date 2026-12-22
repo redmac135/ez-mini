@@ -36,8 +36,21 @@
 	let camera = $state({ x: 0, y: 0, scale: 1 });
 	let lastFit = '';
 
+	/**
+	 * Layouts come out wide. On a tall screen, such as a phone held upright, the map is drawn a
+	 * quarter turn round so it fills the screen; saved positions stay as they are.
+	 */
+	const turned = $derived(height > width * 1.2);
+	const turn = (p: Point): Point => ({ x: -p.y, y: p.x });
+	const unturn = (p: Point): Point => (turned ? { x: p.y, y: -p.x } : p);
+	const shown = $derived.by(() => {
+		if (!turned) return positions;
+		const out: Positions = {};
+		for (const [id, p] of Object.entries(positions)) out[id] = turn(p);
+		return out;
+	});
 	const scene = $derived(
-		buildScene(net, positions, { focus: selected, focusGroup, groupStyle, suggest })
+		buildScene(net, shown, { focus: selected, focusGroup, groupStyle, suggest })
 	);
 	const viewBox = $derived(
 		[
@@ -51,14 +64,18 @@
 	);
 
 	export function fit() {
-		const box = bounds(positions, 70);
+		const box = bounds(shown, 70);
 		const scale = Math.min(width / box.w, height / box.h, 1.4);
 		camera = { x: box.x + box.w / 2, y: box.y + box.h / 2, scale: Math.max(scale, 0.15) };
 	}
 
+	let lastTurned = false;
 	$effect(() => {
-		if (fitKey !== lastFit && Object.keys(positions).length && width > 0) {
-			lastFit = fitKey;
+		const key = fitKey;
+		const isTurned = turned;
+		if ((key !== lastFit || isTurned !== lastTurned) && Object.keys(shown).length && width > 0) {
+			lastFit = key;
+			lastTurned = isTurned;
 			fit();
 		}
 	});
@@ -69,7 +86,7 @@
 		const id = selected;
 		if (id === lastSelected) return;
 		lastSelected = id;
-		const p = id ? positions[id] : undefined;
+		const p = id ? shown[id] : undefined;
 		if (!p) return;
 		const halfW = width / 2 / camera.scale - 60 / camera.scale;
 		const halfH = height / 2 / camera.scale - 40 / camera.scale;
@@ -107,7 +124,7 @@
 		event.stopPropagation();
 		svg?.setPointerCapture(event.pointerId);
 		const at = toWorld(event.clientX, event.clientY);
-		const p = positions[id] ?? at;
+		const p = shown[id] ?? at;
 		gesture = {
 			kind: 'node',
 			id,
@@ -175,7 +192,7 @@
 		gesture.moved = true;
 		if (gesture.kind === 'node') {
 			const at = toWorld(event.clientX, event.clientY);
-			onDrag(gesture.id, { x: at.x + gesture.offset.x, y: at.y + gesture.offset.y });
+			onDrag(gesture.id, unturn({ x: at.x + gesture.offset.x, y: at.y + gesture.offset.y }));
 		} else {
 			camera = {
 				...gesture.camera,
@@ -194,7 +211,7 @@
 		if (done.kind === 'node') {
 			if (done.moved) {
 				const at = toWorld(event.clientX, event.clientY);
-				onDrop(done.id, { x: at.x + done.offset.x, y: at.y + done.offset.y });
+				onDrop(done.id, unturn({ x: at.x + done.offset.x, y: at.y + done.offset.y }));
 			} else onSelect(selected === done.id ? null : done.id);
 		} else if (done.kind === 'group') {
 			if (!done.moved) onSelectGroup(focusGroup === done.id ? null : done.id);
