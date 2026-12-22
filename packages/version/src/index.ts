@@ -6,7 +6,7 @@
  */
 
 /** Release version of every deployed app and the API Worker. Each release is tagged `v<version>`. */
-export const RELEASE_VERSION = '0.2.13';
+export const RELEASE_VERSION = '0.2.14';
 
 /**
  * Default wire protocol between app clients and the API: what a client that does not name a
@@ -25,7 +25,7 @@ export const MIN_SYNC_PROTOCOL_VERSION = 1;
 export const LEGACY_SYNC_PROTOCOL_VERSION = 1;
 
 /** Newest supabase/migrations file this release's API Worker requires. */
-export const DATABASE_MIGRATION = '20261224000000_blank_folders';
+export const DATABASE_MIGRATION = '20261225000000_blank_folders';
 
 /** Request header naming the calling app and its release, such as `blank@0.1.0`. */
 export const CLIENT_HEADER = 'x-ez-client';
@@ -53,7 +53,7 @@ export const CLIENT_UNSUPPORTED_CODE = 'client_unsupported';
 /** Error code for a client whose protocol is newer than the deployed API. */
 export const API_OUTDATED_CODE = 'api_outdated';
 
-export type ClientApp = 'blank' | 'repeat' | 'journey' | 'connect';
+export type ClientApp = 'blank' | 'repeat' | 'journey' | 'connect' | 'distance';
 
 export interface SyncProtocolPolicy {
 	current: number;
@@ -83,7 +83,8 @@ export const APP_SYNC_PROTOCOLS: Record<ClientApp, SyncProtocolPolicy> = {
 	blank: { current: 4, minimum: 4 },
 	repeat: { current: SYNC_PROTOCOL_VERSION, minimum: MIN_SYNC_PROTOCOL_VERSION },
 	journey: { current: SYNC_PROTOCOL_VERSION, minimum: MIN_SYNC_PROTOCOL_VERSION },
-	connect: { current: SYNC_PROTOCOL_VERSION, minimum: SYNC_PROTOCOL_VERSION }
+	connect: { current: SYNC_PROTOCOL_VERSION, minimum: SYNC_PROTOCOL_VERSION },
+	distance: { current: SYNC_PROTOCOL_VERSION, minimum: SYNC_PROTOCOL_VERSION }
 };
 
 /** The policy for the app a request claims to come from, or the default for any other. */

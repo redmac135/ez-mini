@@ -1,0 +1,58 @@
+/* Shared pieces of the distance screens. Built from @ez/design tokens. */
+
+body {
+	--dt-surface: var(--color-bg);
+	--dt-line: var(--color-fg);
+	--dt-leader: var(--color-warning);
+}
+
+body[data-theme='dark'] {
+	--color-border: rgb(255 255 255 / 26%);
+	--color-subtle: rgb(241 241 236 / 68%);
+	--color-muted: rgb(241 241 236 / 82%);
+	--color-hover: rgb(255 255 255 / 9%);
+	--dt-surface: #1a1c1e;
+}
+
+.dt-icon-button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex: none;
+	width: 2.5rem;
+	height: 2.5rem;
+	padding: 0;
+	border: 0;
+	border-radius: var(--radius-1);
+	background: transparent;
+	color: inherit;
+	cursor: pointer;
+}
+
+.dt-icon-button:hover {
+	background: var(--color-hover);
+}
+
+.dt-icon-button:focus-visible,
+.dt-text-button:focus-visible {
+	outline: 2px solid var(--color-fg);
+	outline-offset: 1px;
+}
+
+.dt-text-button {
+	padding: var(--space-2) var(--space-1);
+	border: 0;
+	background: transparent;
+	color: var(--color-muted);
+	font: inherit;
+	font-size: var(--font-size-sm);
+	cursor: pointer;
+}
+
+.dt-text-button:hover {
+	color: var(--color-fg);
+}
+
+.dt-muted {
+	color: var(--color-subtle);
+}

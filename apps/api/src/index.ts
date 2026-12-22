@@ -36,6 +36,7 @@ import {
 import { handlePageShares, isPageSharePath } from './pages/shares.ts';
 import { handlePageLive, isPageLivePath, liveVersionHeaders } from './pages/live.ts';
 import { handleConnect } from './connect/routes.ts';
+import { handleDistance } from './distance/routes.ts';
 import { handleJourney } from './journey/routes.ts';
 import { handleRepeat } from './repeat/routes.ts';
 import { handleSettings } from './settings/routes.ts';
@@ -192,6 +193,9 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
 		if (path === '/connect/records') {
 			return json(await handleConnect(request, env, context, path), { headers: responseHeaders });
 		}
+		if (path === '/distance/pages') {
+			return json(await handleDistance(request, env, context, path), { headers: responseHeaders });
+		}
 		if (isPhotoPath(path)) {
 			return await handlePhoto(request, env, context, path, responseHeaders);
 		}
@@ -225,6 +229,7 @@ function isSyncPath(path: string) {
 		path === '/folders' ||
 		path.startsWith('/journey/') ||
 		path.startsWith('/repeat/') ||
-		path.startsWith('/connect/')
+		path.startsWith('/connect/') ||
+		path.startsWith('/distance/')
 	);
 }
