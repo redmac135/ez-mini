@@ -13,7 +13,7 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 | Apps               | 0.2.13                                     |
 | API Worker         | 0.2.13                                     |
 | Sync protocol      | 2 (oldest supported: 1)                    |
-| Database migration | `20261223000000_journey_entry_place_id`    |
+| Database migration | `20261224000000_blank_folders`             |
 | Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1 |
 
 - blank: two people renaming a page at once no longer shows "Page is too large to sync." A page the server really refuses stays on the device with its edits and says so, and the rest of the account keeps syncing. A sync error clears as soon as a later push or pull works (#69).

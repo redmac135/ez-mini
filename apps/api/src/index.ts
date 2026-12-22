@@ -39,6 +39,7 @@ import { handleConnect } from './connect/routes.ts';
 import { handleJourney } from './journey/routes.ts';
 import { handleRepeat } from './repeat/routes.ts';
 import { handleSettings } from './settings/routes.ts';
+import { FOLDERS_PATH, handleFolders } from './pages/folders.ts';
 import { handlePhoto, isPhotoPath, isPhotoUpload } from './photos/routes.ts';
 import { handlePlaces, isPlacesPath } from './places/routes.ts';
 import { handleCities, isCityPath } from './places/cities.ts';
@@ -179,6 +180,9 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
 		if (path === '/settings') {
 			return json(await handleSettings(request, env, context), { headers: responseHeaders });
 		}
+		if (path === FOLDERS_PATH) {
+			return json(await handleFolders(request, env, context), { headers: responseHeaders });
+		}
 		if (path === '/journey/entries') {
 			return json(await handleJourney(request, env, context, path), { headers: responseHeaders });
 		}
@@ -218,6 +222,7 @@ function isSyncPath(path: string) {
 		path.startsWith('/pages/') ||
 		path.startsWith('/links/') ||
 		path === '/settings' ||
+		path === '/folders' ||
 		path.startsWith('/journey/') ||
 		path.startsWith('/repeat/') ||
 		path.startsWith('/connect/')
