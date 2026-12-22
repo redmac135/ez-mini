@@ -71,3 +71,9 @@ export function splitPhotoText(
 function defaultRandom(bytes: Uint8Array) {
 	return crypto.getRandomValues(bytes);
 }
+
+/** Photos that were in `before` and are not in `after`, for binning once `after` is saved. */
+export function removedPhotoIds(before: string, after: string): string[] {
+	const kept = new Set(findPhotoRefs(after).map((ref) => ref.id));
+	return [...new Set(findPhotoRefs(before).map((ref) => ref.id))].filter((id) => !kept.has(id));
+}

@@ -44,3 +44,17 @@ test('bad values are refused', () => {
 		ApiError
 	);
 });
+
+test('a place can carry its Google place id', () => {
+	const entry = normalizeJourneyEntryPayload(
+		{ ...base, place: 'Café Tati', place_id: 'ChIJN1t_tDeuEmsRUsoyG83frY4' },
+		'user-a'
+	);
+	assert.equal(entry.place_id, 'ChIJN1t_tDeuEmsRUsoyG83frY4');
+	assert.throws(
+		() => normalizeJourneyEntryPayload({ ...base, place: 'x', place_id: 'not an id!' }, 'user-a'),
+		ApiError
+	);
+	const cleared = normalizeJourneyEntryPayload({ ...base, place: '', place_id: 'abc' }, 'user-a');
+	assert.equal(cleared.place_id, null);
+});

@@ -5,6 +5,8 @@ export type JourneyEntry = {
 	createdAt: string;
 	/** Where it happened, as typed; null or missing when untagged. */
 	place?: string | null;
+	/** Google place id when the place was picked from search, so a map can find it later. */
+	placeId?: string | null;
 	/** When it was actually written, only for an entry written for an earlier day. */
 	writtenAt?: string | null;
 };

@@ -22,4 +22,27 @@
 	};
 </script>
 
-<Story name="Expanding a timeline entry" args={{ entry, sourceBounds, editorState }} />
+<Story
+	name="Expanding a timeline entry"
+	args={{
+		entry,
+		sourceBounds,
+		editorState,
+		day: '2026-10-14',
+		today: '2026-10-15',
+		place: { name: 'Trinity Bellwoods Park', placeId: null }
+	}}
+/>
+
+<Story
+	name="A new entry, placed where you are"
+	args={{
+		entry: null,
+		sourceBounds,
+		editorState: { text: '', selectionStart: 0, selectionEnd: 0 },
+		day: '2026-10-15',
+		today: '2026-10-15',
+		place: { name: 'Toronto', placeId: null },
+		placeAuto: true
+	}}
+/>

@@ -3,6 +3,7 @@
 /* Menus, popovers and the map's panel sit on this, a step above the page in dark mode. */
 body {
 	--ec-surface: var(--color-bg);
+	--add-menu-surface: var(--ec-surface);
 }
 
 /*
@@ -15,6 +16,7 @@ body[data-theme='dark'] {
 	--color-muted: rgb(241 241 236 / 82%);
 	--color-hover: rgb(255 255 255 / 9%);
 	--ec-surface: #1a1c1e;
+	--add-menu-surface: var(--ec-surface);
 }
 
 .ec-screen {

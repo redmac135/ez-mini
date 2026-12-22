@@ -271,6 +271,9 @@ importers:
       '@ez/design':
         specifier: workspace:*
         version: link:../../packages/design
+      '@ez/places':
+        specifier: workspace:*
+        version: link:../../packages/places
       '@ez/sync':
         specifier: workspace:*
         version: link:../../packages/sync
@@ -302,6 +305,9 @@ importers:
       '@ez/media':
         specifier: workspace:*
         version: link:../../packages/media
+      '@ez/places':
+        specifier: workspace:*
+        version: link:../../packages/places
       '@ez/sync':
         specifier: workspace:*
         version: link:../../packages/sync
@@ -368,6 +374,8 @@ importers:
         version: 5.55.5(@typescript-eslint/types@8.59.1)
 
   packages/media: {}
+
+  packages/places: {}
 
   packages/sync: {}
 

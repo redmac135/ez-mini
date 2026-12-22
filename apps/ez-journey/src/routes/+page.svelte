@@ -12,10 +12,11 @@
 	} from '@ez/sync';
 	import { onMount } from 'svelte';
 	import { SvelteDate, SvelteMap } from 'svelte/reactivity';
-	import { Editor, type EditorState } from '@ez/editor';
+	import type { EditorState } from '@ez/editor';
 	import {
 		AccountDialogs,
 		AccountLoading,
+		AddButton,
 		AppShell,
 		Button,
 		ConfirmModal,
@@ -27,16 +28,8 @@
 		ToastStack,
 		createToastController
 	} from '@ez/ui';
-	import {
-		addJourneyPhotos,
-		auth,
-		fetchLifeLog,
-		journeyApi,
-		photoLibrary,
-		resolveJourneyImage,
-		setPhotoUploadsAllowed
-	} from '$lib/api';
-	import { photoMarkdown } from '@ez/media';
+	import { auth, fetchLifeLog, journeyApi, photoLibrary, setPhotoUploadsAllowed } from '$lib/api';
+	import { findPhotoRefs, photoMarkdown, PHOTO_SCHEME } from '@ez/media';
 	import JourneyGallery from '../lib/JourneyGallery.svelte';
 	import JourneyMemory from '../lib/JourneyMemory.svelte';
 	import JourneyQuickPhoto from '../lib/JourneyQuickPhoto.svelte';
@@ -55,14 +48,18 @@
 		writeTimelineSources
 	} from '../lib/journey/life-log-store';
 	import { onThisDay } from '../lib/journey/memories';
+	import {
+		currentCity,
+		currentPosition,
+		rememberPlace,
+		type EntryPlace,
+		type Position
+	} from '../lib/journey/places';
 	import JourneyEntryEditor from '../lib/JourneyEntryEditor.svelte';
 	import JourneyTimeline from '../lib/JourneyTimeline.svelte';
 	import JourneyCalendar from '../lib/JourneyCalendar.svelte';
 	import {
-		animateBounds,
-		clearFixedBounds,
 		readBounds,
-		setFixedBounds,
 		type ElementBounds,
 		type JourneyEntry,
 		type StoredJourneyEntry
@@ -73,14 +70,12 @@
 	import {
 		journeyDateKey,
 		journeyEntryDateKey,
-		journeyEntryForDate,
 		loadEntriesThroughDate,
 		nextLocalDayStart,
 		searchJourneyEntries
 	} from '../lib/journey/navigation';
 
 	const EMPTY_STATE: EditorState = { text: '', selectionStart: 0, selectionEnd: 0 };
-	const VISIBLE_EDITOR_LINES = 3;
 	const syncController = createSyncController({ delayMs: 2500, runSync: executeSync });
 	type LoadedJourneyPage = EntryPage & {
 		promptAnonymousImport?: boolean;
@@ -145,36 +140,40 @@
 	});
 	let accountState = $state(account.getState());
 
-	let editorState = $state<EditorState>(EMPTY_STATE);
-	let editorInstance = $state(0);
-	let expanded = $state(false);
-	let overExpandThreshold = false;
-	let composer: HTMLElement;
-	let composerSlot: HTMLElement;
-	let composerAnimation: Animation | undefined;
+	/** The entry screen: a new entry (`entryBeingEdited` null) or one opened from the timeline. */
+	let screenOpen = $state(false);
 	let entryBeingEdited = $state<JourneyEntry | null>(null);
 	let entrySourceBounds = $state<ElementBounds | null>(null);
 	let entryEditorState = $state<EditorState>(EMPTY_STATE);
 	let entryEditorClosing = $state(false);
+	let entryDay = $state(journeyDateKey(new Date()));
+	let entryPlace = $state<EntryPlace | null>(null);
+	let entryPlaceAuto = $state(false);
+	/** Photo ids added on the entry screen, so any left out of the saved text can be binned. */
+	let screenPhotos: string[] = [];
+	let entryScreen = $state<{ pickPhotos(): void }>();
+	let position = $state<Position | null>(null);
+	let city = $state<EntryPlace | null>(null);
+	/** Bumps each time a screen opens, so a slow location answer can't fill a later one. */
+	let placeRequest = 0;
 	let discardEntryConfirmationOpen = $state(false);
 	let menuOpen = $state(false);
 	let calendarOpen = $state(false);
 	let searchOpen = $state(false);
 	let searchQuery = $state('');
 	let savedEntries = $state<StoredJourneyEntry[]>([]);
-	let selectedDate = $state(journeyDateKey(new Date()));
+	/** The day the calendar last jumped to; null while the timeline starts at today. */
+	let jumpedDay = $state<string | null>(null);
 	let searchInput = $state<HTMLInputElement>();
 	let toastNotices = $state<Array<{ id: number; message: string }>>([]);
 	const toastController = createToastController((notices) => (toastNotices = notices));
 	let theme = $state<'light' | 'dark'>('light');
-	let pageScrolled = $state(false);
 	let submittedEntries = $state<StoredJourneyEntry[]>([]);
 	let nextEntryCursor = $state<EntryCursor | null>(null);
 	let newerEntryCursor = $state<EntryCursor | null>(null);
 	let loadingOlderEntries = $state(false);
 	let timelinePageLoad: Promise<void> | null = null;
 	let dateSelectionToken = 0;
-	let timelineScroll: HTMLDivElement;
 	let loadSentinel: HTMLDivElement;
 	let newerLoadSentinel: HTMLDivElement;
 	let syncBusy = $state(false);
@@ -185,32 +184,18 @@
 	let syncStatus = $state<AppSyncStatus>('synced');
 	let now = $state(new Date());
 	let todayKey = $derived(journeyDateKey(now));
-	let composerPlace = $state('');
-	let entryPlace = $state('');
-	let daySheetOpen = $state(false);
 	let galleryOpen = $state(false);
 	let sourcesOpen = $state(false);
 	let quickPhotoFile = $state<File | null>(null);
 	let quickPhotoBusy = $state(false);
 	let quickPhotoError = $state('');
+	let quickPlace = $state<EntryPlace | null>(null);
+	let quickPlaceAuto = $state(false);
 	let lifeLog = $state<LifeLogSnapshot | null>(null);
 	let timelineSources = $state<TimelineSources>(readTimelineSources());
-	let composerEditor = $state<{ insertLines(lines: string[]): void }>();
-	let composerPhotoInput = $state<HTMLInputElement>();
-	let cameraInput = $state<HTMLInputElement>();
+	let photoPickInput = $state<HTMLInputElement>();
 	let lifeLogRequest = 0;
-	const dayFormat = new Intl.DateTimeFormat(undefined, {
-		weekday: 'short',
-		month: 'short',
-		day: 'numeric'
-	});
-	let composerDateLabel = $derived(
-		selectedDate === todayKey
-			? 'Today'
-			: selectedDate === journeyDateKey(new Date(now.getTime() - 86_400_000))
-				? 'Yesterday'
-				: dayFormat.format(new Date(`${selectedDate}T12:00:00`))
-	);
+
 	let lifeLogItems = $derived(lifeLog ? buildLifeLog(lifeLog, timelineSources) : []);
 	/** Rows from repeat and connect, kept to the stretch of days the loaded entries cover. */
 	let timelineLogs = $derived.by(() => {
@@ -264,7 +249,7 @@
 					void loadNewerEntries();
 				}
 			},
-			{ root: timelineScroll, rootMargin: '320px' }
+			{ rootMargin: '320px' }
 		);
 		if (loadSentinel) pageObserver.observe(loadSentinel);
 		if (newerLoadSentinel) pageObserver.observe(newerLoadSentinel);
@@ -298,152 +283,90 @@
 		window.localStorage.setItem('ez-journey-theme', theme);
 	}
 
-	function handleEditorChange(nextState: EditorState) {
-		editorState = nextState;
-		const nextOverThreshold = shouldExpandAtCursor();
-
-		if (nextOverThreshold && !overExpandThreshold) {
-			setExpanded(true);
-			menuOpen = false;
-		} else if (!nextOverThreshold && expanded) {
-			setExpanded(false);
-		}
-
-		overExpandThreshold = nextOverThreshold;
+	/** Fills in the city you're in, unless a place was picked or removed meanwhile. */
+	async function locate(apply: (place: EntryPlace) => void) {
+		const request = ++placeRequest;
+		position = await currentPosition();
+		city = await currentCity(position);
+		if (request === placeRequest && city) apply(city);
 	}
 
-	function shouldExpandAtCursor() {
-		const editable = composer?.querySelector<HTMLElement>('.editable');
-		const selection = window.getSelection();
-		if (!editable || !selection?.rangeCount || !selection.anchorNode) return false;
-		if (!editable.contains(selection.anchorNode)) return false;
-
-		const range = selection.getRangeAt(0).cloneRange();
-		range.collapse(true);
-		const anchor =
-			selection.anchorNode instanceof HTMLElement
-				? selection.anchorNode
-				: selection.anchorNode.parentElement;
-		const line = anchor?.closest<HTMLElement>('.line');
-		const rangeTop = range.getBoundingClientRect().top;
-		const cursorTop =
-			line && !line.textContent?.trim()
-				? line.getBoundingClientRect().top
-				: rangeTop || line?.getBoundingClientRect().top || 0;
-
-		const styles = getComputedStyle(editable);
-		const contentTop = editable.getBoundingClientRect().top + Number.parseFloat(styles.paddingTop);
-		const lineHeight = Number.parseFloat(styles.lineHeight);
-		return cursorTop >= contentTop + lineHeight * VISIBLE_EDITOR_LINES - 2;
-	}
-
-	function minimize() {
-		setExpanded(false);
-	}
-
-	function handleEditorFocus(focused: boolean) {
-		if (focused && shouldExpandAtCursor()) setExpanded(true);
-	}
-
-	function setExpanded(nextExpanded: boolean) {
-		if (expanded === nextExpanded) return;
-
-		composerAnimation?.cancel();
-		if (composer.style.position === 'fixed' && !expanded) clearFixedBounds(composer);
-		const from = readBounds(composer);
-
-		if (nextExpanded) {
-			setFixedBounds(composer, from);
-			expanded = true;
-			requestAnimationFrame(() => {
-				clearFixedBounds(composer);
-				const to = readBounds(composer);
-				composerAnimation = animateBounds(composer, from, to);
-			});
-			return;
-		}
-
-		setFixedBounds(composer, from);
-		expanded = false;
-		requestAnimationFrame(() => {
-			const to = readBounds(composerSlot);
-			composerAnimation = animateBounds(composer, from, to);
-			if (composerAnimation) {
-				composerAnimation.onfinish = () => {
-					if (!expanded) clearFixedBounds(composer);
-					composerAnimation = undefined;
-				};
-			} else {
-				clearFixedBounds(composer);
+	/** A new entry for `day`, growing out of the Add button. */
+	function openNewEntry(day = todayKey) {
+		const width = Math.min(window.innerWidth - 32, 220);
+		entryBeingEdited = null;
+		entrySourceBounds = {
+			top: window.innerHeight - 96,
+			left: (window.innerWidth - width) / 2,
+			width,
+			height: 56
+		};
+		entryEditorState = EMPTY_STATE;
+		entryEditorClosing = false;
+		entryDay = day > todayKey ? todayKey : day;
+		entryPlace = null;
+		entryPlaceAuto = false;
+		screenPhotos = [];
+		screenOpen = true;
+		menuOpen = false;
+		galleryOpen = false;
+		void locate((place) => {
+			if (screenOpen && !entryBeingEdited && entryPlace === null && !entryPlaceTouched) {
+				entryPlace = place;
+				entryPlaceAuto = true;
 			}
 		});
 	}
 
-	async function submitEntry() {
-		const text = editorState.text.trim();
-		if (!text) return;
+	let entryPlaceTouched = false;
 
-		const timestampDate = new SvelteDate(`${selectedDate}T12:00:00`);
-		const now = new Date();
-		timestampDate.setHours(
-			now.getHours(),
-			now.getMinutes(),
-			now.getSeconds(),
-			now.getMilliseconds()
+	function changeEntryPlace(next: EntryPlace | null) {
+		entryPlaceTouched = true;
+		entryPlace = next;
+		entryPlaceAuto = false;
+	}
+
+	/** Photo ids in `text`. */
+	function photoIds(text: string) {
+		return findPhotoRefs(text).map((ref) => ref.id);
+	}
+
+	/** Bins photos that were in the entry or added on the screen but aren't in `kept`. */
+	function binDroppedPhotos(before: string, kept: string) {
+		const keep = new Set(photoIds(kept));
+		const dropped = [...new Set([...photoIds(before), ...screenPhotos])].filter(
+			(id) => !keep.has(id)
 		);
-		const timestamp = timestampDate.toISOString();
-		const backdated = selectedDate !== journeyDateKey(now);
-		const entry: StoredJourneyEntry = {
-			id: crypto.randomUUID(),
-			userId: accountState.user?.userId ?? 'anonymous',
-			text,
-			createdAt: timestamp,
-			updatedAt: backdated ? now.toISOString() : timestamp,
-			deletedAt: null,
-			place: composerPlace.trim() || null,
-			writtenAt: backdated ? now.toISOString() : null,
-			lastSyncedAt: null,
-			lastRemoteChangeAt: null
-		};
-		try {
-			await JourneyStorage.saveEntries([entry]);
-			submittedEntries = [entry, ...submittedEntries];
-			scheduleSync();
-			entrySaveError = '';
-		} catch (error) {
-			entrySaveError = error instanceof Error ? error.message : 'Could not save this entry.';
-			return;
-		}
-		editorState = EMPTY_STATE;
-		composerPlace = '';
-		selectedDate = journeyDateKey(new Date());
-		overExpandThreshold = false;
-		setExpanded(false);
-		editorInstance += 1;
-		void refreshSavedEntries();
+		if (dropped.length) void photoLibrary.remove(dropped).catch(() => {});
 	}
 
-	/** Picks the day the composer writes for, keeping what is already typed. */
-	function setComposerDate(date: string) {
-		if (!date || date > journeyDateKey(new Date())) return;
-		selectedDate = date;
-		daySheetOpen = false;
+	/** A time on `day`: now's time of day, so entries for a past day still sort by when written. */
+	function timeOnDay(day: string, from = new Date()) {
+		const date = new SvelteDate(`${day}T12:00:00`);
+		date.setHours(from.getHours(), from.getMinutes(), from.getSeconds(), from.getMilliseconds());
+		return date;
 	}
 
-	async function addComposerPhotos(files: File[]) {
-		if (files.length === 0) return;
-		try {
-			composerEditor?.insertLines(await addJourneyPhotos(files));
-		} catch (error) {
-			showStatusNotice(error instanceof Error ? error.message : 'Could not add that photo.');
-		}
+	function openPhotoPicker() {
+		photoPickInput?.click();
 	}
 
-	async function saveQuickPhoto(details: {
-		caption: string;
-		place: string;
-		takenAt: string | null;
-	}) {
+	function startQuickPhoto(file: File) {
+		quickPhotoError = '';
+		quickPlace = null;
+		quickPlaceAuto = false;
+		quickPhotoFile = file;
+		void locate((place) => {
+			if (quickPhotoFile === file && quickPlace === null && !quickPlaceTouched) {
+				quickPlace = place;
+				quickPlaceAuto = true;
+			}
+		});
+	}
+
+	let quickPlaceTouched = false;
+
+	async function saveQuickPhoto(details: { caption: string; createdAt: Date }) {
 		const file = quickPhotoFile;
 		if (!file || quickPhotoBusy) return;
 		quickPhotoBusy = true;
@@ -451,9 +374,9 @@
 		try {
 			const photo = await photoLibrary.add(file);
 			const current = new Date();
-			const taken = details.takenAt ? new Date(details.takenAt) : current;
-			const createdAt = Number.isNaN(taken.getTime()) ? current : taken;
+			const createdAt = details.createdAt;
 			const backdated = journeyDateKey(createdAt) !== journeyDateKey(current);
+			const place = quickPlace;
 			const entry: StoredJourneyEntry = {
 				id: crypto.randomUUID(),
 				userId: accountState.user?.userId ?? 'anonymous',
@@ -461,16 +384,19 @@
 				createdAt: createdAt.toISOString(),
 				updatedAt: current.toISOString(),
 				deletedAt: null,
-				place: details.place.trim() || null,
+				place: place?.name ?? null,
+				placeId: place?.placeId ?? null,
 				writtenAt: backdated ? current.toISOString() : null,
 				lastSyncedAt: null,
 				lastRemoteChangeAt: null
 			};
 			await JourneyStorage.saveEntries([entry]);
+			if (place && !quickPlaceAuto) rememberPlace(place);
 			submittedEntries = [entry, ...submittedEntries].sort(
 				(a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)
 			);
 			quickPhotoFile = null;
+			quickPlaceTouched = false;
 			scheduleSync();
 			void refreshSavedEntries();
 		} catch (error) {
@@ -508,72 +434,118 @@
 			selectionEnd: entry.text.length
 		};
 		entryEditorClosing = false;
-		entryPlace = entry.place ?? '';
+		entryDay = journeyEntryDateKey(entry.createdAt);
+		entryPlace = entry.place ? { name: entry.place, placeId: entry.placeId ?? null } : null;
+		entryPlaceAuto = false;
+		entryPlaceTouched = false;
+		screenPhotos = [];
+		screenOpen = true;
 		menuOpen = false;
 		galleryOpen = false;
 	}
 
+	function entryChanged() {
+		const original = entryBeingEdited;
+		if (!original) return entryEditorState.text.trim() !== '';
+		return (
+			entryEditorState.text !== original.text ||
+			(entryPlace?.name ?? null) !== (original.place ?? null) ||
+			entryDay !== journeyEntryDateKey(original.createdAt)
+		);
+	}
+
 	function requestCloseEntry() {
-		if (entryBeingEdited) {
-			if (
-				entryEditorState.text !== entryBeingEdited.text ||
-				entryPlace.trim() !== (entryBeingEdited.place ?? '')
-			) {
-				discardEntryConfirmationOpen = true;
-				return;
-			}
-			beginCloseEntry();
+		if (!screenOpen) return;
+		if (entryChanged()) {
+			discardEntryConfirmationOpen = true;
 			return;
 		}
-		minimize();
+		discardEntry();
+	}
+
+	/** Closes without saving; photos added here and never saved are binned. */
+	function discardEntry() {
+		const original = entryBeingEdited?.text ?? '';
+		const keep = new Set(photoIds(original));
+		const added = screenPhotos.filter((id) => !keep.has(id));
+		if (added.length) void photoLibrary.remove(added).catch(() => {});
+		beginCloseEntry();
 	}
 
 	function beginCloseEntry() {
-		if (entryBeingEdited) {
-			entryEditorClosing = true;
-		}
+		if (screenOpen) entryEditorClosing = true;
 	}
 
 	async function saveCurrentEntry() {
+		const text = entryEditorState.text.trim();
+		if (!text) return;
+		const userId = accountState.user?.userId ?? 'anonymous';
+		const current = new Date();
+		const place = entryPlace;
+		let saved: StoredJourneyEntry;
+		let before = '';
 		if (entryBeingEdited) {
-			const text = entryEditorState.text.trim();
-			if (!text) return;
-			const userId = accountState.user?.userId ?? 'anonymous';
 			const entries = await JourneyStorage.loadEntries(userId);
 			const existing = entries.find((entry) => entry.id === entryBeingEdited?.id);
-			if (existing) {
-				const updated = {
-					...existing,
-					text,
-					place: entryPlace.trim() || null,
-					updatedAt: new Date().toISOString(),
-					lastSyncedAt: existing.lastSyncedAt,
-					lastRemoteChangeAt: existing.lastRemoteChangeAt
-				};
-				try {
-					await JourneyStorage.saveEntries([updated]);
-				} catch (error) {
-					entrySaveError = error instanceof Error ? error.message : 'Could not save this entry.';
-					return;
-				}
-				submittedEntries = submittedEntries.map((entry) =>
-					entry.id === updated.id ? updated : entry
-				);
-				entrySaveError = '';
-				scheduleSync();
-				void refreshSavedEntries();
+			if (!existing) {
+				beginCloseEntry();
+				return;
 			}
-			beginCloseEntry();
+			before = existing.text;
+			const movedDay = entryDay !== journeyEntryDateKey(existing.createdAt);
+			saved = {
+				...existing,
+				text,
+				place: place?.name ?? null,
+				placeId: place?.placeId ?? null,
+				createdAt: movedDay
+					? timeOnDay(entryDay, new Date(existing.createdAt)).toISOString()
+					: existing.createdAt,
+				writtenAt: movedDay ? (existing.writtenAt ?? existing.createdAt) : existing.writtenAt,
+				updatedAt: current.toISOString()
+			};
+		} else {
+			const backdated = entryDay !== journeyDateKey(current);
+			const createdAt = timeOnDay(entryDay, current).toISOString();
+			saved = {
+				id: crypto.randomUUID(),
+				userId,
+				text,
+				createdAt,
+				updatedAt: backdated ? current.toISOString() : createdAt,
+				deletedAt: null,
+				place: place?.name ?? null,
+				placeId: place?.placeId ?? null,
+				writtenAt: backdated ? current.toISOString() : null,
+				lastSyncedAt: null,
+				lastRemoteChangeAt: null
+			};
+		}
+		try {
+			await JourneyStorage.saveEntries([saved]);
+		} catch (error) {
+			entrySaveError = error instanceof Error ? error.message : 'Could not save this entry.';
 			return;
 		}
-		submitEntry();
+		binDroppedPhotos(before, text);
+		if (place && !entryPlaceAuto) rememberPlace(place);
+		submittedEntries = [saved, ...submittedEntries.filter((entry) => entry.id !== saved.id)].sort(
+			(a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)
+		);
+		entrySaveError = '';
+		scheduleSync();
+		void refreshSavedEntries();
+		beginCloseEntry();
 	}
 
 	function finishEditingEntry() {
+		screenOpen = false;
 		entryBeingEdited = null;
 		entrySourceBounds = null;
 		entryEditorState = EMPTY_STATE;
 		entryEditorClosing = false;
+		entryPlaceTouched = false;
+		screenPhotos = [];
 	}
 
 	function toggleTheme() {
@@ -627,6 +599,14 @@
 			syncStatus = navigator.onLine ? 'synced' : 'offline';
 			savedEntries = result.items;
 			void refreshLifeLog();
+			// Only now does the server hold the texts that dropped these photos.
+			void photoLibrary
+				.flushRemovals((id) =>
+					result.items.some(
+						(entry) => !entry.deletedAt && entry.text.includes(`${PHOTO_SCHEME}${id}`)
+					)
+				)
+				.catch(() => {});
 		} catch (error) {
 			if (accountState.user?.userId !== userId) return;
 			if (await account.handleAuthFailure(error)) {
@@ -767,10 +747,6 @@
 		return load;
 	}
 
-	function handleTimelineScroll() {
-		pageScrolled = timelineScroll.scrollTop > 0;
-	}
-
 	async function resolveAnonymousImport(addToAccount: boolean) {
 		const user = accountState.user;
 		if (!user || anonymousImportBusy) return;
@@ -802,16 +778,12 @@
 		toastController.dismiss(id);
 	}
 
-	async function selectJournalDate(date: string) {
+	/** The calendar: scrolls the timeline to a day. It never starts an entry; the day chip does. */
+	async function jumpToDate(date: string) {
 		const selectionToken = ++dateSelectionToken;
-		const isCurrent = () => selectionToken === dateSelectionToken && selectedDate === date;
-		selectedDate = date;
+		const isCurrent = () => selectionToken === dateSelectionToken;
 		calendarOpen = false;
-		editorState = EMPTY_STATE;
-		editorInstance += 1;
-		overExpandThreshold = false;
-		entrySaveError = '';
-		setExpanded(false);
+		jumpedDay = date === todayKey ? null : date;
 		const userId = accountState.user?.userId ?? null;
 		if (timelinePageLoad) await timelinePageLoad;
 		if ((accountState.user?.userId ?? null) !== userId || !isCurrent()) return;
@@ -832,29 +804,35 @@
 			isCurrent
 		});
 		if ((accountState.user?.userId ?? null) !== userId || !isCurrent()) return;
-		let entriesForEditor = savedEntries;
-		try {
-			entriesForEditor = await JourneyStorage.loadEntries(userId);
-			savedEntries = entriesForEditor;
-		} catch {
-			entriesForEditor = [...savedEntries, ...submittedEntries];
-		}
-		if ((accountState.user?.userId ?? null) !== userId || !isCurrent()) return;
-		const entryForDate = journeyEntryForDate(entriesForEditor, date);
 		requestAnimationFrame(() => {
 			if (!isCurrent()) return;
-			const groups = [...timelineScroll.querySelectorAll<HTMLElement>('.day-group')];
+			const groups = [...document.querySelectorAll<HTMLElement>('.timeline .day-group')];
 			const target =
 				groups.find((group) => group.dataset.date === date) ??
 				groups.find((group) => (group.dataset.date ?? '') < date);
-			if (target) timelineScroll.scrollTo({ top: target.offsetTop, behavior: 'smooth' });
-			if (entryForDate) {
-				const source = timelineScroll.querySelector<HTMLElement>(
-					`[data-entry-id="${CSS.escape(entryForDate.id)}"]`
-				);
-				openEntry(entryForDate, source ?? composer);
+			if (target) {
+				window.scrollTo({
+					top: target.getBoundingClientRect().top + window.scrollY - 72,
+					behavior: 'smooth'
+				});
 			}
 		});
+	}
+
+	/** Back to the top of the timeline, starting at today again. */
+	async function backToToday() {
+		++dateSelectionToken;
+		jumpedDay = null;
+		const userId = accountState.user?.userId ?? null;
+		try {
+			const page = await JourneyStorage.loadPage(userId, null);
+			if ((accountState.user?.userId ?? null) !== userId) return;
+			submittedEntries = page.entries.filter((entry) => !entry.deletedAt);
+			nextEntryCursor = page.nextCursor;
+			newerEntryCursor = null;
+		} finally {
+			window.scrollTo({ top: 0, behavior: 'smooth' });
+		}
 	}
 </script>
 
@@ -867,7 +845,15 @@
 	<Navbar visible>
 		<div class="navbar-content">
 			<div class="navbar-start">
-				{#if !expanded && !entryBeingEdited}
+				{#if screenOpen}
+					<Button
+						size="icon"
+						ariaLabel={entryBeingEdited ? 'Close journal entry' : 'Close new entry'}
+						onclick={requestCloseEntry}
+					>
+						<Icon name="x-mark" />
+					</Button>
+				{:else}
 					<span class="narrow-only">
 						<Button
 							size="icon"
@@ -889,37 +875,24 @@
 						>
 					</span>
 				{/if}
-				{#if expanded || entryBeingEdited}
-					<Button
-						size="icon"
-						ariaLabel={entryBeingEdited ? 'Close journal entry' : 'Minimize entry'}
-						onclick={requestCloseEntry}
-					>
-						<Icon name="chevron-left" />
-					</Button>
-				{/if}
 			</div>
 
 			<div class="navbar-actions">
-				{#if entryBeingEdited}
-					<Button
-						size="icon"
-						ariaLabel="Save journal entry"
-						disabled={!entryEditorState.text.trim()}
-						onclick={saveCurrentEntry}
-					>
-						<Icon name="check" />
-					</Button>
-				{:else if expanded}
-					<Button
-						size="icon"
-						ariaLabel="Save and submit entry"
-						disabled={!editorState.text.trim()}
-						onclick={submitEntry}
-					>
-						<Icon name="check" />
-					</Button>
-				{:else if !expanded}
+				{#if screenOpen}
+					<div class="navbar-tools">
+						<span class="pointer-only">
+							<Button size="icon" ariaLabel="Add a photo" onclick={() => entryScreen?.pickPhotos()}>
+								<Icon name="photo-plus" />
+							</Button>
+						</span>
+						<Button
+							variant="primary"
+							ariaLabel="Save journal entry"
+							disabled={!entryEditorState.text.trim()}
+							onclick={saveCurrentEntry}>Save</Button
+						>
+					</div>
+				{:else}
 					<div class="navbar-tools">
 						<Button
 							size="icon"
@@ -1023,9 +996,9 @@
 		</div>
 	</Navbar>
 	{#if calendarOpen}<JourneyCalendar
-			{selectedDate}
+			selectedDate={jumpedDay ?? todayKey}
 			entries={savedEntries.filter((entry) => !entry.deletedAt)}
-			onSelect={selectJournalDate}
+			onSelect={jumpToDate}
 			onClose={() => (calendarOpen = false)}
 		/>{/if}
 	{#if searchOpen}
@@ -1057,161 +1030,27 @@
 		</div>
 	{/if}
 
-	<Workspace
-		maxWidth="calc(680px + var(--space-5) + var(--space-5))"
-		topPadding="none"
-		fullHeight={true}
-	>
-		<div class="composer-slot" class:scrolled={pageScrolled} bind:this={composerSlot}>
-			<section
-				bind:this={composer}
-				class:expanded
-				class="composer"
-				aria-label="Journey entry composer"
-			>
-				<div class="editor-wrap">
-					{#key editorInstance}
-						<Editor
-							bind:this={composerEditor}
-							resolveImage={resolveJourneyImage}
-							onImageFiles={(files) => void addComposerPhotos(files)}
-							initialState={editorState}
-							placeholder="What’s on your mind?"
-							onChange={handleEditorChange}
-							onFocusChange={handleEditorFocus}
-						/>
-					{/key}
-				</div>
-				<div class="composer-footer" class:expanded-tools={expanded}>
-					<div class="composer-divider"></div>
-					<div class="composer-actions">
-						<div class="composer-tools">
-							<div class="day-control">
-								<button
-									type="button"
-									class="composer-pill"
-									class:past={selectedDate !== todayKey}
-									aria-haspopup="dialog"
-									aria-expanded={daySheetOpen}
-									aria-label={`Writing for ${composerDateLabel}. Change the day`}
-									onclick={() => (daySheetOpen = !daySheetOpen)}
-								>
-									<Icon name="calendar-days" />{composerDateLabel}
-								</button>
-								{#if daySheetOpen}
-									<div class="day-sheet" role="dialog" aria-label="Write for">
-										<button type="button" onclick={() => setComposerDate(todayKey)}>Today</button>
-										<button
-											type="button"
-											onclick={() =>
-												setComposerDate(journeyDateKey(new Date(now.getTime() - 86_400_000)))}
-											>Yesterday</button
-										>
-										<label>
-											<span>Another day</span>
-											<input
-												type="date"
-												max={todayKey}
-												value={selectedDate}
-												onchange={(event) => setComposerDate(event.currentTarget.value)}
-											/>
-										</label>
-									</div>
-								{/if}
-							</div>
-							<label class="composer-pill place-pill" class:filled={composerPlace.trim()}>
-								<svg viewBox="0 0 24 24" aria-hidden="true"
-									><path
-										d="M12 21s-6-5.6-6-11a6 6 0 0112 0c0 5.4-6 11-6 11z"
-										fill="none"
-										stroke="currentColor"
-										stroke-width="1.8"
-										stroke-linejoin="round"
-									/><circle
-										cx="12"
-										cy="10"
-										r="2.2"
-										fill="none"
-										stroke="currentColor"
-										stroke-width="1.8"
-									/></svg
-								>
-								<input
-									bind:value={composerPlace}
-									maxlength="200"
-									placeholder="Place"
-									aria-label="Place for this entry"
-								/>
-							</label>
-							<Button
-								size="icon"
-								ariaLabel="Add photos"
-								onclick={() => composerPhotoInput?.click()}
-							>
-								<svg viewBox="0 0 24 24" aria-hidden="true"
-									><rect
-										x="4"
-										y="5"
-										width="16"
-										height="14"
-										rx="2"
-										fill="none"
-										stroke="currentColor"
-										stroke-width="1.6"
-									/><circle
-										cx="9"
-										cy="10"
-										r="1.5"
-										fill="none"
-										stroke="currentColor"
-										stroke-width="1.6"
-									/><path
-										d="M20 15l-5-5-9 9"
-										fill="none"
-										stroke="currentColor"
-										stroke-width="1.6"
-										stroke-linecap="round"
-										stroke-linejoin="round"
-									/></svg
-								>
-							</Button>
-							<input
-								bind:this={composerPhotoInput}
-								type="file"
-								accept="image/*"
-								multiple
-								hidden
-								onchange={(event) => {
-									const input = event.currentTarget;
-									void addComposerPhotos(Array.from(input.files ?? []));
-									input.value = '';
-								}}
-							/>
-						</div>
-						{#if !expanded}
-							<Button variant="primary" disabled={!editorState.text.trim()} onclick={submitEntry}
-								>Save</Button
-							>
-						{/if}
-					</div>
-				</div>
-				{#if entrySaveError}<p class="save-error" role="alert">{entrySaveError}</p>{/if}
-			</section>
-		</div>
-
-		<div class="timeline-scroll" bind:this={timelineScroll} onscroll={handleTimelineScroll}>
+	<Workspace maxWidth="calc(680px + var(--space-5) + var(--space-5))">
+		<div class="timeline-page">
 			<div class="timeline-sentinel" bind:this={newerLoadSentinel} aria-hidden="true"></div>
 			{#if memories.length && !newerEntryCursor}
 				<div class="memory-slot narrow-only">
 					<JourneyMemory entry={memories[0]} today={now} onOpen={openEntry} />
 				</div>
 			{/if}
-			<JourneyTimeline entries={submittedEntries} logs={timelineLogs} onOpen={openEntry} />
+			<JourneyTimeline
+				entries={submittedEntries}
+				logs={timelineLogs}
+				emptyDay={jumpedDay}
+				onOpen={openEntry}
+				onWriteFor={(day) => openNewEntry(day)}
+			/>
 			<div class="timeline-sentinel" bind:this={loadSentinel} aria-hidden="true"></div>
 			{#if loadingOlderEntries}<p class="timeline-loading" aria-live="polite">
 					Loading entries…
 				</p>{/if}
 		</div>
+		{#if entrySaveError}<p class="save-error" role="alert">{entrySaveError}</p>{/if}
 	</Workspace>
 
 	<aside class="side-gallery" aria-label="Photos sidebar">
@@ -1242,54 +1081,55 @@
 		</aside>
 	{/if}
 
-	{#if !expanded && !entryBeingEdited}
-		<button
-			type="button"
-			class="camera-button"
-			aria-label="Take a photo"
-			onclick={() => cameraInput?.click()}
-		>
-			<svg viewBox="0 0 24 24" aria-hidden="true"
-				><path
-					d="M4 8h3l2-2.5h6L17 8h3v11H4z"
-					fill="none"
-					stroke="currentColor"
-					stroke-width="1.6"
-					stroke-linejoin="round"
-				/><circle
-					cx="12"
-					cy="13.5"
-					r="3.5"
-					fill="none"
-					stroke="currentColor"
-					stroke-width="1.6"
-				/></svg
-			>
-		</button>
+	{#if jumpedDay && !screenOpen}
+		<div class="back-today">
+			<button type="button" onclick={() => void backToToday()}>Back to today</button>
+		</div>
 	{/if}
+	{#if !screenOpen && !quickPhotoFile}
+		<AddButton
+			options={[
+				{ id: 'entry', label: 'Entry' },
+				{ id: 'photo', label: 'Photo' }
+			]}
+			onPick={(choice) => (choice === 'entry' ? openNewEntry() : openPhotoPicker())}
+		>
+			{#snippet icon(id)}<Icon name={id === 'entry' ? 'edit' : 'photo-plus'} />{/snippet}
+		</AddButton>
+	{/if}
+	<!-- No `capture`, so the phone offers its own menu: photo library, camera or files. -->
 	<input
-		bind:this={cameraInput}
+		bind:this={photoPickInput}
 		type="file"
 		accept="image/*"
-		capture="environment"
 		hidden
 		onchange={(event) => {
 			const input = event.currentTarget;
 			const file = input.files?.[0] ?? null;
 			input.value = '';
-			if (file) {
-				quickPhotoError = '';
-				quickPhotoFile = file;
-			}
+			if (file) startQuickPhoto(file);
 		}}
 	/>
 	{#if quickPhotoFile}
 		<JourneyQuickPhoto
 			file={quickPhotoFile}
+			today={todayKey}
+			place={quickPlace}
+			placeAuto={quickPlaceAuto}
+			{position}
+			{city}
 			busy={quickPhotoBusy}
 			error={quickPhotoError}
+			onPlaceChange={(next) => {
+				quickPlaceTouched = true;
+				quickPlace = next;
+				quickPlaceAuto = false;
+			}}
 			onSave={(details) => void saveQuickPhoto(details)}
-			onCancel={() => (quickPhotoFile = null)}
+			onCancel={() => {
+				quickPhotoFile = null;
+				quickPlaceTouched = false;
+			}}
 		/>
 	{/if}
 	{#if sourcesOpen}
@@ -1302,15 +1142,23 @@
 		/>
 	{/if}
 
-	{#if entryBeingEdited && entrySourceBounds}
+	{#if screenOpen && entrySourceBounds}
 		<JourneyEntryEditor
+			bind:this={entryScreen}
 			entry={entryBeingEdited}
 			sourceBounds={entrySourceBounds}
 			editorState={entryEditorState}
+			day={entryDay}
+			today={todayKey}
 			place={entryPlace}
+			placeAuto={entryPlaceAuto}
+			{position}
+			{city}
 			closing={entryEditorClosing}
 			onChange={(state) => (entryEditorState = state)}
-			onPlaceChange={(next) => (entryPlace = next)}
+			onDayChange={(day) => (entryDay = day)}
+			onPlaceChange={changeEntryPlace}
+			onPhotosAdded={(ids) => (screenPhotos = [...screenPhotos, ...ids])}
 			onPhotoError={showStatusNotice}
 			onClosed={finishEditingEntry}
 		/>
@@ -1320,14 +1168,16 @@
 	<ToastStack notices={toastNotices} onDismiss={dismissToast} />
 	{#if discardEntryConfirmationOpen}
 		<ConfirmModal
-			title="Discard changes?"
-			message="Your changes to this journal entry haven’t been saved. Discard them?"
+			title={entryBeingEdited ? 'Discard changes?' : 'Discard this entry?'}
+			message={entryBeingEdited
+				? 'Your changes to this journal entry haven’t been saved. Discard them?'
+				: 'This entry hasn’t been saved. Discard it?'}
 			actionLabel="Discard changes"
 			danger
 			onCancel={() => (discardEntryConfirmationOpen = false)}
 			onConfirm={() => {
 				discardEntryConfirmationOpen = false;
-				beginCloseEntry();
+				discardEntry();
 			}}
 		/>
 	{/if}
@@ -1430,63 +1280,9 @@
 		margin-top: 3px;
 	}
 
-	.composer {
-		--navbar-clearance: calc(max(var(--space-3), env(safe-area-inset-top)) + 2rem);
-		--composer-compact-height: calc(3 * 1.7em + 2 * var(--space-4) + 2px);
-		--composer-footer-height: 4.25rem;
-
-		position: relative;
-		width: 100%;
-		height: calc(var(--composer-compact-height) + var(--composer-footer-height));
-		box-sizing: border-box;
-		overflow: hidden;
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-2);
-		border-color: color-mix(in srgb, var(--color-fg) 18%, transparent);
-		background: var(--color-bg);
-		transition:
-			background-color var(--duration-normal) var(--ease-standard),
-			border-color var(--duration-normal) var(--ease-standard),
-			border-radius 320ms cubic-bezier(0.2, 0, 0, 1);
-	}
-
-	.composer-slot {
-		position: sticky;
-		top: calc(max(var(--space-3), env(safe-area-inset-top)) + 2rem);
-		z-index: 2;
-		height: calc(3 * 1.7em + 2 * var(--space-4) + 2px + 4.25rem);
-		margin-top: calc(max(var(--space-3), env(safe-area-inset-top)) + 2rem + var(--space-3));
-		background: var(--color-bg);
-	}
-
-	.composer-slot::after {
-		position: absolute;
-		right: 0;
-		bottom: -1.5rem;
-		left: 0;
-		z-index: 0;
-		height: 1.5rem;
-		background: linear-gradient(to bottom, var(--color-bg), transparent);
-		box-shadow: 0 0.75rem 0.75rem -0.75rem rgb(0 0 0 / 35%);
-		opacity: 0;
-		content: '';
-		pointer-events: none;
-		transition: opacity 160ms ease-out;
-	}
-
-	.composer-slot.scrolled::after {
-		opacity: 1;
-	}
-
-	.timeline-scroll {
-		position: relative;
-		flex: 1;
-		min-height: 0;
-		overflow-x: hidden;
-		overflow-y: auto;
-		overscroll-behavior: contain;
-		padding-bottom: var(--space-6);
-		scrollbar-gutter: stable;
+	.timeline-page {
+		/* Room for the Add button at the bottom. */
+		padding-bottom: calc(5.5rem + env(safe-area-inset-bottom));
 	}
 
 	.timeline-sentinel {
@@ -1500,206 +1296,41 @@
 	}
 
 	.save-error {
-		position: absolute;
-		bottom: calc(100% + var(--space-2));
-		left: var(--space-5);
 		margin: 0;
 		color: var(--color-danger);
 		font-size: var(--font-size-xs);
 	}
 
-	:global(body[data-theme='dark']) .composer-slot::after {
-		box-shadow: 0 0.75rem 0.75rem -0.75rem rgb(0 0 0 / 75%);
-	}
-
-	.editor-wrap {
-		position: absolute;
-		top: 0;
-		left: 50%;
-		width: min(680px, calc(100vw - 2 * var(--space-5)));
-		height: calc(100dvh - var(--composer-footer-height));
-		overflow: visible;
-		transform: translateX(-50%);
-		transition: top 360ms cubic-bezier(0.2, 0, 0, 1);
-	}
-
-	.editor-wrap :global(.editable) {
-		min-height: calc(100dvh - 2 * var(--space-8));
-		padding: var(--space-4) var(--space-5);
-		transition: padding-top 360ms cubic-bezier(0.2, 0, 0, 1);
-	}
-
-	.composer.expanded {
+	.back-today {
 		position: fixed;
-		top: var(--navbar-clearance);
+		top: calc(max(var(--space-3), env(safe-area-inset-top)) + var(--space-1));
 		right: 0;
-		bottom: 0;
 		left: 0;
-		z-index: 10;
-		width: 100vw;
-		height: auto;
-		min-height: calc(100dvh - var(--navbar-clearance));
-		margin: 0;
-		padding: 0;
-		overflow: visible;
-		border: 0;
-		border-radius: 0;
-		background: var(--color-bg);
-	}
-
-	.composer-footer {
-		position: absolute;
-		right: 0;
-		bottom: 0;
-		left: 0;
-		z-index: 1;
-		height: var(--composer-footer-height);
-		padding: 0 var(--space-5);
-		background: var(--color-bg);
-	}
-
-	.composer-divider {
-		width: min(680px, 100%);
-		height: 1px;
-		margin: 0 auto;
-		background: color-mix(in srgb, var(--color-fg) 18%, transparent);
-	}
-
-	.composer-actions {
-		width: min(680px, 100%);
-		height: calc(var(--composer-footer-height) - 1px);
-		margin: 0 auto;
+		z-index: 21;
 		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: var(--space-2);
+		justify-content: center;
+		pointer-events: none;
 	}
 
-	.composer-tools {
-		display: flex;
-		flex: 1;
-		align-items: center;
-		gap: var(--space-2);
-		min-width: 0;
-	}
-
-	.composer-pill {
-		display: inline-flex;
-		align-items: center;
-		gap: var(--space-1);
-		height: 1.9rem;
-		padding: 0 var(--space-2);
+	.back-today button {
+		height: 2.1rem;
+		padding: 0 var(--space-4);
 		border: 1px solid var(--color-border);
 		border-radius: var(--radius-round);
 		background: var(--color-bg);
 		color: var(--color-fg);
 		font: inherit;
 		font-size: var(--font-size-xs);
-		white-space: nowrap;
+		box-shadow: 0 4px 14px var(--color-shadow);
 		cursor: pointer;
+		pointer-events: auto;
 	}
 
-	.composer-pill :global(svg) {
-		flex: none;
-		width: 0.9rem;
-		height: 0.9rem;
-	}
-
-	.composer-pill.past {
-		border-color: transparent;
-		background: var(--color-warning-surface);
-		color: var(--color-warning);
-	}
-
-	.place-pill {
-		flex: 0 1 9rem;
-		min-width: 4.5rem;
-		border-style: dashed;
-		color: var(--color-subtle);
-		cursor: text;
-	}
-
-	.place-pill.filled,
-	.place-pill:focus-within {
-		border-style: solid;
-		color: var(--color-fg);
-	}
-
-	.place-pill input {
-		width: 100%;
-		min-width: 0;
-		border: 0;
-		padding: 0;
-		background: transparent;
-		color: inherit;
-		font: inherit;
-		outline: none;
-	}
-
-	.place-pill input::placeholder {
-		color: var(--color-subtle);
-	}
-
-	.day-control {
-		position: relative;
-		flex: none;
-	}
-
-	.day-sheet {
-		position: absolute;
-		bottom: calc(100% + var(--space-2));
-		left: 0;
-		z-index: 20;
-		display: flex;
-		flex-direction: column;
-		gap: var(--space-1);
-		width: 13rem;
-		padding: var(--space-2);
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-2);
-		background: var(--color-panel);
-		box-shadow: 0 12px 30px var(--color-shadow);
-	}
-
-	.day-sheet button {
-		padding: var(--space-2);
-		border: 0;
-		border-radius: var(--radius-1);
-		background: transparent;
-		color: inherit;
-		font: inherit;
-		text-align: left;
-		cursor: pointer;
-	}
-
-	.day-sheet button:hover {
-		background: var(--color-hover);
-	}
-
-	.day-sheet label {
-		display: flex;
-		flex-direction: column;
-		gap: var(--space-1);
-		padding: var(--space-2);
-		color: var(--color-subtle);
-		font-size: var(--font-size-xs);
-	}
-
-	.day-sheet input {
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-1);
-		padding: var(--space-1) var(--space-2);
-		background: var(--color-bg);
-		color: var(--color-fg);
-		font: inherit;
-	}
-
-	.composer.expanded .composer-footer {
-		position: fixed;
-	}
-
-	.composer.expanded .editor-wrap :global(.editable) {
-		padding-bottom: calc(var(--composer-footer-height) + var(--space-6));
+	/* Phones add photos from the bar above the keyboard, so the top bar's button is for pointers. */
+	@media (hover: none) and (pointer: coarse) {
+		.pointer-only {
+			display: none;
+		}
 	}
 
 	.memory-slot {
@@ -1762,37 +1393,5 @@
 			var(--space-6);
 		border-right: 1px solid var(--color-border);
 		background: var(--color-bg);
-	}
-
-	.camera-button {
-		position: fixed;
-		right: max(var(--space-5), env(safe-area-inset-right));
-		bottom: max(var(--space-5), env(safe-area-inset-bottom));
-		z-index: 5;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		width: 3.5rem;
-		height: 3.5rem;
-		border: 0;
-		border-radius: var(--radius-round);
-		background: var(--color-fg);
-		color: var(--color-bg);
-		box-shadow: 0 6px 18px var(--color-shadow);
-		cursor: pointer;
-	}
-
-	.camera-button svg {
-		width: 1.5rem;
-		height: 1.5rem;
-	}
-
-	.composer.expanded .editor-wrap {
-		top: calc(-1 * var(--navbar-clearance));
-		height: 100dvh;
-	}
-
-	.composer.expanded .editor-wrap :global(.editable) {
-		padding-top: var(--space-8);
 	}
 </style>
