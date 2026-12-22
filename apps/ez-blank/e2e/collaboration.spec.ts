@@ -400,6 +400,34 @@ test('signing out sends unsent work first, and offline it asks before removing a
 		.toEqual([]);
 });
 
+// Issue #75: sync status lives in the bottom right corner, and clicking it syncs now.
+test('the corner shows the sync status, goes Offline offline, and syncs when clicked', async ({
+	context
+}) => {
+	const server = new FakeServer();
+	await server.attach(context, [accountA]);
+	await rememberSignIn(context, accountA);
+	await offlineAware(context);
+	const page = await open(context);
+	await editorOf(page).pressSequentially('Status check');
+	await expect.poll(() => server.text([...server.pages.keys()][0] ?? '')).toBe('Status check');
+	const status = page.getByRole('button', { name: /^Sync status:/ });
+	await expect(status).toHaveAttribute('data-status', /^(live|synced)$/, { timeout: 10000 });
+
+	await status.click();
+	await expect(page.getByText('Sync complete')).toBeVisible();
+
+	// The sync button is gone from the settings menu.
+	await openSettings(page);
+	const menu = page.getByRole('menu', { name: 'Editor settings' });
+	await expect(menu.getByRole('button', { name: /^(Synced|Syncing|Sync error)/ })).toHaveCount(0);
+	await page.keyboard.press('Escape');
+
+	await setOnline([page], false, server);
+	await expect(status).toHaveAttribute('data-status', 'offline');
+	await expect(status).toHaveAccessibleName(/Offline/);
+});
+
 // Issue #49: Ctrl+S always answers, even when everything is already synced.
 test('Ctrl+S signed in with nothing pending reports Sync complete', async ({ context }) => {
 	const server = new FakeServer();
