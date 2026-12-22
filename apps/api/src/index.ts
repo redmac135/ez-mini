@@ -41,6 +41,7 @@ import { handleRepeat } from './repeat/routes.ts';
 import { handleSettings } from './settings/routes.ts';
 import { handlePhoto, isPhotoPath, isPhotoUpload } from './photos/routes.ts';
 import { handlePlaces, isPlacesPath } from './places/routes.ts';
+import { handleCities, isCityPath } from './places/cities.ts';
 import type { Env } from './types.ts';
 export { DeviceSessions } from './auth/device-sessions.ts';
 export { IdentityUnlinkCoordinator } from './auth/identity-unlink-coordinator.ts';
@@ -189,6 +190,11 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
 		}
 		if (isPhotoPath(path)) {
 			return await handlePhoto(request, env, context, path, responseHeaders);
+		}
+		if (isCityPath(path)) {
+			// The same answer for everyone, so browsers and the edge can keep it for a day.
+			responseHeaders.set('cache-control', 'public, max-age=86400');
+			return json(handleCities(request, path), { headers: responseHeaders });
 		}
 		if (isPlacesPath(path)) {
 			responseHeaders.set('cache-control', 'no-store');

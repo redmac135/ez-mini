@@ -2,7 +2,9 @@ import { env } from '$env/dynamic/public';
 import { createApiError, createAuthClient, type AuthClient } from '@ez/auth';
 import { createApiPhotoTransport } from '@ez/media';
 import { photoLibrary, setPhotoTransport } from '$lib/journey/photos';
+import { readPlace } from '@ez/places';
 import {
+	setCityLookup,
 	setPlaceSearch,
 	type NearbyPlace,
 	type PlaceSuggestion,
@@ -91,6 +93,27 @@ function apiPlaceSearch(client: AuthClient) {
 		}
 	};
 }
+
+const CITY_LOOKUP_TIMEOUT_MS = 3000;
+
+// The city at a position, from the API's fuller list. It needs no account, so it works signed
+// out. The position goes rounded to about a kilometre, which is plenty to name a city.
+setCityLookup(
+	apiUrl
+		? async (position) => {
+				const params = new URLSearchParams({
+					lat: position.lat.toFixed(2),
+					lon: position.lng.toFixed(2)
+				});
+				const body = await readJson<{ place?: unknown }>(
+					await fetch(`${apiUrl.replace(/\/$/, '')}/places/cities/nearest?${params}`, {
+						signal: AbortSignal.timeout(CITY_LOOKUP_TIMEOUT_MS)
+					})
+				);
+				return readPlace(body.place);
+			}
+		: null
+);
 
 setPhotoTransport(() =>
 	auth && photoUploadsAllowed && typeof navigator !== 'undefined' && navigator.onLine

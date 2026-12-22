@@ -19,6 +19,8 @@ export const CHANNEL_TYPES = [
 	'email',
 	'imessage',
 	'telegram',
+	'linkedin',
+	'website',
 	'other'
 ] as const;
 export type ChannelType = (typeof CHANNEL_TYPES)[number];
@@ -62,6 +64,11 @@ export type ContactData = {
 	notes: string;
 	/** Hides the overdue marker until this date (`YYYY-MM-DD`). */
 	snoozedUntil: string | null;
+	/**
+	 * You see them often anyway, such as a flatmate or a colleague: the goals stay set but never
+	 * come due. Added in round 6.
+	 */
+	meetsRegularly?: boolean;
 };
 
 export type InteractionType = 'checkin' | 'meetup';
@@ -133,7 +140,8 @@ export function emptyContactData(): ContactData {
 		location: null,
 		timeZone: null,
 		notes: '',
-		snoozedUntil: null
+		snoozedUntil: null,
+		meetsRegularly: false
 	};
 }
 

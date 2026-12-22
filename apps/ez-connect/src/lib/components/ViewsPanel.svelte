@@ -89,6 +89,11 @@
 			{/each}
 		</div>
 	{/if}
+	<p class="credit">
+		City data from <a href="https://www.geonames.org/" target="_blank" rel="noopener external"
+			>GeoNames</a
+		>, CC BY 4.0
+	</p>
 </aside>
 
 <style>
@@ -149,6 +154,17 @@
 	.view[aria-current='page'],
 	.view[aria-checked='true'] {
 		background: var(--color-hover);
+	}
+
+	.credit {
+		margin: auto 0 0;
+		padding: var(--space-4) var(--space-4) 0;
+		color: var(--color-subtle);
+		font-size: var(--font-size-2xs);
+	}
+
+	.credit a {
+		color: inherit;
 	}
 
 	.tags-label {

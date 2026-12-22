@@ -6,6 +6,23 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 `pnpm release:check` fails when the newest section below does not match the code.
 
+## v0.2.12
+
+| Component          | Version                                    |
+| ------------------ | ------------------------------------------ |
+| Apps               | 0.2.12                                     |
+| API Worker         | 0.2.12                                     |
+| Sync protocol      | 2 (oldest supported: 1)                    |
+| Database migration | `20261223000000_journey_entry_place_id`    |
+| Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1 |
+
+- connect: Import… in the ⋯ menu brings in phone contacts from a contacts file, or from the phone's own picker where the browser has one, with goals off. Names already in connect or repeated in the file are skipped.
+- connect: LinkedIn and Website channels open in a new tab. The Instagram field has a fixed @, and the LinkedIn field a fixed in/.
+- connect: a Meets regularly switch stops a contact's goals coming due. The contact page reads "local" instead of the time there.
+- connect and journey: the city picker searches a short list on the device, and online also a fuller list from the API (about 29,000 places), so towns like Mississauga show up.
+
+Deploy notes: no migration runs. The Worker adds the public routes `GET /places/cities` and `GET /places/cities/nearest`, cached for a day, and its bundle grows to about 514 KiB gzipped. Contacts' new `meetsRegularly` flag is stored in their existing data.
+
 ## v0.2.11
 
 | Component          | Version                                    |

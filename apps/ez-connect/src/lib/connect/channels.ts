@@ -8,6 +8,8 @@ export const CHANNEL_LABELS: Record<ChannelType, string> = {
 	email: 'Email',
 	imessage: 'iMessage',
 	telegram: 'Telegram',
+	linkedin: 'LinkedIn',
+	website: 'Website',
 	other: 'Other'
 };
 
@@ -19,6 +21,8 @@ export const CHANNEL_PLACEHOLDERS: Record<ChannelType, string> = {
 	email: 'name@example.com',
 	imessage: 'Phone or email',
 	telegram: '@handle',
+	linkedin: 'name',
+	website: 'example.com',
 	other: 'Link or handle'
 };
 
@@ -58,6 +62,63 @@ function safeWebUrl(value: string) {
 	}
 }
 
+/** A web address typed with or without https://, such as "mayaokafor.com/work". */
+export function webUrl(value: string) {
+	const text = value.trim();
+	if (!text || /\s/.test(text)) return null;
+	if (/^https?:\/\//i.test(text)) return safeWebUrl(text);
+	if (/^[a-z][a-z\d+.-]*:/i.test(text) && !/^[^/:]+:\d/.test(text)) return null;
+	return /^[^/]+\.[a-z]{2,}(?:[/:?#]|$)/i.test(text) ? safeWebUrl(`https://${text}`) : null;
+}
+
+/** The profile name from "in/name", a profile link or just the name. */
+export function linkedInName(value: string) {
+	const text = value.trim();
+	const fromLink = text.match(/linkedin\.com\/in\/([^/?#\s]+)/i);
+	const name = fromLink ? fromLink[1]! : text.replace(/^@+/, '').replace(/^in\//i, '');
+	return name.replace(/\/+$/, '').replace(/\s+/g, '');
+}
+
+/** LinkedIn profiles are saved the way their link ends, such as "in/maya-okafor". */
+export function linkedInValue(typed: string) {
+	const name = linkedInName(typed);
+	return name ? `in/${name}` : '';
+}
+
+/**
+ * Whether the field can show a value as a profile name after its fixed "in/". A company or
+ * school link can't, so the field shows that link whole.
+ */
+export function isLinkedInProfile(value: string) {
+	const text = value.trim();
+	return !/linkedin\.com\//i.test(text) || /linkedin\.com\/in\//i.test(text);
+}
+
+/** A LinkedIn page from "in/name", a profile link, just the name or another LinkedIn link. */
+export function linkedInUrl(value: string) {
+	if (!isLinkedInProfile(value)) {
+		const url = webUrl(value);
+		return url && /^https:\/\/([\w-]+\.)?linkedin\.com\//i.test(url) ? url : null;
+	}
+	const name = linkedInName(value);
+	if (/^[\w%-]{3,100}$/.test(name)) return `https://www.linkedin.com/in/${name}`;
+	if (/^[\p{L}\p{N}_-]{3,100}$/u.test(name)) {
+		return `https://www.linkedin.com/in/${encodeURIComponent(name)}`;
+	}
+	return null;
+}
+
+/** The handle without its leading @, for fields that show the @ themselves. */
+export function bareHandle(value: string) {
+	return value.trim().replace(/^@+/, '');
+}
+
+/** Instagram handles are saved with their @, such as "@maya.okafor". */
+export function instagramValue(typed: string) {
+	const name = bareHandle(typed).replace(/\s+/g, '');
+	return name ? `@${name}` : '';
+}
+
 /**
  * Where tapping a channel goes, or null when there is no reliable link (a Discord username,
  * for instance, has no public link; the app copies it instead).
@@ -91,8 +152,12 @@ export function channelHref(channel: Pick<Channel, 'type' | 'value'>): string | 
 			const number = digits(value);
 			return number.replace(/\D/g, '').length >= 3 ? `sms:${number}` : null;
 		}
+		case 'linkedin':
+			return linkedInUrl(value);
+		case 'website':
+			return webUrl(value);
 		case 'other':
-			return safeWebUrl(value);
+			return webUrl(value);
 	}
 }
 
@@ -111,6 +176,10 @@ export function channelActionLabel(channel: Pick<Channel, 'type' | 'label'>) {
 			return 'Call';
 		case 'email':
 			return 'Email';
+		case 'website':
+			return 'Open website';
+		case 'linkedin':
+			return 'Open LinkedIn';
 		default:
 			return `Message on ${channelLabel(channel)}`;
 	}

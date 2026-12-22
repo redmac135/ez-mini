@@ -1,8 +1,10 @@
 /**
  * Cities for the city picker, the map and sorting by distance.
  *
- * The list is Natural Earth's populated places (public domain, about 7,300 cities with their
- * time zones). It is a separate chunk loaded on first use, so startup never waits for it.
+ * The list on the device is Natural Earth's populated places (public domain, about 7,300 cities
+ * with their time zones), so search works offline. It is a separate chunk loaded on first use, so
+ * startup never waits for it. The API keeps a fuller list (`@ez/places/cities`, about 29,000
+ * cities and towns from GeoNames) and apps add its answers when they are online.
  */
 /** A position in degrees. */
 export type LatLon = { lat: number; lon: number };
@@ -60,10 +62,11 @@ export function fold(value: string) {
 export function searchPlaces(list: Place[], query: string, limit = 6): Place[] {
 	const needle = fold(query).replace(/\s*,\s*/g, ', ');
 	if (!needle) return [];
+	const labels = foldedLabels(list);
 	const starts: Place[] = [];
 	const words: Place[] = [];
-	for (const place of list) {
-		const label = fold(place.label);
+	for (const [index, place] of list.entries()) {
+		const label = labels[index]!;
 		if (label.startsWith(needle)) starts.push(place);
 		else if (
 			words.length < limit &&
@@ -73,6 +76,45 @@ export function searchPlaces(list: Place[], query: string, limit = 6): Place[] {
 		if (starts.length >= limit) break;
 	}
 	return [...starts, ...words].slice(0, limit);
+}
+
+const folded = new WeakMap<Place[], string[]>();
+
+/** Each label folded once per list, since the API searches its long list on every request. */
+function foldedLabels(list: Place[]) {
+	let labels = folded.get(list);
+	if (!labels || labels.length !== list.length) {
+		labels = list.map((place) => fold(place.label));
+		folded.set(list, labels);
+	}
+	return labels;
+}
+
+/**
+ * The device's matches with the API's added: the API's come first, since its list is fuller and
+ * in the same order, and a city on both lists shows once.
+ */
+export function mergePlaces(local: Place[], remote: Place[], limit = 6): Place[] {
+	const seen = new Set<string>();
+	const merged: Place[] = [];
+	for (const place of [...remote, ...local]) {
+		const key = fold(place.label);
+		if (seen.has(key)) continue;
+		seen.add(key);
+		merged.push(place);
+	}
+	return merged.slice(0, limit);
+}
+
+/** Reads one place from an API answer, or null when it isn't one. */
+export function readPlace(value: unknown): Place | null {
+	if (!value || typeof value !== 'object') return null;
+	const { label, lat, lon, zone } = value as Record<string, unknown>;
+	if (typeof label !== 'string' || !label.trim()) return null;
+	if (typeof lat !== 'number' || !Number.isFinite(lat) || Math.abs(lat) > 90) return null;
+	if (typeof lon !== 'number' || !Number.isFinite(lon) || Math.abs(lon) > 180) return null;
+	if (zone !== null && typeof zone !== 'string') return null;
+	return { label: label.slice(0, 120), lat, lon, zone };
 }
 
 /**

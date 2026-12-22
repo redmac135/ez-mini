@@ -1,7 +1,7 @@
 <script lang="ts" module>
 	/**
-	 * Service logos from Simple Icons (CC0, simpleicons.org); phone, email, video and link are
-	 * plain line icons. "In person" has no icon and shows as the text IRL.
+	 * Service logos from Simple Icons (CC0, simpleicons.org); phone, email, LinkedIn, website,
+	 * video and link are plain line icons. "In person" has no icon and shows as the text IRL.
 	 */
 	const PATHS: Record<string, string> = {
 		whatsapp:
@@ -16,6 +16,10 @@
 			'M5.285 0A5.273 5.273 0 0 0 0 5.285v13.43A5.273 5.273 0 0 0 5.285 24h13.43A5.273 5.273 0 0 0 24 18.715V5.285A5.273 5.273 0 0 0 18.715 0ZM12 4.154a8.809 7.337 0 0 1 8.809 7.338A8.809 7.337 0 0 1 12 18.828a8.809 7.337 0 0 1-2.492-.303A8.656 7.337 0 0 1 5.93 19.93a9.929 7.337 0 0 0 1.54-2.155 8.809 7.337 0 0 1-4.279-6.283A8.809 7.337 0 0 1 12 4.154',
 		phone: 'M5 4h4l2 5-2.5 1.5a11 11 0 005 5L15 13l5 2v4a1 1 0 01-1 1A16 16 0 014 5a1 1 0 011-1z',
 		email: 'M3.5 6.5h17v11h-17zM4 7l8 6 8-6',
+		// Plain line icons: a briefcase for LinkedIn (its logo isn't in Simple Icons) and a globe.
+		linkedin: 'M4 8h16v11H4zM9 8V5h6v3M4 13h16',
+		website:
+			'M12 3.5a8.5 8.5 0 100 17 8.5 8.5 0 000-17zM3.5 12h17M12 3.5c2.6 2.6 2.6 14.4 0 17M12 3.5c-2.6 2.6-2.6 14.4 0 17',
 		other:
 			'M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1',
 		video: 'M3.5 7h11v10h-11zM14.5 10.5l6-3v9l-6-3'

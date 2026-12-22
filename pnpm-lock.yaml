@@ -194,6 +194,9 @@ importers:
       '@ez/auth':
         specifier: workspace:*
         version: link:../../packages/auth
+      '@ez/places':
+        specifier: workspace:*
+        version: link:../../packages/places
       '@ez/version':
         specifier: workspace:*
         version: link:../../packages/version
