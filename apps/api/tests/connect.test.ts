@@ -341,8 +341,9 @@ test('contacts keep LinkedIn and website channels and whether you meet regularly
 		'user-a'
 	);
 	assert.equal(payload.data.meetsRegularly, true);
+	const channels = payload.data.channels as Array<{ type: string }>;
 	assert.deepEqual(
-		payload.data.channels.map((channel: { type: string }) => channel.type),
+		channels.map((channel) => channel.type),
 		['linkedin', 'website']
 	);
 	assert.equal(normalizeConnectRecordPayload(contactBody(), 'user-a').data.meetsRegularly, false);
