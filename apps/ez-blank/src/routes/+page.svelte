@@ -9,7 +9,16 @@
 	import { createOfflineAuthStore } from '$lib/auth/offline-auth-store';
 	import { onDestroy, onMount, tick } from 'svelte';
 	import { fade } from 'svelte/transition';
-	import { Editor, PhotoBar, rebaseText, type EditorDocument } from '@ez/editor';
+	import {
+		Editor,
+		PhotoBar,
+		matchPages,
+		pageIdFromLinkTarget,
+		pageLinkTarget,
+		rebaseText,
+		type EditorDocument,
+		type LinkSuggestion
+	} from '@ez/editor';
 	import {
 		APP_UPDATED_NOTICE,
 		APP_UPDATED_NOTICE_EVENT,
@@ -796,6 +805,43 @@
 		drawerOpen = false;
 		await tick();
 		searchInput?.focus();
+	}
+
+	// ---------------------------------------------------------------------------------------
+	// Links between pages: `[[username/page-id|Title]]` (issue #51)
+
+	/** This account's username as it appears in page addresses, if known on this device. */
+	function ownUsernameSlug() {
+		const slug = accountState.usernameSlug ?? authUser?.username?.toLowerCase() ?? '';
+		return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) ? slug : null;
+	}
+
+	function pageLinkSuggestions(currentPageId: string, query: string): LinkSuggestion[] {
+		const candidates = visiblePages.filter((page) => page.id !== currentPageId && !page.draft);
+		return matchPages(candidates, query).map((page) => {
+			// A page shared with this account has its owner's name on the server, not here, so
+			// its link names the page by id alone.
+			const owned = page.access === 'owner' && !page.link;
+			return {
+				target: pageLinkTarget(owned ? ownUsernameSlug() : null, page.id),
+				title: page.title,
+				...(owned ? {} : { hint: 'Shared with you' })
+			};
+		});
+	}
+
+	function openPageLinkTarget(target: string) {
+		const pageId = pageIdFromLinkTarget(target);
+		if (pageId && workspace?.has(pageId)) {
+			if (editingPageId) cancelTitleEdit();
+			selectPage(pageId);
+			return;
+		}
+		showStatusNotice(
+			pageId
+				? "That page isn't on this device. It may not be shared with this account."
+				: "That link doesn't point to a page."
+		);
 	}
 
 	function selectSearchResult(pageId: string) {
@@ -2368,6 +2414,8 @@
 						editorFocused = focused;
 						publishCursor();
 					}}
+					linkSuggestions={(query) => pageLinkSuggestions(page.id, query)}
+					onOpenLink={openPageLinkTarget}
 					onChange={(state) => handleEditorChange(page.id, state)}
 					onDocumentChange={(document) => {
 						editorDocument = document;
