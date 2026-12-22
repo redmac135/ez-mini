@@ -489,6 +489,16 @@
 		openFolder === null &&
 		(folderRows.length > 0 || sharedPages.length > 0 || editingFolderId === 'new');
 	$: unfiledNote = sharedNote(deletingContents.unfiled.map((page) => page.title));
+	$: deleteFolderMessage =
+		deletingContents.deleted.length === 1
+			? 'This deletes the folder and this page for good:'
+			: `This deletes the folder and these ${deletingContents.deleted.length} pages for good:`;
+	$: deleteFolderLabel =
+		deletingContents.deleted.length === 0
+			? 'Delete folder'
+			: `Delete folder and ${deletingContents.deleted.length} ${
+					deletingContents.deleted.length === 1 ? 'page' : 'pages'
+				}`;
 	$: movingPage = movePageId ? (pages.find((page) => page.id === movePageId) ?? null) : null;
 	$: activeText = shownPage.content;
 	$: hasDocumentContent = activeText.length > 0;
@@ -2426,13 +2436,11 @@
 		<Modal title={`Delete "${deletingFolder.name}"?`} onClose={() => (deleteFolderId = null)}>
 			<div class="folder-delete">
 				{#if deletingContents.deleted.length > 0}
-					<p>
-						This deletes the folder and {deletingContents.deleted.length === 1
-							? 'this page'
-							: `these ${deletingContents.deleted.length} pages`} for good:
-					</p>
+					<p>{deleteFolderMessage}</p>
 					<ul>
-						{#each deletingContents.deleted as page (page.id)}<li>{page.title}</li>{/each}
+						{#each deletingContents.deleted as page (page.id)}
+							<li>{page.title}</li>
+						{/each}
 					</ul>
 				{:else}
 					<p>This deletes the folder. It has no pages of yours.</p>
@@ -2444,11 +2452,7 @@
 			<svelte:fragment slot="actions">
 				<Button onclick={() => (deleteFolderId = null)}>Cancel</Button>
 				<Button variant="danger" onclick={() => void confirmDeleteFolder()}
-					>{deletingContents.deleted.length === 0
-						? 'Delete folder'
-						: `Delete folder and ${deletingContents.deleted.length} ${
-								deletingContents.deleted.length === 1 ? 'page' : 'pages'
-							}`}</Button
+					>{deleteFolderLabel}</Button
 				>
 			</svelte:fragment>
 		</Modal>
@@ -2611,9 +2615,8 @@
 										</button>
 										{#if folderMenuId === folder.id}
 											<FloatingMenu label={`Folder menu for ${folder.name}`}>
-												<button
-													type="button"
-													on:click={() => void startRenamingFolder(folder.id)}>Rename</button
+												<button type="button" on:click={() => void startRenamingFolder(folder.id)}
+													>Rename</button
 												>
 												<button type="button" on:click={() => askDeleteFolder(folder.id)}
 													>Delete</button
@@ -2684,6 +2687,8 @@
 						class:active={page.id === activePageId}
 						class:dragging={draggingPageId === page.id}
 						class="page-row"
+						role="group"
+						aria-label={page.title}
 						draggable={!editingBlocked && editingPageId !== page.id}
 						on:dragstart={(event) => startDrag(event, page.id)}
 						on:dragend={endDrag}
