@@ -46,13 +46,6 @@ test('clicking a person sets how close they are, and the text follows', async ({
 	await mockSignedOut(page);
 	await page.goto('/');
 	await expect(person(page, 'Maya')).toBeVisible({ timeout: 15_000 });
-	const nodes = await page.evaluate(() =>
-		[...document.querySelectorAll('g.node')].map((node) => {
-			const box = node.getBoundingClientRect();
-			return `${node.getAttribute('aria-label')} ${Math.round(box.x)},${Math.round(box.y)} ${Math.round(box.width)}x${Math.round(box.height)}`;
-		})
-	);
-	console.log(`distance nodes: ${nodes.join(' | ')}`);
 	await expect(person(page, 'Lucy')).toBeVisible();
 	await person(page, 'Lucy').click();
 	const panel = page.getByRole('complementary', { name: 'Lucy' });
@@ -185,6 +178,7 @@ test('screenshots of the main screens', async ({ page }, testInfo) => {
 	await expect(person(page, 'Grace')).toBeVisible();
 	await page.waitForTimeout(900);
 	await page.getByRole('button', { name: 'Fit everyone in view' }).click();
+	await textBox(page).evaluate((area) => (area.scrollTop = 0));
 	const shot = (name: string) => page.screenshot({ path: testInfo.outputPath(name) });
 	await shot('1-map-and-text.png');
 
@@ -207,10 +201,12 @@ test('screenshots of the main screens', async ({ page }, testInfo) => {
 
 	await page.getByRole('button', { name: 'Open app menu' }).click();
 	await page.getByRole('menuitem', { name: 'Dark mode' }).click();
+	await page.keyboard.press('Escape');
 	await page.waitForTimeout(400);
 	await shot('5-dark.png');
 
 	await page.setViewportSize({ width: 390, height: 844 });
+	await page.getByRole('button', { name: 'Map', exact: true }).click();
 	await page.getByRole('button', { name: 'Fit everyone in view' }).click();
 	await page.waitForTimeout(300);
 	await shot('6-phone-map.png');

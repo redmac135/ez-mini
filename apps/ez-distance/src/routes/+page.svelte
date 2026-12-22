@@ -775,7 +775,7 @@
 				/>
 			{/if}
 		</div>
-		<div class="map-side">
+		<div class="map-side" class:with-person={Boolean(selected)}>
 			{#if activePage}
 				<MapView
 					{net}
@@ -1005,6 +1005,13 @@
 		position: relative;
 		flex: 1;
 		min-width: 0;
+	}
+
+	/* On a wide screen the map makes room for the person panel instead of hiding under it. */
+	@media (min-width: 52rem) {
+		.with-person > :global(.map) {
+			right: min(20rem, 100%);
+		}
 	}
 
 	.person {

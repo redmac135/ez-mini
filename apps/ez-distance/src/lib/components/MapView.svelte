@@ -63,6 +63,21 @@
 		}
 	});
 
+	// Brings a newly picked person into view if they are off the edge, e.g. under the panel.
+	let lastSelected: string | null = null;
+	$effect(() => {
+		const id = selected;
+		if (id === lastSelected) return;
+		lastSelected = id;
+		const p = id ? positions[id] : undefined;
+		if (!p) return;
+		const halfW = width / 2 / camera.scale - 60 / camera.scale;
+		const halfH = height / 2 / camera.scale - 40 / camera.scale;
+		if (Math.abs(p.x - camera.x) > halfW || Math.abs(p.y - camera.y) > halfH) {
+			camera = { ...camera, x: p.x, y: p.y };
+		}
+	});
+
 	function toWorld(clientX: number, clientY: number): Point {
 		const rect = svg!.getBoundingClientRect();
 		return {
