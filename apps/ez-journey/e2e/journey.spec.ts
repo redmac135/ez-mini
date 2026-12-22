@@ -6,6 +6,22 @@ test.use({ baseURL: 'http://127.0.0.1:1353' });
 // written on a full screen with a day chip and a place chip; the page scrolls as a whole; the
 // calendar only moves the timeline.
 
+/**
+ * The page is prerendered, so the Add button shows before the app has started. Wait for the app
+ * (it sets the theme on start) and for its entries store, which some tests write to directly.
+ */
+async function waitForJourney(page: Page) {
+	await expect(page.getByRole('button', { name: 'Add', exact: true })).toBeVisible();
+	await expect(page.locator('body')).toHaveAttribute('data-theme', /^(light|dark)$/);
+	await expect
+		.poll(() =>
+			page.evaluate(async () =>
+				(await indexedDB.databases()).some((database) => database.name === 'journey')
+			)
+		)
+		.toBe(true);
+}
+
 async function startWithAnonymousEntry(page: import('playwright/test').Page) {
 	let authenticated = false;
 	const uploadedEntries: unknown[] = [];
@@ -40,7 +56,7 @@ async function startWithAnonymousEntry(page: import('playwright/test').Page) {
 	});
 
 	await page.goto('/');
-	await expect(page.getByRole('button', { name: 'Add', exact: true })).toBeVisible();
+	await waitForJourney(page);
 	await page.evaluate(async () => {
 		const db = await new Promise<IDBDatabase>((resolve, reject) => {
 			const request = indexedDB.open('journey', 3);
@@ -66,13 +82,14 @@ async function startWithAnonymousEntry(page: import('playwright/test').Page) {
 	});
 	authenticated = true;
 	await page.reload();
+	await waitForJourney(page);
 	await expect(page.getByRole('dialog')).toContainText('Add local entries to this account?');
 	return { uploadedEntries };
 }
 
 test.beforeEach(async ({ page }) => {
 	await page.goto('/');
-	await expect(page.getByRole('button', { name: 'Add', exact: true })).toBeVisible();
+	await waitForJourney(page);
 	await expect(page.getByRole('textbox', { name: 'Markdown editor' })).toHaveCount(0);
 });
 
@@ -118,6 +135,7 @@ test('Add offers Entry and Photo, and Entry opens the writer for today', async (
 		'A moment worth keeping'
 	);
 	await page.reload();
+	await waitForJourney(page);
 	await expect(page.getByRole('button', { name: /open journal entry/i })).toContainText(
 		'A moment worth keeping'
 	);
@@ -239,6 +257,7 @@ test('app menu toggles theme and opens the shared login flow', async ({ page }) 
 	);
 	await page.evaluate(() => localStorage.setItem('ez-journey-theme', 'light'));
 	await page.reload();
+	await waitForJourney(page);
 	await expect(page.getByRole('button', { name: 'Add', exact: true })).toBeVisible();
 	await page.getByRole('button', { name: 'Open app menu' }).click();
 	const menu = page.getByRole('menu', { name: 'App menu' });
@@ -305,6 +324,7 @@ test('choosing to add anonymous entries claims and syncs them to the signed-in a
 test('saved entries open as editable full-screen entries', async ({ page }) => {
 	await page.evaluate(() => localStorage.setItem('ez-journey-theme', 'light'));
 	await page.reload();
+	await waitForJourney(page);
 	await writeEntry(page, 'A moment worth keeping');
 
 	const entryCard = page.getByRole('button', { name: /open journal entry/i });
