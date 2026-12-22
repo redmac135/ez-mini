@@ -20,6 +20,7 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 - blank: sync status sits in the bottom right corner as a coloured dot and a label: Live, Synced, Syncing, Saved locally, Offline, Sync error, Update required or On this device. Clicking it syncs now. The sync button left the settings menu (#75).
 - blank: on a shared page, a collaborator's typing shows as it is typed. Each edit also goes through the page's live room as a draft, checked by the room and relayed only to editors and the owner; it is still stored only through the document route (#72).
 - blank: typing `[[` lists your pages and the pages shared with you, and a pick writes `[[username/page-id|Title]]`. Ctrl or Cmd and click opens the linked page (#51).
+- blank: Vim mode in the editor (normal, insert and visual modes, motions, operators, `:w`), and a Keyboard shortcuts page to change Blank's shortcuts. Ctrl+\ opens or closes the pages sidebar (#53).
 
 Deploy notes: no migration runs. Deploy the Worker first, as usual: it now accepts a page's title text longer than 48 characters, which concurrent renames produce, and still stores the title clipped to 48.
 

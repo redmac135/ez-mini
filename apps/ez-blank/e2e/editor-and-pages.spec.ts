@@ -457,3 +457,41 @@ test('typing [[ links to another page, and Ctrl+click opens it', async ({ page }
 	await editor.locator('.wiki-label').click({ modifiers: ['ControlOrMeta'] });
 	await expect(editor).toHaveText('Trip plan');
 });
+
+// Issue #53: Vim mode in the editor, and a Keyboard shortcuts page.
+test('Vim mode edits with normal-mode keys and Escape stays in the editor', async ({ page }) => {
+	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
+	await page.mouse.move(400, 20);
+	await page.getByRole('button', { name: 'Open editor settings' }).click();
+	await page.getByRole('button', { name: 'Vim mode off' }).click();
+	await editor.click();
+	await expect(page.locator('.vim-status')).toHaveText('NORMAL');
+
+	// Normal-mode keys type nothing.
+	await page.keyboard.type('xq');
+	await page.keyboard.type('ihello world');
+	await expect(page.locator('.vim-status')).toHaveText('-- INSERT --');
+	await page.keyboard.press('Escape');
+	await expect(page.locator('.vim-status')).toHaveText('NORMAL');
+	await expect(editor).toBeFocused();
+	await expect(editor).toHaveText('hello world');
+	await page.keyboard.type('0dw');
+	await expect(editor).toHaveText('world');
+	await page.keyboard.type('u');
+	await expect(editor).toHaveText('hello world');
+});
+
+test('a shortcut can be rebound on the Keyboard shortcuts page', async ({ page }) => {
+	await page.mouse.move(400, 20);
+	await page.getByRole('button', { name: 'Open editor settings' }).click();
+	await page.getByRole('button', { name: 'Keyboard shortcuts' }).click();
+	const dialog = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+	await dialog.getByRole('button', { name: /^Search pages: Ctrl\+K/ }).click();
+	await page.keyboard.press('Control+j');
+	await expect(dialog.getByRole('button', { name: /^Search pages: Ctrl\+J/ })).toBeVisible();
+	await dialog.getByRole('button', { name: 'Done' }).click();
+	await expect(dialog).toHaveCount(0);
+
+	await page.keyboard.press('Control+j');
+	await expect(page.getByRole('dialog', { name: 'Search pages' })).toBeVisible();
+});

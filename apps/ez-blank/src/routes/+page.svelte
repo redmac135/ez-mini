@@ -25,7 +25,7 @@
 		consumeQueuedAppUpdatedNotice
 	} from '$lib/pwa-update-notice';
 	import { downloadPdf } from '$lib/editor/pdf-download';
-	import { appShortcutFor } from '$lib/editor/shortcuts';
+	import { GLOBAL_SHORTCUTS, appShortcutFor, type Keybindings } from '$lib/editor/shortcuts';
 	import {
 		clearCachedAuthSessionForUser as clearCachedAuthSessionForUserInStorage,
 		readCachedAuthSession as readCachedAuthSessionFromStorage,
@@ -74,6 +74,7 @@
 	import { listenForUpdate, safeToReload } from '$lib/pwa/update-listener';
 	import ShareModal from '$lib/ShareModal.svelte';
 	import SyncStatus, { type SyncIndicator } from '$lib/SyncStatus.svelte';
+	import KeyboardShortcuts from '$lib/KeyboardShortcuts.svelte';
 	import { ANONYMOUS_SCOPE, BlankDevice } from '$lib/blank/device';
 	import { readLinkKey, UNLISTED_LINK_PATH } from '$lib/editor/sharing';
 	import {
@@ -1356,6 +1357,28 @@
 		void device?.store.putSetting(currentScope(), PREFERENCES_KEY, nextPreferences).catch(() => {});
 	}
 
+	let shortcutsOpen = false;
+
+	function setVimMode(on: boolean) {
+		updatePreferences({ ...preferences, vimMode: on });
+		showStatusNotice(on ? 'Vim mode on. Press i to type.' : 'Vim mode off');
+	}
+
+	function setKeybindings(keybindings: Keybindings) {
+		updatePreferences({ ...preferences, keybindings });
+	}
+
+	function openShortcuts() {
+		settingsMenuOpen = false;
+		shortcutsOpen = true;
+	}
+
+	/** Vim's :w syncs like Ctrl+S; :q leaves the editor. */
+	function handleVimCommand(command: 'write' | 'quit') {
+		if (command === 'write') requestImmediateSync({ showSuccessNotice: true });
+		else focusAwayFromEditor();
+	}
+
 	function toggleThemeMode() {
 		updatePreferences({
 			...preferences,
@@ -1520,8 +1543,10 @@
 	}
 
 	function handleWindowKeydown(event: KeyboardEvent) {
-		// These work under every dialog and always replace the browser's own save and print.
-		const shortcut = appShortcutFor(event);
+		// Sync and PDF export work under every dialog and always replace the browser's own save
+		// and print. The others wait until no dialog is open.
+		const shortcut = appShortcutFor(event, preferences.keybindings);
+		if (shortcut && !GLOBAL_SHORTCUTS.has(shortcut) && (shareContext || shortcutsOpen)) return;
 		if (shortcut === 'sync') {
 			event.preventDefault();
 			requestImmediateSync({ showSuccessNotice: true });
@@ -1554,9 +1579,26 @@
 			}
 			return;
 		}
-		if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'k') {
+		if (shortcutsOpen) return;
+		if (shortcut === 'search') {
 			event.preventDefault();
 			void openSearch();
+			return;
+		}
+		if (shortcut === 'toggle-pages') {
+			event.preventDefault();
+			drawerOpen = !drawerOpen;
+			if (!drawerOpen) menuPageId = null;
+			return;
+		}
+		if (shortcut === 'new-page') {
+			event.preventDefault();
+			addPage();
+			return;
+		}
+		if (shortcut === 'vim') {
+			event.preventDefault();
+			setVimMode(!preferences.vimMode);
 			return;
 		}
 
@@ -1564,14 +1606,6 @@
 			searchOpen = false;
 			searchQuery = '';
 			event.preventDefault();
-			return;
-		}
-
-		const isCtrlShiftShortcut = event.ctrlKey && event.shiftKey && !event.metaKey && !event.altKey;
-
-		if (isCtrlShiftShortcut && event.key.toLowerCase() === 'n') {
-			event.preventDefault();
-			addPage();
 			return;
 		}
 
@@ -2045,6 +2079,14 @@
 						<button type="button" disabled={!hydrated} on:click={toggleThemeMode}>
 							{preferences.themeMode === 'dark' ? 'Light mode' : 'Dark mode'}
 						</button>
+						<button
+							type="button"
+							disabled={!hydrated}
+							on:click={() => setVimMode(!preferences.vimMode)}
+						>
+							{preferences.vimMode ? 'Vim mode on' : 'Vim mode off'}
+						</button>
+						<button type="button" on:click={openShortcuts}>Keyboard shortcuts</button>
 						<button type="button" disabled={!hydrated} on:click={toggleSpellcheck}>
 							{preferences.spellcheckEnabled ? 'Spellcheck on' : 'Spellcheck off'}
 						</button>
@@ -2416,6 +2458,8 @@
 					}}
 					linkSuggestions={(query) => pageLinkSuggestions(page.id, query)}
 					onOpenLink={openPageLinkTarget}
+					vimMode={preferences.vimMode}
+					onVimCommand={handleVimCommand}
 					onChange={(state) => handleEditorChange(page.id, state)}
 					onDocumentChange={(document) => {
 						editorDocument = document;
@@ -2512,6 +2556,15 @@
 				{/if}
 			</div>
 		</section>
+	{/if}
+	{#if shortcutsOpen}
+		<KeyboardShortcuts
+			bindings={preferences.keybindings}
+			vimMode={preferences.vimMode}
+			onChange={setKeybindings}
+			onVimModeChange={(on) => setVimMode(on)}
+			onClose={() => (shortcutsOpen = false)}
+		/>
 	{/if}
 	<div class="sync-corner">
 		<SyncStatus

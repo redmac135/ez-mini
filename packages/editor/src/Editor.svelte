@@ -15,6 +15,7 @@
 	import { shouldApplyExternalState } from './basic/state-sync';
 	import { rebaseText } from './basic/rebase';
 	import { findLinkQuery, insertPageLink, type LinkSuggestion } from './basic/wiki-links';
+	import { createVimState, handleVimKey, vimModeLabel, type VimState } from './basic/vim';
 	import {
 		measureRemoteCursors,
 		type MeasuredRemoteCursor,
@@ -52,6 +53,10 @@
 		 * when read-only.
 		 */
 		onOpenLink?: (target: string) => void;
+		/** Vim keys: the editor opens in normal mode and shows the mode at the bottom. */
+		vimMode?: boolean;
+		/** A Vim `:` command for the app: `write` for :w, :wq and :x, `quit` for :q. */
+		onVimCommand?: (command: 'write' | 'quit') => void;
 	};
 
 	let {
@@ -68,7 +73,9 @@
 		resolveImage,
 		onImageFiles,
 		linkSuggestions,
-		onOpenLink
+		onOpenLink,
+		vimMode = false,
+		onVimCommand
 	}: Props = $props();
 
 	let text = $state('');
@@ -90,6 +97,8 @@
 		top: number;
 	};
 	let linkMenu = $state<LinkMenu | null>(null);
+	let vim = $state<VimState>(createVimState('insert'));
+	let vimNormal = $derived(vimMode && vim.mode !== 'insert');
 	/** Where the `[[` is whose list was closed with Escape, so it stays closed. */
 	let dismissedLink: number | null = null;
 
@@ -166,7 +175,7 @@
 
 	function updateLinkMenu() {
 		const found =
-			linkSuggestions && !readOnly && !composition && selectionStart === selectionEnd
+			linkSuggestions && !readOnly && !composition && !vimNormal && selectionStart === selectionEnd
 				? findLinkQuery(text, selectionStart)
 				: null;
 		if (!found) dismissedLink = null;
@@ -237,6 +246,40 @@
 		if (!target || !onOpenLink) return false;
 		onOpenLink(target);
 		return true;
+	}
+
+	/** Vim's keys. Returns true when Vim used the key. */
+	function handleVim(event: KeyboardEvent) {
+		if (!vimMode) return false;
+		const { start, end } = getTextOffset(editor, documentModel);
+		const result = handleVimKey(vim, event, text, { start, end });
+		vim = result.vim;
+		if (!result.consumed) return false;
+		event.preventDefault();
+		// Escape belongs to Vim here: it must not also close or leave the editor.
+		if (event.key === 'Escape') event.stopPropagation();
+		lastEditType = null;
+		if (result.change) {
+			if (result.change.text !== text) {
+				editorHistory.push({ text, selectionStart: start, selectionEnd: end });
+			}
+			applyControlledEdit(result.change.text, result.change.start, result.change.end);
+		} else if (result.select) {
+			restoreTextOffset(editor, documentModel, result.select.start, result.select.end);
+			emitState(result.select.start, result.select.end);
+		}
+		if (result.action === 'undo') editorHistory.undo();
+		else if (result.action === 'redo') editorHistory.redo();
+		if (result.command) onVimCommand?.(result.command);
+		return true;
+	}
+
+	/** A click or drag ends a visual selection Vim was tracking; the browser's selection wins. */
+	function onMouseUp() {
+		if (vimMode && vim.mode !== 'insert' && vim.mode !== 'normal') {
+			vim = { ...vim, mode: 'normal', pending: '', commandLine: '' };
+		}
+		reportSelection();
 	}
 
 	function onClick(event: MouseEvent) {
@@ -429,7 +472,8 @@
 	}
 
 	function onBeforeInput(event: InputEvent) {
-		if (readOnly) {
+		// Outside insert mode, Vim's keys never type.
+		if (readOnly || vimNormal) {
 			event.preventDefault();
 			return;
 		}
@@ -516,6 +560,7 @@
 		if (event.isComposing || event.keyCode === 229) return;
 		finishComposition();
 		if (handleLinkMenuKey(event)) return;
+		if (handleVim(event)) return;
 		if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && openLink(linkAtCaret())) {
 			event.preventDefault();
 			return;
@@ -581,6 +626,14 @@
 		return () => observer?.disconnect();
 	});
 
+	// Turning Vim on starts in normal mode; turning it off leaves plain typing.
+	$effect(() => {
+		const on = vimMode;
+		untrack(() => {
+			vim = { ...createVimState(on ? 'normal' : 'insert'), register: vim.register };
+		});
+	});
+
 	$effect(() => {
 		const cursors = remoteCursors;
 		void text;
@@ -605,6 +658,7 @@
 	<div
 		class="editable"
 		class:empty={!readOnly && text.length === 0}
+		class:vim-normal={vimNormal}
 		data-placeholder={placeholder}
 		contenteditable={!readOnly}
 		spellcheck={!readOnly && spellcheckEnabled}
@@ -619,7 +673,7 @@
 		onpaste={onPaste}
 		ondrop={onDrop}
 		onclick={onClick}
-		onmouseup={reportSelection}
+		onmouseup={onMouseUp}
 		onkeyup={reportSelection}
 		onfocusin={onFocusIn}
 		onfocusout={onFocusOut}
@@ -629,6 +683,11 @@
 		role="textbox"
 		tabindex="0"
 	></div>
+	{#if vimMode && !readOnly}
+		<div class="vim-status" class:vim-insert={vim.mode === 'insert'} aria-live="polite">
+			{vimModeLabel(vim)}
+		</div>
+	{/if}
 	{#if linkMenu}
 		<div
 			class="link-menu"
@@ -872,6 +931,30 @@
 
 	:global(.editable .wiki-marker) {
 		color: var(--editor-muted-color);
+	}
+
+	.editable.vim-normal {
+		caret-shape: block;
+	}
+
+	.vim-status {
+		position: fixed;
+		z-index: 20;
+		left: max(var(--space-3), env(safe-area-inset-left));
+		bottom: max(var(--space-3), env(safe-area-inset-bottom));
+		padding: var(--space-1) var(--space-2);
+		border-radius: var(--radius-1);
+		background: var(--color-panel);
+		color: var(--color-muted);
+		font-family: var(--font-family-mono);
+		font-size: 13px;
+		line-height: 1.4;
+		white-space: pre;
+		pointer-events: none;
+	}
+
+	.vim-status.vim-insert {
+		color: var(--color-subtle);
 	}
 
 	.link-menu {
