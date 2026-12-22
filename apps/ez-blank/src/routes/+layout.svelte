@@ -27,4 +27,8 @@
 	});
 </script>
 
+<svelte:head>
+	<title>blank</title>
+</svelte:head>
+
 {@render children()}

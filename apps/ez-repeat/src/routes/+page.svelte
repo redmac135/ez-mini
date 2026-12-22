@@ -352,7 +352,7 @@
 </script>
 
 <svelte:head>
-	<title>ez-repeat</title>
+	<title>repeat</title>
 </svelte:head>
 
 <svelte:window on:online={handleWindowOnline} on:offline={handleWindowOffline} />

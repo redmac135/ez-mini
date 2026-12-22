@@ -42,7 +42,7 @@
 			{#each people as item (item.id)}
 				<div class="today-row"><span class="today-name">{item.title}</span></div>
 			{:else}
-				<p class="today-empty">Nobody logged today.</p>
+				<p class="today-empty today-dash" aria-label="Nobody yet">—</p>
 			{/each}
 		</div>
 	{/if}
@@ -105,5 +105,8 @@
 	}
 	.today-empty {
 		margin: 0;
+	}
+	.today-dash {
+		font-size: var(--font-size-sm);
 	}
 </style>
