@@ -6,6 +6,20 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 `pnpm release:check` fails when the newest section below does not match the code.
 
+## v0.2.14
+
+| Component          | Version                                                   |
+| ------------------ | --------------------------------------------------------- |
+| Apps               | 0.2.14                                                    |
+| API Worker         | 0.2.14                                                    |
+| Sync protocol      | 2 (oldest supported: 1)                                   |
+| Database migration | `20261224000000_distance_pages`                           |
+| Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1, ez-distance 1 |
+
+- blank: the Share dialog opens on an overview of the three ways to share a page, each with its state: General access (the page's address and who can open it), Unlisted links (how many are active) and Invite people (how many have access). Each opens its own view with a back arrow, and Copy link copies the page's address (#74).
+
+Deploy notes: no migration runs.
+
 ## v0.2.13
 
 | Component          | Version                                                   |

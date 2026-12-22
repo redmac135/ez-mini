@@ -1,8 +1,15 @@
 <script lang="ts">
+	import Icon from './Icon.svelte';
+
 	export let title: string;
 	export let dismissible = true;
 	export let embedded = false;
 	export let onClose: () => void = () => {};
+	/** Shows a back arrow before the title, for a dialog with views inside it. */
+	export let onBack: (() => void) | null = null;
+	export let backLabel = 'Back';
+	/** Shows a close button at the top right. */
+	export let closeButton = false;
 
 	const headingId = `modal-${Math.random().toString(36).slice(2, 10)}`;
 </script>
@@ -20,7 +27,23 @@
 	{/if}
 
 	<div class="modal" role="dialog" aria-modal="true" aria-labelledby={headingId}>
-		<h2 id={headingId}>{title}</h2>
+		{#if onBack || closeButton}
+			<div class="modal-header">
+				{#if onBack}
+					<button class="modal-icon" type="button" aria-label={backLabel} onclick={onBack}
+						><Icon name="arrow-left" /></button
+					>
+				{/if}
+				<h2 id={headingId}>{title}</h2>
+				{#if closeButton}
+					<button class="modal-icon close" type="button" aria-label="Close" onclick={onClose}
+						><Icon name="x-mark" /></button
+					>
+				{/if}
+			</div>
+		{:else}
+			<h2 id={headingId}>{title}</h2>
+		{/if}
 		<div class="modal-body">
 			<slot />
 		</div>
@@ -75,6 +98,42 @@
 		margin-top: var(--space-2);
 		font-size: var(--font-size-md);
 		color: var(--color-muted);
+	}
+
+	.modal-header {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+	}
+
+	.modal-header h2 {
+		flex: 1;
+		min-width: 0;
+	}
+
+	.modal-icon {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 2rem;
+		height: 2rem;
+		flex: none;
+		padding: 0;
+		border: 0;
+		border-radius: var(--radius-1);
+		background: transparent;
+		color: var(--color-muted);
+		cursor: pointer;
+	}
+
+	.modal-icon:hover,
+	.modal-icon:focus-visible {
+		background-color: var(--color-hover);
+		color: var(--color-fg);
+	}
+
+	.modal-icon.close {
+		margin-right: calc(-1 * var(--space-2));
 	}
 
 	.modal-actions {

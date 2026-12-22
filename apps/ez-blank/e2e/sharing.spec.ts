@@ -297,9 +297,20 @@ async function expectContentInsideDialog(dialog: Locator) {
 async function openShare(page: Page) {
 	await page.mouse.move(20, 20);
 	await page.getByRole('button', { name: 'Share page' }).click();
-	const dialog = page.getByRole('dialog', { name: 'Share' });
-	await expect(dialog).toBeVisible();
-	return dialog;
+	await expect(page.getByRole('dialog', { name: 'Share' })).toBeVisible();
+	// The dialog's title follows the view it shows (issue #74).
+	return page.getByRole('dialog');
+}
+
+/** Opens one view of the owner's Share dialog: General access, Unlisted links or Invite people. */
+async function shareView(dialog: Locator, name: string) {
+	await dialog.getByRole('button', { name: new RegExp(`^${name}`) }).click();
+	await expect(dialog.getByRole('heading', { name, exact: true })).toBeVisible();
+}
+
+async function backToShare(dialog: Locator) {
+	await dialog.getByRole('button', { name: 'Back to Share' }).click();
+	await expect(dialog.getByRole('heading', { name: 'Share', exact: true })).toBeVisible();
 }
 
 test('mixed batch grants existing accounts and retries, updates, and cancels pending invitations', async ({
@@ -317,6 +328,7 @@ test('mixed batch grants existing accounts and retries, updates, and cancels pen
 		timeout: 20000
 	});
 	const dialog = await openShare(page);
+	await shareView(dialog, 'Invite people');
 	const email = dialog.getByLabel('Email', { exact: true });
 	await expect(email).toBeFocused();
 	await expect(dialog.getByRole('alert')).toHaveText('Sharing is unavailable. Try again.');
@@ -394,6 +406,7 @@ test('issue #73: a public page shows its address without reloading the editor', 
 		() => ((window as unknown as { addressTest: string }).addressTest = 'still open')
 	);
 	const dialog = await openShare(page);
+	await shareView(dialog, 'General access');
 	await dialog.getByRole('button', { name: 'Save', exact: true }).click();
 	await dialog.getByRole('radio', { name: 'Public view', exact: true }).check();
 	await dialog.getByRole('button', { name: 'Done' }).click();
@@ -461,6 +474,7 @@ test('owners save canonical page URLs, set the public level and manage revocable
 		timeout: 20000
 	});
 	const dialog = await openShare(page);
+	await shareView(dialog, 'General access');
 	const pageUrl = dialog.getByRole('textbox', { name: /\/account\// });
 	await expect(pageUrl).toHaveValue('trip-plans');
 	await expect(dialog.getByText('Available', { exact: true })).toBeVisible();
@@ -494,6 +508,8 @@ test('owners save canonical page URLs, set the public level and manage revocable
 	await expect(level('Private')).toBeChecked();
 
 	// Each unlisted link has its own label and role. Its URL names no account or page.
+	await backToShare(dialog);
+	await shareView(dialog, 'Unlisted links');
 	await dialog.getByLabel('Label').fill('Design review');
 	await dialog.getByLabel('Access', { exact: true }).selectOption('edit');
 	await dialog.getByRole('button', { name: 'Create & copy link' }).click();
@@ -526,6 +542,8 @@ test('owners save canonical page URLs, set the public level and manage revocable
 	await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
 	await dialog.getByRole('button', { name: 'Done' }).click();
 	const reopened = await openShare(page);
+	await expect(reopened.getByRole('button', { name: /^Unlisted links.*1 active/ })).toBeVisible();
+	await shareView(reopened, 'Unlisted links');
 	await expect(reopened.locator('.link-row')).toHaveCount(1);
 	const reopenedUrl = reopened.getByRole('textbox', { name: 'Design review link URL' });
 	await expect(reopenedUrl).toHaveValue(/\/share#fake-secret-key-number-1-/);
@@ -555,6 +573,7 @@ test('typing checks only the committed address and a limited lookup can be retri
 		timeout: 20000
 	});
 	const dialog = await openShare(page);
+	await shareView(dialog, 'Invite people');
 	const email = dialog.getByLabel('Email', { exact: true });
 	const lookups = () => requests.filter((request) => request === 'POST /v1/pages/shares/lookup');
 	await email.pressSequentially('friend@example.com');
@@ -576,6 +595,7 @@ test('sharing an unpublished page saves it before granting access', async ({ pag
 	await page.goto('/');
 	await expect(page.getByRole('textbox', { name: 'Markdown editor' })).toBeVisible();
 	const dialog = await openShare(page);
+	await shareView(dialog, 'Invite people');
 	await dialog.getByLabel('Email', { exact: true }).fill('friend@example.com');
 	await dialog.getByLabel('Email', { exact: true }).press(',');
 	await dialog.getByRole('button', { name: 'Share', exact: true }).click();
@@ -596,6 +616,7 @@ test('opening sharing on an unpublished page saves nothing until the owner saves
 	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
 	await expect(editor).toBeVisible();
 	const blankDialog = await openShare(page);
+	await shareView(blankDialog, 'General access');
 	await expect(blankDialog.locator('#page-link-slug')).toBeEnabled();
 	await page.waitForTimeout(1000);
 	const created = () => requests.some((request) => /^POST \/v1\/pages\/[^/]+\/doc$/.test(request));
@@ -608,6 +629,7 @@ test('opening sharing on an unpublished page saves nothing until the owner saves
 	await editor.click();
 	await page.keyboard.type('Trip plans');
 	const dialog = await openShare(page);
+	await shareView(dialog, 'General access');
 	await expect(dialog.locator('#page-link-slug')).toHaveValue('trip-plans');
 	await expect(dialog.getByText('Set a username in Profile', { exact: false })).toHaveCount(0);
 	await dialog.getByRole('button', { name: 'Save', exact: true }).click();
@@ -616,6 +638,8 @@ test('opening sharing on an unpublished page saves nothing until the owner saves
 	const save = requests.findIndex((request) => /^PUT \/v1\/pages\/[^/]+\/slug$/.test(request));
 	expect(write).toBeGreaterThanOrEqual(0);
 	expect(save).toBeGreaterThan(write);
+	await backToShare(dialog);
+	await shareView(dialog, 'Unlisted links');
 	await expect(dialog.getByRole('button', { name: 'Create & copy link' })).toBeEnabled();
 });
 
@@ -631,6 +655,7 @@ test('cached owner can open sharing offline, edit chips, and retry on reconnect'
 	});
 	const dialog = await openShare(page);
 	await expect(dialog.getByText("You're offline. Sharing needs a connection.")).toBeVisible();
+	await shareView(dialog, 'Invite people');
 	await expect(dialog.getByText('Unavailable offline')).toBeVisible();
 	const email = dialog.getByLabel('Email', { exact: true });
 	await email.fill('friend@example.com');
