@@ -1,6 +1,6 @@
 # Releases
 
-Every production release, newest first. Each release deploys from a pull request into `prod`, merges once it is live, is tagged `v<version>` in GitHub and published on the repository's Releases page with its section below, and deploys the Blank, Repeat, Journey and ez-connect apps together with the API Worker. [versioning.md](versioning.md) explains what each version means and how to cut a release.
+Every production release, newest first. Each release deploys from a pull request into `prod`, merges once it is live, is tagged `v<version>` in GitHub and published on the repository's Releases page with its section below, and deploys the Blank, Repeat, Journey, ez-connect and ez-distance apps together with the API Worker. [versioning.md](versioning.md) explains what each version means and how to cut a release.
 
 The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1/version` and in the `x-ez-api-version` header of every API response. Cloudflare also lists each Worker deployment with its `v<version>` tag.
 
@@ -8,20 +8,22 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 ## v0.2.13
 
-| Component          | Version                                    |
-| ------------------ | ------------------------------------------ |
-| Apps               | 0.2.13                                     |
-| API Worker         | 0.2.13                                     |
-| Sync protocol      | 2 (oldest supported: 1)                    |
-| Database migration | `20261223000000_journey_entry_place_id`    |
-| Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1 |
+| Component          | Version                                                   |
+| ------------------ | --------------------------------------------------------- |
+| Apps               | 0.2.13                                                    |
+| API Worker         | 0.2.13                                                    |
+| Sync protocol      | 2 (oldest supported: 1)                                   |
+| Database migration | `20261224000000_distance_pages`                           |
+| Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1, ez-distance 1 |
 
 - blank: two people renaming a page at once no longer shows "Page is too large to sync." A page the server really refuses stays on the device with its edits and says so, and the rest of the account keeps syncing. A sync error clears as soon as a later push or pull works (#69).
 - blank: sync status sits in the bottom right corner as a coloured dot and a label: Live, Synced, Syncing, Saved locally, Offline, Sync error, Update required or On this device. Clicking it syncs now. The sync button left the settings menu (#75).
 - blank: on a shared page, a collaborator's typing shows as it is typed. Each edit also goes through the page's live room as a draft, checked by the room and relayed only to editors and the owner; it is still stored only through the document route (#72).
 - blank: typing `[[` lists your pages and the pages shared with you, and a pick writes `[[username/page-id|Title]]`. Ctrl or Cmd and click opens the linked page (#51).
 
-Deploy notes: no migration runs. Deploy the Worker first, as usual: it now accepts a page's title text longer than 48 characters, which concurrent renames produce, and still stores the title clipped to 48.
+- ez-distance (new app, `distance.ethanzhao.ca`): see who is close to whom. A page is one plain text, a line per thing: `Maya, Ben` adds people, `Maya --- Ben` ties two (one to four dashes for know, friends, close, best friends; `x` for tension), `#Band: Jo, Zoe*` makes a group with a leader, and `rm` removes. The map places people so closer ties are shorter (stress layout from shortest-path distances), draws groups as outlines or bubbles, keeps the picture still when you edit, and can suggest groups from the ties. Clicking a person sets any tie with one click. Several pages; signed-in pages sync through the new `distance.pages` table (sync protocol 2).
+
+Deploy notes: the `migrate-expand` job applies `20261224000000_distance_pages`, which only adds the `distance` schema. Before this release deploys, create the Cloudflare Pages project `ez-distance` with the custom domain `distance.ethanzhao.ca`, and add `distance` to Supabase's **Exposed schemas** once the migration is applied (until then ez-distance keeps pages on the device and shows a sync error). The database export covers the `blank` schema only, so distance pages are not in the migration backups. Deploy the Worker first, as usual: it now accepts a page's title text longer than 48 characters, which concurrent renames produce, and still stores the title clipped to 48.
 
 ## v0.2.12
 

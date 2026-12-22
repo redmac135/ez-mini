@@ -27,7 +27,8 @@ export const LOCAL_SCHEMAS = [
 	{ app: 'Blank', file: 'apps/ez-blank/src/lib/blank/local-store.ts' },
 	{ app: 'Repeat', file: 'apps/ez-repeat/src/lib/repeat/storage.ts' },
 	{ app: 'Journey', file: 'apps/ez-journey/src/lib/journey/storage.ts' },
-	{ app: 'ez-connect', file: 'apps/ez-connect/src/lib/connect/storage.ts' }
+	{ app: 'ez-connect', file: 'apps/ez-connect/src/lib/connect/storage.ts' },
+	{ app: 'ez-distance', file: 'apps/ez-distance/src/lib/distance/storage.ts' }
 ];
 
 /** Splits docs/releases.md into `## v<version>` sections. */
