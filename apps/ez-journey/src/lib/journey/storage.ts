@@ -375,6 +375,7 @@ function sameStoredEntry(left: StoredJourneyEntry, right: StoredJourneyEntry) {
 		left.userId === right.userId &&
 		left.text === right.text &&
 		(left.place ?? null) === (right.place ?? null) &&
+		(left.placeId ?? null) === (right.placeId ?? null) &&
 		(left.writtenAt ?? null) === (right.writtenAt ?? null) &&
 		left.createdAt === right.createdAt &&
 		left.updatedAt === right.updatedAt &&

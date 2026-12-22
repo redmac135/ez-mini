@@ -81,6 +81,7 @@ test('note actions fit between the count and settings at a narrow phone width', 
 	const controls = [
 		page.getByRole('button', { name: 'Open pages' }),
 		page.getByRole('button', { name: /Open count menu.*characters/ }),
+		page.getByRole('button', { name: 'Add a photo' }),
 		page.getByRole('button', { name: 'Share page' }),
 		page.getByRole('button', { name: 'Export PDF' }),
 		page.getByRole('button', { name: 'Open editor settings' })

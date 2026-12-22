@@ -2,6 +2,12 @@ import { env } from '$env/dynamic/public';
 import { createApiError, createAuthClient, type AuthClient } from '@ez/auth';
 import { createApiPhotoTransport } from '@ez/media';
 import { photoLibrary, setPhotoTransport } from '$lib/journey/photos';
+import {
+	setPlaceSearch,
+	type NearbyPlace,
+	type PlaceSuggestion,
+	type Position
+} from '$lib/journey/places';
 import { clientVersionHeaders } from '@ez/version';
 import type { JourneyApi, RemoteJourneyEntry } from '$lib/journey/sync';
 import type {
@@ -53,10 +59,37 @@ export const journeyApi: JourneyApi | null = auth
 
 let photoUploadsAllowed = false;
 
-/** Photos upload only for a signed-in account; signed out, they wait on this device. */
+/**
+ * Photos upload only for a signed-in account; signed out, they wait on this device. Place search
+ * also needs an account, since it spends the app's Google quota.
+ */
 export function setPhotoUploadsAllowed(allowed: boolean) {
 	photoUploadsAllowed = allowed;
 	if (allowed) void photoLibrary.uploadPending().catch(() => {});
+	setPlaceSearch(allowed && auth ? apiPlaceSearch(auth) : null);
+}
+
+function positionParams(position: Position | null): Record<string, string> {
+	return position ? { lat: position.lat.toFixed(5), lng: position.lng.toFixed(5) } : {};
+}
+
+function apiPlaceSearch(client: AuthClient) {
+	return {
+		async autocomplete(query: string, position: Position | null) {
+			const params = new URLSearchParams({ q: query, ...positionParams(position) });
+			const body = await readJson<{ suggestions: PlaceSuggestion[] }>(
+				await client.authFetch(`/places/autocomplete?${params}`)
+			);
+			return body.suggestions;
+		},
+		async nearby(position: Position) {
+			const params = new URLSearchParams(positionParams(position));
+			const body = await readJson<{ places: NearbyPlace[] }>(
+				await client.authFetch(`/places/nearby?${params}`)
+			);
+			return body.places;
+		}
+	};
 }
 
 setPhotoTransport(() =>

@@ -6,6 +6,26 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 `pnpm release:check` fails when the newest section below does not match the code.
 
+## v0.2.10
+
+| Component          | Version                                    |
+| ------------------ | ------------------------------------------ |
+| Apps               | 0.2.10                                     |
+| API Worker         | 0.2.10                                     |
+| Sync protocol      | 2 (oldest supported: 1)                    |
+| Database migration | `20261223000000_journey_entry_place_id`    |
+| Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1 |
+
+- journey: one Add button at the bottom, like connect's, with Entry and Photo. The small writing box at the top is gone, and the whole page scrolls, top bar included.
+- journey: Entry opens the full-screen writer with a day chip (amber for another day) and a place chip. Photo opens the phone's own menu (library, camera or files), then a caption with the same two chips; its day comes from the photo.
+- journey: a new entry or photo starts with the city you're in as its place (from the shared city list, no lookup service), with an x to take it off. Tapping a place opens a picker: search with Google's suggestions, places near you, your recent places, or whatever you typed. A picked place keeps its Google place id for a map later; Google's terms don't allow keeping its position.
+- journey: the calendar in the top bar only scrolls the timeline to a day, with Back to today; a day with nothing on it offers Write for it. The day chip is what picks the day an entry is for.
+- Photos while writing: phones get a Photo bar above the keyboard, which opens the phone's own menu; computers get a photo button in the top bar, never both. Blank's Add photo moves from its menu to that button.
+- Photos: a photo taken out of an entry or a Blank page, once the change has synced, moves to a bin in storage, which a lifecycle rule on the bucket erases after 30 days. Reading or uploading it again first takes it back out, so undo still works.
+- Shared code: connect's Add button and its city list moved into `@ez/ui` and the new `@ez/places`, so journey uses the same ones.
+
+Deploy notes: the expand migration adds `place_id` to `journey.entries`. Place search needs the Worker secret `GOOGLE_PLACES_API_KEY` (a Google Cloud key for Places API (New)); without it the picker still takes typed places and recent ones. The `ez-mini-photos` bucket needs a lifecycle rule that deletes objects under `trash/` 30 days after they are binned.
+
 ## v0.2.9
 
 | Component          | Version                                    |

@@ -1,3 +1,5 @@
+# Production: the top level is what the release deploys (`wrangler deploy`), as ez-mini-api.
+# Secrets go on it with `wrangler secret put <NAME> --env=""`.
 name = "ez-mini-api"
 main = "src/index.ts"
 compatibility_date = "2026-04-28"
@@ -55,54 +57,6 @@ name = "LINK_WRITE_LIMIT"
 namespace_id = "60750644"
 simple = { limit = 60, period = 60 }
 
-[env.development.vars]
-ENVIRONMENT = "development"
-SUPABASE_URL = "http://127.0.0.1:54321"
-SUPABASE_PUBLISHABLE_KEY = "local-development-key"
-API_PUBLIC_URL = "http://localhost:1350"
-CORS_ORIGINS = "http://localhost:1351,http://127.0.0.1:1351,http://localhost:1352,http://127.0.0.1:1352,http://localhost:1353,http://127.0.0.1:1353,http://localhost:1355,http://127.0.0.1:1355"
-
-[[env.development.ratelimits]]
-name = "DEVICE_REQUEST_LIMIT"
-namespace_id = "60750645"
-simple = { limit = 300, period = 60 }
-
-[[env.development.ratelimits]]
-name = "LOGIN_REQUEST_LIMIT"
-namespace_id = "60750646"
-simple = { limit = 10, period = 60 }
-
-[[env.development.ratelimits]]
-name = "LOGIN_EMAIL_LIMIT"
-namespace_id = "60750647"
-simple = { limit = 4, period = 60 }
-
-[[env.development.ratelimits]]
-name = "LINK_WRITE_LIMIT"
-namespace_id = "60750648"
-simple = { limit = 60, period = 60 }
-
-[[env.development.kv_namespaces]]
-binding = "SESSIONS"
-id = "7adae932d172450a87b4157b40a58c5f"
-preview_id = "0a2b6ee740ed46bcae3beb226d77cc3e"
-
-[[env.development.r2_buckets]]
-binding = "PHOTOS"
-bucket_name = "ez-mini-photos-dev"
-
-[[env.development.durable_objects.bindings]]
-name = "IDENTITY_UNLINKER"
-class_name = "IdentityUnlinkCoordinator"
-
-[[env.development.durable_objects.bindings]]
-name = "PAGE_LIVE"
-class_name = "PageLiveRoom"
-
-[[env.development.durable_objects.bindings]]
-name = "DEVICE_SESSIONS"
-class_name = "DeviceSessions"
-
 [[routes]]
 pattern = "mini.api.ethanzhao.ca"
 custom_domain = true
@@ -131,3 +85,54 @@ bucket_name = "ez-mini-photos"
 binding = "SESSIONS"
 id = "7adae932d172450a87b4157b40a58c5f"
 preview_id = "0a2b6ee740ed46bcae3beb226d77cc3e"
+
+# Local development only (`pnpm dev` runs `wrangler dev --env development`). Wrangler does not
+# inherit bindings into an environment, so each one is repeated here.
+[env.development.vars]
+ENVIRONMENT = "development"
+SUPABASE_URL = "http://127.0.0.1:54321"
+SUPABASE_PUBLISHABLE_KEY = "local-development-key"
+API_PUBLIC_URL = "http://localhost:1350"
+CORS_ORIGINS = "http://localhost:1351,http://127.0.0.1:1351,http://localhost:1352,http://127.0.0.1:1352,http://localhost:1353,http://127.0.0.1:1353,http://localhost:1355,http://127.0.0.1:1355"
+
+[[env.development.ratelimits]]
+name = "DEVICE_REQUEST_LIMIT"
+namespace_id = "60750645"
+simple = { limit = 300, period = 60 }
+
+[[env.development.ratelimits]]
+name = "LOGIN_REQUEST_LIMIT"
+namespace_id = "60750646"
+simple = { limit = 10, period = 60 }
+
+[[env.development.ratelimits]]
+name = "LOGIN_EMAIL_LIMIT"
+namespace_id = "60750647"
+simple = { limit = 4, period = 60 }
+
+[[env.development.ratelimits]]
+name = "LINK_WRITE_LIMIT"
+namespace_id = "60750648"
+simple = { limit = 60, period = 60 }
+
+# Kept on this computer by `wrangler dev`; a name of its own, so nothing local can point at
+# production's sessions store.
+[[env.development.kv_namespaces]]
+binding = "SESSIONS"
+id = "ez-mini-sessions-local"
+
+[[env.development.r2_buckets]]
+binding = "PHOTOS"
+bucket_name = "ez-mini-photos-dev"
+
+[[env.development.durable_objects.bindings]]
+name = "IDENTITY_UNLINKER"
+class_name = "IdentityUnlinkCoordinator"
+
+[[env.development.durable_objects.bindings]]
+name = "PAGE_LIVE"
+class_name = "PageLiveRoom"
+
+[[env.development.durable_objects.bindings]]
+name = "DEVICE_SESSIONS"
+class_name = "DeviceSessions"

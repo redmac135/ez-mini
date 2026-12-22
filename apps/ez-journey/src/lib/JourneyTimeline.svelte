@@ -8,12 +8,17 @@
 	let {
 		entries = [],
 		logs = [],
-		onOpen = () => {}
+		emptyDay = null,
+		onOpen = () => {},
+		onWriteFor = () => {}
 	}: {
 		entries?: JourneyEntry[];
 		/** Rows from repeat and connect, already limited to the days the entries cover. */
 		logs?: LifeLogItem[];
+		/** A day the calendar jumped to; shown even with nothing on it, so it can be written for. */
+		emptyDay?: string | null;
 		onOpen?: (entry: JourneyEntry, source: HTMLElement) => void;
+		onWriteFor?: (day: string) => void;
 	} = $props();
 
 	const dateFormat = new Intl.DateTimeFormat(undefined, {
@@ -39,6 +44,13 @@
 			group.items.push(item);
 			grouped.set(key, group);
 		}
+		if (emptyDay && !grouped.has(emptyDay)) {
+			grouped.set(emptyDay, {
+				key: emptyDay,
+				label: dateFormat.format(new Date(`${emptyDay}T12:00:00`)),
+				items: []
+			});
+		}
 		return [...grouped.values()].sort((a, b) => b.key.localeCompare(a.key));
 	});
 </script>
@@ -47,7 +59,13 @@
 	{#if groups.length}
 		<div class="timeline-groups">
 			{#each groups as group (group.key)}
-				<JourneyDayGroup label={group.label} date={group.key} items={group.items} {onOpen} />
+				<JourneyDayGroup
+					label={group.label}
+					date={group.key}
+					items={group.items}
+					{onOpen}
+					{onWriteFor}
+				/>
 			{/each}
 		</div>
 	{/if}

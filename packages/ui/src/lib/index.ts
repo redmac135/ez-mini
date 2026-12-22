@@ -1,3 +1,4 @@
+export { default as AddButton } from './AddButton.svelte';
 export { default as AppShell } from './AppShell.svelte';
 export { default as AccountModal } from './AccountModal.svelte';
 export { default as ConnectedAccountsModal } from './ConnectedAccountsModal.svelte';

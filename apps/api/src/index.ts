@@ -40,6 +40,7 @@ import { handleJourney } from './journey/routes.ts';
 import { handleRepeat } from './repeat/routes.ts';
 import { handleSettings } from './settings/routes.ts';
 import { handlePhoto, isPhotoPath, isPhotoUpload } from './photos/routes.ts';
+import { handlePlaces, isPlacesPath } from './places/routes.ts';
 import type { Env } from './types.ts';
 export { DeviceSessions } from './auth/device-sessions.ts';
 export { IdentityUnlinkCoordinator } from './auth/identity-unlink-coordinator.ts';
@@ -188,6 +189,10 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
 		}
 		if (isPhotoPath(path)) {
 			return await handlePhoto(request, env, context, path, responseHeaders);
+		}
+		if (isPlacesPath(path)) {
+			responseHeaders.set('cache-control', 'no-store');
+			return json(await handlePlaces(request, env, context, path), { headers: responseHeaders });
 		}
 
 		return json({ error: 'Not found' }, { status: 404, headers: responseHeaders });

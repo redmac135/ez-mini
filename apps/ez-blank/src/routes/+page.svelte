@@ -9,7 +9,7 @@
 	import { createOfflineAuthStore } from '$lib/auth/offline-auth-store';
 	import { onDestroy, onMount, tick } from 'svelte';
 	import { fade } from 'svelte/transition';
-	import { Editor, rebaseText, type EditorDocument } from '@ez/editor';
+	import { Editor, PhotoBar, rebaseText, type EditorDocument } from '@ez/editor';
 	import {
 		APP_UPDATED_NOTICE,
 		APP_UPDATED_NOTICE_EVENT,
@@ -60,7 +60,7 @@
 		photoLibrary,
 		setActiveSession
 	} from '$lib/api';
-	import { photoMarkdown, PHOTO_SCHEME } from '@ez/media';
+	import { findPhotoRefs, photoMarkdown, PHOTO_SCHEME, removedPhotoIds } from '@ez/media';
 	import { PUBLIC_SUPABASE_PUBLISHABLE_KEY, PUBLIC_SUPABASE_URL } from '$env/static/public';
 	import { listenForUpdate, safeToReload } from '$lib/pwa/update-listener';
 	import ShareModal from '$lib/ShareModal.svelte';
@@ -738,10 +738,12 @@
 			// Only the caret moved. Text that arrived meanwhile reaches the editor next.
 			workspace.select(pageId, state);
 		} else if (page.content === base) {
+			notePhotoRemovals(base, state.text);
 			workspace.edit(pageId, state);
 		} else {
 			// Text from another tab or person arrived after the editor's last update: keep both.
 			const rebased = rebaseText(base, state.text, page.content);
+			notePhotoRemovals(page.content, rebased.text);
 			workspace.edit(pageId, {
 				text: rebased.text,
 				selectionStart: rebased.mapOffset(state.selectionStart),
@@ -1295,6 +1297,38 @@
 		}
 	}
 
+	let editorFocused = false;
+	let removalTimer: ReturnType<typeof setTimeout> | undefined;
+
+	/**
+	 * A photo line deleted from a page is binned on the server (erased after 30 days) once the
+	 * edit has had time to settle and sync, unless any page on this device still shows it, such
+	 * as after undo or a paste into another page.
+	 */
+	function notePhotoRemovals(before: string, after: string) {
+		const removed = removedPhotoIds(before, after);
+		if (removed.length === 0) return;
+		void photoLibrary.remove(removed).catch(() => {});
+		scheduleRemovalFlush();
+	}
+
+	function scheduleRemovalFlush(delayMs = 15_000) {
+		clearTimeout(removalTimer);
+		removalTimer = setTimeout(() => {
+			if (!navigator.onLine) return;
+			void photoLibrary
+				.flushRemovals((id) => {
+					const used = new Set(
+						(workspace?.pages() ?? pages).flatMap((page) =>
+							findPhotoRefs(page.content).map((ref) => ref.id)
+						)
+					);
+					return used.has(id);
+				})
+				.catch(() => {});
+		}, delayMs);
+	}
+
 	function toggleSpellcheck() {
 		updatePreferences({
 			...preferences,
@@ -1592,6 +1626,7 @@
 		liveRoom.retry();
 		if (linkState === 'offline') retryPageLink();
 		void photoLibrary.uploadPending().catch(() => {});
+		scheduleRemovalFlush(2_000);
 		updateSyncStatus();
 	}
 
@@ -1875,6 +1910,15 @@
 		<Navbar visible={chromeVisible && !drawerOpen}>
 			<div class="settings-control">
 				<button
+					class="action-toggle photo-toggle"
+					type="button"
+					aria-label="Add a photo"
+					disabled={!hydrated || readOnly}
+					on:click={() => photoInput?.click()}
+				>
+					<Icon name="photo-plus" />
+				</button>
+				<button
 					bind:this={shareButton}
 					class="action-toggle"
 					type="button"
@@ -1910,14 +1954,6 @@
 						<button type="button" disabled={!hydrated} on:click={toggleThemeMode}>
 							{preferences.themeMode === 'dark' ? 'Light mode' : 'Dark mode'}
 						</button>
-						<button
-							type="button"
-							disabled={!hydrated || readOnly}
-							on:click={() => {
-								settingsMenuOpen = false;
-								photoInput?.click();
-							}}>Add photo</button
-						>
 						<button type="button" disabled={!hydrated} on:click={toggleSpellcheck}>
 							{preferences.spellcheckEnabled ? 'Spellcheck on' : 'Spellcheck off'}
 						</button>
@@ -2290,7 +2326,10 @@
 						selectionEnd: page.selectionEnd
 					}}
 					spellcheckEnabled={preferences.spellcheckEnabled}
-					onFocusChange={() => publishCursor()}
+					onFocusChange={(focused) => {
+						editorFocused = focused;
+						publishCursor();
+					}}
 					onChange={(state) => handleEditorChange(page.id, state)}
 					onDocumentChange={(document) => {
 						editorDocument = document;
@@ -2298,6 +2337,9 @@
 					}}
 				/>
 			{/each}
+			{#if !readOnly}
+				<PhotoBar visible={editorFocused} onPhotos={(files) => void addPagePhotos(files)} />
+			{/if}
 		</Workspace>
 	</section>
 
@@ -2494,7 +2536,7 @@
 	.top-chrome {
 		position: fixed;
 		--chrome-action-size: 2rem;
-		--chrome-actions-width: calc(3 * var(--chrome-action-size) + 2 * var(--space-1));
+		--chrome-actions-width: calc(4 * var(--chrome-action-size) + 3 * var(--space-1));
 		top: 0;
 		right: 0;
 		left: 0;
@@ -2640,6 +2682,17 @@
 	.action-toggle:not(:disabled):hover,
 	.action-toggle:focus-visible {
 		background-color: var(--color-hover);
+	}
+
+	/* Phones add photos from the bar above the keyboard instead, so only one shows. */
+	@media (hover: none) and (pointer: coarse) {
+		.top-chrome {
+			--chrome-actions-width: calc(3 * var(--chrome-action-size) + 2 * var(--space-1));
+		}
+
+		.photo-toggle {
+			display: none;
+		}
 	}
 
 	.action-toggle :global(svg) {

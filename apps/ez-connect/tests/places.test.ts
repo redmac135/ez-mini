@@ -11,7 +11,7 @@ import {
 	projectToMap,
 	searchPlaces
 } from '../src/lib/connect/places.ts';
-import { PLACES, ZONES } from '../src/lib/connect/places-data.ts';
+import { PLACES, ZONES } from '@ez/places/data';
 
 const places = parsePlaces(PLACES, ZONES);
 

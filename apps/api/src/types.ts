@@ -26,6 +26,8 @@ export interface Env {
 	PAGE_LIVE?: DurableObjectNamespace;
 	/** Photos in entries and pages; see photos/routes.ts. Without it, photo uploads answer 503. */
 	PHOTOS?: R2Bucket;
+	/** Google Places (New) key for place search; set with `wrangler secret put`. Search is off without it. */
+	GOOGLE_PLACES_API_KEY?: string;
 }
 
 export interface StoredSession {
@@ -130,6 +132,8 @@ export interface RemoteJourneyEntry {
 	sync_updated_at: string;
 	deleted_at: string | null;
 	place?: string | null;
+	/** Google place id for `place`, kept so a map can find it again; null for a typed place. */
+	place_id?: string | null;
 	written_at?: string | null;
 }
 

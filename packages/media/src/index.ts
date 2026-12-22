@@ -4,6 +4,7 @@ export {
 	findPhotoRefs,
 	isPhotoId,
 	photoMarkdown,
+	removedPhotoIds,
 	splitPhotoText,
 	type PhotoRef
 } from './format';

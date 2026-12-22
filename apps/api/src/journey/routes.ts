@@ -6,8 +6,10 @@ import type { Env, RemoteJourneyEntry, RequestContext } from '../types.ts';
 
 const SINCE_BUFFER_MS = 5000;
 const ENTRY_COLUMNS =
-	'id,user_id,text,created_at,updated_at,sync_updated_at,deleted_at,place,written_at';
+	'id,user_id,text,created_at,updated_at,sync_updated_at,deleted_at,place,place_id,written_at';
 export const MAX_PLACE_LENGTH = 200;
+/** Google place ids are letters, digits, `_` and `-`; this leaves room for longer ones. */
+const PLACE_ID_PATTERN = /^[A-Za-z0-9_-]{1,512}$/;
 const DEFAULT_PAGE_SIZE = 100;
 const MAX_PAGE_SIZE = 200;
 
@@ -194,6 +196,14 @@ export function normalizeJourneyEntryPayload(
 			throw new ApiError(400, `Entry place must be at most ${MAX_PLACE_LENGTH} characters.`);
 		}
 		entry.place = trimmed || null;
+	}
+	if ('place_id' in payload) {
+		const placeId = payload.place_id;
+		if (placeId !== null && (typeof placeId !== 'string' || !PLACE_ID_PATTERN.test(placeId))) {
+			throw new ApiError(400, 'Entry place_id must be a place id or null.');
+		}
+		// An id only means something next to its name.
+		entry.place_id = entry.place === null ? null : placeId;
 	}
 	if ('written_at' in payload) {
 		const writtenAt = payload.written_at;

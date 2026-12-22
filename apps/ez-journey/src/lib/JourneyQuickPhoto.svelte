@@ -1,36 +1,50 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { SvelteDate } from 'svelte/reactivity';
 	import { readExifTakenAt } from '@ez/media';
 	import { Button, Modal } from '@ez/ui';
+	import JourneyDayChip from './JourneyDayChip.svelte';
+	import JourneyPlaceChip from './JourneyPlaceChip.svelte';
+	import { journeyDateKey } from './journey/navigation';
+	import type { EntryPlace, Position } from './journey/places';
 
+	/**
+	 * A photo with a caption, saved as its own entry. It goes on the day the camera recorded;
+	 * the place starts as where you are, and the x takes it off.
+	 */
 	let {
 		file,
+		today,
+		place = null,
+		placeAuto = false,
+		position = null,
+		city = null,
 		busy = false,
 		error = '',
+		onPlaceChange = () => {},
 		onSave = () => {},
 		onCancel = () => {}
 	}: {
 		file: File;
+		today: string;
+		place?: EntryPlace | null;
+		placeAuto?: boolean;
+		position?: Position | null;
+		city?: EntryPlace | null;
 		busy?: boolean;
 		error?: string;
-		/** `takenAt` is the camera's local time, or null for a photo just taken. */
-		onSave?: (details: { caption: string; place: string; takenAt: string | null }) => void;
+		onPlaceChange?: (place: EntryPlace | null) => void;
+		/** `createdAt` is when the photo was taken, or now, moved to the day picked. */
+		onSave?: (details: { caption: string; createdAt: Date }) => void;
 		onCancel?: () => void;
 	} = $props();
 
 	let preview = $state('');
 	let caption = $state('');
-	let place = $state('');
-	let takenAt = $state<string | null>(null);
+	let takenAt = $state<Date | null>(null);
+	let pickedDay = $state<string | null>(null);
 	let captionInput = $state<HTMLInputElement>();
-
-	const whenFormat = new Intl.DateTimeFormat(undefined, {
-		weekday: 'short',
-		month: 'short',
-		day: 'numeric',
-		hour: 'numeric',
-		minute: '2-digit'
-	});
+	const timeFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 
 	onMount(() => {
 		preview = URL.createObjectURL(file);
@@ -39,18 +53,30 @@
 			.arrayBuffer()
 			.then((bytes) => {
 				const read = readExifTakenAt(new Uint8Array(bytes));
+				const date = read ? new Date(read) : null;
 				// A photo taken just now carries today's time; only an older one moves the entry.
-				if (read && Math.abs(new Date(read).getTime() - Date.now()) > 10 * 60 * 1000)
-					takenAt = read;
+				if (
+					date &&
+					!Number.isNaN(date.getTime()) &&
+					Math.abs(date.getTime() - Date.now()) > 600_000
+				)
+					takenAt = date;
 			})
 			.catch(() => {});
 		requestAnimationFrame(() => captionInput?.focus());
 		return () => URL.revokeObjectURL(preview);
 	});
 
-	let whenLabel = $derived(
-		takenAt ? `${whenFormat.format(new Date(takenAt))}, from the photo` : 'Now'
-	);
+	const day = $derived(pickedDay ?? (takenAt ? journeyDateKey(takenAt) : today));
+	const fromPhoto = $derived(Boolean(takenAt) && pickedDay === null);
+
+	function when() {
+		const base = takenAt ?? new Date();
+		if (journeyDateKey(base) === day) return base;
+		const moved = new SvelteDate(`${day}T12:00:00`);
+		moved.setHours(base.getHours(), base.getMinutes(), base.getSeconds(), 0);
+		return moved;
+	}
 </script>
 
 <Modal title="New photo" onClose={onCancel}>
@@ -58,7 +84,7 @@
 		class="quick-photo"
 		onsubmit={(event) => {
 			event.preventDefault();
-			onSave({ caption, place, takenAt });
+			onSave({ caption, createdAt: when() });
 		}}
 	>
 		{#if preview}<img class="quick-preview" src={preview} alt="Preview of what you picked" />{/if}
@@ -71,11 +97,16 @@
 				placeholder="Add a caption"
 			/>
 		</label>
-		<label class="quick-field">
-			<span>Place</span>
-			<input bind:value={place} maxlength="200" placeholder="Optional" />
-		</label>
-		<p class="quick-when">When: {whenLabel}</p>
+		<div class="quick-chips">
+			<JourneyDayChip
+				{day}
+				{today}
+				suffix={takenAt && fromPhoto ? `, ${timeFormat.format(takenAt)}` : ''}
+				onChange={(next) => (pickedDay = next)}
+			/>
+			<JourneyPlaceChip {place} auto={placeAuto} {position} {city} onChange={onPlaceChange} />
+		</div>
+		{#if fromPhoto}<p class="quick-when">Day and time come from the photo.</p>{/if}
 		{#if error}<p class="quick-error" role="alert">{error}</p>{/if}
 		<div class="quick-actions">
 			<Button type="button" onclick={onCancel} disabled={busy}>Cancel</Button>
@@ -118,6 +149,11 @@
 	}
 	.quick-field input:focus {
 		border-bottom-color: var(--color-fg);
+	}
+	.quick-chips {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-2);
 	}
 	.quick-when,
 	.quick-error {

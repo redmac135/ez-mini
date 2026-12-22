@@ -1,0 +1,322 @@
+<script lang="ts">
+	import { onMount } from 'svelte';
+	import { Icon } from '@ez/ui';
+	import {
+		formatMeters,
+		placeSearch,
+		readRecentPlaces,
+		type EntryPlace,
+		type NearbyPlace,
+		type PlaceSuggestion,
+		type Position
+	} from './journey/places';
+
+	/**
+	 * Where was this? Type to search places (Google, through the API), or pick your city, a place
+	 * near you or a recent one. Whatever you type can also be used as it is.
+	 */
+	let {
+		position = null,
+		city = null,
+		onPick,
+		onClose
+	}: {
+		position?: Position | null;
+		city?: EntryPlace | null;
+		onPick: (place: EntryPlace) => void;
+		onClose: () => void;
+	} = $props();
+
+	const SEARCH_DELAY_MS = 300;
+	let query = $state('');
+	let results = $state<PlaceSuggestion[]>([]);
+	let nearby = $state<NearbyPlace[]>([]);
+	let searchError = $state('');
+	let searching = $state(false);
+	let input = $state<HTMLInputElement>();
+	const recent = readRecentPlaces();
+	const search = placeSearch();
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let request = 0;
+
+	onMount(() => {
+		requestAnimationFrame(() => input?.focus());
+		if (search && position) {
+			search
+				.nearby(position)
+				.then((places) => (nearby = places))
+				.catch(() => {});
+		}
+		return () => clearTimeout(timer);
+	});
+
+	function onInput() {
+		clearTimeout(timer);
+		const text = query.trim();
+		searchError = '';
+		if (!search || text.length < 2) {
+			results = [];
+			searching = false;
+			return;
+		}
+		searching = true;
+		const current = ++request;
+		// Waits for a pause in typing, so each word costs one search, not one per letter.
+		timer = setTimeout(() => {
+			search
+				.autocomplete(text, position)
+				.then((found) => {
+					if (current === request) results = found;
+				})
+				.catch(() => {
+					if (current === request) {
+						results = [];
+						searchError = 'Place search isn’t available right now.';
+					}
+				})
+				.finally(() => {
+					if (current === request) searching = false;
+				});
+		}, SEARCH_DELAY_MS);
+	}
+
+	function useTyped() {
+		const name = query.trim();
+		if (name) onPick({ name, placeId: null });
+	}
+</script>
+
+<svelte:window
+	onkeydown={(event) => {
+		if (event.key === 'Escape') onClose();
+	}}
+/>
+
+<div
+	class="picker-backdrop"
+	role="presentation"
+	onclick={(event) => {
+		if (event.target === event.currentTarget) onClose();
+	}}
+>
+	<div class="picker" role="dialog" aria-modal="true" aria-label="Where was this?">
+		<header>
+			<h2>Where was this?</h2>
+			<button type="button" class="close" aria-label="Close" onclick={onClose}>
+				<Icon name="x-mark" />
+			</button>
+		</header>
+		<form
+			onsubmit={(event) => {
+				event.preventDefault();
+				const first = results[0];
+				if (first) onPick({ name: first.name, placeId: first.placeId });
+				else useTyped();
+			}}
+		>
+			<input
+				bind:this={input}
+				bind:value={query}
+				oninput={onInput}
+				maxlength="200"
+				placeholder={search ? 'Search places' : 'Type a place'}
+				aria-label="Search places"
+				autocomplete="off"
+			/>
+		</form>
+
+		<div class="rows">
+			{#if query.trim()}
+				{#each results as result (result.placeId)}
+					<button
+						type="button"
+						class="row"
+						onclick={() => onPick({ name: result.name, placeId: result.placeId })}
+					>
+						<Icon name="map-pin" /><span class="row-text"
+							><span>{result.name}</span>{#if result.detail}<small>{result.detail}</small
+								>{/if}</span
+						>
+					</button>
+				{/each}
+				<button type="button" class="row quiet" onclick={useTyped}>
+					<Icon name="plus" /><span class="row-text">Use “{query.trim()}”</span>
+				</button>
+				{#if searching}<p class="note">Searching…</p>{/if}
+				{#if searchError}<p class="note">{searchError}</p>{/if}
+				{#if results.length}<p class="attribution">powered by Google</p>{/if}
+			{:else}
+				{#if city}
+					<button type="button" class="row" onclick={() => onPick(city)}>
+						<Icon name="map-pin" /><span class="row-text"
+							><span>{city.name}</span><small>your city right now</small></span
+						>
+					</button>
+				{/if}
+				{#if nearby.length}
+					<h3>Near you</h3>
+					{#each nearby as place (place.placeId)}
+						<button
+							type="button"
+							class="row"
+							onclick={() => onPick({ name: place.name, placeId: place.placeId })}
+						>
+							<Icon name="map-pin" /><span class="row-text"><span>{place.name}</span></span><small
+								>{formatMeters(place.meters)}</small
+							>
+						</button>
+					{/each}
+					<p class="attribution">powered by Google</p>
+				{/if}
+				{#if recent.length}
+					<h3>Recent</h3>
+					{#each recent as place (place.name)}
+						<button type="button" class="row" onclick={() => onPick(place)}>
+							<Icon name="map-pin" /><span class="row-text"><span>{place.name}</span></span>
+						</button>
+					{/each}
+				{/if}
+				{#if !search}
+					<p class="note">Sign in to search for places. You can still type one.</p>
+				{/if}
+			{/if}
+		</div>
+	</div>
+</div>
+
+<style>
+	.picker-backdrop {
+		position: fixed;
+		inset: 0;
+		z-index: 40;
+		box-sizing: border-box;
+		padding: max(6vh, env(safe-area-inset-top)) var(--space-4) 0;
+		background: var(--color-scrim);
+	}
+
+	.picker {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+		width: min(30rem, 100%);
+		max-height: 70dvh;
+		margin: 0 auto;
+		box-sizing: border-box;
+		padding: var(--space-3) var(--space-4) var(--space-4);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-2);
+		background: var(--color-panel);
+		box-shadow: 0 18px 50px var(--color-shadow);
+	}
+
+	header {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	h2 {
+		margin: 0;
+		font-size: var(--font-size-md);
+	}
+
+	h3 {
+		margin: var(--space-3) 0 var(--space-1);
+		color: var(--color-subtle);
+		font-size: var(--font-size-xs);
+		font-weight: 400;
+	}
+
+	.close {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 2rem;
+		height: 2rem;
+		border: 0;
+		border-radius: var(--radius-1);
+		background: transparent;
+		color: var(--color-fg);
+		cursor: pointer;
+	}
+
+	.close :global(svg) {
+		width: 1.1rem;
+		height: 1.1rem;
+	}
+
+	input {
+		width: 100%;
+		box-sizing: border-box;
+		height: 2.75rem;
+		padding: 0 var(--space-3);
+		border: 1px solid var(--color-fg);
+		border-radius: var(--radius-1);
+		background: var(--color-bg);
+		color: var(--color-fg);
+		font: inherit;
+		/* 16px keeps iOS from zooming in on focus. */
+		font-size: max(16px, var(--font-size-md));
+		outline: none;
+	}
+
+	.rows {
+		display: flex;
+		flex-direction: column;
+		overflow-y: auto;
+	}
+
+	.row {
+		display: flex;
+		align-items: center;
+		gap: var(--space-3);
+		min-height: 2.9rem;
+		padding: var(--space-1) var(--space-2);
+		border: 0;
+		border-bottom: 1px solid var(--color-border);
+		background: transparent;
+		color: var(--color-fg);
+		font: inherit;
+		text-align: left;
+		cursor: pointer;
+	}
+
+	.row:hover {
+		background: var(--color-hover);
+	}
+
+	.row.quiet {
+		color: var(--color-subtle);
+	}
+
+	.row :global(svg) {
+		flex: none;
+		width: 1.1rem;
+		height: 1.1rem;
+		color: var(--color-subtle);
+	}
+
+	.row-text {
+		display: flex;
+		flex: 1;
+		flex-direction: column;
+		gap: 2px;
+		min-width: 0;
+	}
+
+	small {
+		color: var(--color-subtle);
+		font-size: var(--font-size-xs);
+	}
+
+	.note,
+	.attribution {
+		margin: var(--space-2) 0 0;
+		color: var(--color-subtle);
+		font-size: var(--font-size-xs);
+	}
+
+	.attribution {
+		align-self: flex-end;
+	}
+</style>
