@@ -1,4 +1,4 @@
-import { loadPlaces, nearestPlace, shortPlaceName } from '@ez/places';
+import { loadPlaces, nearestPlace, shortPlaceName, type Place } from '@ez/places';
 
 /**
  * Where an entry happened. `placeId` is Google's id when the place came from search, so a map
@@ -93,9 +93,33 @@ export function currentPosition(timeoutMs = 8000): Promise<Position | null> {
 	});
 }
 
-/** The city you're in, from the shared city list: no lookup service is asked. */
-export async function currentCity(position: Position | null): Promise<EntryPlace | null> {
+/** Names the city at a position from the API's fuller list. Needs no account. */
+export type CityLookup = (position: Position) => Promise<Place | null>;
+
+let cityLookup: CityLookup | null = null;
+
+export function setCityLookup(next: CityLookup | null) {
+	cityLookup = next;
+}
+
+/**
+ * The city you're in: the API's fuller list names towns like Mississauga when online, and the
+ * shorter list on this device answers offline or when the API doesn't.
+ */
+export async function currentCity(
+	position: Position | null,
+	lookup: CityLookup | null = cityLookup
+): Promise<EntryPlace | null> {
 	if (!position) return null;
+	const online = typeof navigator === 'undefined' || navigator.onLine !== false;
+	if (lookup && online) {
+		try {
+			const place = await lookup(position);
+			if (place) return { name: shortPlaceName(place), placeId: null };
+		} catch {
+			// Offline or the API is down: the device's list answers below.
+		}
+	}
 	try {
 		const place = nearestPlace(await loadPlaces(), { lat: position.lat, lon: position.lng });
 		return place ? { name: shortPlaceName(place), placeId: null } : null;

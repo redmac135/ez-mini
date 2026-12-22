@@ -1,7 +1,7 @@
-"""Builds the shared city list (packages/places/src/places-data.ts) from GeoNames.
+"""Builds the API's city list (packages/places/src/cities-data.ts) from GeoNames.
 
     python3 packages/places/scripts/generate-places.py <cities15000.json> <countries.json> \
-        <us_states.json> <ne_10m_populated_places.geojson> packages/places/src/places-data.ts
+        <us_states.json> <ne_10m_populated_places.geojson> packages/places/src/cities-data.ts
 
 The cities are GeoNames' cities15000 (every place with at least 15,000 people, about 34,000,
 CC BY 4.0, geonames.org), read from the JSON copies in the geonamescache Python package
@@ -11,7 +11,8 @@ Natural Earth place in the same country. Neighbourhoods of a much bigger city ar
 Every place the earlier Natural Earth list had keeps its label, so cities saved before match. A name is followed by its state or province only
 where the country has two places with that name ("London, Ontario, Canada").
 
-The world map (static/world-land.svg) still comes from apps/ez-connect/scripts/generate-places.py.
+The short list kept on the device (src/places-data.ts) and the world map
+(static/world-land.svg) come from apps/ez-connect/scripts/generate-places.py.
 """
 import json, math, sys
 from collections import Counter, defaultdict

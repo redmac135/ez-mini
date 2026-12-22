@@ -1,6 +1,8 @@
 import { env } from '$env/dynamic/public';
 import { createApiError, createAuthClient, type AuthClient } from '@ez/auth';
 import { clientVersionHeaders } from '@ez/version';
+import { readPlace } from '@ez/places';
+import { setCitySearch, type CitySearch } from './connect/places.ts';
 import type { ConnectApi, RemoteConnectRecord } from './connect/sync.ts';
 
 const API_FETCH_TIMEOUT_MS = 8000;
@@ -42,6 +44,25 @@ export const connectApi: ConnectApi | null = auth
 			}
 		}
 	: null;
+
+/**
+ * Searches the API's fuller city list, which has towns the list on this device lacks. It needs no
+ * account. Offline, or with no API set up, the city field uses the device's list alone.
+ */
+export const citySearch: CitySearch | null = apiUrl
+	? async (query, signal) => {
+			const params = new URLSearchParams({ q: query });
+			// A plain GET with no extra headers, so the browser needs no preflight for it.
+			const body = await readJson<{ places?: unknown[] }>(
+				await fetchWithTimeout(`${apiUrl.replace(/\/$/, '')}/places/cities?${params}`, {
+					signal
+				})
+			);
+			return (body.places ?? []).flatMap((value) => readPlace(value) ?? []);
+		}
+	: null;
+
+setCitySearch(citySearch);
 
 async function readJson<T>(response: Response): Promise<T> {
 	const body = (await response.json().catch(() => null)) as unknown;

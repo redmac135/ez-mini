@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bareHandle, channelHref, instagramValue } from '../src/lib/connect/channels.ts';
+import {
+	bareHandle,
+	channelHref,
+	instagramValue,
+	linkedInName,
+	linkedInValue
+} from '../src/lib/connect/channels.ts';
 import { contactStatus } from '../src/lib/connect/model.ts';
 import { emptyContactData, type StoredContact } from '../src/lib/connect/types.ts';
 import { nameKey, parseVCards } from '../src/lib/connect/vcard.ts';
@@ -48,7 +54,7 @@ test('a contacts file becomes people with their numbers, email, city and links',
 		'phone +1 (416) 555-0142',
 		'phone +351 912 345 678',
 		'email maya@example.com',
-		'linkedin https://www.linkedin.com/in/mayaokafor',
+		'linkedin in/mayaokafor',
 		'website mayaokafor.com'
 	]);
 	assert.equal(maya!.pinnedChannelId, maya!.channels[0]!.id);
@@ -73,9 +79,22 @@ test('websites, LinkedIn and Instagram open the right page', () => {
 		'https://www.linkedin.com/in/mayaokafor'
 	);
 	assert.equal(
-		channelHref({ type: 'linkedin', value: 'linkedin.com/in/mayaokafor/' }),
-		'https://linkedin.com/in/mayaokafor/'
+		channelHref({ type: 'linkedin', value: 'in/mayaokafor' }),
+		'https://www.linkedin.com/in/mayaokafor'
 	);
+	assert.equal(
+		channelHref({ type: 'linkedin', value: 'linkedin.com/in/mayaokafor/' }),
+		'https://www.linkedin.com/in/mayaokafor'
+	);
+	assert.equal(
+		channelHref({ type: 'linkedin', value: 'https://www.linkedin.com/company/studio-norte' }),
+		'https://www.linkedin.com/company/studio-norte'
+	);
+	// The field shows a fixed "in/", so a pasted profile link is saved as its name.
+	assert.equal(linkedInValue('https://www.linkedin.com/in/maya-okafor/?trk=x'), 'in/maya-okafor');
+	assert.equal(linkedInValue(' in/maya '), 'in/maya');
+	assert.equal(linkedInName('in/maya-okafor'), 'maya-okafor');
+	assert.equal(linkedInValue(''), '');
 	assert.equal(channelHref({ type: 'linkedin', value: 'https://evil.example/in/x' }), null);
 	assert.equal(
 		channelHref({ type: 'instagram', value: '@maya.okafor' }),

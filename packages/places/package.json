@@ -13,6 +13,10 @@
 		"./data": {
 			"types": "./src/places-data.ts",
 			"default": "./src/places-data.ts"
+		},
+		"./cities": {
+			"types": "./src/cities-data.ts",
+			"default": "./src/cities-data.ts"
 		}
 	}
 }

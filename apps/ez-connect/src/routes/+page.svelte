@@ -49,7 +49,14 @@
 		type ContactSort,
 		type ContactStatus
 	} from '$lib/connect/model';
-	import { distanceKm, findPlace, loadPlaces, loadedPlaces, type Place } from '$lib/connect/places';
+	import {
+		distanceKm,
+		findPlace,
+		loadPlaces,
+		loadedPlaces,
+		locateCities,
+		type Place
+	} from '$lib/connect/places';
 	import { devicePhoneCountry } from '$lib/connect/phone';
 	import { hasTag, tagCounts } from '$lib/connect/tags';
 	import { newPeople } from '$lib/connect/vcard';
@@ -350,8 +357,12 @@
 			list,
 			contacts.map((contact) => contact.data)
 		);
+		const located = await locateCities(
+			people.map((data) => data.city),
+			cityList
+		);
 		const fresh = people.map((data) => {
-			const place = cityList && data.city ? findPlace(cityList, data.city) : null;
+			const place = located.get(data.city.trim()) ?? null;
 			return createContact(userId, {
 				...data,
 				city: place?.label ?? data.city,

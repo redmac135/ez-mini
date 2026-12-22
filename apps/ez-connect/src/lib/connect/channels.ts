@@ -21,7 +21,7 @@ export const CHANNEL_PLACEHOLDERS: Record<ChannelType, string> = {
 	email: 'name@example.com',
 	imessage: 'Phone or email',
 	telegram: '@handle',
-	linkedin: 'linkedin.com/in/name',
+	linkedin: 'name',
 	website: 'example.com',
 	other: 'Link or handle'
 };
@@ -71,15 +71,41 @@ export function webUrl(value: string) {
 	return /^[^/]+\.[a-z]{2,}(?:[/:?#]|$)/i.test(text) ? safeWebUrl(`https://${text}`) : null;
 }
 
-/** A LinkedIn profile from a link, "in/name" or just the name. */
-export function linkedInUrl(value: string) {
+/** The profile name from "in/name", a profile link or just the name. */
+export function linkedInName(value: string) {
 	const text = value.trim();
-	if (/linkedin\.com\//i.test(text)) {
-		const url = webUrl(text);
+	const fromLink = text.match(/linkedin\.com\/in\/([^/?#\s]+)/i);
+	const name = fromLink ? fromLink[1]! : text.replace(/^@+/, '').replace(/^in\//i, '');
+	return name.replace(/\/+$/, '').replace(/\s+/g, '');
+}
+
+/** LinkedIn profiles are saved the way their link ends, such as "in/maya-okafor". */
+export function linkedInValue(typed: string) {
+	const name = linkedInName(typed);
+	return name ? `in/${name}` : '';
+}
+
+/**
+ * Whether the field can show a value as a profile name after its fixed "in/". A company or
+ * school link can't, so the field shows that link whole.
+ */
+export function isLinkedInProfile(value: string) {
+	const text = value.trim();
+	return !/linkedin\.com\//i.test(text) || /linkedin\.com\/in\//i.test(text);
+}
+
+/** A LinkedIn page from "in/name", a profile link, just the name or another LinkedIn link. */
+export function linkedInUrl(value: string) {
+	if (!isLinkedInProfile(value)) {
+		const url = webUrl(value);
 		return url && /^https:\/\/([\w-]+\.)?linkedin\.com\//i.test(url) ? url : null;
 	}
-	const name = text.replace(/^@/, '').replace(/^in\//i, '').replace(/\/$/, '');
-	return /^[\w-]{3,100}$/.test(name) ? `https://www.linkedin.com/in/${name}` : null;
+	const name = linkedInName(value);
+	if (/^[\w%-]{3,100}$/.test(name)) return `https://www.linkedin.com/in/${name}`;
+	if (/^[\p{L}\p{N}_-]{3,100}$/u.test(name)) {
+		return `https://www.linkedin.com/in/${encodeURIComponent(name)}`;
+	}
+	return null;
 }
 
 /** The handle without its leading @, for fields that show the @ themselves. */

@@ -4,7 +4,10 @@
 		CHANNEL_PLACEHOLDERS,
 		bareHandle,
 		channelLabel,
-		instagramValue
+		instagramValue,
+		isLinkedInProfile,
+		linkedInName,
+		linkedInValue
 	} from '../connect/channels.ts';
 	import { devicePhoneCountry, displayPhone, isPhoneLike } from '../connect/phone.ts';
 	import type { Channel, ChannelType } from '../connect/types.ts';
@@ -301,6 +304,23 @@
 					}}
 					placeholder="handle"
 					aria-label="Instagram handle"
+					autocomplete="off"
+					autocapitalize="none"
+					spellcheck="false"
+				/>
+			{:else if channel.type === 'linkedin' && isLinkedInProfile(channel.value)}
+				<!-- Like Instagram's @, the "in/" is part of the field; a pasted link becomes its name. -->
+				<span class="at" aria-hidden="true">in/</span>
+				<input
+					class="value handle"
+					data-channel-id={channel.id}
+					value={linkedInName(channel.value)}
+					oninput={(event) => {
+						channel.value = linkedInValue(event.currentTarget.value);
+						event.currentTarget.value = linkedInName(channel.value);
+					}}
+					placeholder="name"
+					aria-label="LinkedIn profile name"
 					autocomplete="off"
 					autocapitalize="none"
 					spellcheck="false"

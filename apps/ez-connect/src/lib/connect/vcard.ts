@@ -4,6 +4,7 @@
  * address book doesn't fill the catch-up list.
  */
 
+import { isLinkedInProfile, linkedInValue } from './channels.ts';
 import { formatPhone, phoneCountry, readPhone } from './phone.ts';
 import { emptyContactData, type Channel, type ContactData } from './types.ts';
 
@@ -130,7 +131,7 @@ function cardToContact(lines: Line[], homeIso: string): ContactData | null {
 			}
 			case 'URL': {
 				const url = unescape(line.value);
-				if (/linkedin\.com\//i.test(url)) add('linkedin', url);
+				if (/linkedin\.com\//i.test(url)) add('linkedin', linkedInFrom(url));
 				else if (/instagram\.com\//i.test(url)) add('instagram', instagramFrom(url));
 				else add('website', url);
 				break;
@@ -138,7 +139,7 @@ function cardToContact(lines: Line[], homeIso: string): ContactData | null {
 			case 'X-SOCIALPROFILE': {
 				const type = typeOf(line);
 				const value = unescape(line.value).replace(/^x-apple:/i, '');
-				if (type.includes('linkedin')) add('linkedin', value);
+				if (type.includes('linkedin')) add('linkedin', linkedInFrom(value));
 				else if (type.includes('instagram')) add('instagram', instagramFrom(value));
 				else if (type.includes('telegram')) add('telegram', value);
 				break;
@@ -164,6 +165,11 @@ function cardToContact(lines: Line[], homeIso: string): ContactData | null {
 	data.channels = channels.slice(0, 30);
 	data.pinnedChannelId = data.channels[0]?.id ?? null;
 	return data;
+}
+
+/** A profile link becomes "in/name", as the field saves it; a company link stays whole. */
+function linkedInFrom(value: string) {
+	return isLinkedInProfile(value) ? linkedInValue(value) : value.trim();
 }
 
 function instagramFrom(value: string) {
