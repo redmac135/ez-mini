@@ -221,6 +221,9 @@
 		onPeers(pageId, peers) {
 			livePeers = liveJoin?.pageId === pageId || peers.length === 0 ? peers : livePeers;
 		},
+		onDraft(pageId, update) {
+			workspace?.applyRemote(pageId, update);
+		},
 		onUpdate(pageId, seq, update) {
 			workspace?.applyRemote(pageId, update);
 			void device?.sync(currentScope())?.storeLiveUpdate(pageId, seq, update);
@@ -442,15 +445,8 @@
 	$: syncIndicatorTarget = ((): SyncIndicator => {
 		if (!authUser && !shownPage.link) return 'local';
 		const live = !!authUser && liveJoin?.pageId === shownPage.id;
-		if (
-			live &&
-			(appSyncStatus === 'synced' ||
-				appSyncStatus === 'syncing' ||
-				appSyncStatus === 'saved_locally')
-		) {
-			return 'live';
-		}
-		return appSyncStatus;
+		const healthy = ['synced', 'syncing', 'saved_locally'].includes(appSyncStatus);
+		return live && healthy ? 'live' : appSyncStatus;
 	})();
 	let syncIndicator: SyncIndicator = 'local';
 	let syncIndicatorTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1758,6 +1754,12 @@
 				onSyncChange() {
 					updateSyncStatus();
 					checkInvite();
+				},
+				onLocalUpdate(scope, pageId, update) {
+					// Others in the page's room see the edit as it is typed; it is stored as usual.
+					if (scope === currentScope() && liveJoin?.pageId === pageId) {
+						liveRoom.sendDraft(update);
+					}
 				}
 			},
 			cachedAuthSession?.userId ?? ANONYMOUS_SCOPE
