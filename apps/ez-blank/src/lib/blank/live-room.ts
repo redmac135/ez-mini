@@ -1,10 +1,13 @@
+import * as Y from 'yjs';
 import type { EncodedCursor as LiveCursor } from './doc';
 
 /**
- * The open page's live room: a WebSocket to the API that relays collaborators' cursors and
- * the document updates the API has stored. Edits never travel through it; they still go
- * through the document routes. Nothing waits on this socket: it opens after the page has
- * rendered, and a page without it syncs on the usual triggers.
+ * The open page's live room: a WebSocket to the API that relays collaborators' cursors, the
+ * document updates the API has stored, and editors' drafts. A draft is an edit sent as it is
+ * typed so others see it at once; it is never stored from the room, and the same edit still
+ * goes through the document routes, which validate and store it. Nothing waits on this
+ * socket: it opens after the page has rendered, and a page without it syncs on the usual
+ * triggers.
  */
 
 export type LiveRole = 'owner' | 'edit' | 'view';
@@ -47,6 +50,12 @@ export interface LiveRoomOptions {
 	onJoined(pageId: string, join: LiveJoin): void;
 	onPeers(pageId: string, peers: LivePeer[]): void;
 	onUpdate(pageId: string, seq: string, update: Uint8Array): void;
+	/**
+	 * A collaborator's edit, relayed as they type and before the server has stored it. Merge
+	 * it into the page so the text appears at once; do not store it, because the stored update
+	 * follows through `onUpdate` or a pull.
+	 */
+	onDraft?(pageId: string, update: Uint8Array): void;
 	/** View-only connections get only the new position; pull the page to read it. */
 	onNotice(pageId: string, seq: string): void;
 	/** Sharing changed or the page went away; refresh the page's permissions. */
@@ -61,6 +70,12 @@ export interface LiveRoom {
 	watch(target: LiveTarget | null): void;
 	/** Shares this device's selection, or clears it. Sent once connected; latest wins. */
 	sendCursor(cursor: LiveCursor | null): void;
+	/**
+	 * Shows an edit made here to the other editors in the room straight away. Best effort:
+	 * it is dropped while not joined, when nobody else is here, or when it is large, because
+	 * the stored update reaches everyone anyway.
+	 */
+	sendDraft(update: Uint8Array): void;
 	/** Tries again after giving up, for example when the browser comes back online. */
 	retry(): void;
 	close(): void;
@@ -72,6 +87,10 @@ const RETRY_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 30_000];
 const MAX_FAILED_CONNECTIONS = 4;
 const HEARTBEAT_MS = 25_000;
 const CURSOR_SEND_DELAY_MS = 50;
+/** Keystrokes this close together go out as one draft. */
+const DRAFT_SEND_DELAY_MS = 16;
+/** Larger edits, such as a paste, wait for the stored update instead. */
+export const MAX_DRAFT_BYTES = 12 * 1024;
 const MAX_NAME_LENGTH = 40;
 
 const CLOSE_REAUTHORIZE = 4401;
@@ -97,6 +116,9 @@ export function createLiveRoom(options: LiveRoomOptions): LiveRoom {
 	let retryTimer: unknown = null;
 	let heartbeatTimer: unknown = null;
 	let cursorTimer: unknown = null;
+	let draftTimer: unknown = null;
+	let drafts: Uint8Array[] = [];
+	let role: LiveRole | null = null;
 	let cursor: LiveCursor | null = null;
 	let sentCursor: string | null = null;
 	const peers = new Map<string, LivePeer>();
@@ -106,10 +128,11 @@ export function createLiveRoom(options: LiveRoomOptions): LiveRoom {
 	}
 
 	function clearTimers() {
-		for (const handle of [retryTimer, heartbeatTimer, cursorTimer]) {
+		for (const handle of [retryTimer, heartbeatTimer, cursorTimer, draftTimer]) {
 			if (handle !== null) clearTimer(handle);
 		}
-		retryTimer = heartbeatTimer = cursorTimer = null;
+		retryTimer = heartbeatTimer = cursorTimer = draftTimer = null;
+		drafts = [];
 	}
 
 	function disconnect() {
@@ -126,6 +149,7 @@ export function createLiveRoom(options: LiveRoomOptions): LiveRoom {
 		}
 		const wasJoined = joined;
 		joined = false;
+		role = null;
 		sentCursor = null;
 		if (peers.size > 0) {
 			peers.clear();
@@ -214,10 +238,10 @@ export function createLiveRoom(options: LiveRoomOptions): LiveRoom {
 		}
 		switch (message.type) {
 			case 'welcome': {
-				const role = readRole(message.role);
+				const joinedRole = readRole(message.role);
 				if (
 					typeof message.self !== 'string' ||
-					!role ||
+					!joinedRole ||
 					typeof message.ownerId !== 'string' ||
 					typeof message.head !== 'string' ||
 					!/^\d+$/.test(message.head) ||
@@ -227,6 +251,7 @@ export function createLiveRoom(options: LiveRoomOptions): LiveRoom {
 				}
 				joined = true;
 				failures = 0;
+				role = joinedRole;
 				peers.clear();
 				for (const value of message.peers) {
 					const peer = readPeer(value);
@@ -235,7 +260,7 @@ export function createLiveRoom(options: LiveRoomOptions): LiveRoom {
 				startHeartbeat();
 				options.onJoined(current.pageId, {
 					self: message.self,
-					role,
+					role: joinedRole,
 					ownerId: message.ownerId,
 					head: message.head
 				});
@@ -260,6 +285,25 @@ export function createLiveRoom(options: LiveRoomOptions): LiveRoom {
 				if (!peer || next === undefined) return;
 				peers.set(peer.id, { ...peer, cursor: next });
 				emitPeers();
+				return;
+			}
+			case 'draft': {
+				if (
+					!joined ||
+					role === 'view' ||
+					typeof message.id !== 'string' ||
+					!peers.has(message.id) ||
+					typeof message.update !== 'string'
+				) {
+					return;
+				}
+				let update: Uint8Array;
+				try {
+					update = fromBase64(message.update);
+				} catch {
+					return;
+				}
+				options.onDraft?.(current.pageId, update);
 				return;
 			}
 			case 'notice': {
@@ -302,7 +346,27 @@ export function createLiveRoom(options: LiveRoomOptions): LiveRoom {
 		}, HEARTBEAT_MS);
 	}
 
+	function flushDraft() {
+		if (draftTimer !== null) {
+			clearTimer(draftTimer);
+			draftTimer = null;
+		}
+		const pending = drafts;
+		drafts = [];
+		if (pending.length === 0 || !joined || role === 'view' || peers.size === 0) return;
+		if (!socket || socket.readyState !== OPEN) return;
+		const update = pending.length === 1 ? pending[0]! : Y.mergeUpdates(pending);
+		if (update.byteLength > MAX_DRAFT_BYTES) return;
+		try {
+			socket.send(JSON.stringify({ type: 'draft', update: toBase64(update) }));
+		} catch {
+			// The stored update still reaches everyone.
+		}
+	}
+
 	function flushCursor() {
+		// A caret can point into text that is only in a draft, so the draft goes first.
+		flushDraft();
 		if (!joined || !socket || socket.readyState !== OPEN) return;
 		const message = JSON.stringify({ type: 'cursor', cursor });
 		if (message === sentCursor) return;
@@ -332,6 +396,15 @@ export function createLiveRoom(options: LiveRoomOptions): LiveRoom {
 				cursorTimer = null;
 				flushCursor();
 			}, CURSOR_SEND_DELAY_MS);
+		},
+		sendDraft(update) {
+			if (!joined || role === 'view' || peers.size === 0) return;
+			drafts.push(update);
+			if (draftTimer !== null) return;
+			draftTimer = setTimer(() => {
+				draftTimer = null;
+				flushDraft();
+			}, DRAFT_SEND_DELAY_MS);
 		},
 		retry() {
 			if (!target || socket || gone) return;
@@ -378,6 +451,14 @@ function readCursor(value: unknown): LiveCursor | null | undefined {
 	if (typeof value !== 'object') return undefined;
 	const { start, end } = value as Record<string, unknown>;
 	return typeof start === 'string' && typeof end === 'string' ? { start, end } : undefined;
+}
+
+function toBase64(value: Uint8Array) {
+	let binary = '';
+	for (let offset = 0; offset < value.length; offset += 0x8000) {
+		binary += String.fromCharCode(...value.subarray(offset, offset + 0x8000));
+	}
+	return btoa(binary);
 }
 
 function fromBase64(value: string) {

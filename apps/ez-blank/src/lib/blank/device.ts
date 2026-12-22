@@ -33,6 +33,8 @@ export interface BlankDeviceOptions {
 	onUnauthorized?(scope: string, error: unknown): void;
 	/** A page the shown workspace held is gone. */
 	onGone?(scope: string, pageId: string): void;
+	/** The person just edited a page in this tab: the Yjs update, before it is stored. */
+	onLocalUpdate?(scope: string, pageId: string, update: Uint8Array): void;
 	/** Sync state of some account changed. */
 	onSyncChange?(): void;
 }
@@ -74,6 +76,7 @@ export class BlankDevice {
 			bus: this.options.bus,
 			tabId: this.options.tabId,
 			onGone: (pageId) => this.options.onGone?.(scope, pageId),
+			onLocalUpdate: (pageId, update) => this.options.onLocalUpdate?.(scope, pageId, update),
 			onStored: (pageId) => this.syncs.get(scope)?.sync.requestPush(pageId)
 		});
 	}

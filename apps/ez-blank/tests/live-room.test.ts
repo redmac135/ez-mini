@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import * as Y from 'yjs';
 import {
 	createLiveRoom,
 	type LiveRoomOptions,
@@ -43,6 +44,7 @@ function harness() {
 	const joined: unknown[] = [];
 	const peerLists: unknown[][] = [];
 	const updates: Array<{ pageId: string; seq: string; bytes: number[] }> = [];
+	const drafts: Array<{ pageId: string; update: Uint8Array }> = [];
 	const notices: Array<{ pageId: string; seq: string }> = [];
 	const accessChanged: string[] = [];
 	const left: string[] = [];
@@ -56,6 +58,7 @@ function harness() {
 		onJoined: (pageId, data) => joined.push({ pageId, ...data }),
 		onPeers: (pageId, peers) => peerLists.push([{ pageId }, ...peers]),
 		onUpdate: (pageId, seq, update) => updates.push({ pageId, seq, bytes: [...update] }),
+		onDraft: (pageId, update) => drafts.push({ pageId, update }),
 		onNotice: (pageId, seq) => notices.push({ pageId, seq }),
 		onAccessChanged: (pageId) => accessChanged.push(pageId),
 		onLeft: (pageId) => left.push(pageId),
@@ -75,6 +78,7 @@ function harness() {
 		joined,
 		peerLists,
 		updates,
+		drafts,
 		notices,
 		accessChanged,
 		left,
@@ -175,6 +179,78 @@ test('live transport validates welcomes, relays document updates, and sends only
 	h.room.close();
 	assert.equal(h.sockets[1]!.closeCode, 1000);
 	assert.equal(h.timers.size, 0);
+});
+
+test('issue 72: typing goes out as drafts at once, merged, and only with someone to see it', () => {
+	const h = harness();
+	const doc = new Y.Doc();
+	const edits: Uint8Array[] = [];
+	doc.on('update', (update: Uint8Array) => edits.push(update));
+	doc.getText('content').insert(0, 'h');
+	doc.getText('content').insert(1, 'i');
+
+	h.room.watch(TARGET);
+	h.room.sendDraft(edits[0]!);
+	assert.equal(h.timers.size, 0, 'nothing is queued before joining');
+	h.sockets[0]!.receive({ ...PEER, peers: [] });
+	h.sockets[0]!.sent = [];
+	h.room.sendDraft(edits[0]!);
+	assert.equal(h.timers.size, 1, 'only the heartbeat: nobody else is in the room');
+
+	h.sockets[0]!.receive({
+		type: 'join',
+		peer: { id: 'peer-c', name: 'Cy', color: '#2e9c5b', role: 'edit', cursor: null }
+	});
+	h.room.sendDraft(edits[0]!);
+	h.room.sendDraft(edits[1]!);
+	assert.equal(h.sockets[0]!.sent.length, 0, 'keystrokes close together are merged');
+	h.fireTimer(16);
+	assert.equal(h.sockets[0]!.sent.length, 1);
+	const sent = JSON.parse(h.sockets[0]!.sent[0]!) as { type: string; update: string };
+	assert.equal(sent.type, 'draft');
+	const merged = new Y.Doc();
+	Y.applyUpdate(merged, new Uint8Array(Buffer.from(sent.update, 'base64')));
+	assert.equal(merged.getText('content').toString(), 'hi');
+
+	// A draft from a collaborator in the room is applied; one from a stranger is not.
+	const update = Buffer.from(edits[0]!).toString('base64');
+	h.sockets[0]!.receive({ type: 'draft', id: 'peer-c', update });
+	h.sockets[0]!.receive({ type: 'draft', id: 'stranger', update });
+	assert.equal(h.drafts.length, 1);
+	assert.deepEqual([...h.drafts[0]!.update], [...edits[0]!]);
+
+	// A large edit, such as a paste, waits for the stored update.
+	const paste = new Y.Doc();
+	const pasted: Uint8Array[] = [];
+	paste.on('update', (value: Uint8Array) => pasted.push(value));
+	paste.getText('content').insert(0, 'x'.repeat(20_000));
+	h.sockets[0]!.sent = [];
+	h.room.sendDraft(pasted[0]!);
+	h.fireTimer(16);
+	assert.equal(h.sockets[0]!.sent.length, 0);
+});
+
+test('issue 72: a view-only connection neither sends nor receives drafts', () => {
+	const h = harness();
+	h.room.watch(TARGET);
+	h.sockets[0]!.receive({
+		...PEER,
+		role: 'view',
+		peers: [{ id: 'peer-c', name: 'Cy', color: '#2e9c5b', role: 'edit', cursor: null }]
+	});
+	h.sockets[0]!.sent = [];
+	const doc = new Y.Doc();
+	const updates: Uint8Array[] = [];
+	doc.on('update', (value: Uint8Array) => updates.push(value));
+	doc.getText('content').insert(0, 'no');
+	h.room.sendDraft(updates[0]!);
+	h.sockets[0]!.receive({
+		type: 'draft',
+		id: 'peer-c',
+		update: Buffer.from(updates[0]!).toString('base64')
+	});
+	assert.equal(h.sockets[0]!.sent.length, 0);
+	assert.equal(h.drafts.length, 0);
 });
 
 test('authorization closes refresh access and reconnect with jitter; a deleted page stays closed', () => {

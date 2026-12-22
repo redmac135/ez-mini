@@ -56,6 +56,8 @@ export interface WorkspaceOptions {
 	onGone?(pageId: string): void;
 	/** This tab stored a local edit for a page, which sync should send. */
 	onStored?(pageId: string): void;
+	/** The person edited a page here: the update, at once, before it is stored or sent. */
+	onLocalUpdate?(pageId: string, update: Uint8Array): void;
 	now?: () => string;
 }
 
@@ -203,6 +205,7 @@ export class Workspace {
 			if (origin === LOCAL_ORIGIN) {
 				entry.queue.push(update);
 				this.scheduleSave(entry);
+				if (!entry.draft) this.options.onLocalUpdate?.(entry.meta.id, update);
 			}
 			this.emit();
 		});
@@ -378,7 +381,10 @@ export class Workspace {
 		this.options.onStored?.(id);
 	}
 
-	/** Applies an update the live room relayed. Sync stores it. */
+	/**
+	 * Applies an update the live room relayed: a stored one, which sync stores, or a
+	 * collaborator's draft, whose stored copy follows. Merging the same update twice is harmless.
+	 */
 	applyRemote(id: string, update: Uint8Array) {
 		const entry = this.entries.get(id);
 		if (entry) this.applyExternal(entry, update);

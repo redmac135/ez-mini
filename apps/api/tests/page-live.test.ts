@@ -9,6 +9,7 @@ import {
 	LiveRoomCore,
 	MAX_ACCOUNT_CONNECTIONS,
 	MAX_ROOM_CONNECTIONS,
+	isPageDraft,
 	liveColor,
 	liveDisplayName,
 	type LiveIdentity,
@@ -513,6 +514,83 @@ test('protocol abuse closes the connection and cursor floods are throttled', asy
 	}
 	const relayed = owner.take().filter((message) => message.type === 'cursor').length;
 	assert.ok(relayed >= 30 && relayed <= 40, `relayed ${relayed}`);
+});
+
+/** A typed edit, as an editor's tab sends it while typing. */
+function typedDraft(text: string) {
+	const doc = new Y.Doc();
+	doc.getText('content').insert(0, text);
+	return b64(Y.encodeStateAsUpdate(doc));
+}
+
+test('issue 72: an editor draft reaches the other editors at once, never viewers', async () => {
+	const { core, join } = room();
+	const owner = await join();
+	const editor = await join({ userId: 'editor', role: 'edit', name: 'Eddie' });
+	const viewer = await join({ userId: 'viewer', role: 'view', name: 'Vee' });
+	const editorId = editor.take()[0]!.self;
+	owner.take();
+	viewer.take();
+
+	const update = typedDraft('hello');
+	await core.message(editor, JSON.stringify({ type: 'draft', update }));
+	assert.deepEqual(owner.take(), [{ type: 'draft', id: editorId, update }]);
+	assert.deepEqual(viewer.take(), [], 'view-only sockets get no document bytes');
+	assert.deepEqual(editor.take(), [], 'a draft is not echoed back');
+
+	// A viewer cannot draft.
+	await core.message(viewer, JSON.stringify({ type: 'draft', update }));
+	assert.deepEqual(owner.take(), []);
+	assert.equal(closeCode(viewer), null);
+});
+
+test('issue 72: a draft that is not a plain text edit closes the connection', async () => {
+	const map = new Y.Doc();
+	map.getMap('content').set('x', 1);
+	const formatted = new Y.Doc();
+	formatted.getText('content').insert(0, 'bold', { bold: true });
+	const other = new Y.Doc();
+	other.getText('secret').insert(0, 'x');
+	for (const bad of [
+		b64(Y.encodeStateAsUpdate(map)),
+		b64(Y.encodeStateAsUpdate(formatted)),
+		b64(Y.encodeStateAsUpdate(other)),
+		'not base64!',
+		''
+	]) {
+		assert.equal(isPageDraft(bad), false, bad);
+	}
+	assert.equal(isPageDraft(typedDraft('fine')), true);
+
+	const { core, join } = room();
+	const owner = await join();
+	const editor = await join({ userId: 'editor', role: 'edit' });
+	owner.take();
+	await core.message(
+		editor,
+		JSON.stringify({ type: 'draft', update: b64(Y.encodeStateAsUpdate(map)) })
+	);
+	assert.equal(closeCode(editor), LIVE_CLOSE.invalid);
+	assert.ok(owner.take().every((message) => message.type !== 'draft'));
+
+	// A large message is refused unless it is a draft, and a draft has its own cap.
+	const big = await join({ userId: 'big', role: 'edit' });
+	await core.message(big, JSON.stringify({ type: 'draft', update: 'A'.repeat(20_000) }));
+	assert.equal(closeCode(big), LIVE_CLOSE.invalid);
+});
+
+test('issue 72: a draft flood is throttled, not relayed without limit', async () => {
+	const { core, join } = room();
+	const owner = await join();
+	const editor = await join({ userId: 'editor', role: 'edit' });
+	owner.take();
+	const update = typedDraft('a');
+	for (let index = 0; index < 200; index += 1) {
+		await core.message(editor, JSON.stringify({ type: 'draft', update }));
+	}
+	const relayed = owner.take().filter((message) => message.type === 'draft').length;
+	assert.ok(relayed >= 60 && relayed <= 70, `relayed ${relayed}`);
+	assert.equal(closeCode(editor), null);
 });
 
 test('authorization expires, and sharing changes make collaborators reconnect', async () => {
