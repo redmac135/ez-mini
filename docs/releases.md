@@ -6,6 +6,20 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 `pnpm release:check` fails when the newest section below does not match the code.
 
+## v0.2.13
+
+| Component          | Version                                    |
+| ------------------ | ------------------------------------------ |
+| Apps               | 0.2.13                                     |
+| API Worker         | 0.2.13                                     |
+| Sync protocol      | 2 (oldest supported: 1)                    |
+| Database migration | `20261223000000_journey_entry_place_id`    |
+| Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1 |
+
+- blank: two people renaming a page at once no longer shows "Page is too large to sync." A page the server really refuses stays on the device with its edits and says so, and the rest of the account keeps syncing. A sync error clears as soon as a later push or pull works (#69).
+
+Deploy notes: no migration runs. Deploy the Worker first, as usual: it now accepts a page's title text longer than 48 characters, which concurrent renames produce, and still stores the title clipped to 48.
+
 ## v0.2.12
 
 | Component          | Version                                    |
