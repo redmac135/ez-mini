@@ -1,3 +1,5 @@
+import { DEFAULT_KEYBINDINGS, normalizeKeybindings, type Keybindings } from '../shortcuts';
+
 export type ThemeMode = 'light' | 'dark';
 export type CountVisibility = 'pinned' | 'auto' | 'hidden';
 
@@ -5,12 +7,17 @@ export interface EditorPreferences {
 	themeMode: ThemeMode;
 	spellcheckEnabled: boolean;
 	countVisibility: CountVisibility;
+	/** Vim keys in the editor (issue #53). */
+	vimMode: boolean;
+	keybindings: Keybindings;
 }
 
 export const DEFAULT_PREFERENCES: EditorPreferences = {
 	themeMode: 'light',
 	spellcheckEnabled: true,
-	countVisibility: 'auto'
+	countVisibility: 'auto',
+	vimMode: false,
+	keybindings: DEFAULT_KEYBINDINGS
 };
 
 const COUNT_VISIBILITY_ORDER: CountVisibility[] = ['pinned', 'auto', 'hidden'];
@@ -30,7 +37,9 @@ export function normalizePreferences(value: unknown): EditorPreferences {
 				: DEFAULT_PREFERENCES.spellcheckEnabled,
 		countVisibility: COUNT_VISIBILITY_ORDER.includes(candidate.countVisibility as CountVisibility)
 			? (candidate.countVisibility as CountVisibility)
-			: DEFAULT_PREFERENCES.countVisibility
+			: DEFAULT_PREFERENCES.countVisibility,
+		vimMode: candidate.vimMode === true,
+		keybindings: normalizeKeybindings(candidate.keybindings)
 	};
 }
 
