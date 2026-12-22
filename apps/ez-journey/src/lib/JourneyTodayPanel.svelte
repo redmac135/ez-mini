@@ -24,7 +24,7 @@
 	<h2>Today</h2>
 	{#if signedIn}
 		<div class="today-block">
-			<h3>Habits · from repeat</h3>
+			<h3>Habits</h3>
 			{#each habits as habit (habit.id)}
 				<div class="today-row" class:done={habit.count >= habit.target}>
 					<span class="today-mark" aria-hidden="true"
@@ -38,7 +38,7 @@
 			{/each}
 		</div>
 		<div class="today-block">
-			<h3>People · from connect</h3>
+			<h3>People</h3>
 			{#each people as item (item.id)}
 				<div class="today-row"><span class="today-name">{item.title}</span></div>
 			{:else}

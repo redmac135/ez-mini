@@ -18,7 +18,7 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 - journey: opening an entry, the top bar's tools fade out as the screen grows, and close and save fade in once it has finished. Save is a check.
 - journey: on wide windows, one line across the top marks off the photos and Today panels, in place of a line down each side.
-- journey: the Today panel shows a dash when nobody was logged, and an empty day's button says Add entry.
+- journey: the Today panel's headings are just Habits and People, it shows a dash when nobody was logged, and an empty day's button says Add entry.
 - journey gets the same icon as the other apps and can be added to a home screen; tab titles are the bare app name: blank, repeat, journey, connect.
 
 ## v0.2.10
