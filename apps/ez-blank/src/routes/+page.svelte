@@ -37,7 +37,7 @@
 		Workspace,
 		createToastController
 	} from '@ez/ui';
-	import { getSyncStatusLabel, type AppSyncStatus } from '@ez/sync';
+	import { type AppSyncStatus } from '@ez/sync';
 	import { exportPages } from '$lib/editor/core/data-export';
 	import { buildCountOptions, type CountDisplayMode } from '$lib/editor/core/metrics';
 	import {
@@ -64,6 +64,7 @@
 	import { PUBLIC_SUPABASE_PUBLISHABLE_KEY, PUBLIC_SUPABASE_URL } from '$env/static/public';
 	import { listenForUpdate, safeToReload } from '$lib/pwa/update-listener';
 	import ShareModal from '$lib/ShareModal.svelte';
+	import SyncStatus, { type SyncIndicator } from '$lib/SyncStatus.svelte';
 	import { ANONYMOUS_SCOPE, BlankDevice } from '$lib/blank/device';
 	import { readLinkKey, UNLISTED_LINK_PATH } from '$lib/editor/sharing';
 	import {
@@ -436,7 +437,38 @@
 	$: countDockedRight = countPinnedVisible && !chromeVisible && !settingsMenuOpen;
 	$: pageTheme = preferences.themeMode;
 	$: deletePage = deletePageId ? (pages.find((page) => page.id === deletePageId) ?? null) : null;
-	$: syncStatusLabel = getSyncStatusLabel(appSyncStatus);
+	// The corner indicator. Background passes and unsent typing are normal and brief, so they
+	// show only once they have lasted a moment; anything else shows at once.
+	$: syncIndicatorTarget = ((): SyncIndicator => {
+		if (!authUser && !shownPage.link) return 'local';
+		const live = !!authUser && liveJoin?.pageId === shownPage.id;
+		if (
+			live &&
+			(appSyncStatus === 'synced' ||
+				appSyncStatus === 'syncing' ||
+				appSyncStatus === 'saved_locally')
+		) {
+			return 'live';
+		}
+		return appSyncStatus;
+	})();
+	let syncIndicator: SyncIndicator = 'local';
+	let syncIndicatorTimer: ReturnType<typeof setTimeout> | null = null;
+	$: showSyncIndicator(syncIndicatorTarget);
+	function showSyncIndicator(next: SyncIndicator) {
+		if (syncIndicatorTimer) clearTimeout(syncIndicatorTimer);
+		syncIndicatorTimer = null;
+		if (next === syncIndicator) return;
+		const brief = next === 'syncing' || next === 'saved_locally';
+		if (!brief || syncIndicator === 'local') {
+			syncIndicator = next;
+			return;
+		}
+		syncIndicatorTimer = setTimeout(() => {
+			syncIndicatorTimer = null;
+			syncIndicator = next;
+		}, 1000);
+	}
 	$: savingBlocked = !hydrated && preHydration !== null;
 	$: editingBlocked = loadFailed && !hydrated;
 	$: readOnly = editingBlocked || shownPage.access === 'view';
@@ -1771,6 +1803,7 @@
 
 	onDestroy(() => {
 		clearHideChromeTimeout();
+		if (syncIndicatorTimer) clearTimeout(syncIndicatorTimer);
 		clearAllToasts();
 		if (snapshotTimer) clearTimeout(snapshotTimer);
 		if (cursorTimer) clearTimeout(cursorTimer);
@@ -1980,13 +2013,6 @@
 								: getCountVisibilityLabel(preferences.countVisibility)}
 						</button>
 						{#if authUser}
-							<button
-								type="button"
-								disabled={authBusy || syncBusy || appSyncStatus === 'offline'}
-								on:click={() => requestImmediateSync()}
-							>
-								{syncStatusLabel}
-							</button>
 							<button type="button" disabled={authBusy} on:click={switchAccount}>
 								Switch Account
 							</button>
@@ -2437,10 +2463,25 @@
 			</div>
 		</section>
 	{/if}
+	<div class="sync-corner">
+		<SyncStatus
+			status={syncIndicator}
+			detail={appSyncStatus === 'error' || appSyncStatus === 'update_required' ? authMessage : ''}
+			compact={!chromeVisible}
+			onclick={() => requestImmediateSync({ showSuccessNotice: true })}
+		/>
+	</div>
 	<ToastStack notices={toastNotices} onDismiss={dismissToast} />
 </AppShell>
 
 <style>
+	.sync-corner {
+		position: fixed;
+		z-index: 28;
+		right: max(var(--space-3), env(safe-area-inset-right));
+		bottom: max(var(--space-3), env(safe-area-inset-bottom));
+	}
+
 	.save-warnings {
 		position: fixed;
 		z-index: 29;
@@ -2450,6 +2491,13 @@
 		margin-inline: auto;
 		display: grid;
 		gap: var(--space-2);
+	}
+
+	/* On narrow screens the warnings span the width, so they sit above the sync indicator. */
+	@media (max-width: 40rem) {
+		.save-warnings {
+			bottom: calc(var(--space-3) + 2.75rem);
+		}
 	}
 
 	.save-warning {

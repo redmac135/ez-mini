@@ -17,6 +17,7 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 | Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1 |
 
 - blank: two people renaming a page at once no longer shows "Page is too large to sync." A page the server really refuses stays on the device with its edits and says so, and the rest of the account keeps syncing. A sync error clears as soon as a later push or pull works (#69).
+- blank: sync status sits in the bottom right corner as a coloured dot and a label: Live, Synced, Syncing, Saved locally, Offline, Sync error, Update required or On this device. Clicking it syncs now. The sync button left the settings menu (#75).
 
 Deploy notes: no migration runs. Deploy the Worker first, as usual: it now accepts a page's title text longer than 48 characters, which concurrent renames produce, and still stores the title clipped to 48.
 

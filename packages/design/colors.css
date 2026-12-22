@@ -12,6 +12,7 @@
 	--color-on-danger: #ffffff;
 	--color-warning: #8a6100;
 	--color-warning-surface: rgb(245 190 30 / 24%);
+	--color-success: #1a7f37;
 	--color-selection: rgb(180 213 255 / 60%);
 	--color-code: rgb(0 0 0 / 4%);
 	--theme-transition:
@@ -42,6 +43,7 @@
 		--color-on-danger: #ffffff;
 		--color-warning: #e6b94a;
 		--color-warning-surface: rgb(230 185 74 / 18%);
+		--color-success: #3fb950;
 		--color-selection: rgb(103 141 204 / 45%);
 		--color-code: rgb(255 255 255 / 6%);
 	}
@@ -63,6 +65,7 @@ body[data-theme='light'] {
 	--color-on-danger: #ffffff;
 	--color-warning: #8a6100;
 	--color-warning-surface: rgb(245 190 30 / 24%);
+	--color-success: #1a7f37;
 	--color-selection: rgb(180 213 255 / 60%);
 	--color-code: rgb(0 0 0 / 4%);
 }
@@ -82,6 +85,7 @@ body[data-theme='dark'] {
 	--color-on-danger: #ffffff;
 	--color-warning: #e6b94a;
 	--color-warning-surface: rgb(230 185 74 / 18%);
+	--color-success: #3fb950;
 	--color-selection: rgb(103 141 204 / 45%);
 	--color-code: rgb(255 255 255 / 6%);
 }
