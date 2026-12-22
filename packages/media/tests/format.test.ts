@@ -5,6 +5,7 @@ import {
 	findPhotoRefs,
 	isPhotoId,
 	photoMarkdown,
+	removedPhotoIds,
 	splitPhotoText
 } from '../src/format.ts';
 import { readExifTakenAt } from '../src/exif.ts';
@@ -69,3 +70,11 @@ function jpegWithDate(date: string) {
 	const size = payload.length + 2;
 	return new Uint8Array([0xff, 0xd8, 0xff, 0xe1, size >> 8, size & 0xff, ...payload, 0xff, 0xd9]);
 }
+
+test('removedPhotoIds lists photos dropped from a text, once each', () => {
+	const a = 'abcdefghij0123456789';
+	const b = 'bbbbbbbbbbbbbbbbbbbb';
+	const before = `Hi\n![](photo:${a})\n![x](photo:${b})\n![again](photo:${a})`;
+	assert.deepEqual(removedPhotoIds(before, `Hi\n![x](photo:${b})`), [a]);
+	assert.deepEqual(removedPhotoIds(before, before), []);
+});

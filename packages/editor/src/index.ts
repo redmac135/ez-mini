@@ -10,3 +10,4 @@ export { renderExportContent, type ExportMode } from './basic/export';
 export type { EditorState } from './basic/history';
 export type { RemoteCursor } from './basic/remote-cursors';
 export { rebaseText } from './basic/rebase';
+export { default as PhotoBar, TOUCH_QUERY } from './PhotoBar.svelte';

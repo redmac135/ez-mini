@@ -1,42 +1,77 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
-	import { Editor, type EditorState } from '@ez/editor';
+	import { Editor, PhotoBar, type EditorState } from '@ez/editor';
+	import { findPhotoRefs } from '@ez/media';
+	import JourneyDayChip from './JourneyDayChip.svelte';
+	import JourneyPlaceChip from './JourneyPlaceChip.svelte';
 	import { addJourneyPhotos, resolveJourneyImage } from './journey/photos';
 	import { animateBounds, clearFixedBounds, readBounds, setFixedBounds } from './journey';
 	import type { ElementBounds, JourneyEntry } from './journey';
+	import type { EntryPlace, Position } from './journey/places';
 
+	/**
+	 * The one place an entry is written: a new one from the Add button, or one opened from the
+	 * timeline. It grows out of what was tapped. Close and Save sit in the top bar, which on
+	 * computers also has the photo button; phones get the Photo bar above the keyboard instead.
+	 */
 	let {
-		entry,
+		entry = null,
 		sourceBounds,
 		editorState,
-		place = '',
+		day,
+		today,
+		place = null,
+		placeAuto = false,
+		position = null,
+		city = null,
 		closing = false,
 		onChange = () => {},
+		onDayChange = () => {},
 		onPlaceChange = () => {},
+		onPhotosAdded = () => {},
 		onPhotoError = () => {},
 		onClosed = () => {}
 	}: {
-		entry: JourneyEntry;
+		/** Null for a new entry. */
+		entry?: JourneyEntry | null;
 		sourceBounds: ElementBounds;
 		editorState: EditorState;
-		place?: string;
+		/** `YYYY-MM-DD` the entry is for. */
+		day: string;
+		today: string;
+		place?: EntryPlace | null;
+		/** The place came from where you are, not from you. */
+		placeAuto?: boolean;
+		position?: Position | null;
+		city?: EntryPlace | null;
 		closing?: boolean;
 		onChange?: (state: EditorState) => void;
-		onPlaceChange?: (place: string) => void;
+		onDayChange?: (day: string) => void;
+		onPlaceChange?: (place: EntryPlace | null) => void;
+		/** Photo ids added here, so the page can bin any that don't make it into the saved text. */
+		onPhotosAdded?: (ids: string[]) => void;
 		onPhotoError?: (message: string) => void;
 		onClosed?: () => void;
 	} = $props();
 
 	let editorRef = $state<{ insertLines(lines: string[]): void }>();
 	let photoInput = $state<HTMLInputElement>();
+	let editorFocused = $state(false);
 
 	async function addPhotos(files: File[]) {
 		if (files.length === 0) return;
 		try {
-			editorRef?.insertLines(await addJourneyPhotos(files));
+			const lines = await addJourneyPhotos(files);
+			onPhotosAdded(lines.flatMap((line) => findPhotoRefs(line).map((ref) => ref.id)));
+			editorRef?.insertLines(lines);
 		} catch (error) {
 			onPhotoError(error instanceof Error ? error.message : 'Could not add that photo.');
 		}
+	}
+
+	/** The top bar's photo button on computers. */
+	export function pickPhotos() {
+		photoInput?.click();
 	}
 
 	let surface: HTMLElement;
@@ -81,7 +116,7 @@
 		onClosed();
 	}
 
-	const createdAt = $derived(new Date(entry.createdAt));
+	const createdAt = $derived(new Date(entry?.createdAt ?? Date.now()));
 	const dateLabel = $derived(
 		new Intl.DateTimeFormat(undefined, { month: 'long', day: 'numeric', year: 'numeric' }).format(
 			createdAt
@@ -97,22 +132,19 @@
 	class="entry-editor"
 	class:fullscreen
 	style={`--origin-top: ${sourceBounds.top}px; --origin-left: ${sourceBounds.left}px; --origin-width: ${sourceBounds.width}px; --origin-height: ${sourceBounds.height}px`}
-	aria-label="Edit journal entry"
+	aria-label={entry ? 'Edit journal entry' : 'New journal entry'}
 >
 	<div class="entry-content">
 		<header class="entry-meta">
-			<time datetime={entry.createdAt}>{dateLabel} · {timeLabel}</time>
-			<input
-				class="entry-place"
-				value={place}
-				maxlength="200"
-				placeholder="Add place"
-				aria-label="Place"
-				oninput={(event) => onPlaceChange(event.currentTarget.value)}
-			/>
-			<button type="button" class="entry-photo-button" onclick={() => photoInput?.click()}
-				>Add photo</button
-			>
+			<div class="entry-chips">
+				<JourneyDayChip {day} {today} onChange={onDayChange} />
+				<JourneyPlaceChip {place} auto={placeAuto} {position} {city} onChange={onPlaceChange} />
+			</div>
+			{#if entry}
+				<time datetime={entry.createdAt}>{dateLabel} · {timeLabel}</time>
+			{:else if day !== today}
+				<span class="entry-note">Writing for an earlier day</span>
+			{/if}
 			<input
 				bind:this={photoInput}
 				type="file"
@@ -129,11 +161,13 @@
 		<Editor
 			bind:this={editorRef}
 			initialState={editorState}
-			placeholder="Write your entry..."
+			placeholder="What’s on your mind?"
 			resolveImage={resolveJourneyImage}
 			onImageFiles={(files) => void addPhotos(files)}
+			onFocusChange={(focused) => (editorFocused = focused)}
 			{onChange}
 		/>
+		<PhotoBar visible={editorFocused} onPhotos={(files) => void addPhotos(files)} />
 	</div>
 </section>
 
@@ -202,31 +236,16 @@
 		font-size: var(--font-size-xs);
 	}
 
-	.entry-place {
-		flex: 1 1 8rem;
+	.entry-chips {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: var(--space-2);
 		min-width: 0;
-		border: 0;
-		border-bottom: 1px dashed var(--color-border);
-		padding: var(--space-1) 0;
-		background: transparent;
-		color: var(--color-fg);
-		font: inherit;
-		outline: none;
 	}
 
-	.entry-place:focus {
-		border-bottom-style: solid;
-		border-bottom-color: var(--color-fg);
-	}
-
-	.entry-photo-button {
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-round);
-		padding: var(--space-1) var(--space-3);
-		background: transparent;
-		color: var(--color-fg);
-		font: inherit;
-		cursor: pointer;
+	.entry-note {
+		color: var(--color-warning);
 	}
 
 	.entry-editor.fullscreen .entry-meta {
@@ -235,6 +254,7 @@
 
 	.entry-editor :global(.editable) {
 		min-height: calc(100dvh - 2 * var(--space-8));
-		padding: 0 var(--space-5) var(--space-4);
+		/* Room for the Photo bar above the keyboard. */
+		padding: 0 var(--space-5) var(--space-8);
 	}
 </style>

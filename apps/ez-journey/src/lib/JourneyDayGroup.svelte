@@ -7,18 +7,27 @@
 		label,
 		date,
 		items,
-		onOpen = () => {}
+		onOpen = () => {},
+		onWriteFor = () => {}
 	}: {
 		label: string;
 		/** `YYYY-MM-DD`, for jumping to the day. */
 		date: string;
 		items: TimelineItem[];
 		onOpen?: (entry: JourneyEntry, source: HTMLElement) => void;
+		/** Starts a new entry for this day; offered when the day has nothing on it. */
+		onWriteFor?: (day: string) => void;
 	} = $props();
 </script>
 
 <section class="day-group" data-date={date} aria-label={label}>
 	<h2 class="day-heading"><span class="day-dot" aria-hidden="true"></span>{label}</h2>
+	{#if items.length === 0}
+		<div class="day-empty">
+			<span>Nothing written this day</span>
+			<button type="button" onclick={() => onWriteFor(date)}>Write for it</button>
+		</div>
+	{/if}
 	<ol class="day-entries">
 		{#each items as item (item.kind === 'entry' ? item.entry.id : item.log.id)}
 			<li>
@@ -32,6 +41,28 @@
 </section>
 
 <style>
+	.day-empty {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-3);
+		padding: var(--space-3);
+		border: 1px dashed var(--color-border);
+		border-radius: var(--radius-1);
+		color: var(--color-subtle);
+		font-size: var(--font-size-xs);
+	}
+
+	.day-empty button {
+		padding: var(--space-1) var(--space-3);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-round);
+		background: var(--color-bg);
+		color: var(--color-fg);
+		font: inherit;
+		cursor: pointer;
+	}
+
 	.day-group {
 		position: relative;
 		padding-bottom: var(--space-5);

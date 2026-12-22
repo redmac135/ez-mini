@@ -18,6 +18,8 @@ export type StoredPhoto = {
 export interface PhotoTransport {
 	upload(id: string, blob: Blob, contentType: string): Promise<void>;
 	download(id: string): Promise<Blob>;
+	/** Moves the photo to the server's 30-day bin. */
+	remove(id: string): Promise<void>;
 }
 
 export type AddedPhoto = { id: string; takenAt: string | null; width: number; height: number };
@@ -29,9 +31,20 @@ export interface PhotoLibrary {
 	url(id: string): Promise<string | null>;
 	/** Uploads every photo still waiting; returns how many went up. */
 	uploadPending(): Promise<number>;
+	/**
+	 * Marks photos as gone from the text they were in. Nothing leaves yet: `flushRemovals` sends
+	 * them once the text that dropped them has synced, so the server sees the same text.
+	 */
+	remove(ids: string[]): Promise<void>;
+	/**
+	 * Bins every marked photo that `stillUsed` doesn't claim, on this device and on the server.
+	 * A photo that never uploaded is simply dropped. Returns how many were binned.
+	 */
+	flushRemovals(stillUsed?: (id: string) => boolean | Promise<boolean>): Promise<number>;
 }
 
 const STORE = 'photos';
+const REMOVALS = 'removals';
 
 export function createPhotoLibrary(options: {
 	dbName?: string;
@@ -44,10 +57,13 @@ export function createPhotoLibrary(options: {
 
 	function open() {
 		database ??= new Promise((resolve, reject) => {
-			const request = indexedDB.open(dbName, 1);
+			const request = indexedDB.open(dbName, 2);
 			request.onupgradeneeded = () => {
 				if (!request.result.objectStoreNames.contains(STORE)) {
 					request.result.createObjectStore(STORE, { keyPath: 'id' });
+				}
+				if (!request.result.objectStoreNames.contains(REMOVALS)) {
+					request.result.createObjectStore(REMOVALS, { keyPath: 'id' });
 				}
 			};
 			request.onsuccess = () => resolve(request.result);
@@ -56,10 +72,14 @@ export function createPhotoLibrary(options: {
 		return database;
 	}
 
-	async function run<T>(mode: IDBTransactionMode, work: (store: IDBObjectStore) => IDBRequest<T>) {
+	async function run<T>(
+		mode: IDBTransactionMode,
+		work: (store: IDBObjectStore) => IDBRequest<T>,
+		storeName = STORE
+	) {
 		const db = await open();
 		return new Promise<T>((resolve, reject) => {
-			const request = work(db.transaction(STORE, mode).objectStore(STORE));
+			const request = work(db.transaction(storeName, mode).objectStore(storeName));
 			request.onsuccess = () => resolve(request.result);
 			request.onerror = () => reject(request.error);
 		});
@@ -67,6 +87,42 @@ export function createPhotoLibrary(options: {
 
 	const read = (id: string) => run<StoredPhoto | undefined>('readonly', (store) => store.get(id));
 	const write = (photo: StoredPhoto) => run('readwrite', (store) => store.put(photo));
+	const forget = (id: string) => run('readwrite', (store) => store.delete(id));
+	let flushing: Promise<number> | null = null;
+
+	async function flushRemovals(stillUsed?: (id: string) => boolean | Promise<boolean>) {
+		flushing ??= (async () => {
+			const marked = await run<Array<{ id: string }>>(
+				'readonly',
+				(store) => store.getAll(),
+				REMOVALS
+			);
+			let binned = 0;
+			for (const { id } of marked) {
+				const unmark = () => run('readwrite', (store) => store.delete(id), REMOVALS);
+				if (stillUsed && (await stillUsed(id))) {
+					await unmark();
+					continue;
+				}
+				const local = await read(id).catch(() => undefined);
+				if (local && !local.uploadedAt) {
+					await forget(id);
+					await unmark();
+					binned += 1;
+					continue;
+				}
+				const transport = options.transport();
+				if (!transport) continue;
+				await transport.remove(id);
+				await forget(id).catch(() => {});
+				await unmark();
+				urls.delete(id);
+				binned += 1;
+			}
+			return binned;
+		})().finally(() => (flushing = null));
+		return flushing;
+	}
 
 	async function uploadPending() {
 		uploading ??= (async () => {
@@ -134,11 +190,21 @@ export function createPhotoLibrary(options: {
 			}
 			return cached;
 		},
-		uploadPending
+		uploadPending,
+		async remove(ids) {
+			for (const id of new Set(ids)) {
+				await run(
+					'readwrite',
+					(store) => store.put({ id, markedAt: new Date().toISOString() }),
+					REMOVALS
+				);
+			}
+		},
+		flushRemovals
 	};
 }
 
-/** The API side of a library: `PUT` and `GET /photos/<id>` through an app's signed-in fetch. */
+/** The API side of a library: `PUT`, `GET` and `DELETE /photos/<id>` through an app's signed-in fetch. */
 export function createApiPhotoTransport(
 	authFetch: (path: string, init?: RequestInit) => Promise<Response>,
 	extraHeaders: () => Record<string, string> = () => ({})
@@ -160,6 +226,9 @@ export function createApiPhotoTransport(
 		},
 		async download(id) {
 			return (await check(await authFetch(`/photos/${id}`, { headers: extraHeaders() }))).blob();
+		},
+		async remove(id) {
+			await check(await authFetch(`/photos/${id}`, { method: 'DELETE', headers: extraHeaders() }));
 		}
 	};
 }

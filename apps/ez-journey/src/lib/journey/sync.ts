@@ -11,6 +11,7 @@ export type RemoteJourneyEntry = {
 	sync_updated_at: string;
 	deleted_at: string | null;
 	place?: string | null;
+	place_id?: string | null;
 	written_at?: string | null;
 };
 
@@ -44,6 +45,7 @@ export async function syncJourneyEntries(api: JourneyApi, userId: string, signal
 			sync_updated_at: entry.lastRemoteChangeAt ?? '',
 			deleted_at: entry.deletedAt,
 			place: entry.place ?? null,
+			place_id: entry.place ? (entry.placeId ?? null) : null,
 			written_at: entry.writtenAt ?? null
 		}),
 		toLocal: (remote) => ({
@@ -54,6 +56,7 @@ export async function syncJourneyEntries(api: JourneyApi, userId: string, signal
 			updatedAt: remote.updated_at,
 			deletedAt: remote.deleted_at,
 			place: remote.place ?? null,
+			placeId: remote.place_id ?? null,
 			writtenAt: remote.written_at ?? null,
 			lastSyncedAt: null,
 			lastRemoteChangeAt: remote.sync_updated_at
@@ -77,6 +80,8 @@ export async function syncJourneyEntries(api: JourneyApi, userId: string, signal
 		areStatesEqual: (local, remote) =>
 			local.text === remote.text &&
 			(local.place ?? null) === (remote.place ?? null) &&
+			(local.placeId ?? null) === (remote.place_id ?? null) &&
+			local.createdAt === remote.created_at &&
 			(local.deletedAt ?? null) === (remote.deleted_at ?? null),
 		onConflict: async (local, remote, helpers) => {
 			if (local.updatedAt > remote.updated_at) return [await helpers.push(local)];
@@ -89,6 +94,7 @@ export async function syncJourneyEntries(api: JourneyApi, userId: string, signal
 					updatedAt: remote.updated_at,
 					deletedAt: remote.deleted_at,
 					place: remote.place ?? null,
+					placeId: remote.place_id ?? null,
 					writtenAt: remote.written_at ?? null,
 					lastSyncedAt:
 						remote.deleted_at && remote.deleted_at > remote.updated_at

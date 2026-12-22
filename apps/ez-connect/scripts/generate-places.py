@@ -4,12 +4,13 @@
 
 Needs ne_10m_populated_places.geojson and ne_50m_land.geojson from
 https://github.com/nvkelso/natural-earth-vector/tree/master/geojson. Copy the outputs to
-src/lib/connect/places-data.ts and static/world-land.svg.
+packages/places/src/places-data.ts (shared through @ez/places, so journey can name
+the city you're in too) and static/world-land.svg.
 """
 import json, math, sys
 src, out_dir = sys.argv[1], sys.argv[2]
 
-# Natural Earth projection, same constants as apps/ez-connect/src/lib/connect/places.ts
+# Natural Earth projection, same constants as packages/places/src/index.ts
 def proj(lon, lat):
     l, p = math.radians(lon), math.radians(lat)
     p2 = p*p; p4 = p2*p2
