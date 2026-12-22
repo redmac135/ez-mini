@@ -2748,9 +2748,7 @@
 												type="button"
 												on:click={() => startEditingTitle(page.id)}>Edit title</button
 											>{/if}
-										<button type="button" on:click={() => openMoveModal(page.id)}
-											>Move to…</button
-										>
+										<button type="button" on:click={() => openMoveModal(page.id)}>Move to…</button>
 										{#if page.access === 'owner' || page.link}<button
 												type="button"
 												on:click={() => openDeleteModal(page.id)}
