@@ -71,7 +71,6 @@ function call(path: string, init: RequestInit = {}) {
 const folder = (overrides: Record<string, unknown> = {}) => ({
 	kind: 'folder',
 	id: FOLDER_ID,
-	parent_id: null,
 	name: '  Work   notes ',
 	created_at: '2026-12-22T10:00:00.000Z',
 	updated_at: '2026-12-22T10:00:00.000Z',
@@ -156,7 +155,7 @@ test('bad folders and placements are refused before the database', async () => {
 		folder({ name: '   ' }),
 		folder({ name: 'x'.repeat(81) }),
 		folder({ id: 'not-a-uuid' }),
-		folder({ parent_id: FOLDER_ID }),
+		folder({ deleted_at: 'soon' }),
 		folder({ updated_at: 'yesterday' }),
 		{ kind: 'placement', page_id: PAGE_ID, folder_id: 'nope', updated_at: '2026-12-22T10:00:00Z' },
 		{ kind: 'something' }

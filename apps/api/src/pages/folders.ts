@@ -13,13 +13,12 @@ import type { Env, RequestContext, StoredSession } from '../types.ts';
 
 export const FOLDERS_PATH = '/folders';
 const SINCE_BUFFER_MS = 5000;
-const FOLDER_COLUMNS = 'id,parent_id,name,created_at,updated_at,sync_updated_at,deleted_at';
+const FOLDER_COLUMNS = 'id,name,created_at,updated_at,sync_updated_at,deleted_at';
 const PLACEMENT_COLUMNS = 'page_id,folder_id,updated_at,sync_updated_at';
 export const MAX_FOLDER_NAME_LENGTH = 80;
 
 export interface RemoteFolder {
 	id: string;
-	parent_id: string | null;
 	name: string;
 	created_at: string;
 	updated_at: string;
@@ -70,18 +69,10 @@ export async function handleFolders(request: Request, env: Env, context: Request
 }
 
 export function normalizeFolder(body: Record<string, unknown>) {
-	const { id, parent_id: parentId, created_at: createdAt, updated_at: updatedAt } = body;
+	const { id, created_at: createdAt, updated_at: updatedAt } = body;
 	const deletedAt = body.deleted_at ?? null;
 	const name = typeof body.name === 'string' ? body.name.replace(/\s+/g, ' ').trim() : '';
 	if (typeof id !== 'string' || !isUuid(id)) throw new ApiError(400, 'Folder id must be a UUID.');
-	if (
-		parentId !== null &&
-		parentId !== undefined &&
-		(typeof parentId !== 'string' || !isUuid(parentId))
-	) {
-		throw new ApiError(400, 'parent_id must be a UUID or null.');
-	}
-	if (parentId === id) throw new ApiError(400, 'A folder cannot be its own parent.');
 	if (!name || Array.from(name).length > MAX_FOLDER_NAME_LENGTH) {
 		throw new ApiError(400, `Folder names are 1 to ${MAX_FOLDER_NAME_LENGTH} characters.`);
 	}
@@ -96,7 +87,6 @@ export function normalizeFolder(body: Record<string, unknown>) {
 	}
 	return {
 		id: id.toLowerCase(),
-		parent_id: typeof parentId === 'string' ? parentId.toLowerCase() : null,
 		name,
 		created_at: createdAt,
 		updated_at: updatedAt,

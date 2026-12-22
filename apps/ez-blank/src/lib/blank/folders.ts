@@ -3,22 +3,26 @@
  * own: they sync between its devices through `/folders` and are never shown to the people a
  * page is shared with.
  *
+ * There is one level of folders, with no folders inside folders, and a page is in one folder
+ * at most. The account's own pages that are in no folder make up Pages. A page shared with the
+ * account always shows in Shared with me, and may also be filed in one folder.
+ *
  * The state lives in the device's settings store under one key per account and changes only
  * through the pure functions here. Every change is stamped with its time and marked pending
  * until the server has it; the newer stamp wins when devices disagree. A folder is deleted by a
- * tombstone, so the delete reaches every device; its pages and folders move up to its parent.
+ * tombstone, so the delete reaches every device. Deleting a folder deletes the account's own
+ * pages in it, which the app does through its page delete; shared pages only leave it.
  */
 
 export const FOLDERS_KEY = 'folders';
-/** The top level of a person's own pages. */
+/** The account's own pages that are in no folder. */
 export const ROOT_FOLDER = 'root';
-/** Pages others shared with this account that it has not filed. */
+/** Every page others shared with this account, filed or not. */
 export const SHARED_FOLDER = 'shared';
 export const MAX_FOLDER_NAME_LENGTH = 80;
 
 export interface Folder {
 	id: string;
-	parentId: string | null;
 	name: string;
 	createdAt: string;
 	updatedAt: string;
@@ -42,7 +46,6 @@ export interface FolderState {
 
 export interface RemoteFolder {
 	id: string;
-	parent_id: string | null;
 	name: string;
 	created_at: string;
 	updated_at: string;
@@ -68,7 +71,14 @@ export function readFolderState(value: unknown): FolderState {
 	const folders: Record<string, Folder> = {};
 	for (const folder of Object.values(raw.folders ?? {})) {
 		if (folder && typeof folder.id === 'string' && typeof folder.name === 'string') {
-			folders[folder.id] = { ...folder, pending: !!folder.pending };
+			folders[folder.id] = {
+				id: folder.id,
+				name: folder.name,
+				createdAt: folder.createdAt,
+				updatedAt: folder.updatedAt,
+				deletedAt: folder.deletedAt ?? null,
+				pending: !!folder.pending
+			};
 		}
 	}
 	const placements: Record<string, Placement> = {};
@@ -91,101 +101,62 @@ export function isLiveFolder(state: FolderState, id: string | null): id is strin
 	return !!id && !!state.folders[id] && state.folders[id].deletedAt === null;
 }
 
-/** The nearest live folder above `parentId`, skipping deleted ones; null is the top level. */
-function liveAncestor(state: FolderState, parentId: string | null): string | null {
-	const seen = new Set<string>();
-	let current = parentId;
-	while (current && !isLiveFolder(state, current)) {
-		if (seen.has(current)) return null;
-		seen.add(current);
-		current = state.folders[current]?.parentId ?? null;
-	}
-	return current;
+const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
+/** The account's folders, by name. */
+export function folderList(state: FolderState): Folder[] {
+	return Object.values(state.folders)
+		.filter((folder) => folder.deletedAt === null)
+		.sort(
+			(left, right) => byName.compare(left.name, right.name) || left.id.localeCompare(right.id)
+		);
+}
+
+/** The folder a page is filed in, or null when it is in none (or its folder was deleted). */
+export function folderOfPage(state: FolderState, pageId: string): string | null {
+	const folderId = state.placements[pageId]?.folderId ?? null;
+	return isLiveFolder(state, folderId) ? folderId : null;
+}
+
+type ListedPage = { id: string; access: string; link?: unknown };
+
+/**
+ * The pages to list in a sidebar folder, most recently edited first. `editedAt` gives a page's
+ * last edit as anything `Date.parse` reads, or a number of milliseconds.
+ */
+export function pagesInFolder<T extends ListedPage>(
+	state: FolderState,
+	pages: T[],
+	folder: string,
+	editedAt: (page: T) => string | number | null | undefined = () => 0
+): T[] {
+	const listed = pages.filter((page) => {
+		if (folder === SHARED_FOLDER) return !isOwnPage(page);
+		const filed = folderOfPage(state, page.id);
+		if (folder === ROOT_FOLDER) return filed === null && isOwnPage(page);
+		return filed === folder;
+	});
+	const time = (page: T) => {
+		const value = editedAt(page);
+		const ms = typeof value === 'number' ? value : value ? Date.parse(value) : 0;
+		return Number.isFinite(ms) ? ms : 0;
+	};
+	return listed
+		.map((page, index) => ({ page, index, time: time(page) }))
+		.sort((left, right) => right.time - left.time || left.index - right.index)
+		.map(({ page }) => page);
 }
 
 /**
- * Each live folder's parent. Two devices can each move a folder into the other; a folder caught
- * in such a loop shows at the top level instead of disappearing.
+ * What deleting a folder does, for its confirmation: the account's own pages in it are deleted,
+ * and pages shared with it only leave the folder.
  */
-function resolvedParents(state: FolderState) {
-	const parents = new Map<string, string | null>();
-	for (const folder of Object.values(state.folders)) {
-		if (folder.deletedAt === null) parents.set(folder.id, liveAncestor(state, folder.parentId));
-	}
-	for (const id of parents.keys()) {
-		const seen = new Set([id]);
-		let current = parents.get(id) ?? null;
-		while (current) {
-			if (seen.has(current)) {
-				parents.set(id, null);
-				break;
-			}
-			seen.add(current);
-			current = parents.get(current) ?? null;
-		}
-	}
-	return parents;
-}
-
-/** A live folder's parent; null is the top level. */
-export function parentOf(state: FolderState, id: string): string | null {
-	return resolvedParents(state).get(id) ?? null;
-}
-
-/** The folders directly inside `parentId` (null for the top level), by name. */
-export function childFolders(state: FolderState, parentId: string | null): Folder[] {
-	const parents = resolvedParents(state);
-	return Object.values(state.folders)
-		.filter((folder) => parents.has(folder.id) && parents.get(folder.id) === parentId)
-		.sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
-}
-
-/** Every live folder with its depth, in tree order. */
-export function folderTree(state: FolderState) {
-	const rows: Array<{ folder: Folder; depth: number }> = [];
-	const visit = (parentId: string | null, depth: number) => {
-		if (depth > 32) return;
-		for (const folder of childFolders(state, parentId)) {
-			rows.push({ folder, depth });
-			visit(folder.id, depth + 1);
-		}
+export function folderContents<T extends ListedPage>(state: FolderState, pages: T[], id: string) {
+	const inside = pages.filter((page) => folderOfPage(state, page.id) === id);
+	return {
+		deleted: inside.filter((page) => isOwnPage(page)),
+		unfiled: inside.filter((page) => !isOwnPage(page))
 	};
-	visit(null, 0);
-	return rows;
-}
-
-/** The folder a page is filed in, or null at the top level. */
-export function folderOfPage(state: FolderState, pageId: string): string | null {
-	const folderId = state.placements[pageId]?.folderId ?? null;
-	if (!folderId) return null;
-	// Filed in a folder that was deleted: it shows in that folder's nearest live parent.
-	return liveAncestor(state, folderId);
-}
-
-/** The folders from the top level down to `id`. */
-export function folderPath(state: FolderState, id: string): Folder[] {
-	const parents = resolvedParents(state);
-	const path: Folder[] = [];
-	let current: string | null = isLiveFolder(state, id) ? id : null;
-	while (current && path.length < 64) {
-		path.unshift(state.folders[current]!);
-		current = parents.get(current) ?? null;
-	}
-	return path;
-}
-
-/** The pages to list in a sidebar folder. */
-export function pagesInFolder<T extends { id: string; access: string; link?: unknown }>(
-	state: FolderState,
-	pages: T[],
-	folder: string
-): T[] {
-	return pages.filter((page) => {
-		const filed = folderOfPage(state, page.id);
-		if (folder === ROOT_FOLDER) return filed === null && isOwnPage(page);
-		if (folder === SHARED_FOLDER) return filed === null && !isOwnPage(page);
-		return filed === folder;
-	});
 }
 
 export function isOwnPage(page: { access: string; link?: unknown }) {
@@ -197,7 +168,7 @@ export function isOwnPage(page: { access: string; link?: unknown }) {
 
 export function createFolder(
 	state: FolderState,
-	folder: { id: string; name: string; parentId: string | null },
+	folder: { id: string; name: string },
 	now: string
 ): FolderState {
 	const name = cleanFolderName(folder.name);
@@ -208,7 +179,6 @@ export function createFolder(
 			...state.folders,
 			[folder.id]: {
 				id: folder.id,
-				parentId: isLiveFolder(state, folder.parentId) ? folder.parentId : null,
 				name,
 				createdAt: now,
 				updatedAt: now,
@@ -229,16 +199,31 @@ export function renameFolder(state: FolderState, id: string, name: string, now: 
 	};
 }
 
-/** Deletes a folder. What was inside it shows in its parent, on every device. */
+/**
+ * Marks a folder deleted, on every device, and takes every page out of it. The app deletes the
+ * account's own pages that were in it (see `folderContents`) through its page delete.
+ */
 export function deleteFolder(state: FolderState, id: string, now: string): FolderState {
 	const folder = state.folders[id];
 	if (!folder || folder.deletedAt !== null) return state;
+	const placements = { ...state.placements };
+	for (const placement of Object.values(state.placements)) {
+		if (placement.folderId === id) {
+			placements[placement.pageId] = {
+				...placement,
+				folderId: null,
+				updatedAt: now,
+				pending: true
+			};
+		}
+	}
 	return {
 		...state,
 		folders: {
 			...state.folders,
 			[id]: { ...folder, deletedAt: now, updatedAt: now, pending: true }
-		}
+		},
+		placements
 	};
 }
 
@@ -275,7 +260,6 @@ export function toRemoteFolder(folder: Folder) {
 	return {
 		kind: 'folder' as const,
 		id: folder.id,
-		parent_id: folder.parentId,
 		name: folder.name,
 		created_at: folder.createdAt,
 		updated_at: folder.updatedAt,
@@ -310,7 +294,6 @@ export function mergeRemote(
 		if (!local || !later(local.updatedAt, row.updated_at)) {
 			folders[row.id] = {
 				id: row.id,
-				parentId: row.parent_id,
 				name: row.name,
 				createdAt: row.created_at,
 				updatedAt: row.updated_at,

@@ -3,13 +3,12 @@ import assert from 'node:assert/strict';
 import {
 	ROOT_FOLDER,
 	SHARED_FOLDER,
-	childFolders,
 	createFolder,
 	deleteFolder,
 	emptyFolders,
+	folderContents,
+	folderList,
 	folderOfPage,
-	folderPath,
-	folderTree,
 	mergeRemote,
 	pagesInFolder,
 	pendingFolders,
@@ -19,85 +18,88 @@ import {
 	renameFolder
 } from '../src/lib/blank/folders.ts';
 
-// Issue #52: folders for pages, each account's own, synced between its devices.
+// Issue #52: one level of folders, each account's own, synced between its devices. A page is
+// in one folder at most; a page shared with you always stays in Shared with me.
 
 const T1 = '2026-12-22T10:00:00.000Z';
 const T2 = '2026-12-22T11:00:00.000Z';
 const T3 = '2026-12-22T12:00:00.000Z';
 const WORK = '11111111-1111-4111-8111-111111111111';
-const PROJECTS = '22222222-2222-4222-8222-222222222222';
+const RECIPES = '22222222-2222-4222-8222-222222222222';
 const HOME = '33333333-3333-4333-8333-333333333333';
 
 function sample() {
-	let state = createFolder(emptyFolders(), { id: WORK, name: ' Work ', parentId: null }, T1);
-	state = createFolder(state, { id: PROJECTS, name: 'Projects', parentId: WORK }, T1);
-	state = createFolder(state, { id: HOME, name: 'Home', parentId: null }, T1);
+	let state = createFolder(emptyFolders(), { id: WORK, name: ' Work ' }, T1);
+	state = createFolder(state, { id: RECIPES, name: 'recipes' }, T1);
+	state = createFolder(state, { id: HOME, name: 'Home 10' }, T1);
 	return state;
 }
 
 const pages = [
-	{ id: 'a', access: 'owner' },
-	{ id: 'b', access: 'owner' },
-	{ id: 'c', access: 'edit' },
-	{ id: 'd', access: 'view', link: { path: '/x' } }
+	{ id: 'a', access: 'owner', editedAt: '2026-12-20T09:00:00Z' },
+	{ id: 'b', access: 'owner', editedAt: '2026-12-22T09:00:00Z' },
+	{ id: 'c', access: 'edit', editedAt: '2026-12-21T09:00:00Z' },
+	{ id: 'd', access: 'view', link: { path: '/x' }, editedAt: '2026-12-19T09:00:00Z' },
+	{ id: 'e', access: 'owner', editedAt: '2026-12-21T12:00:00Z' }
 ];
+const edited = (page: (typeof pages)[number]) => page.editedAt;
+const ids = (list: { id: string }[]) => list.map((page) => page.id);
 
-test('folders nest, sort by name and list their pages', () => {
-	let state = sample();
+test('folders sort by name and pages by their last edit', () => {
+	const state = sample();
 	assert.deepEqual(
-		folderTree(state).map(({ folder, depth }) => [folder.name, depth]),
-		[
-			['Home', 0],
-			['Work', 0],
-			['Projects', 1]
-		]
+		folderList(state).map((folder) => folder.name),
+		['Home 10', 'recipes', 'Work']
 	);
-	state = placePage(state, 'a', PROJECTS, T2);
-	state = placePage(state, 'c', HOME, T2);
-	const ids = (folder: string) => pagesInFolder(state, pages, folder).map((page) => page.id);
-	assert.deepEqual(ids(ROOT_FOLDER), ['b']);
-	assert.deepEqual(ids(SHARED_FOLDER), ['d'], 'a shared page shows in Shared with me until filed');
-	assert.deepEqual(ids(PROJECTS), ['a']);
-	assert.deepEqual(ids(HOME), ['c']);
-	assert.deepEqual(
-		folderPath(state, PROJECTS).map((folder) => folder.name),
-		['Work', 'Projects']
-	);
+	assert.deepEqual(ids(pagesInFolder(state, pages, ROOT_FOLDER, edited)), ['b', 'e', 'a']);
 });
 
-test('deleting a folder moves what was in it up to its parent', () => {
-	let state = placePage(sample(), 'a', PROJECTS, T2);
+test('a page is in one folder, and a shared page stays in Shared with me too', () => {
+	let state = placePage(sample(), 'a', WORK, T2);
+	state = placePage(state, 'e', WORK, T2);
+	state = placePage(state, 'c', WORK, T2);
+	state = placePage(state, 'a', RECIPES, T3);
+	assert.equal(folderOfPage(state, 'a'), RECIPES, 'filing again moves the page');
+	assert.deepEqual(ids(pagesInFolder(state, pages, WORK, edited)), ['e', 'c']);
+	assert.deepEqual(ids(pagesInFolder(state, pages, RECIPES, edited)), ['a']);
+	assert.deepEqual(ids(pagesInFolder(state, pages, ROOT_FOLDER, edited)), ['b']);
+	assert.deepEqual(ids(pagesInFolder(state, pages, SHARED_FOLDER, edited)), ['c', 'd']);
+});
+
+test('deleting a folder names what it deletes, and empties it everywhere', () => {
+	let state = placePage(sample(), 'a', WORK, T2);
+	state = placePage(state, 'c', WORK, T2);
+	const contents = folderContents(state, pages, WORK);
+	assert.deepEqual(ids(contents.deleted), ['a'], 'your own pages are deleted');
+	assert.deepEqual(ids(contents.unfiled), ['c'], 'a shared page only leaves the folder');
+
 	state = deleteFolder(state, WORK, T3);
 	assert.deepEqual(
-		childFolders(state, null).map((folder) => folder.name),
-		['Home', 'Projects']
+		folderList(state).map((folder) => folder.name),
+		['Home 10', 'recipes']
 	);
-	state = deleteFolder(state, PROJECTS, T3);
-	assert.equal(folderOfPage(state, 'a'), null);
-	assert.deepEqual(
-		pagesInFolder(state, pages, ROOT_FOLDER).map((page) => page.id),
-		['a', 'b']
-	);
+	assert.equal(folderOfPage(state, 'c'), null);
+	assert.equal(state.placements.c!.pending, true, 'the unfiling syncs too');
+	assert.equal(state.folders[WORK]!.deletedAt, T3, 'the delete is a tombstone that syncs');
 });
 
-test('a loop between two devices shows both folders instead of losing them', () => {
-	let state = sample();
+test('a page filed in a folder deleted on another device is in no folder', () => {
+	let state = placePage(sample(), 'b', HOME, T2);
 	state = mergeRemote(state, {
 		folders: [
 			{
-				id: WORK,
-				parent_id: PROJECTS,
-				name: 'Work',
+				id: HOME,
+				name: 'Home 10',
 				created_at: T1,
-				updated_at: T2,
-				sync_updated_at: T2,
-				deleted_at: null
+				updated_at: T3,
+				sync_updated_at: T3,
+				deleted_at: T3
 			}
 		],
 		placements: []
 	});
-	const names = folderTree(state).map(({ folder }) => folder.name);
-	assert.ok(names.includes('Work') && names.includes('Projects'), names.join(','));
+	assert.equal(folderOfPage(state, 'b'), null);
+	assert.deepEqual(ids(pagesInFolder(state, pages, ROOT_FOLDER, edited)), ['b', 'e', 'a']);
 });
 
 test('changes are pending until the server has them, and the newer change wins', () => {
@@ -111,7 +113,6 @@ test('changes are pending until the server has them, and the newer change wins',
 		folders: [
 			{
 				id: WORK,
-				parent_id: null,
 				name: 'Job',
 				created_at: T1,
 				updated_at: T2,
@@ -131,7 +132,6 @@ test('changes are pending until the server has them, and the newer change wins',
 		folders: [
 			{
 				id: WORK,
-				parent_id: null,
 				name: 'Office',
 				created_at: T1,
 				updated_at: T3,
@@ -147,12 +147,7 @@ test('changes are pending until the server has them, and the newer change wins',
 test('stored state is read safely, and blank names are refused', () => {
 	assert.deepEqual(readFolderState(null), emptyFolders());
 	assert.deepEqual(readFolderState({ folders: { x: { nope: 1 } } }).folders, {});
-	const state = createFolder(emptyFolders(), { id: WORK, name: '   ', parentId: null }, T1);
-	assert.deepEqual(state.folders, {});
-	assert.equal(
-		createFolder(emptyFolders(), { id: WORK, name: 'x'.repeat(200), parentId: null }, T1).folders[
-			WORK
-		]!.name.length,
-		80
-	);
+	assert.deepEqual(createFolder(emptyFolders(), { id: WORK, name: '   ' }, T1).folders, {});
+	const long = createFolder(emptyFolders(), { id: WORK, name: 'x'.repeat(200) }, T1);
+	assert.equal(long.folders[WORK]!.name.length, 80);
 });

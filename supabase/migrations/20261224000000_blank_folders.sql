@@ -1,7 +1,8 @@
 -- ez-phase: expand
--- Blank: folders for pages (issue #52). Folders and where a page is filed are each account's
--- own: a page shared with someone sits in their Shared with me until they file it, and the
--- owner's folder names never reach the people a page is shared with.
+-- Blank: folders for pages (issue #52). One level of folders, no folders inside folders.
+-- Folders and where a page is filed are each account's own: a page shared with someone stays
+-- in their Shared with me and may also be filed in one of their folders, and the owner's
+-- folder names never reach the people a page is shared with.
 --
 -- Both tables sync like Connect records: the newer `updated_at` wins, and a folder is never
 -- removed by the app, only marked `deleted_at`, so the delete reaches every device. Only adds
@@ -10,18 +11,16 @@
 create table if not exists blank.folders (
 	id uuid primary key,
 	user_id uuid not null references auth.users (id) on delete cascade,
-	parent_id uuid,
 	name text not null,
 	created_at timestamptz not null,
 	updated_at timestamptz not null,
 	sync_updated_at timestamptz not null default clock_timestamp(),
 	deleted_at timestamptz,
-	constraint blank_folders_name_length check (char_length(btrim(name)) between 1 and 80),
-	constraint blank_folders_not_own_parent check (parent_id is null or parent_id <> id)
+	constraint blank_folders_name_length check (char_length(btrim(name)) between 1 and 80)
 );
 
--- Where this account files a page: one row per account and page. A null folder is the top
--- level (Pages, or Shared with me for a page shared with the account).
+-- Where this account files a page: one row per account and page, so a page is in one folder
+-- at most. A null folder is no folder: Pages for the account's own pages.
 create table if not exists blank.page_placements (
 	user_id uuid not null references auth.users (id) on delete cascade,
 	page_id uuid not null,
