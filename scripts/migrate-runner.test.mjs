@@ -820,6 +820,7 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 			'20261218000000_blank_page_doc_row.sql',
 			'20261220000000_blank_username_reservations.sql',
 			'20261221000000_connect_records.sql',
+			'20261222000000_journey_entry_place.sql',
 			`${DATABASE_MIGRATION}.sql`
 		].sort();
 
