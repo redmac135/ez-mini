@@ -40,6 +40,8 @@ function renderInline(nodes: InlineNode[]): string {
 	return nodes
 		.map((node) => {
 			if (node.type === 'text') return escapeHtml(node.text);
+			// A link to a page reads as its label; the page is not part of the export.
+			if (node.type === 'wiki_link') return escapeHtml(node.text);
 			const contents = escapeHtml(node.text);
 			if (node.type === 'strong_emphasis') return `<strong><em>${contents}</em></strong>`;
 			if (node.type === 'emphasis') return `<em>${contents}</em>`;

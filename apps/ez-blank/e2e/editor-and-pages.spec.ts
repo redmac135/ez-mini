@@ -433,3 +433,27 @@ test('Ctrl+S offline and signed out does not promise a sync', async ({ page, con
 	await page.keyboard.press('Control+s');
 	await expect(page.getByText('Offline. Sign in to sync pages across devices.')).toBeVisible();
 });
+
+// Issue #51: `[[` lists pages, a pick writes `[[target|Title]]`, and Ctrl+click opens it.
+test('typing [[ links to another page, and Ctrl+click opens it', async ({ page }) => {
+	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
+	await editor.pressSequentially('Trip plan');
+	await openPages(page);
+	await page.getByRole('button', { name: 'New page' }).click();
+	await editor.pressSequentially('See [[tri');
+
+	const list = page.getByRole('listbox', { name: 'Link to a page' });
+	await expect(list.getByRole('option')).toHaveText(['Trip plan']);
+	await page.keyboard.press('Enter');
+	await expect(list).toHaveCount(0);
+	await expect(editor).toHaveText(/^See \[\[[0-9a-f-]{36}\|Trip plan\]\]$/);
+
+	// Escape closes the list and typing goes on as plain text.
+	await editor.pressSequentially(' and [[');
+	await expect(list).toBeVisible();
+	await page.keyboard.press('Escape');
+	await expect(list).toHaveCount(0);
+
+	await editor.locator('.wiki-label').click({ modifiers: ['ControlOrMeta'] });
+	await expect(editor).toHaveText('Trip plan');
+});

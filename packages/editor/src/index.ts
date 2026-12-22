@@ -10,4 +10,12 @@ export { renderExportContent, type ExportMode } from './basic/export';
 export type { EditorState } from './basic/history';
 export type { RemoteCursor } from './basic/remote-cursors';
 export { rebaseText } from './basic/rebase';
+export {
+	findLinkQuery,
+	insertPageLink,
+	matchPages,
+	pageIdFromLinkTarget,
+	pageLinkTarget,
+	type LinkSuggestion
+} from './basic/wiki-links';
 export { default as PhotoBar, TOUCH_QUERY } from './PhotoBar.svelte';
