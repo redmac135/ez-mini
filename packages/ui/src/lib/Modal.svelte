@@ -132,10 +132,6 @@
 		color: var(--color-fg);
 	}
 
-	.modal-icon.close {
-		margin-right: calc(-1 * var(--space-2));
-	}
-
 	.modal-actions {
 		display: flex;
 		justify-content: flex-end;

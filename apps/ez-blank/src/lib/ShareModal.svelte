@@ -776,8 +776,7 @@
 		{:else if view === 'access'}
 			<div class="form">
 				{@render offlineNotice()}
-				<section aria-labelledby="share-links-heading" class="link-section">
-					<h3 id="share-links-heading" class="visually-hidden">General access</h3>
+				<section class="link-section">
 					<p class="group-label">Page address</p>
 					<div class="slug-field">
 						<label for="page-link-slug" class="url-label">
