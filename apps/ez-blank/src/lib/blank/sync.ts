@@ -69,6 +69,11 @@ export interface SyncState {
 	/** The API no longer serves this version of the app. */
 	updateRequired: boolean;
 	lastSyncedAt: number | null;
+	/**
+	 * Pages the server refused as too large to store. They stay on this device and keep their
+	 * edits; every other page goes on syncing.
+	 */
+	oversized: string[];
 }
 
 export interface AccountSyncOptions {
@@ -109,7 +114,13 @@ type Announcement = TabMessage extends infer Message
 
 export class AccountSync {
 	readonly scope: string;
-	state: SyncState = { running: false, error: null, updateRequired: false, lastSyncedAt: null };
+	state: SyncState = {
+		running: false,
+		error: null,
+		updateRequired: false,
+		lastSyncedAt: null,
+		oversized: []
+	};
 
 	private readonly options: AccountSyncOptions;
 	private readonly from: string;
@@ -280,6 +291,24 @@ export class AccountSync {
 				});
 			}, PULL_DELAY_MS)
 		);
+	}
+
+	/**
+	 * A request to the server just worked, so an error from an earlier request no longer
+	 * describes the connection. Update required stays until a full pass clears it.
+	 */
+	private clearStaleError() {
+		if (this.state.error !== null && !this.state.updateRequired) this.setState({ error: null });
+	}
+
+	private setOversized(pageId: string, oversized: boolean) {
+		const listed = this.state.oversized.includes(pageId);
+		if (listed === oversized) return;
+		this.setState({
+			oversized: oversized
+				? [...this.state.oversized, pageId]
+				: this.state.oversized.filter((id) => id !== pageId)
+		});
 	}
 
 	private handleError(error: unknown) {
@@ -513,6 +542,12 @@ export class AccountSync {
 						this.requestSync(0);
 						return;
 					}
+					if (status(error) === 413) {
+						// The server will not store this page as it is. Its edits stay on the device,
+						// and the rest of the account keeps syncing.
+						this.setOversized(pageId, true);
+						return;
+					}
 					throw error;
 				}
 				await store.markPushed(this.scope, pageId, batch.keys);
@@ -525,6 +560,8 @@ export class AccountSync {
 				});
 				if (!meta.remote) await store.updateMeta(this.scope, pageId, { remote: true });
 			}
+			this.setOversized(pageId, false);
+			this.clearStaleError();
 			this.announce({ type: 'page', pageId });
 		});
 	}
@@ -567,6 +604,7 @@ export class AccountSync {
 					...(doc.snapshot ? [doc.snapshot] : []),
 					...doc.updates.map((entry) => entry.update)
 				].map(fromBase64);
+				this.clearStaleError();
 				if (updates.length === 0 && doc.head_seq === meta.serverSeq) return;
 				const result = await store.addRemoteUpdates(this.scope, pageId, updates, doc.head_seq);
 				if (result === 'stored' && updates.length > 0) {

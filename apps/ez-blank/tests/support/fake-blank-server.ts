@@ -37,6 +37,8 @@ export class FakeBlankServer {
 	private readonly clocks = new Map<string, number>();
 	private time = Date.parse('2030-01-01T00:00:00Z');
 	offline = false;
+	/** Page text longer than this is refused with 413, like the Worker's size limit. */
+	maxContentLength = 1_000_000;
 	/** Every request, for assertions. */
 	readonly requests: string[] = [];
 	/** Runs before a request is answered, to interleave other work. */
@@ -172,6 +174,14 @@ export class FakeBlankServer {
 			},
 			pushDoc: async (pageId, body: PushBody) => {
 				await this.enter(`${userId} POST doc ${pageId}${body.create ? ' create' : ''}`);
+				{
+					const sized = new Y.Doc();
+					for (const update of this.pages.get(pageId)?.log ?? []) Y.applyUpdate(sized, update);
+					Y.applyUpdate(sized, unb64(body.update));
+					const tooLarge = sized.getText('content').length > this.maxContentLength;
+					sized.destroy();
+					if (tooLarge) throw new ApiError(413);
+				}
 				if (body.create) {
 					const existing = this.pages.get(pageId);
 					if (existing && (existing.owner !== userId || existing.deletedAt))
