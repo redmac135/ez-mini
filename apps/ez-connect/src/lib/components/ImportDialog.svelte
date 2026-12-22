@@ -100,6 +100,11 @@
 		return data;
 	}
 
+	function doneLine(done: ImportResult) {
+		const added = `Added ${people(done.added)}.`;
+		return done.skipped ? `${added} Skipped ${people(done.skipped)} already in connect.` : added;
+	}
+
 	function people(count: number) {
 		return count === 1 ? '1 person' : `${count} people`;
 	}
@@ -143,10 +148,7 @@
 			/>
 		</div>
 	{:else if step === 'done' && result}
-		<p>
-			Added {people(result.added)}.{#if result.skipped}
-				Skipped {people(result.skipped)} already in connect.{/if}
-		</p>
+		<p>{doneLine(result)}</p>
 	{/if}
 
 	<svelte:fragment slot="actions">
