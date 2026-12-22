@@ -125,3 +125,86 @@ test('on a phone the map and the text take turns', async ({ page }) => {
 	await expect(textBox(page)).toBeVisible();
 	await expect(person(page, 'Maya')).toBeHidden();
 });
+
+const CLASS_TEXT = `// Class 10B
+Maya ---- Ben
+Maya --- Priya
+Ben -- Priya
+Priya -- Sam
+Leo -- Ben
+Sam -- Maya
+Jo ---- Zoe
+Zoe --- Nina
+Aiden -- Jo
+Theo --- Aiden
+Nina -- Jo
+Marcus ---- Diego
+Kai --- Marcus
+Omar -- Diego
+Ella -- Kai
+Leo --- Kai
+Hana ---- Iris
+Ravi --- Hana
+Clara -- Iris
+Sam -- Clara
+Theo --- Felix
+Felix -- Marcus
+Nina -- Ella
+Priya - Hana
+Omar - Noah
+Ravi - Noah
+Grace --- Owen
+Mia -- Grace, Owen
+Diego x Theo
+Lucy
+
+#Robotics: Maya, Ben, Priya*, Leo, Sam
+#Band: Jo, Aiden, Zoe*, Nina, Theo
+#Soccer: Marcus*, Diego, Kai, Omar, Leo, Ella
+#Debate: Hana, Ravi, Clara, Sam, Iris
+`;
+
+/** Pictures of the main screens for review; CI keeps them as the `distance-screenshots` artifact. */
+test('screenshots of the main screens', async ({ page }, testInfo) => {
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await mockSignedOut(page);
+	await page.goto('/');
+	await expect(person(page, 'Maya')).toBeVisible();
+	await page.getByRole('button', { name: 'Open pages' }).click();
+	await page.getByRole('button', { name: 'New page' }).click();
+	await textBox(page).fill(CLASS_TEXT);
+	await expect(person(page, 'Grace')).toBeVisible();
+	await page.waitForTimeout(900);
+	await page.getByRole('button', { name: 'Fit everyone in view' }).click();
+	const shot = (name: string) => page.screenshot({ path: testInfo.outputPath(name) });
+	await shot('1-map-and-text.png');
+
+	await person(page, 'Maya').click();
+	await expect(page.getByRole('complementary', { name: 'Maya' })).toBeVisible();
+	await shot('2-person-panel.png');
+	await page.getByRole('button', { name: 'Close', exact: true }).click();
+
+	await page.getByRole('button', { name: 'Open app menu' }).click();
+	await page.getByRole('menuitemradio', { name: 'Bubble' }).click();
+	await page.getByRole('menuitemcheckbox', { name: 'Suggest groups' }).click();
+	await page.keyboard.press('Escape');
+	await page.waitForTimeout(300);
+	await shot('3-bubbles-and-suggested-group.png');
+
+	await page.getByRole('button', { name: 'Open pages' }).click();
+	await page.waitForTimeout(400);
+	await shot('4-pages-panel.png');
+	await page.keyboard.press('Escape');
+
+	await page.getByRole('button', { name: 'Open app menu' }).click();
+	await page.getByRole('menuitem', { name: 'Dark mode' }).click();
+	await page.waitForTimeout(400);
+	await shot('5-dark.png');
+
+	await page.setViewportSize({ width: 390, height: 844 });
+	await page.getByRole('button', { name: 'Fit everyone in view' }).click();
+	await page.waitForTimeout(300);
+	await shot('6-phone-map.png');
+	await page.getByRole('button', { name: 'Text', exact: true }).click();
+	await shot('7-phone-text.png');
+});
