@@ -54,6 +54,7 @@ test('real repository migrations parse cleanly and plan v0.2.0 expand/contract o
 			'20261220000000_blank_username_reservations',
 			'20261221000000_connect_records',
 			'20261222000000_journey_entry_place',
+			'20261223000000_journey_entry_place_id',
 			DATABASE_MIGRATION
 		]
 	);
@@ -221,6 +222,7 @@ test('CLI node scripts/migrate.mjs plan outputs JSON for the real v0.2.0 case an
 			'20261220000000_blank_username_reservations',
 			'20261221000000_connect_records',
 			'20261222000000_journey_entry_place',
+			'20261223000000_journey_entry_place_id',
 			DATABASE_MIGRATION
 		]
 	);
