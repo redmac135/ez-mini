@@ -8,7 +8,8 @@ import type {
 	ListItemBlock,
 	ParagraphBlock,
 	SourceRange,
-	TextNode
+	TextNode,
+	WikiLinkNode
 } from './ast';
 
 export type LineKind =
@@ -529,6 +530,12 @@ function parseInline(raw: string, startOffset: number): InlineNode[] {
 	let index = 0;
 
 	while (index < raw.length) {
+		const wikiLink = parseWikiLink(raw, startOffset, index);
+		if (wikiLink) {
+			inline.push(wikiLink.node);
+			index = wikiLink.nextIndex;
+			continue;
+		}
 		const formattedNode = parseFormattedNode(raw, startOffset, index);
 		if (formattedNode) {
 			inline.push(formattedNode.node);
@@ -541,6 +548,8 @@ function parseInline(raw: string, startOffset: number): InlineNode[] {
 		if (starIndex !== -1) nextMarker = starIndex;
 		const backtickIndex = raw.indexOf('`', index);
 		if (backtickIndex !== -1) nextMarker = Math.min(nextMarker, backtickIndex);
+		const linkIndex = raw.indexOf('[[', index);
+		if (linkIndex !== -1) nextMarker = Math.min(nextMarker, linkIndex);
 
 		if (nextMarker === index) {
 			inline.push({
@@ -562,6 +571,35 @@ function parseInline(raw: string, startOffset: number): InlineNode[] {
 	}
 
 	return inline;
+}
+
+/** `[[target]]` or `[[target|label]]` on one line, with no brackets inside. */
+function parseWikiLink(raw: string, startOffset: number, index: number) {
+	if (!raw.startsWith('[[', index)) return null;
+	const close = raw.indexOf(']]', index + 2);
+	if (close === -1) return null;
+	const inner = raw.slice(index + 2, close);
+	if (/[[\]]/.test(inner)) return null;
+	const pipe = inner.indexOf('|');
+	const target = pipe === -1 ? inner : inner.slice(0, pipe);
+	const label = pipe === -1 ? null : inner.slice(pipe + 1);
+	if (!target.trim()) return null;
+	const innerStart = startOffset + index + 2;
+	const contentRange =
+		pipe === -1
+			? { start: innerStart, end: innerStart + inner.length }
+			: { start: innerStart + pipe + 1, end: innerStart + inner.length };
+	return {
+		node: {
+			type: 'wiki_link',
+			range: { start: startOffset + index, end: startOffset + close + 2 },
+			contentRange,
+			target,
+			label,
+			text: label?.trim() || target.trim()
+		} satisfies WikiLinkNode,
+		nextIndex: close + 2
+	};
 }
 
 function parseFormattedNode(raw: string, startOffset: number, index: number) {
@@ -613,6 +651,8 @@ function renderEditorInline(inline: InlineNode[]): string {
 				return renderEditorText(node.text);
 			}
 
+			if (node.type === 'wiki_link') return renderWikiLink(node);
+
 			const content = escapeHtml(node.text);
 
 			if (node.type === 'code') {
@@ -633,6 +673,19 @@ function renderEditorInline(inline: InlineNode[]): string {
 			return `${marker}<strong><em>${content}</em></strong>${marker}`;
 		})
 		.join('');
+}
+
+/** Every character of the source stays in the DOM; the target is shown quietly. */
+function renderWikiLink(node: WikiLinkNode): string {
+	const marker = (text: string) => `<span class="syntax-marker wiki-marker">${text}</span>`;
+	const inner =
+		node.label === null
+			? `<span class="wiki-label">${escapeHtml(node.target)}</span>`
+			: `<span class="wiki-target">${escapeHtml(node.target)}</span>${marker('|')}` +
+				`<span class="wiki-label">${escapeHtml(node.label)}</span>`;
+	const target = escapeAttribute(node.target.trim());
+	const body = `${marker('[[')}${inner}${marker(']]')}`;
+	return `<span class="wiki-link" data-wiki-target="${target}">${body}</span>`;
 }
 
 function renderBlockSelection(
@@ -701,6 +754,13 @@ function renderSemanticInlineSelection(
 
 	for (const node of inline) {
 		if (node.type === 'text') {
+			const slice = sliceRange(sourceText, node.range, start, end);
+			if (slice) parts.push(escapeHtmlForClipboard(slice));
+			continue;
+		}
+
+		if (node.type === 'wiki_link') {
+			// Copied as written, so pasting it back keeps the link.
 			const slice = sliceRange(sourceText, node.range, start, end);
 			if (slice) parts.push(escapeHtmlForClipboard(slice));
 			continue;

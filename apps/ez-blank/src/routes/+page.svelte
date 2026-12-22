@@ -9,7 +9,16 @@
 	import { createOfflineAuthStore } from '$lib/auth/offline-auth-store';
 	import { onDestroy, onMount, tick } from 'svelte';
 	import { fade } from 'svelte/transition';
-	import { Editor, PhotoBar, rebaseText, type EditorDocument } from '@ez/editor';
+	import {
+		Editor,
+		PhotoBar,
+		matchPages,
+		pageIdFromLinkTarget,
+		pageLinkTarget,
+		rebaseText,
+		type EditorDocument,
+		type LinkSuggestion
+	} from '@ez/editor';
 	import {
 		APP_UPDATED_NOTICE,
 		APP_UPDATED_NOTICE_EVENT,
@@ -37,7 +46,7 @@
 		Workspace,
 		createToastController
 	} from '@ez/ui';
-	import { getSyncStatusLabel, type AppSyncStatus } from '@ez/sync';
+	import { type AppSyncStatus } from '@ez/sync';
 	import { exportPages } from '$lib/editor/core/data-export';
 	import { buildCountOptions, type CountDisplayMode } from '$lib/editor/core/metrics';
 	import {
@@ -64,6 +73,7 @@
 	import { PUBLIC_SUPABASE_PUBLISHABLE_KEY, PUBLIC_SUPABASE_URL } from '$env/static/public';
 	import { listenForUpdate, safeToReload } from '$lib/pwa/update-listener';
 	import ShareModal from '$lib/ShareModal.svelte';
+	import SyncStatus, { type SyncIndicator } from '$lib/SyncStatus.svelte';
 	import { ANONYMOUS_SCOPE, BlankDevice } from '$lib/blank/device';
 	import { readLinkKey, UNLISTED_LINK_PATH } from '$lib/editor/sharing';
 	import {
@@ -197,6 +207,8 @@
 	const SIDEBAR_SWIPE_MAX_Y = 42;
 	const PREFERENCES_KEY = 'preferences';
 	const PROMPTED_IMPORT_KEY = 'promptedAnonymousImport';
+	const OVERSIZED_PAGE_MESSAGE =
+		'This page is too long to sync, so it is kept on this device. Other pages still sync.';
 
 	// ---------------------------------------------------------------------------------------
 	// Collaborators: other tabs of this browser, and people in the page's live room.
@@ -217,6 +229,9 @@
 		},
 		onPeers(pageId, peers) {
 			livePeers = liveJoin?.pageId === pageId || peers.length === 0 ? peers : livePeers;
+		},
+		onDraft(pageId, update) {
+			workspace?.applyRemote(pageId, update);
 		},
 		onUpdate(pageId, seq, update) {
 			workspace?.applyRemote(pageId, update);
@@ -418,6 +433,8 @@
 	// activePageId is passed in, not read inside, so the reactive statement reruns when it changes:
 	// otherwise the pre-hydration editor is keyed '' and remounts, dropping typing, once the id is set.
 	$: shownPage = activePage ?? placeholderPage(snapshot, preHydration, activePageId);
+	// Whether the page on screen is one the server refused depends on which page that is.
+	$: if (shownPage) updateSyncStatus();
 	$: visiblePages = pages;
 	$: activeText = shownPage.content;
 	$: hasDocumentContent = activeText.length > 0;
@@ -432,7 +449,31 @@
 	$: countDockedRight = countPinnedVisible && !chromeVisible && !settingsMenuOpen;
 	$: pageTheme = preferences.themeMode;
 	$: deletePage = deletePageId ? (pages.find((page) => page.id === deletePageId) ?? null) : null;
-	$: syncStatusLabel = getSyncStatusLabel(appSyncStatus);
+	// The corner indicator. Background passes and unsent typing are normal and brief, so they
+	// show only once they have lasted a moment; anything else shows at once.
+	$: syncIndicatorTarget = ((): SyncIndicator => {
+		if (!authUser && !shownPage.link) return 'local';
+		const live = !!authUser && liveJoin?.pageId === shownPage.id;
+		const healthy = ['synced', 'syncing', 'saved_locally'].includes(appSyncStatus);
+		return live && healthy ? 'live' : appSyncStatus;
+	})();
+	let syncIndicator: SyncIndicator = 'local';
+	let syncIndicatorTimer: ReturnType<typeof setTimeout> | null = null;
+	$: showSyncIndicator(syncIndicatorTarget);
+	function showSyncIndicator(next: SyncIndicator) {
+		if (syncIndicatorTimer) clearTimeout(syncIndicatorTimer);
+		syncIndicatorTimer = null;
+		if (next === syncIndicator) return;
+		const brief = next === 'syncing' || next === 'saved_locally';
+		if (!brief || syncIndicator === 'local') {
+			syncIndicator = next;
+			return;
+		}
+		syncIndicatorTimer = setTimeout(() => {
+			syncIndicatorTimer = null;
+			syncIndicator = next;
+		}, 1000);
+	}
 	$: savingBlocked = !hydrated && preHydration !== null;
 	$: editingBlocked = loadFailed && !hydrated;
 	$: readOnly = editingBlocked || shownPage.access === 'view';
@@ -603,13 +644,19 @@
 			appSyncStatus = networkOnline ? 'saved_locally' : 'offline';
 			return;
 		}
+		const oversized = !!state?.oversized.includes(shownPage.id);
 		if (!networkOnline) appSyncStatus = 'offline';
 		else if (state?.updateRequired) appSyncStatus = 'update_required';
 		else if (state?.running) appSyncStatus = 'syncing';
-		else if (state?.error) appSyncStatus = 'error';
+		else if (state?.error || oversized) appSyncStatus = 'error';
 		else appSyncStatus = pendingCount > 0 ? 'saved_locally' : 'synced';
-		authMessage =
-			state?.error && networkOnline ? getErrorMessage(state.error, 'Unable to sync pages.') : '';
+		authMessage = !networkOnline
+			? ''
+			: state?.error
+				? getErrorMessage(state.error, 'Unable to sync pages.')
+				: oversized
+					? OVERSIZED_PAGE_MESSAGE
+					: '';
 		void refreshInactiveUnsynced();
 	}
 
@@ -758,6 +805,43 @@
 		drawerOpen = false;
 		await tick();
 		searchInput?.focus();
+	}
+
+	// ---------------------------------------------------------------------------------------
+	// Links between pages: `[[username/page-id|Title]]` (issue #51)
+
+	/** This account's username as it appears in page addresses, if known on this device. */
+	function ownUsernameSlug() {
+		const slug = accountState.usernameSlug ?? authUser?.username?.toLowerCase() ?? '';
+		return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) ? slug : null;
+	}
+
+	function pageLinkSuggestions(currentPageId: string, query: string): LinkSuggestion[] {
+		const candidates = visiblePages.filter((page) => page.id !== currentPageId && !page.draft);
+		return matchPages(candidates, query).map((page) => {
+			// A page shared with this account has its owner's name on the server, not here, so
+			// its link names the page by id alone.
+			const owned = page.access === 'owner' && !page.link;
+			return {
+				target: pageLinkTarget(owned ? ownUsernameSlug() : null, page.id),
+				title: page.title,
+				...(owned ? {} : { hint: 'Shared with you' })
+			};
+		});
+	}
+
+	function openPageLinkTarget(target: string) {
+		const pageId = pageIdFromLinkTarget(target);
+		if (pageId && workspace?.has(pageId)) {
+			if (editingPageId) cancelTitleEdit();
+			selectPage(pageId);
+			return;
+		}
+		showStatusNotice(
+			pageId
+				? "That page isn't on this device. It may not be shared with this account."
+				: "That link doesn't point to a page."
+		);
 	}
 
 	function selectSearchResult(pageId: string) {
@@ -1716,6 +1800,12 @@
 				onSyncChange() {
 					updateSyncStatus();
 					checkInvite();
+				},
+				onLocalUpdate(scope, pageId, update) {
+					// Others in the page's room see the edit as it is typed; it is stored as usual.
+					if (scope === currentScope() && liveJoin?.pageId === pageId) {
+						liveRoom.sendDraft(update);
+					}
 				}
 			},
 			cachedAuthSession?.userId ?? ANONYMOUS_SCOPE
@@ -1761,6 +1851,7 @@
 
 	onDestroy(() => {
 		clearHideChromeTimeout();
+		if (syncIndicatorTimer) clearTimeout(syncIndicatorTimer);
 		clearAllToasts();
 		if (snapshotTimer) clearTimeout(snapshotTimer);
 		if (cursorTimer) clearTimeout(cursorTimer);
@@ -1970,13 +2061,6 @@
 								: getCountVisibilityLabel(preferences.countVisibility)}
 						</button>
 						{#if authUser}
-							<button
-								type="button"
-								disabled={authBusy || syncBusy || appSyncStatus === 'offline'}
-								on:click={() => requestImmediateSync()}
-							>
-								{syncStatusLabel}
-							</button>
 							<button type="button" disabled={authBusy} on:click={switchAccount}>
 								Switch Account
 							</button>
@@ -2330,6 +2414,8 @@
 						editorFocused = focused;
 						publishCursor();
 					}}
+					linkSuggestions={(query) => pageLinkSuggestions(page.id, query)}
+					onOpenLink={openPageLinkTarget}
 					onChange={(state) => handleEditorChange(page.id, state)}
 					onDocumentChange={(document) => {
 						editorDocument = document;
@@ -2427,10 +2513,25 @@
 			</div>
 		</section>
 	{/if}
+	<div class="sync-corner">
+		<SyncStatus
+			status={syncIndicator}
+			detail={appSyncStatus === 'error' || appSyncStatus === 'update_required' ? authMessage : ''}
+			compact={!chromeVisible}
+			onclick={() => requestImmediateSync({ showSuccessNotice: true })}
+		/>
+	</div>
 	<ToastStack notices={toastNotices} onDismiss={dismissToast} />
 </AppShell>
 
 <style>
+	.sync-corner {
+		position: fixed;
+		z-index: 28;
+		right: max(var(--space-3), env(safe-area-inset-right));
+		bottom: max(var(--space-3), env(safe-area-inset-bottom));
+	}
+
 	.save-warnings {
 		position: fixed;
 		z-index: 29;
@@ -2440,6 +2541,13 @@
 		margin-inline: auto;
 		display: grid;
 		gap: var(--space-2);
+	}
+
+	/* On narrow screens the warnings span the width, so they sit above the sync indicator. */
+	@media (max-width: 40rem) {
+		.save-warnings {
+			bottom: calc(var(--space-3) + 2.75rem);
+		}
 	}
 
 	.save-warning {

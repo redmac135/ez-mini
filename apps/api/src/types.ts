@@ -137,6 +137,16 @@ export interface RemoteJourneyEntry {
 	written_at?: string | null;
 }
 
+export interface RemoteDistancePage {
+	id: string;
+	user_id: string;
+	data: { name: string; text: string; positions: Record<string, { x: number; y: number }> };
+	created_at: string;
+	updated_at: string;
+	sync_updated_at: string;
+	deleted_at: string | null;
+}
+
 export interface RemoteConnectRecord {
 	id: string;
 	user_id: string;

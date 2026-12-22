@@ -36,7 +36,7 @@ test("clients send their app, release version, and their own app's protocol", ()
 		[CLIENT_HEADER]: `blank@${RELEASE_VERSION}`,
 		[CLIENT_PROTOCOL_HEADER]: String(APP_SYNC_PROTOCOLS.blank.current)
 	});
-	for (const app of ['repeat', 'journey', 'connect'] as const) {
+	for (const app of ['repeat', 'journey', 'connect', 'distance'] as const) {
 		assert.equal(
 			clientVersionHeaders(app)[CLIENT_PROTOCOL_HEADER],
 			String(APP_SYNC_PROTOCOLS[app].current)
@@ -128,6 +128,7 @@ test('every app has its own protocol row, and none requires more than it speaks'
 	assert.deepEqual(Object.keys(APP_SYNC_PROTOCOLS).sort(), [
 		'blank',
 		'connect',
+		'distance',
 		'journey',
 		'repeat'
 	]);

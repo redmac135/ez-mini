@@ -14,6 +14,7 @@
 	import { replaceRange } from './basic/text';
 	import { shouldApplyExternalState } from './basic/state-sync';
 	import { rebaseText } from './basic/rebase';
+	import { findLinkQuery, insertPageLink, type LinkSuggestion } from './basic/wiki-links';
 	import {
 		measureRemoteCursors,
 		type MeasuredRemoteCursor,
@@ -44,6 +45,13 @@
 		resolveImage?: (src: string) => Promise<string | null> | string | null;
 		/** Image files pasted or dropped into the editor. The host stores them and calls `insertLines`. */
 		onImageFiles?: (files: File[]) => void;
+		/** Pages to offer after `[[`, for the text typed since. Without it, `[[` is plain text. */
+		linkSuggestions?: (query: string) => LinkSuggestion[];
+		/**
+		 * Opens a page link's target: Ctrl or Cmd and click, Ctrl or Cmd and Enter, or a click
+		 * when read-only.
+		 */
+		onOpenLink?: (target: string) => void;
 	};
 
 	let {
@@ -58,7 +66,9 @@
 		remoteCursors = [],
 		autofocus = true,
 		resolveImage,
-		onImageFiles
+		onImageFiles,
+		linkSuggestions,
+		onOpenLink
 	}: Props = $props();
 
 	let text = $state('');
@@ -71,6 +81,17 @@
 	let mounted = $state(false);
 	let layoutVersion = $state(0);
 	let measuredCursors = $state<MeasuredRemoteCursor[]>([]);
+	/** The page list open after `[[`: where the `[[` is, what matches, and where to draw it. */
+	type LinkMenu = {
+		start: number;
+		items: LinkSuggestion[];
+		index: number;
+		left: number;
+		top: number;
+	};
+	let linkMenu = $state<LinkMenu | null>(null);
+	/** Where the `[[` is whose list was closed with Escape, so it stays closed. */
+	let dismissedLink: number | null = null;
 
 	type EditType = 'typing' | 'deleting' | 'command';
 	let lastEditType: EditType | null = null;
@@ -140,6 +161,89 @@
 		if (composition?.external) return;
 		const state = { text, selectionStart, selectionEnd };
 		onChange(state);
+		updateLinkMenu();
+	}
+
+	function updateLinkMenu() {
+		const found =
+			linkSuggestions && !readOnly && !composition && selectionStart === selectionEnd
+				? findLinkQuery(text, selectionStart)
+				: null;
+		if (!found) dismissedLink = null;
+		const items = found && found.start !== dismissedLink ? linkSuggestions!(found.query) : [];
+		if (!found || items.length === 0 || !editor?.contains(document.activeElement)) {
+			linkMenu = null;
+			return;
+		}
+		const caret = caretBox();
+		linkMenu = {
+			start: found.start,
+			items,
+			index: linkMenu?.start === found.start ? Math.min(linkMenu.index, items.length - 1) : 0,
+			left: caret.left,
+			top: caret.top
+		};
+	}
+
+	/** Where the caret is, in the editor's own coordinates. */
+	function caretBox() {
+		const bounds = container.getBoundingClientRect();
+		const selection = window.getSelection();
+		const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+		const rect =
+			range?.getClientRects()[0] ?? range?.startContainer.parentElement?.getBoundingClientRect();
+		if (!rect) return { left: 0, top: 0 };
+		return { left: rect.left - bounds.left, top: rect.bottom - bounds.top };
+	}
+
+	function chooseLink(item: LinkSuggestion) {
+		if (!linkMenu || readOnly) return;
+		const start = linkMenu.start;
+		linkMenu = null;
+		editorHistory.push({ text, selectionStart, selectionEnd });
+		const change = insertPageLink(text, start, selectionStart, item);
+		applyControlledEdit(change.text, change.caret);
+	}
+
+	/** Keys for the page list while it is open. Returns true when the key was used. */
+	function handleLinkMenuKey(event: KeyboardEvent) {
+		if (!linkMenu) return false;
+		const count = linkMenu.items.length;
+		if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+			const step = event.key === 'ArrowDown' ? 1 : -1;
+			linkMenu.index = (linkMenu.index + step + count) % count;
+		} else if ((event.key === 'Enter' || event.key === 'Tab') && !event.shiftKey) {
+			chooseLink(linkMenu.items[linkMenu.index]!);
+		} else if (event.key === 'Escape') {
+			dismissedLink = linkMenu.start;
+			linkMenu = null;
+			event.stopPropagation();
+		} else {
+			return false;
+		}
+		event.preventDefault();
+		return true;
+	}
+
+	/** The page link the caret is in, if any. */
+	function linkAtCaret() {
+		const node = window.getSelection()?.anchorNode;
+		const element = node instanceof Element ? node : node?.parentElement;
+		return element?.closest<HTMLElement>('.wiki-link') ?? null;
+	}
+
+	function openLink(element: HTMLElement | null) {
+		const target = element?.dataset.wikiTarget;
+		if (!target || !onOpenLink) return false;
+		onOpenLink(target);
+		return true;
+	}
+
+	function onClick(event: MouseEvent) {
+		const target = event.target;
+		const link = target instanceof Element ? target.closest<HTMLElement>('.wiki-link') : null;
+		if (!link || !(readOnly || event.ctrlKey || event.metaKey)) return;
+		if (openLink(link)) event.preventDefault();
 	}
 
 	function reportSelection() {
@@ -168,6 +272,7 @@
 
 	function onFocusOut() {
 		reportSelection();
+		linkMenu = null;
 		onFocusChange(false);
 	}
 
@@ -410,6 +515,11 @@
 		// Keys such as Enter to accept a candidate belong to the input method (229).
 		if (event.isComposing || event.keyCode === 229) return;
 		finishComposition();
+		if (handleLinkMenuKey(event)) return;
+		if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && openLink(linkAtCaret())) {
+			event.preventDefault();
+			return;
+		}
 		const { start, end } = getTextOffset(editor, documentModel);
 
 		if (event.key === 'Tab' && !(event.ctrlKey || event.metaKey)) {
@@ -508,6 +618,7 @@
 		oncut={onCut}
 		onpaste={onPaste}
 		ondrop={onDrop}
+		onclick={onClick}
 		onmouseup={reportSelection}
 		onkeyup={reportSelection}
 		onfocusin={onFocusIn}
@@ -518,6 +629,31 @@
 		role="textbox"
 		tabindex="0"
 	></div>
+	{#if linkMenu}
+		<div
+			class="link-menu"
+			role="listbox"
+			aria-label="Link to a page"
+			style:left="{linkMenu.left}px"
+			style:top="{linkMenu.top}px"
+		>
+			{#each linkMenu.items as item, index (item.target)}
+				<!-- The caret stays in the text: keys pick from here, and a press must not take focus. -->
+				<div
+					class="link-option"
+					role="option"
+					tabindex="-1"
+					aria-selected={index === linkMenu.index}
+					onmousedown={(event) => event.preventDefault()}
+					onclick={() => chooseLink(item)}
+					onkeydown={() => {}}
+				>
+					<span class="link-title">{item.title}</span>
+					{#if item.hint}<span class="link-hint">{item.hint}</span>{/if}
+				</div>
+			{/each}
+		</div>
+	{/if}
 	{#if measuredCursors.length > 0}
 		<div class="remote-cursors" aria-hidden="true">
 			{#each measuredCursors as cursor (cursor.id)}
@@ -720,6 +856,62 @@
 	:global(.editable .inline-code .code-marker) {
 		font-weight: inherit;
 		font-style: inherit;
+	}
+
+	:global(.editable .wiki-link .wiki-label) {
+		color: var(--color-fg);
+		text-decoration: underline;
+		text-decoration-color: var(--editor-muted-color);
+		text-underline-offset: 0.2em;
+	}
+
+	:global(.editable .wiki-link .wiki-target) {
+		color: var(--editor-muted-color);
+		font-size: 0.72em;
+	}
+
+	:global(.editable .wiki-marker) {
+		color: var(--editor-muted-color);
+	}
+
+	.link-menu {
+		position: absolute;
+		z-index: 30;
+		min-width: 14rem;
+		max-width: min(24rem, 90%);
+		margin-top: var(--space-1);
+		padding: var(--space-1);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-2, 8px);
+		background: var(--color-panel);
+		box-shadow: 0 8px 24px var(--color-shadow);
+		font-family: var(--font-family-sans, inherit);
+		font-size: var(--font-size-sm, 14px);
+		line-height: 1.4;
+	}
+
+	.link-option {
+		display: flex;
+		justify-content: space-between;
+		gap: var(--space-3);
+		padding: var(--space-1) var(--space-2);
+		border-radius: var(--radius-1);
+		cursor: pointer;
+	}
+
+	.link-option[aria-selected='true'] {
+		background: var(--color-hover);
+	}
+
+	.link-title {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.link-hint {
+		flex: none;
+		color: var(--color-subtle);
 	}
 
 	:global(.editable .syntax-marker) {

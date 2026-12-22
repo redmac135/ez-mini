@@ -19,6 +19,7 @@ Blank's Profile includes **Export data**, which downloads JSON containing only t
 - `apps/ez-repeat` - SvelteKit habit tracker.
 - `apps/ez-journey` - SvelteKit local-first journaling app.
 - `apps/ez-connect` - SvelteKit local-first contacts app for keeping in touch (port 1355).
+- `apps/ez-distance` - SvelteKit local-first map of who is close to whom, written as plain text (port 1357).
 - `apps/home` - static landing page and privacy policy at mini.ethanzhao.ca.
 - `apps/api` - Cloudflare Worker API for auth, sessions, and app data sync.
 - `packages/design` - shared CSS tokens only.
@@ -46,6 +47,7 @@ Run one app:
 pnpm --filter @ez/apps-blank dev
 pnpm --filter @ez/apps-journey dev
 pnpm --filter @ez/apps-connect dev
+pnpm --filter @ez/apps-distance dev
 pnpm --filter @ez/apps-api dev
 ```
 
@@ -68,7 +70,7 @@ pnpm test:e2e
 
 Storybook groups the system by layer: `Foundations` shows the shared design tokens, `Components` covers `@ez/ui`, and `Apps` documents app-owned components from `ez-blank`, `ez-repeat`, and `ez-journey`. `Apps/Layouts` composes those components as they appear in each app. The interaction stories run in Chromium through Vitest; they use an executable found on `PATH` when available, or Playwright's managed Chromium otherwise. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to select a specific browser executable.
 
-`pnpm test` runs the unit tests. `pnpm test-storybook` runs Storybook interaction tests, and `pnpm test:e2e` runs ez-blank, ez-repeat, ez-journey and ez-connect browser regression tests. GitHub Actions runs all three for pull requests into `dev` and pushes to `dev`, along with `pnpm check`, `pnpm lint`, `pnpm build`, and `pnpm build-storybook`. A release is one run of **Actions > Release** from `dev`: it cuts `release/v<version>` from `dev` (only commits from `dev`, `scripts/prod-pr-source.mjs`, with a release version that is not tagged yet) and opens its pull request into `prod`. After the checks pass and you approve it, `.github/workflows/release.yml` deploys the API Worker and then the apps to Cloudflare, and only once the Worker reports the new version does it merge the pull request into `prod`, tag the commit `v<version>` and publish the GitHub release. `prod` always holds what is live; see [docs/versioning.md](docs/versioning.md).
+`pnpm test` runs the unit tests. `pnpm test-storybook` runs Storybook interaction tests, and `pnpm test:e2e` runs ez-blank, ez-repeat, ez-journey, ez-connect and ez-distance browser regression tests. GitHub Actions runs all three for pull requests into `dev` and pushes to `dev`, along with `pnpm check`, `pnpm lint`, `pnpm build`, and `pnpm build-storybook`. A release is one run of **Actions > Release** from `dev`: it cuts `release/v<version>` from `dev` (only commits from `dev`, `scripts/prod-pr-source.mjs`, with a release version that is not tagged yet) and opens its pull request into `prod`. After the checks pass and you approve it, `.github/workflows/release.yml` deploys the API Worker and then the apps to Cloudflare, and only once the Worker reports the new version does it merge the pull request into `prod`, tag the commit `v<version>` and publish the GitHub release. `prod` always holds what is live; see [docs/versioning.md](docs/versioning.md).
 
 ## Releases
 

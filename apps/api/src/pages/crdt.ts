@@ -28,6 +28,11 @@ const PAGE_DOC_PATH = /^\/pages\/([^/]+)\/doc(?:\/(topic))?$/;
 const MAX_UPDATE_BYTES = 4 * 1024 * 1024;
 const MAX_UPDATE_BASE64 = Math.ceil(MAX_UPDATE_BYTES / 3) * 4;
 const MAX_PAGE_TEXT_LENGTH = 1_000_000;
+// A custom title is set by replacing the whole title text, so two people renaming a page at
+// once merge into both titles side by side. That is a normal merge, not an oversized page:
+// the stored title is clipped to MAX_TITLE_LENGTH when it is projected, and this bound only
+// stops a client from filling the title with junk.
+const MAX_TITLE_TEXT_LENGTH = 4_096;
 const COMPACT_UPDATE_COUNT = 200;
 const COMPACT_LOG_BYTES = 256 * 1024;
 const PROJECTION_ATTEMPTS = 4;
@@ -555,7 +560,7 @@ function assertPageShape(doc: Y.Doc) {
 function assertPageSize(doc: Y.Doc) {
 	if (
 		doc.getText(DOC_CONTENT).length > MAX_PAGE_TEXT_LENGTH ||
-		doc.getText(DOC_TITLE).length > MAX_TITLE_LENGTH
+		doc.getText(DOC_TITLE).length > MAX_TITLE_TEXT_LENGTH
 	) {
 		throw new ApiError(413, 'Page is too large to sync.');
 	}

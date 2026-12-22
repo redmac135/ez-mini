@@ -17,7 +17,22 @@ export interface FormattedNode {
 	text: string;
 }
 
-export type InlineNode = TextNode | FormattedNode;
+/**
+ * A link to another page, `[[target|label]]` or `[[target]]`. `text` is what the link reads
+ * as (the label, or the target without one), so code that only shows text can use it as is.
+ */
+export interface WikiLinkNode {
+	type: 'wiki_link';
+	range: SourceRange;
+	/** Where the label is in the source; the target's range when there is no label. */
+	contentRange: SourceRange;
+	/** The target and label exactly as written; trim them to resolve the link. */
+	target: string;
+	label: string | null;
+	text: string;
+}
+
+export type InlineNode = TextNode | FormattedNode | WikiLinkNode;
 
 export interface ParagraphBlock {
 	type: 'paragraph';

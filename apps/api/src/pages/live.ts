@@ -1,3 +1,4 @@
+import * as Y from 'yjs';
 import { CLIENT_HEADER, CLIENT_PROTOCOL_HEADER } from '@ez/version';
 import { getCorsHeaders } from '../http/cors.ts';
 import { ApiError } from '../http/errors.ts';
@@ -10,11 +11,16 @@ import type { Env, RequestContext, StoredSession } from '../types.ts';
  *
  * The Worker authorizes every connection as the signed-in account (session cookie, app
  * origin, and the same access check as the document routes), then hands the room only the
- * identity it needs. The room relays two things: collaborators' cursors, and document
- * updates the Worker has already validated and stored. Clients never send document bytes
- * through the room, so every edit still goes through the validated document routes.
- * View-only sockets get only the new seq and pull the update through the document route,
- * which checks their access again; editors get the bytes.
+ * identity it needs. The room relays three things: collaborators' cursors, document updates
+ * the Worker has already validated and stored, and drafts.
+ *
+ * A draft is an editor's edit sent through the room as it is typed, so other editors see the
+ * text at once instead of when the stored update arrives (issue #72). The room checks that a
+ * draft is a small update to the page's two plain texts, and relays it only from and to
+ * editors and the owner. Clients never store a draft: the same edit still goes through the
+ * validated document routes, and the stored copy is what reaches IndexedDB and the database.
+ * View-only sockets get no drafts, only the new seq of stored updates, and pull those through
+ * the document route, which checks their access again; editors get the bytes.
  */
 
 const LIVE_PATH = /^\/pages\/([^/]+)\/live$/;
@@ -25,6 +31,10 @@ export const MAX_ROOM_CONNECTIONS = 50;
 /** Sockets one account may hold in one room; a newer one closes the oldest beyond this. */
 export const MAX_ACCOUNT_CONNECTIONS = 5;
 const MAX_CLIENT_MESSAGE_LENGTH = 1024;
+/** A draft's update, base64. Matches the app's 12 KiB draft limit with room for JSON. */
+const MAX_DRAFT_MESSAGE_LENGTH = 17 * 1024;
+const DRAFT_BURST = 60;
+const DRAFT_PER_SECOND = 40;
 const MAX_CURSOR_LENGTH = 256;
 const CURSOR_BURST = 40;
 const CURSOR_PER_SECOND = 20;
@@ -231,6 +241,8 @@ interface Connection extends LiveIdentity {
 	cursor: LiveCursor | null;
 	tokens: number;
 	tokensAt: number;
+	draftTokens?: number;
+	draftTokensAt?: number;
 }
 
 type Entry = { socket: LiveSocket; connection: Connection };
@@ -295,7 +307,7 @@ export class LiveRoomCore {
 			this.sweep();
 			return;
 		}
-		if (typeof raw !== 'string' || raw.length > MAX_CLIENT_MESSAGE_LENGTH) {
+		if (typeof raw !== 'string' || raw.length > MAX_DRAFT_MESSAGE_LENGTH) {
 			this.end({ socket, connection }, LIVE_CLOSE.invalid, 'Invalid message.');
 			return;
 		}
@@ -307,7 +319,16 @@ export class LiveRoomCore {
 			return;
 		}
 		if (!message || typeof message !== 'object') return;
-		if ((message as { type?: unknown }).type !== 'cursor') return;
+		const type = (message as { type?: unknown }).type;
+		if (type === 'draft') {
+			this.draft(socket, connection, (message as { update?: unknown }).update, now);
+			return;
+		}
+		if (raw.length > MAX_CLIENT_MESSAGE_LENGTH) {
+			this.end({ socket, connection }, LIVE_CLOSE.invalid, 'Invalid message.');
+			return;
+		}
+		if (type !== 'cursor') return;
 		// View-only collaborators follow along but do not place a cursor.
 		if (connection.role === 'view') return;
 		const cursor = readCursor((message as { cursor?: unknown }).cursor);
@@ -325,6 +346,35 @@ export class LiveRoomCore {
 		connection.cursor = cursor;
 		socket.serializeAttachment(connection);
 		this.broadcast({ type: 'cursor', id: connection.id, cursor }, socket);
+	}
+
+	/** Relays an editor's draft to the other editors, after checking what it is. */
+	private draft(socket: LiveSocket, connection: Connection, update: unknown, now: number) {
+		// View-only collaborators cannot edit, so they have nothing to draft.
+		if (connection.role === 'view') return;
+		if (typeof update !== 'string' || !isPageDraft(update)) {
+			this.end({ socket, connection }, LIVE_CLOSE.invalid, 'Invalid draft.');
+			return;
+		}
+		const tokens = Math.min(
+			DRAFT_BURST,
+			(connection.draftTokens ?? DRAFT_BURST) +
+				((now - (connection.draftTokensAt ?? now)) / 1000) * DRAFT_PER_SECOND
+		);
+		connection.draftTokensAt = now;
+		// Over the rate, a draft is dropped: the stored update still reaches everyone.
+		if (tokens < 1) {
+			connection.draftTokens = tokens;
+			socket.serializeAttachment(connection);
+			return;
+		}
+		connection.draftTokens = tokens - 1;
+		socket.serializeAttachment(connection);
+		const data = JSON.stringify({ type: 'draft', id: connection.id, update });
+		for (const entry of this.sweep()) {
+			if (entry.socket === socket || entry.connection.role === 'view') continue;
+			sendQuietly(entry.socket, data);
+		}
 	}
 
 	/** The client went away. */
@@ -454,6 +504,36 @@ function readCursor(value: unknown): LiveCursor | null | undefined {
 		part.length <= MAX_CURSOR_LENGTH &&
 		/^[A-Za-z0-9+/]+={0,2}$/.test(part);
 	return valid(start) && valid(end) ? { start, end } : undefined;
+}
+
+/**
+ * A draft must be what a page edit can be: inserts of plain text into the page's `content` or
+ * `title` and deletions, as the document routes allow. Anything else, such as formatting, maps
+ * or embedded types, is refused.
+ */
+export function isPageDraft(base64: string) {
+	if (base64.length === 0 || base64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) {
+		return false;
+	}
+	try {
+		const binary = atob(base64);
+		const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+		const { structs } = Y.decodeUpdate(bytes);
+		for (const struct of structs) {
+			if (!(struct instanceof Y.Item)) continue;
+			if (struct.parentSub !== null) return false;
+			// A decoded item names its root type by name; positions inside one carry an id.
+			const parent = struct.parent as unknown;
+			if (typeof parent === 'string' && parent !== 'content' && parent !== 'title') return false;
+			const content = struct.content;
+			if (!(content instanceof Y.ContentString || content instanceof Y.ContentDeleted)) {
+				return false;
+			}
+		}
+		return true;
+	} catch {
+		return false;
+	}
 }
 
 function sendQuietly(socket: LiveSocket, message: unknown) {

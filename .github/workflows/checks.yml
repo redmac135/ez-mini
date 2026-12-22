@@ -49,6 +49,13 @@ jobs:
       - run: pnpm build
       - run: pnpm build-storybook
       - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: distance-screenshots
+          path: test-results/**/*.png
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v6
         if: failure()
         with:
           name: playwright-traces

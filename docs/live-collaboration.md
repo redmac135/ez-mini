@@ -36,9 +36,19 @@ Separate devices and private windows have separate IndexedDB databases and conve
 
 ### Server and live transport
 
-The browser does not submit document text over the live socket. The authenticated document route validates authorization and the CRDT update, then stores it. Only after storage succeeds may the Worker relay that accepted update to the page room. Clients apply updates in sequence and pull through the document route if a notice is missed, out of order, or cannot safely be applied. View-only sockets receive only a `notice` with the new sequence number, never update bytes, and pull the update through the document route, which checks their access; editors and owners receive the update itself. An account holds at most 5 sockets per room: a sixth connection closes the oldest with close code 4429.
+The authenticated document route validates authorization and the CRDT update, then stores it; that is the only way an edit is stored. Only after storage succeeds may the Worker relay that accepted update to the page room. Clients apply updates in sequence and pull through the document route if a notice is missed, out of order, or cannot safely be applied. View-only sockets receive only a `notice` with the new sequence number, never update bytes, and pull the update through the document route, which checks their access; editors and owners receive the update itself. An account holds at most 5 sockets per room: a sixth connection closes the oldest with close code 4429.
 
-Editable collaborators send Yjs relative cursor positions, not document text. Peers resolve those positions against their own document and render a colored caret/selection; the collaborator's name appears on hover. Names come from the server-side profile, are length-limited, and email-shaped values are reduced to their local part. Peer messages omit account IDs, email addresses, and page content. Viewers do not publish cursors. The room periodically rechecks access; sharing changes close sockets so clients reconnect and receive their current grant.
+### Drafts: seeing text as it is typed
+
+Stored updates are sent in batches (within 150 ms of the last keystroke, and at least every 600 ms while typing) and each takes a round trip through the Worker and the database, so on their own they make a collaborator's typing arrive in jumps (issue #72). So an editor's tab also sends each edit through the room as a **draft** the moment it is made: keystrokes within 16 ms go out together, and only while someone else is in the room.
+
+- The room checks that a draft is a Yjs update of plain text inserts and deletions in the page's `content` or `title` (no formatting, maps or embedded types), at most about 12 KiB, and from an editor or the owner, and limits each socket to a burst of 60 and 40 a second. A draft that fails the check closes the socket; one over the rate is dropped.
+- It relays drafts only to other editors and the owner. View-only sockets never get document bytes.
+- A receiving tab merges a draft into its document at once, so the text appears as it is typed, and never stores it. The stored update arrives afterwards through the room or a pull; merging it again changes nothing, and that copy is what goes into IndexedDB.
+- A paste or any edit over the size limit, and an edit while the room is not joined, waits for the stored update.
+- If the sender's edit is never stored (for example its access was removed first), a receiving tab holds that text only in memory: it is gone on reload, and an edit made right on top of it can wait for it. Taking access away also closes the sender's socket, so this window is short.
+
+Editable collaborators send Yjs relative cursor positions, not document text. A caret goes out after the draft it may point into. Peers resolve those positions against their own document and render a colored caret/selection; the collaborator's name appears on hover. Names come from the server-side profile, are length-limited, and email-shaped values are reduced to their local part. Peer messages omit account IDs, email addresses, and page content. Viewers do not publish cursors. The room periodically rechecks access; sharing changes close sockets so clients reconnect and receive their current grant.
 
 Rooms run in the `PageLiveRoom` Durable Object, bound as `PAGE_LIVE` in `apps/api/wrangler.toml` (production and development) with the `v2` SQLite-class migration. Public Supabase Realtime is not used. If the binding is absent, shared pages continue using their existing authorized storage and sync paths. Public `/username/page` link visitors do not join the room; they keep using the link document route, and edits accepted through an edit link are relayed to the room like any other accepted update.
 
@@ -58,7 +68,7 @@ The parser normalizes line endings and builds source-ranged nodes for paragraphs
 
 ## Verification
 
-- `apps/api/tests/page-live.test.ts` covers handshake authorization, page-room isolation, cursor privacy and rate limiting, authorization expiry, share revocation, page deletion, and validated-update delivery.
-- `apps/ez-blank/tests/live-room.test.ts` covers the browser transport protocol, cursor coalescing, reconnect, and terminal page removal.
+- `apps/api/tests/page-live.test.ts` covers handshake authorization, page-room isolation, cursor privacy and rate limiting, authorization expiry, share revocation, page deletion, validated-update delivery, and drafts: relayed to editors only, checked for shape and size, and rate limited.
+- `apps/ez-blank/tests/live-room.test.ts` covers the browser transport protocol, cursor coalescing, drafts (merged, sent only with someone in the room, never from or to view-only sockets, large edits left to the stored update), reconnect, and terminal page removal.
 - `apps/ez-blank/tests/blank-core.test.ts` covers live updates stored once by many tabs and gaps fetched in order.
 - `apps/ez-blank/e2e/collaboration.spec.ts` covers two people editing a shared page live in separate browser contexts with named carets, and tabs of one browser merging and showing each other's carets.
