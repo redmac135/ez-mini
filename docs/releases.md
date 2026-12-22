@@ -6,6 +6,20 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 `pnpm release:check` fails when the newest section below does not match the code.
 
+## v0.2.14
+
+| Component          | Version                                                   |
+| ------------------ | --------------------------------------------------------- |
+| Apps               | 0.2.14                                                    |
+| API Worker         | 0.2.14                                                    |
+| Sync protocol      | 2 (oldest supported: 1)                                   |
+| Database migration | `20261224000000_distance_pages`                           |
+| Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1, ez-distance 1 |
+
+- blank: Vim mode in the editor, turned on in the settings menu: normal, insert and visual modes, counts, motions, operators, macros, `.` to repeat, relative line numbers, `:w`, and yank and paste through the computer's clipboard. The mode shows beside the sync status. A Keyboard shortcuts page changes Blank's shortcuts, and Ctrl+\ opens or closes the pages sidebar (#53).
+
+Deploy notes: no migration runs.
+
 ## v0.2.13
 
 | Component          | Version                                                   |
@@ -20,7 +34,6 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 - blank: sync status sits in the bottom right corner as a coloured dot and a label: Live, Synced, Syncing, Saved locally, Offline, Sync error, Update required or On this device. Clicking it syncs now. The sync button left the settings menu (#75).
 - blank: on a shared page, a collaborator's typing shows as it is typed. Each edit also goes through the page's live room as a draft, checked by the room and relayed only to editors and the owner; it is still stored only through the document route (#72).
 - blank: typing `[[` lists your pages and the pages shared with you, and a pick writes `[[username/page-id|Title]]`. Ctrl or Cmd and click opens the linked page (#51).
-- blank: Vim mode in the editor, turned on in the settings menu: normal, insert and visual modes, counts, motions, operators, macros, `.` to repeat, relative line numbers, `:w`, and yank and paste through the computer's clipboard. The mode shows beside the sync status. A Keyboard shortcuts page changes Blank's shortcuts, and Ctrl+\ opens or closes the pages sidebar (#53).
 
 - ez-distance (new app, `distance.ethanzhao.ca`): see who is close to whom. A page is one plain text, a line per thing: `Maya, Ben` adds people, `Maya --- Ben` ties two (one to four dashes for know, friends, close, best friends; `x` for tension), `#Band: Jo, Zoe*` makes a group with a leader, and `rm` removes. The map places people so closer ties are shorter (stress layout from shortest-path distances), draws groups as outlines or bubbles, keeps the picture still when you edit, and can suggest groups from the ties. Clicking a person sets any tie with one click. Several pages; signed-in pages sync through the new `distance.pages` table (sync protocol 2).
 
