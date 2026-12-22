@@ -19,6 +19,8 @@ const CHANNEL_TYPES = new Set([
 	'email',
 	'imessage',
 	'telegram',
+	'linkedin',
+	'website',
 	'other'
 ]);
 
@@ -236,7 +238,8 @@ function normalizeContactData(value: unknown) {
 		location: location(value.location),
 		timeZone: optionalPattern(value.timeZone, /^[A-Za-z0-9_+\-/]{1,64}$/, 'timeZone'),
 		notes: text(value.notes, 'Notes', 5000),
-		snoozedUntil: optionalPattern(value.snoozedUntil, /^\d{4}-\d{2}-\d{2}$/, 'snoozedUntil')
+		snoozedUntil: optionalPattern(value.snoozedUntil, /^\d{4}-\d{2}-\d{2}$/, 'snoozedUntil'),
+		meetsRegularly: flag(value.meetsRegularly, 'meetsRegularly')
 	};
 }
 
@@ -312,6 +315,12 @@ function tags(value: unknown) {
 		out.push(tag);
 	}
 	return out;
+}
+
+function flag(value: unknown, name: string) {
+	if (value === undefined || value === null) return false;
+	if (typeof value !== 'boolean') throw new ApiError(400, `${name} must be true or false.`);
+	return value;
 }
 
 function location(value: unknown) {

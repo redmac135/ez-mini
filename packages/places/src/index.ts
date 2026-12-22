@@ -1,7 +1,7 @@
 /**
  * Cities for the city picker, the map and sorting by distance.
  *
- * The list is Natural Earth's populated places (public domain, about 7,300 cities with their
+ * The list is GeoNames' cities15000 (CC BY 4.0, about 27,600 cities and towns with their
  * time zones). It is a separate chunk loaded on first use, so startup never waits for it.
  */
 /** A position in degrees. */
@@ -10,7 +10,7 @@ export type LatLon = { lat: number; lon: number };
 export type Place = LatLon & {
 	/** "Lisbon, Portugal", or "London, Ontario, Canada" where the short form is taken. */
 	label: string;
-	/** IANA time zone, or null for the few places Natural Earth has none for. */
+	/** IANA time zone, or null for the few places with none. */
 	zone: string | null;
 };
 
@@ -107,7 +107,7 @@ export function distanceKm(a: LatLon, b: LatLon) {
 
 /**
  * The city you're in: the closest one on the list, if it is within `maxKm`. The list covers
- * about 7,300 cities, so the answer is a city or town, never a street.
+ * about 27,600 cities and towns, so the answer is a city or town, never a street.
  */
 export function nearestPlace(list: Place[], position: LatLon, maxKm = 60): Place | null {
 	let best: Place | null = null;

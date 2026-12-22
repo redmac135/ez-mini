@@ -6,6 +6,9 @@ Needs ne_10m_populated_places.geojson and ne_50m_land.geojson from
 https://github.com/nvkelso/natural-earth-vector/tree/master/geojson. Copy the outputs to
 packages/places/src/places-data.ts (shared through @ez/places, so journey can name
 the city you're in too) and static/world-land.svg.
+
+The shared city list now comes from packages/places/scripts/generate-places.py (GeoNames);
+only the map, static/world-land.svg, still comes from this script.
 """
 import json, math, sys
 src, out_dir = sys.argv[1], sys.argv[2]

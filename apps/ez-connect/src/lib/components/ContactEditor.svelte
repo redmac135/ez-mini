@@ -51,12 +51,13 @@
 	// svelte-ignore state_referenced_locally
 	const start = structuredClone($state.snapshot(initial) ?? emptyContactData()) as ContactData;
 	start.channels = orderedChannels(start);
-	let draft = $state<ContactData & { tags: string[] }>({
+	let draft = $state<ContactData & { tags: string[]; meetsRegularly: boolean }>({
 		...emptyContactData(),
 		...start,
 		company: start.company ?? '',
 		howWeMet: start.howWeMet ?? '',
 		tags: Array.isArray(start.tags) ? start.tags : [],
+		meetsRegularly: Boolean(start.meetsRegularly),
 		location: start.location ?? null
 	});
 	const startBirthday = parseBirthday(start.birthday);
@@ -239,6 +240,13 @@
 			<h2 class="ec-section-label flush">Keep in touch</h2>
 			<CadencePicker label="Check in" presets={CHECK_IN_PRESETS} bind:value={draft.checkInDays} />
 			<CadencePicker label="Meet up" presets={MEETUP_PRESETS} bind:value={draft.meetupDays} />
+			<label class="regular">
+				<input type="checkbox" role="switch" bind:checked={draft.meetsRegularly} />
+				<span class="regular-text">
+					<span>Meets regularly</span>
+					<span class="ec-hint">You see them often, so neither goal counts down.</span>
+				</span>
+			</label>
 		</div>
 
 		<label class="ec-field"
@@ -321,6 +329,63 @@
 
 	.goals .flush {
 		padding-bottom: 0;
+	}
+
+	.regular {
+		display: flex;
+		align-items: center;
+		gap: var(--space-3);
+		cursor: pointer;
+	}
+
+	.regular-text {
+		display: flex;
+		flex: 1;
+		flex-direction: column;
+		gap: 2px;
+	}
+
+	/* A small switch: a pill with a knob that slides right when on. */
+	.regular input {
+		position: relative;
+		flex: none;
+		order: 2;
+		width: 2.75rem;
+		height: 1.625rem;
+		margin: 0;
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-round);
+		background: transparent;
+		appearance: none;
+		cursor: pointer;
+		transition: background var(--duration-normal, 0.2s);
+	}
+
+	.regular input::after {
+		position: absolute;
+		top: 2px;
+		left: 2px;
+		width: 1.25rem;
+		height: 1.25rem;
+		border-radius: var(--radius-round);
+		background: var(--color-subtle);
+		content: '';
+		transition: transform var(--duration-normal, 0.2s);
+	}
+
+	.regular input:checked {
+		border-color: var(--color-fg);
+		background: var(--color-fg);
+	}
+
+	.regular input:checked::after {
+		background: var(--color-bg);
+		transform: translateX(1.125rem);
+	}
+
+	.regular input:focus-visible {
+		outline: 2px solid var(--color-fg);
+		outline-offset: 2px;
 	}
 
 	.notes {

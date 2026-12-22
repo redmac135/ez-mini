@@ -8,6 +8,8 @@ export const CHANNEL_LABELS: Record<ChannelType, string> = {
 	email: 'Email',
 	imessage: 'iMessage',
 	telegram: 'Telegram',
+	linkedin: 'LinkedIn',
+	website: 'Website',
 	other: 'Other'
 };
 
@@ -19,6 +21,8 @@ export const CHANNEL_PLACEHOLDERS: Record<ChannelType, string> = {
 	email: 'name@example.com',
 	imessage: 'Phone or email',
 	telegram: '@handle',
+	linkedin: 'linkedin.com/in/name',
+	website: 'example.com',
 	other: 'Link or handle'
 };
 
@@ -58,6 +62,37 @@ function safeWebUrl(value: string) {
 	}
 }
 
+/** A web address typed with or without https://, such as "mayaokafor.com/work". */
+export function webUrl(value: string) {
+	const text = value.trim();
+	if (!text || /\s/.test(text)) return null;
+	if (/^https?:\/\//i.test(text)) return safeWebUrl(text);
+	if (/^[a-z][a-z\d+.-]*:/i.test(text) && !/^[^/:]+:\d/.test(text)) return null;
+	return /^[^/]+\.[a-z]{2,}(?:[/:?#]|$)/i.test(text) ? safeWebUrl(`https://${text}`) : null;
+}
+
+/** A LinkedIn profile from a link, "in/name" or just the name. */
+export function linkedInUrl(value: string) {
+	const text = value.trim();
+	if (/linkedin\.com\//i.test(text)) {
+		const url = webUrl(text);
+		return url && /^https:\/\/([\w-]+\.)?linkedin\.com\//i.test(url) ? url : null;
+	}
+	const name = text.replace(/^@/, '').replace(/^in\//i, '').replace(/\/$/, '');
+	return /^[\w-]{3,100}$/.test(name) ? `https://www.linkedin.com/in/${name}` : null;
+}
+
+/** The handle without its leading @, for fields that show the @ themselves. */
+export function bareHandle(value: string) {
+	return value.trim().replace(/^@+/, '');
+}
+
+/** Instagram handles are saved with their @, such as "@maya.okafor". */
+export function instagramValue(typed: string) {
+	const name = bareHandle(typed).replace(/\s+/g, '');
+	return name ? `@${name}` : '';
+}
+
 /**
  * Where tapping a channel goes, or null when there is no reliable link (a Discord username,
  * for instance, has no public link; the app copies it instead).
@@ -91,8 +126,12 @@ export function channelHref(channel: Pick<Channel, 'type' | 'value'>): string | 
 			const number = digits(value);
 			return number.replace(/\D/g, '').length >= 3 ? `sms:${number}` : null;
 		}
+		case 'linkedin':
+			return linkedInUrl(value);
+		case 'website':
+			return webUrl(value);
 		case 'other':
-			return safeWebUrl(value);
+			return webUrl(value);
 	}
 }
 
@@ -111,6 +150,10 @@ export function channelActionLabel(channel: Pick<Channel, 'type' | 'label'>) {
 			return 'Call';
 		case 'email':
 			return 'Email';
+		case 'website':
+			return 'Open website';
+		case 'linkedin':
+			return 'Open LinkedIn';
 		default:
 			return `Message on ${channelLabel(channel)}`;
 	}

@@ -1,5 +1,11 @@
 <script lang="ts">
-	import { CHANNEL_LABELS, CHANNEL_PLACEHOLDERS, channelLabel } from '../connect/channels.ts';
+	import {
+		CHANNEL_LABELS,
+		CHANNEL_PLACEHOLDERS,
+		bareHandle,
+		channelLabel,
+		instagramValue
+	} from '../connect/channels.ts';
 	import { devicePhoneCountry, displayPhone, isPhoneLike } from '../connect/phone.ts';
 	import type { Channel, ChannelType } from '../connect/types.ts';
 	import ConnectIcon from './ConnectIcon.svelte';
@@ -17,6 +23,8 @@
 		'email',
 		'imessage',
 		'telegram',
+		'linkedin',
+		'website',
 		'other'
 	];
 
@@ -280,6 +288,23 @@
 						{/each}
 					</div>
 				{/if}
+			{:else if channel.type === 'instagram'}
+				<!-- The @ is part of the field, so only the handle is typed. -->
+				<span class="at" aria-hidden="true">@</span>
+				<input
+					class="value handle"
+					data-channel-id={channel.id}
+					value={bareHandle(channel.value)}
+					oninput={(event) => {
+						channel.value = instagramValue(event.currentTarget.value);
+						event.currentTarget.value = bareHandle(channel.value);
+					}}
+					placeholder="handle"
+					aria-label="Instagram handle"
+					autocomplete="off"
+					autocapitalize="none"
+					spellcheck="false"
+				/>
 			{:else}
 				<input
 					class="value"
@@ -440,6 +465,17 @@
 	.suggestion-kind {
 		color: var(--color-subtle);
 		font-size: var(--font-size-sm);
+	}
+
+	.at {
+		flex: none;
+		padding-left: var(--space-1);
+		color: var(--color-subtle);
+		font-size: 16px;
+	}
+
+	.value.handle {
+		padding-left: 1px;
 	}
 
 	.usual {

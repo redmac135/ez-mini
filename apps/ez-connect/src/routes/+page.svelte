@@ -30,6 +30,7 @@
 	import ContactEditor from '$lib/components/ContactEditor.svelte';
 	import ContactList from '$lib/components/ContactList.svelte';
 	import ContactPage from '$lib/components/ContactPage.svelte';
+	import ImportDialog, { type ImportResult } from '$lib/components/ImportDialog.svelte';
 	import MapView from '$lib/components/MapView.svelte';
 	import MeetupLogger from '$lib/components/MeetupLogger.svelte';
 	import SearchScreen from '$lib/components/SearchScreen.svelte';
@@ -49,7 +50,9 @@
 		type ContactStatus
 	} from '$lib/connect/model';
 	import { distanceKm, findPlace, loadPlaces, loadedPlaces, type Place } from '$lib/connect/places';
+	import { devicePhoneCountry } from '$lib/connect/phone';
 	import { hasTag, tagCounts } from '$lib/connect/tags';
+	import { newPeople } from '$lib/connect/vcard';
 	import {
 		createContact,
 		createInteraction,
@@ -162,6 +165,7 @@
 	let hereError = $state('');
 	let theme = $state<'light' | 'dark'>('light');
 	let menuOpen = $state(false);
+	let importOpen = $state(false);
 	let syncBusy = $state(false);
 	let syncStatus = $state<AppSyncStatus>('synced');
 	let syncStatusLabel = $derived(getSyncStatusLabel(syncStatus));
@@ -332,6 +336,31 @@
 		view = next;
 		viewsOpen = false;
 		window.scrollTo({ top: 0 });
+	}
+
+	/** Adds imported people, skipping anyone with the same name as someone already here. */
+	async function importContacts(list: ContactData[]): Promise<ImportResult> {
+		let cityList = places;
+		try {
+			cityList ??= places = await loadPlaces();
+		} catch {
+			// Without the city list, cities come in as typed and the map finds them later.
+		}
+		const { fresh: people, skipped } = newPeople(
+			list,
+			contacts.map((contact) => contact.data)
+		);
+		const fresh = people.map((data) => {
+			const place = cityList && data.city ? findPlace(cityList, data.city) : null;
+			return createContact(userId, {
+				...data,
+				city: place?.label ?? data.city,
+				location: place ? { lat: place.lat, lon: place.lon } : null,
+				timeZone: place?.zone ?? null
+			});
+		});
+		if (fresh.length && !(await persist(fresh))) throw new Error('Could not save the contacts.');
+		return { added: fresh.length, skipped };
 	}
 
 	function pickTag(next: string | null) {
@@ -711,6 +740,14 @@
 							<button type="button" role="menuitem" onclick={toggleTheme}>
 								{theme === 'dark' ? 'Light mode' : 'Dark mode'}
 							</button>
+							<button
+								type="button"
+								role="menuitem"
+								onclick={() => {
+									menuOpen = false;
+									importOpen = true;
+								}}>Import…</button
+							>
 							{#if accountState.user}
 								<button
 									type="button"
@@ -815,6 +852,14 @@
 		/>
 	{/if}
 </div>
+
+{#if importOpen}
+	<ImportDialog
+		homeIso={devicePhoneCountry()}
+		onImport={importContacts}
+		onClose={() => (importOpen = false)}
+	/>
+{/if}
 
 {#if herePickerOpen}
 	<Modal

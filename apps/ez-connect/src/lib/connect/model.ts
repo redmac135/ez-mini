@@ -86,11 +86,14 @@ function goal(
 	intervalDays: number | null,
 	last: StoredInteraction | null,
 	since: DayKey,
-	today: DayKey
+	today: DayKey,
+	regular = false
 ): GoalState {
 	if (!intervalDays) {
 		return { intervalDays: null, last, dueOn: null, daysLeft: null, overdue: false };
 	}
+	// Someone you meet regularly keeps their goals, but they never come due.
+	if (regular) return { intervalDays, last, dueOn: null, daysLeft: null, overdue: false };
 	const dueOn = addDays(last?.data.date ?? since, intervalDays);
 	const daysLeft = daysBetween(today, dueOn);
 	return { intervalDays, last, dueOn, daysLeft, overdue: daysLeft < 0 };
@@ -98,7 +101,8 @@ function goal(
 
 /**
  * Where a contact stands. Any counted interaction is a check-in, and a meetup also counts as one.
- * With nothing logged yet, the goals run from the day the contact was added.
+ * With nothing logged yet, the goals run from the day the contact was added. Someone you meet
+ * regularly is never due.
  */
 export function contactStatus(
 	contact: StoredContact,
@@ -109,8 +113,9 @@ export function contactStatus(
 	const lastAny = own[0] ?? null;
 	const lastMeetup = own.find((interaction) => interaction.data.type === 'meetup') ?? null;
 	const since = dayKeyOfTimestamp(contact.createdAt);
-	const checkIn = goal(contact.data.checkInDays, lastAny, since, today);
-	const meetup = goal(contact.data.meetupDays, lastMeetup, since, today);
+	const regular = Boolean(contact.data.meetsRegularly);
+	const checkIn = goal(contact.data.checkInDays, lastAny, since, today, regular);
+	const meetup = goal(contact.data.meetupDays, lastMeetup, since, today, regular);
 	const snoozed = Boolean(contact.data.snoozedUntil && contact.data.snoozedUntil > today);
 	const dueDates = [checkIn.dueOn, meetup.dueOn].filter((day): day is DayKey => day !== null);
 	const nextDueOn = dueDates.length ? dueDates.sort()[0]! : null;
