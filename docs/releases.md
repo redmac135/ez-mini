@@ -20,8 +20,9 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 - blank: sync status sits in the bottom right corner as a coloured dot and a label: Live, Synced, Syncing, Saved locally, Offline, Sync error, Update required or On this device. Clicking it syncs now. The sync button left the settings menu (#75).
 - blank: on a shared page, a collaborator's typing shows as it is typed. Each edit also goes through the page's live room as a draft, checked by the room and relayed only to editors and the owner; it is still stored only through the document route (#72).
 - blank: typing `[[` lists your pages and the pages shared with you, and a pick writes `[[username/page-id|Title]]`. Ctrl or Cmd and click opens the linked page (#51).
+- blank: folders for pages. Folders sit at the top of the pages sidebar, sorted by name, above the pages in no folder, newest edit first; Shared with me appears once someone shares a page with you. Move a page with Move to… in its menu or by dragging it onto a folder. Deleting a folder lists and deletes the pages in it; pages shared with you only leave it. Folders sync between your devices and stay private to your account. The close button moved to the sidebar's top right (#52).
 
-Deploy notes: no migration runs. Deploy the Worker first, as usual: it now accepts a page's title text longer than 48 characters, which concurrent renames produce, and still stores the title clipped to 48.
+Deploy notes: one expand migration runs, `20261224000000_blank_folders`, which adds `blank.folders` and `blank.page_placements`; it only adds tables, so the previous Worker keeps working. Deploy the Worker after it: the Worker adds `GET` and `POST /v1/folders`, and accepts a page's title text longer than 48 characters, which concurrent renames produce, still storing the title clipped to 48.
 
 ## v0.2.12
 

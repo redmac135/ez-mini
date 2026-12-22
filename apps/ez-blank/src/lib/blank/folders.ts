@@ -21,6 +21,11 @@ export const ROOT_FOLDER = 'root';
 export const SHARED_FOLDER = 'shared';
 export const MAX_FOLDER_NAME_LENGTH = 80;
 
+/** The lock every tab and sync take to change one account's stored folders. */
+export function folderLock(scope: string) {
+	return `blank-folders:${scope}`;
+}
+
 export interface Folder {
 	id: string;
 	name: string;
