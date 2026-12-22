@@ -18,7 +18,7 @@ export const PRIVACY_SECTIONS: readonly Section[] = [
 		blocks: [
 			{
 				paragraph: [
-					'ez-mini is a set of small apps, blank, repeat, journey and connect among them, made by ' +
+					'ez-mini is a set of small apps, blank, repeat, journey, connect and distance among them, made by ' +
 						'Ethan Zhao. This policy covers the apps, this site at mini.ethanzhao.ca and the API ' +
 						'at mini.api.ethanzhao.ca. "We" means Ethan Zhao.'
 				]
@@ -84,6 +84,11 @@ export const PRIVACY_SECTIONS: readonly Section[] = [
 						{ strong: 'connect:' },
 						' the people you add (names, ways to reach them, birthdays, cities, time zones and ' +
 							'notes), how often you want to keep in touch, and the check-ins and meetups you log.'
+					],
+					[
+						{ strong: 'distance:' },
+						' your pages: their names, the text you write (the people in it, how close they ' +
+							'are and their groups) and where each person sits on the map.'
 					]
 				]
 			},
