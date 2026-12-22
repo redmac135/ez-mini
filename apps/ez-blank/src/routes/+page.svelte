@@ -1358,6 +1358,8 @@
 	}
 
 	let shortcutsOpen = false;
+	/** Vim's mode while it is on, shown beside the sync status. */
+	let vimStatus: string | null = null;
 
 	function setVimMode(on: boolean) {
 		updatePreferences({ ...preferences, vimMode: on });
@@ -1596,12 +1598,6 @@
 			addPage();
 			return;
 		}
-		if (shortcut === 'vim') {
-			event.preventDefault();
-			setVimMode(!preferences.vimMode);
-			return;
-		}
-
 		if (event.key === 'Escape' && searchOpen) {
 			searchOpen = false;
 			searchQuery = '';
@@ -2460,6 +2456,7 @@
 					onOpenLink={openPageLinkTarget}
 					vimMode={preferences.vimMode}
 					onVimCommand={handleVimCommand}
+					onVimStatus={(label) => (vimStatus = label)}
 					onChange={(state) => handleEditorChange(page.id, state)}
 					onDocumentChange={(document) => {
 						editorDocument = document;
@@ -2560,13 +2557,14 @@
 	{#if shortcutsOpen}
 		<KeyboardShortcuts
 			bindings={preferences.keybindings}
-			vimMode={preferences.vimMode}
 			onChange={setKeybindings}
-			onVimModeChange={(on) => setVimMode(on)}
 			onClose={() => (shortcutsOpen = false)}
 		/>
 	{/if}
 	<div class="sync-corner">
+		{#if vimStatus}
+			<span class="vim-mode" aria-live="polite">{vimStatus}</span>
+		{/if}
 		<SyncStatus
 			status={syncIndicator}
 			detail={appSyncStatus === 'error' || appSyncStatus === 'update_required' ? authMessage : ''}
@@ -2583,6 +2581,23 @@
 		z-index: 28;
 		right: max(var(--space-3), env(safe-area-inset-right));
 		bottom: max(var(--space-3), env(safe-area-inset-bottom));
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+	}
+
+	/* Vim's mode sits beside the sync status, in the same corner. */
+	.vim-mode {
+		padding: var(--space-1) var(--space-2);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-round);
+		background: var(--color-panel);
+		color: var(--color-fg);
+		font-family: var(--font-family-mono);
+		font-size: var(--font-size-sm);
+		line-height: var(--line-height-tight);
+		white-space: pre;
+		pointer-events: none;
 	}
 
 	.save-warnings {

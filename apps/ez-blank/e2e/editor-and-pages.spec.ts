@@ -465,20 +465,45 @@ test('Vim mode edits with normal-mode keys and Escape stays in the editor', asyn
 	await page.getByRole('button', { name: 'Open editor settings' }).click();
 	await page.getByRole('button', { name: 'Vim mode off' }).click();
 	await editor.click();
-	await expect(page.locator('.vim-status')).toHaveText('NORMAL');
+	await expect(page.locator('.vim-mode')).toHaveText('NORMAL');
 
 	// Normal-mode keys type nothing.
-	await page.keyboard.type('xq');
+	await page.keyboard.type('x');
 	await page.keyboard.type('ihello world');
-	await expect(page.locator('.vim-status')).toHaveText('-- INSERT --');
+	await expect(page.locator('.vim-mode')).toHaveText('-- INSERT --');
 	await page.keyboard.press('Escape');
-	await expect(page.locator('.vim-status')).toHaveText('NORMAL');
+	await expect(page.locator('.vim-mode')).toHaveText('NORMAL');
 	await expect(editor).toBeFocused();
 	await expect(editor).toHaveText('hello world');
 	await page.keyboard.type('0dw');
 	await expect(editor).toHaveText('world');
 	await page.keyboard.type('u');
 	await expect(editor).toHaveText('hello world');
+});
+
+test('Vim shows relative line numbers and plays macros', async ({ page }) => {
+	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
+	const numbers = page.locator('.line-numbers span');
+	await page.mouse.move(400, 20);
+	await page.getByRole('button', { name: 'Open editor settings' }).click();
+	await page.getByRole('button', { name: 'Vim mode off' }).click();
+	await editor.click();
+	await page.keyboard.type('ione');
+	await page.keyboard.press('Enter');
+	await page.keyboard.type('two');
+	await page.keyboard.press('Enter');
+	await page.keyboard.type('three');
+	await page.keyboard.press('Escape');
+	await expect(numbers).toHaveText(['2', '1', '3']);
+	await page.keyboard.type('gg');
+	await expect(numbers).toHaveText(['1', '1', '2']);
+
+	await page.keyboard.type('qaA!');
+	await expect(page.locator('.vim-mode')).toHaveText('-- INSERT -- recording @a');
+	await page.keyboard.press('Escape');
+	await page.keyboard.type('jq2@a');
+	await expect(editor).toHaveText('one!two!three!');
+	await expect(page.locator('.vim-mode')).toHaveText('NORMAL');
 });
 
 test('a shortcut can be rebound on the Keyboard shortcuts page', async ({ page }) => {

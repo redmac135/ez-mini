@@ -6,7 +6,7 @@
  * Normal mode: counts; h j k l, w b e, 0 ^ $, gg G; i a I A o O; x X, r, J, ~;
  * d c y with a motion, dd cc yy, D C Y; p P; u and Ctrl+R; v and V for visual mode; and
  * `:` commands (:w, :q, :wq, :x and a line number). Keys with Ctrl or Cmd, other than
- * Ctrl+R and Ctrl+[, are left to the app.
+ * Ctrl+R and Ctrl+[, are left to the app. Macros and `.` are in vim-input.ts.
  */
 
 export type VimMode = 'normal' | 'insert' | 'visual' | 'visual-line' | 'command';
@@ -23,6 +23,17 @@ export interface VimState {
 	commandLine: string;
 	/** The column j and k keep to. */
 	column: number | null;
+	/** A `q` or `@` waiting for its register, with the count typed before it. */
+	awaiting: { kind: 'q' | '@'; count: number } | null;
+	/** The register a macro is being recorded into, and the keys so far. */
+	recording: string | null;
+	recorded: VimKey[];
+	macros: Record<string, VimKey[]>;
+	lastMacro: string | null;
+	/** The keys of the last change, for `.`; and of the change being typed now. */
+	lastChange: VimKey[];
+	changeKeys: VimKey[] | null;
+	changeMade: boolean;
 }
 
 export interface VimSelection {
@@ -58,7 +69,15 @@ export function createVimState(mode: VimMode = 'normal'): VimState {
 		anchor: 0,
 		head: 0,
 		commandLine: '',
-		column: null
+		column: null,
+		awaiting: null,
+		recording: null,
+		recorded: [],
+		macros: {},
+		lastMacro: null,
+		lastChange: [],
+		changeKeys: null,
+		changeMade: false
 	};
 }
 

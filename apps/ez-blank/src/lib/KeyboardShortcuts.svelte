@@ -12,19 +12,14 @@
 
 	let {
 		bindings,
-		vimMode,
 		onChange,
-		onVimModeChange,
 		onClose
 	}: {
 		bindings: Keybindings;
-		vimMode: boolean;
 		onChange: (bindings: Keybindings) => void;
-		onVimModeChange: (on: boolean) => void;
 		onClose: () => void;
 	} = $props();
 
-	const VIM_NOTE = 'Normal, insert and visual modes, motions, operators and :w in the editor.';
 	const mac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 	/** The action waiting for its new chord. */
 	let recording = $state<AppShortcut | null>(null);
@@ -90,17 +85,6 @@
 
 <Modal title="Keyboard shortcuts" {onClose}>
 	<div class="shortcuts">
-		<label class="vim-toggle">
-			<input
-				type="checkbox"
-				checked={vimMode}
-				onchange={(event) => onVimModeChange(event.currentTarget.checked)}
-			/>
-			<span>
-				<strong>Vim mode</strong>
-				<span class="note">{VIM_NOTE}</span>
-			</span>
-		</label>
 		<ul>
 			{#each SHORTCUT_ACTIONS as action (action.id)}
 				<li>
@@ -130,22 +114,6 @@
 		display: grid;
 		gap: var(--space-3);
 		min-width: min(26rem, 80vw);
-	}
-
-	.vim-toggle {
-		display: flex;
-		align-items: flex-start;
-		gap: var(--space-2);
-		cursor: pointer;
-	}
-
-	.vim-toggle input {
-		margin-top: 0.3em;
-	}
-
-	.vim-toggle span {
-		display: grid;
-		gap: 2px;
 	}
 
 	ul {

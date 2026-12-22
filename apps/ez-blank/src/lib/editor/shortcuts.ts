@@ -7,7 +7,7 @@
  * take a key that types text. Alt-modified chords belong to the browser or the system.
  */
 
-export type AppShortcut = 'sync' | 'export-pdf' | 'search' | 'toggle-pages' | 'new-page' | 'vim';
+export type AppShortcut = 'sync' | 'export-pdf' | 'search' | 'toggle-pages' | 'new-page';
 
 export type Keybindings = Record<AppShortcut, string | null>;
 
@@ -16,8 +16,7 @@ export const SHORTCUT_ACTIONS: ReadonlyArray<{ id: AppShortcut; label: string }>
 	{ id: 'toggle-pages', label: 'Open or close the pages sidebar' },
 	{ id: 'new-page', label: 'New page' },
 	{ id: 'sync', label: 'Sync now' },
-	{ id: 'export-pdf', label: 'Export PDF' },
-	{ id: 'vim', label: 'Turn Vim mode on or off' }
+	{ id: 'export-pdf', label: 'Export PDF' }
 ];
 
 export const DEFAULT_KEYBINDINGS: Keybindings = {
@@ -25,8 +24,7 @@ export const DEFAULT_KEYBINDINGS: Keybindings = {
 	'toggle-pages': 'Mod+\\',
 	'new-page': 'Mod+Shift+N',
 	sync: 'Mod+S',
-	'export-pdf': 'Mod+P',
-	vim: null
+	'export-pdf': 'Mod+P'
 };
 
 /** These still work while a dialog is open, and always replace the browser's save and print. */

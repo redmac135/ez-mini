@@ -54,9 +54,9 @@ test('the default bindings cover search, the sidebar and a new page', () => {
 });
 
 test('rebinding moves a chord, and Ctrl+Shift+S follows sync only while it is the default', () => {
-	const bindings = rebind(DEFAULT_KEYBINDINGS, 'vim', 'Mod+K');
+	const bindings = rebind(DEFAULT_KEYBINDINGS, 'new-page', 'Mod+K');
 	assert.equal(bindings.search, null, 'the chord leaves the action that had it');
-	assert.equal(appShortcutFor(press('k', { ctrlKey: true }), bindings), 'vim');
+	assert.equal(appShortcutFor(press('k', { ctrlKey: true }), bindings), 'new-page');
 	const moved = rebind(DEFAULT_KEYBINDINGS, 'sync', 'Mod+Shift+Y');
 	assert.equal(appShortcutFor(press('S', { ctrlKey: true, shiftKey: true }), moved), null);
 	assert.equal(appShortcutFor(press('Y', { ctrlKey: true, shiftKey: true }), moved), 'sync');
@@ -64,10 +64,17 @@ test('rebinding moves a chord, and Ctrl+Shift+S follows sync only while it is th
 
 test('saved bindings keep valid chords and fall back to defaults', () => {
 	assert.deepEqual(normalizeKeybindings(null), DEFAULT_KEYBINDINGS);
-	const saved = normalizeKeybindings({ search: 'Mod+J', sync: null, vim: 'K', extra: 'Mod+X' });
+	const saved = normalizeKeybindings({
+		search: 'Mod+J',
+		sync: null,
+		'new-page': 'K',
+		vim: 'Mod+V',
+		extra: 'Mod+X'
+	});
 	assert.equal(saved.search, 'Mod+J');
 	assert.equal(saved.sync, null);
-	assert.equal(saved.vim, null, 'a chord without Ctrl or Cmd is dropped');
+	assert.equal(saved['new-page'], 'Mod+Shift+N', 'a chord without Ctrl or Cmd is dropped');
+	assert.equal('vim' in saved, false, 'the old Vim shortcut is gone; Vim lives in settings');
 	assert.equal(saved['export-pdf'], 'Mod+P');
 	assert.equal(describeChord('Mod+Shift+K'), 'Ctrl+Shift+K');
 	assert.equal(describeChord('Mod+K', true), '⌘K');

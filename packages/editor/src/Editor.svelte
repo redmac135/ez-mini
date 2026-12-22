@@ -15,7 +15,13 @@
 	import { shouldApplyExternalState } from './basic/state-sync';
 	import { rebaseText } from './basic/rebase';
 	import { findLinkQuery, insertPageLink, type LinkSuggestion } from './basic/wiki-links';
-	import { createVimState, handleVimKey, vimModeLabel, type VimState } from './basic/vim';
+	import { createVimState, type VimKey, type VimState } from './basic/vim';
+	import {
+		clipboardText,
+		handleVimInput,
+		registerFromClipboard,
+		vimStatusLabel
+	} from './basic/vim-input';
 	import {
 		measureRemoteCursors,
 		type MeasuredRemoteCursor,
@@ -57,6 +63,11 @@
 		vimMode?: boolean;
 		/** A Vim `:` command for the app: `write` for :w, :wq and :x, `quit` for :q. */
 		onVimCommand?: (command: 'write' | 'quit') => void;
+		/**
+		 * Where the app shows Vim's mode, such as beside its sync status. Without it the editor
+		 * shows the mode itself. Called with null when Vim is off.
+		 */
+		onVimStatus?: (label: string | null) => void;
 	};
 
 	let {
@@ -75,7 +86,8 @@
 		linkSuggestions,
 		onOpenLink,
 		vimMode = false,
-		onVimCommand
+		onVimCommand,
+		onVimStatus
 	}: Props = $props();
 
 	let text = $state('');
@@ -99,6 +111,9 @@
 	let linkMenu = $state<LinkMenu | null>(null);
 	let vim = $state<VimState>(createVimState('insert'));
 	let vimNormal = $derived(vimMode && vim.mode !== 'insert');
+	let showVim = $derived(vimMode && !readOnly);
+	/** Relative line numbers beside each line while Vim is on. */
+	let lineNumbers = $state<{ top: number; height: number; label: string; current: boolean }[]>([]);
 	/** Where the `[[` is whose list was closed with Escape, so it stays closed. */
 	let dismissedLink: number | null = null;
 
@@ -251,13 +266,49 @@
 	/** Vim's keys. Returns true when Vim used the key. */
 	function handleVim(event: KeyboardEvent) {
 		if (!vimMode) return false;
-		const { start, end } = getTextOffset(editor, documentModel);
-		const result = handleVimKey(vim, event, text, { start, end });
-		vim = result.vim;
-		if (!result.consumed) return false;
+		const input: VimKey = {
+			key: event.key,
+			ctrlKey: event.ctrlKey,
+			metaKey: event.metaKey,
+			altKey: event.altKey
+		};
+		// p and P paste from the computer's clipboard, which can only be read asynchronously.
+		if (readsClipboard(input) && navigator.clipboard?.readText) {
+			event.preventDefault();
+			navigator.clipboard
+				.readText()
+				.catch(() => null)
+				.then((clipboard) => {
+					vim = registerFromClipboard(vim, clipboard);
+					runVim(input);
+				});
+			return true;
+		}
+		const used = runVim(input);
+		if (!used) return false;
 		event.preventDefault();
 		// Escape belongs to Vim here: it must not also close or leave the editor.
 		if (event.key === 'Escape') event.stopPropagation();
+		return true;
+	}
+
+	function readsClipboard(input: VimKey) {
+		if (input.ctrlKey || input.metaKey || input.altKey) return false;
+		if (input.key !== 'p' && input.key !== 'P') return false;
+		if (vim.awaiting || vim.mode === 'insert' || vim.mode === 'command') return false;
+		return vim.mode !== 'normal' || /^\d*$/.test(vim.pending);
+	}
+
+	function runVim(input: VimKey) {
+		const { start, end } = getTextOffset(editor, documentModel);
+		const before = vim.register;
+		const result = handleVimInput(vim, input, text, { start, end });
+		vim = result.vim;
+		if (result.vim.register !== before && result.vim.register.text) {
+			// Yanks and deletes go to the computer's clipboard too.
+			void navigator.clipboard?.writeText(clipboardText(result.vim.register)).catch(() => {});
+		}
+		if (!result.consumed) return false;
 		lastEditType = null;
 		if (result.change) {
 			if (result.change.text !== text) {
@@ -272,6 +323,31 @@
 		else if (result.action === 'redo') editorHistory.redo();
 		if (result.command) onVimCommand?.(result.command);
 		return true;
+	}
+
+	/** Relative line numbers: the caret's line shows its own number, the rest count from it. */
+	function measureLineNumbers() {
+		if (!showVim || !editor || !container) return [];
+		const visual = vim.mode === 'visual' || vim.mode === 'visual-line';
+		const caret = visual ? vim.head : selectionStart;
+		let current = 0;
+		for (let index = text.indexOf('\n'); index !== -1 && index < caret; ) {
+			current += 1;
+			index = text.indexOf('\n', index + 1);
+		}
+		const origin = container.getBoundingClientRect();
+		const lines = Array.from(editor.querySelectorAll<HTMLElement>('.line'));
+		return lines.map((line, index) => {
+			const rect = line.getBoundingClientRect();
+			// The number sits beside the line's first row, which a heading makes taller.
+			const lineHeight = Number.parseFloat(getComputedStyle(line).lineHeight) || rect.height;
+			return {
+				top: rect.top - origin.top,
+				height: Math.min(rect.height, lineHeight),
+				label: String(index === current ? index + 1 : Math.abs(index - current)),
+				current: index === current
+			};
+		});
 	}
 
 	/** A click or drag ends a visual selection Vim was tracking; the browser's selection wins. */
@@ -630,7 +706,31 @@
 	$effect(() => {
 		const on = vimMode;
 		untrack(() => {
-			vim = { ...createVimState(on ? 'normal' : 'insert'), register: vim.register };
+			vim = {
+				...createVimState(on ? 'normal' : 'insert'),
+				register: vim.register,
+				macros: vim.macros,
+				lastMacro: vim.lastMacro
+			};
+		});
+	});
+
+	$effect(() => {
+		const label = showVim ? vimStatusLabel(vim) : null;
+		onVimStatus?.(label);
+	});
+
+	$effect(() => () => onVimStatus?.(null));
+
+	$effect(() => {
+		void text;
+		void selectionStart;
+		void vim;
+		void layoutVersion;
+		void showVim;
+		if (!mounted) return;
+		untrack(() => {
+			lineNumbers = measureLineNumbers();
 		});
 	});
 
@@ -659,6 +759,7 @@
 		class="editable"
 		class:empty={!readOnly && text.length === 0}
 		class:vim-normal={vimNormal}
+		class:vim-numbers={showVim}
 		data-placeholder={placeholder}
 		contenteditable={!readOnly}
 		spellcheck={!readOnly && spellcheckEnabled}
@@ -683,9 +784,21 @@
 		role="textbox"
 		tabindex="0"
 	></div>
-	{#if vimMode && !readOnly}
+	{#if showVim && lineNumbers.length > 0}
+		<div class="line-numbers" aria-hidden="true">
+			{#each lineNumbers as line, index (index)}
+				<span
+					class:current={line.current}
+					style:top="{line.top}px"
+					style:height="{line.height}px"
+					style:line-height="{line.height}px">{line.label}</span
+				>
+			{/each}
+		</div>
+	{/if}
+	{#if showVim && !onVimStatus}
 		<div class="vim-status" class:vim-insert={vim.mode === 'insert'} aria-live="polite">
-			{vimModeLabel(vim)}
+			{vimStatusLabel(vim)}
 		</div>
 	{/if}
 	{#if linkMenu}
@@ -935,6 +1048,31 @@
 
 	.editable.vim-normal {
 		caret-shape: block;
+	}
+
+	.editable.vim-numbers {
+		padding-left: calc(var(--space-5) + 2rem);
+	}
+
+	.line-numbers {
+		position: absolute;
+		inset: 0 auto 0 0;
+		width: calc(var(--space-5) + 1.25rem);
+		pointer-events: none;
+		user-select: none;
+	}
+
+	.line-numbers span {
+		position: absolute;
+		right: 0;
+		color: var(--editor-muted-color);
+		font-family: var(--font-family-mono);
+		font-size: 12px;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.line-numbers .current {
+		color: var(--color-fg);
 	}
 
 	.vim-status {
