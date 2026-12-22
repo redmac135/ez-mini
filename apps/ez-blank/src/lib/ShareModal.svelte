@@ -896,11 +896,7 @@
 									{#if item.role === 'view'}
 										<path d="M1 8s2.5-4.5 7-4.5S15 8 15 8s-2.5 4.5-7 4.5S1 8 1 8z" />
 										<circle cx="8" cy="8" r="2" />
-									{@render linkMessages()}
-			</div>
-		{:else}
-			<div class="form">
-				{@render offlineNotice()}
+									{:else}
 										<path d="M2 14l.8-3.2L11 2.6a1.4 1.4 0 012 2L4.8 13.2z" />
 									{/if}
 								</svg>
@@ -971,7 +967,11 @@
 					{/each}
 					{#if linksLoading}<p class="status" role="status">Loading…</p>{/if}
 				</section>
-			{:else}
+				{@render linkMessages()}
+			</div>
+		{:else}
+			<div class="form">
+				{@render offlineNotice()}
 				<div>
 					<ChipInput
 						{values}
