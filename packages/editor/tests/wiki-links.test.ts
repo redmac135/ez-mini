@@ -34,7 +34,10 @@ test('a link reads as its label and keeps every character of its source', () => 
 test('brackets inside a link, or none closing it, leave plain text', () => {
 	for (const text of ['[[a[b]]', '[[ ]]', '[[open', 'a ]] b']) {
 		const [line] = buildDocument(text).lines;
-		assert.ok(line!.inline.every((node) => node.type !== 'wiki_link'), text);
+		assert.ok(
+			line!.inline.every((node) => node.type !== 'wiki_link'),
+			text
+		);
 	}
 });
 

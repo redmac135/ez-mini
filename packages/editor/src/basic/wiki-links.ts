@@ -30,7 +30,12 @@ export function findLinkQuery(text: string, caret: number) {
 
 /** A label that cannot end the link early. */
 export function linkLabel(title: string) {
-	return title.replace(/[[\]|\n]+/g, ' ').replace(/\s+/g, ' ').trim() || 'Untitled';
+	return (
+		title
+			.replace(/[[\]|\n]+/g, ' ')
+			.replace(/\s+/g, ' ')
+			.trim() || 'Untitled'
+	);
 }
 
 /** Replaces `[[query` (from `start` to `end`) with a whole link, caret after it. */
