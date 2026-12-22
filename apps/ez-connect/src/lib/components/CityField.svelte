@@ -1,5 +1,13 @@
 <script lang="ts">
-	import { loadPlaces, loadedPlaces, searchPlaces, type Place } from '../connect/places.ts';
+	import {
+		citySearch,
+		fold,
+		loadPlaces,
+		loadedPlaces,
+		mergePlaces,
+		searchPlaces,
+		type Place
+	} from '../connect/places.ts';
 	import { localTimeIn } from '../connect/timezones.ts';
 
 	let {
@@ -27,10 +35,40 @@
 	let input = $state<HTMLInputElement>();
 	const now = new Date();
 
-	const matches = $derived(places && open ? searchPlaces(places, value, 5) : []);
+	/** The API's answer for a query, once it comes back. */
+	let online = $state<{ query: string; places: Place[] } | null>(null);
+	const SHOWN = 5;
+
+	const local = $derived(places && open ? searchPlaces(places, value, SHOWN) : []);
+	// The device's list answers at once, offline too; the API's fuller list joins when it answers.
+	const matches = $derived(
+		open && online && fold(online.query) === fold(value)
+			? mergePlaces(local, online.places, SHOWN)
+			: local
+	);
 
 	$effect(() => {
 		if (autofocus) input?.focus();
+	});
+
+	$effect(() => {
+		const query = value.trim();
+		const search = citySearch();
+		if (!open || query.length < 2 || !search) return;
+		if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+		const controller = new AbortController();
+		const timer = setTimeout(() => {
+			search(query, controller.signal).then(
+				(found) => (online = { query, places: found }),
+				() => {
+					// Offline or the API is down: the device's list is enough.
+				}
+			);
+		}, 200);
+		return () => {
+			clearTimeout(timer);
+			controller.abort();
+		};
 	});
 
 	function ensurePlaces() {

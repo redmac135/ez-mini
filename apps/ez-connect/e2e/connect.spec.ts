@@ -227,6 +227,48 @@ test('tags, a spaced phone number and an iMessage picked from it, then the list 
 	await expect(page.getByText('1 person')).toHaveCount(0);
 });
 
+test('import contacts from a contacts file: goals off, people already here skipped', async ({
+	page
+}) => {
+	await mockSignedOut(page);
+	await page.goto('/');
+	await expect(page.getByText('No contacts yet.')).toBeVisible();
+	const file = [
+		'BEGIN:VCARD',
+		'VERSION:3.0',
+		'N:Okafor;Maya;;;',
+		'TEL;type=CELL:(416) 555-0142',
+		'END:VCARD',
+		'BEGIN:VCARD',
+		'VERSION:3.0',
+		'N:Kim;Hana;;;',
+		'EMAIL:hana@example.com',
+		'END:VCARD',
+		'BEGIN:VCARD',
+		'VERSION:3.0',
+		'N:Okafor;Maya;;;',
+		'END:VCARD'
+	].join('\r\n');
+
+	await page.getByRole('button', { name: 'Open app menu' }).click();
+	await page.getByRole('menuitem', { name: 'Import…' }).click();
+	await page.getByRole('button', { name: /Phone contacts/ }).click();
+	await page.locator('input[type="file"]').setInputFiles({
+		name: 'contacts.vcf',
+		mimeType: 'text/vcard',
+		buffer: Buffer.from(file)
+	});
+	await expect(
+		page.getByText('Added 2 people. Skipped 1 person already in connect.')
+	).toBeVisible();
+	await page.getByRole('button', { name: 'Done' }).click();
+
+	await page.getByRole('button', { name: /Maya\s+Okafor/ }).click();
+	await expect(page.getByText('Check in · off')).toBeVisible();
+	await expect(page.getByText('Meet up · off')).toBeVisible();
+	await expect(page.getByText('+1 (416) 555-0142')).toBeVisible();
+});
+
 test('channels reorder by dragging, and dropping one on the remove zone removes it', async ({
 	page
 }) => {

@@ -145,7 +145,7 @@
 		{#if data.company?.trim()}<p class="ec-muted">{data.company}</p>{/if}
 		{#if data.city || zone}
 			<p class="ec-muted">
-				{[data.city, zone ? `${localTimeIn(zone, now)} there` : ''].filter(Boolean).join(' · ')}
+				{[data.city, zone ? `${localTimeIn(zone, now)} local` : ''].filter(Boolean).join(' · ')}
 			</p>
 		{/if}
 		{#if tags.length}
@@ -203,6 +203,9 @@
 	{/if}
 
 	<h2 class="ec-section-label">Keep in touch</h2>
+	{#if data.meetsRegularly}
+		<p class="regular ec-muted">You meet regularly, so these don't come due.</p>
+	{/if}
 	<div class="goals">
 		{#each [{ label: 'Check in', goal: status.checkIn, kind: 'checkin' as const }, { label: 'Meet up', goal: status.meetup, kind: 'meetup' as const }] as item (item.kind)}
 			{@const late = item.goal.overdue && !status.snoozed}
@@ -215,7 +218,7 @@
 					>
 					<span class="goal-right" class:ec-warning-text={late}>{goalRight(item.goal)}</span>
 				</div>
-				{#if item.goal.intervalDays}
+				{#if item.goal.intervalDays && !data.meetsRegularly}
 					<div
 						class="bar"
 						role="progressbar"
@@ -427,6 +430,12 @@
 
 	.goal-right {
 		color: var(--color-subtle);
+		font-size: var(--font-size-sm);
+	}
+
+	.regular {
+		margin: 0;
+		padding: 0 var(--space-4) var(--space-3);
 		font-size: var(--font-size-sm);
 	}
 

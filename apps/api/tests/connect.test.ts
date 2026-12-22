@@ -326,6 +326,29 @@ test('contacts keep their tags, without repeats or blanks', () => {
 	);
 });
 
+test('contacts keep LinkedIn and website channels and whether you meet regularly', () => {
+	const payload = normalizeConnectRecordPayload(
+		contactBody({
+			data: {
+				...contactBody().data,
+				meetsRegularly: true,
+				channels: [
+					{ id: 'c1', type: 'linkedin', value: 'mayaokafor' },
+					{ id: 'c2', type: 'website', value: 'mayaokafor.com' }
+				]
+			}
+		}),
+		'user-a'
+	);
+	assert.equal(payload.data.meetsRegularly, true);
+	const channels = payload.data.channels as Array<{ type: string }>;
+	assert.deepEqual(
+		channels.map((channel) => channel.type),
+		['linkedin', 'website']
+	);
+	assert.equal(normalizeConnectRecordPayload(contactBody(), 'user-a').data.meetsRegularly, false);
+});
+
 test('auto-detected interactions keep their source and status for a later confirm', () => {
 	const payload = normalizeConnectRecordPayload(
 		{
