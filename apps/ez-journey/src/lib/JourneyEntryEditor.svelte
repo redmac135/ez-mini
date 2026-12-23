@@ -6,18 +6,25 @@
 	import JourneyDayChip from './JourneyDayChip.svelte';
 	import JourneyPlaceChip from './JourneyPlaceChip.svelte';
 	import { addJourneyPhotos, resolveJourneyImage } from './journey/photos';
-	import { animateEntryReveal, entryClipPath, readBounds } from './journey';
-	import type { ElementBounds, JourneyEntry } from './journey';
+	import {
+		photosReady,
+		playEntryMotion,
+		prefersReducedMotion,
+		type EntryMotion
+	} from './journey/entry-motion';
+	import { readBounds, type ElementBounds, type JourneyEntry } from './journey';
 	import type { EntryPlace, Position } from './journey/places';
 
 	/**
 	 * The one place an entry is written: a new one from the Add button, or one opened from the
-	 * timeline. It grows out of what was tapped. Close and Save sit in the top bar, which on
-	 * computers also has the photo button; phones get the Photo bar above the keyboard instead.
+	 * timeline. It grows out of what was tapped (see `entry-motion.ts`). Close and Save sit in the
+	 * top bar, which on computers also has the photo button; phones get the Photo bar above the
+	 * keyboard instead.
 	 */
 	let {
 		entry = null,
 		sourceBounds,
+		findCard = () => null,
 		editorState,
 		day,
 		today,
@@ -39,7 +46,10 @@
 	}: {
 		/** Null for a new entry. */
 		entry?: JourneyEntry | null;
+		/** What was tapped, for when there is no card to close into. */
 		sourceBounds: ElementBounds;
+		/** The entry's card on the timeline as it is now, so its photos travel to and from it. */
+		findCard?: () => HTMLElement | null;
 		editorState: EditorState;
 		/** `YYYY-MM-DD` the entry is for. */
 		day: string;
@@ -84,20 +94,78 @@
 	}
 
 	let surface: HTMLElement;
+	let sheet: HTMLElement;
+	let photoLayer: HTMLElement;
+	let toolbar: HTMLElement;
+	let scroller: HTMLElement;
+	let photoBar: HTMLElement;
+	/** `waiting` holds the screen back until its photos can be drawn; `moving` is the motion. */
+	let phase = $state<'waiting' | 'moving' | 'still'>('waiting');
 	let closeStarted = false;
 	let disposed = false;
-	let animation: Animation | undefined;
-	const openClip = 'inset(0px 0px 0px 0px)';
+	let motion: EntryMotion | undefined;
+
+	function play(direction: 'open' | 'close') {
+		const card = findCard();
+		const bounds = card && readBounds(card);
+		// Off the screen, or hidden: fold back to where the tap was instead.
+		const shown =
+			bounds &&
+			bounds.height > 0 &&
+			bounds.top < window.innerHeight &&
+			bounds.top + bounds.height > 0;
+		return playEntryMotion(
+			direction,
+			{ sheet, photoLayer, contents: [toolbar, scroller, photoBar], editor: scroller },
+			shown ? bounds : sourceBounds,
+			shown ? card : null
+		);
+	}
+
+	function settle() {
+		motion?.clear();
+		motion = undefined;
+		phase = 'still';
+	}
+
+	async function animateOpen() {
+		if (prefersReducedMotion()) {
+			phase = 'still';
+			return;
+		}
+		await photosReady(findCard(), scroller);
+		if (closeStarted || disposed) return;
+		const opening = play('open');
+		motion = opening;
+		phase = 'moving';
+		// The motion was measured with the writing where it is now. If it is scrolled meanwhile,
+		// the photos would arrive in the wrong place, so finish at once.
+		const scrollTop = scroller.scrollTop;
+		const onScroll = () => {
+			if (Math.abs(scroller.scrollTop - scrollTop) > 1) opening.finish();
+		};
+		scroller.addEventListener('scroll', onScroll, { passive: true });
+		// Clearing a motion part-way cancels it; whoever cleared it takes over from there.
+		await opening.finished.catch(() => {});
+		scroller.removeEventListener('scroll', onScroll);
+		if (!closeStarted && !disposed) settle();
+	}
+
+	async function animateClosed() {
+		if (phase !== 'waiting' && !prefersReducedMotion()) {
+			// Closed while still opening: turn round from where it is.
+			const played = motion ? motion.reverse() : (motion = play('close')).finished;
+			phase = 'moving';
+			await played.catch(() => {});
+		}
+		if (!disposed) onClosed();
+	}
 
 	onMount(() => {
-		animation = animateEntryReveal(
-			surface,
-			entryClipPath(sourceBounds, readBounds(surface)),
-			openClip
-		);
+		void animateOpen();
 		return () => {
 			disposed = true;
-			animation?.cancel();
+			motion?.clear();
 		};
 	});
 
@@ -107,26 +175,6 @@
 			void animateClosed();
 		}
 	});
-
-	async function animateClosed() {
-		// An interrupted opening closes from its current visible rectangle, not the final frame.
-		const currentClip = getComputedStyle(surface).clipPath;
-		animation?.cancel();
-		animation = animateEntryReveal(
-			surface,
-			currentClip === 'none' ? openClip : currentClip,
-			entryClipPath(sourceBounds, readBounds(surface)),
-			true
-		);
-		if (animation) {
-			try {
-				await animation.finished;
-			} catch {
-				// Unmount cancels the animation.
-			}
-		}
-		if (!disposed) onClosed();
-	}
 
 	const createdAt = $derived(new Date(entry?.createdAt ?? Date.now()));
 	const dateLabel = $derived(
@@ -142,12 +190,16 @@
 <div
 	bind:this={surface}
 	class="entry-editor fullscreen"
+	class:waiting={phase === 'waiting'}
+	class:moving={phase === 'moving'}
 	role="dialog"
 	aria-modal="true"
 	aria-label={entry ? 'Edit journal entry' : 'New journal entry'}
 	inert={closing}
 >
-	<header class="entry-toolbar" aria-label="Entry actions">
+	<div class="entry-sheet" bind:this={sheet}></div>
+	<div class="entry-photos" bind:this={photoLayer} aria-hidden="true"></div>
+	<header class="entry-toolbar" bind:this={toolbar} aria-label="Entry actions">
 		<Button
 			size="icon"
 			ariaLabel={entry ? 'Close journal entry' : 'Close new entry'}
@@ -178,7 +230,7 @@
 		</div>
 	</header>
 	{#if saveError}<p class="save-error" role="alert">{saveError}</p>{/if}
-	<div class="entry-scroll" inert={saving || closing}>
+	<div class="entry-scroll" bind:this={scroller} inert={saving || closing}>
 		<div class="entry-content">
 			<header class="entry-meta">
 				<div class="entry-chips">
@@ -214,7 +266,9 @@
 			/>
 		</div>
 	</div>
-	<PhotoBar visible={editorFocused && !busy} onPhotos={(files) => void addPhotos(files)} />
+	<div bind:this={photoBar}>
+		<PhotoBar visible={editorFocused && !busy} onPhotos={(files) => void addPhotos(files)} />
+	</div>
 </div>
 
 <style>
@@ -228,6 +282,40 @@
 		overflow: hidden;
 		background: var(--color-bg);
 		color: var(--color-fg);
+	}
+
+	/* Focusable from the first moment, so nothing typed straight after the tap is lost. */
+	.entry-editor.waiting {
+		opacity: 0;
+	}
+
+	/* The sheet is the background while it grows; at rest the screen has its own. */
+	.entry-editor.moving {
+		background: transparent;
+	}
+
+	.entry-sheet {
+		position: absolute;
+		inset: 0;
+		z-index: -1;
+		background: var(--color-bg);
+		pointer-events: none;
+	}
+
+	/* Over the writing, under the top bar. Empty except while photos travel. */
+	.entry-photos {
+		position: absolute;
+		inset: 0;
+		pointer-events: none;
+	}
+
+	.entry-editor.moving .entry-photos {
+		z-index: 1;
+	}
+
+	.entry-editor.moving .entry-toolbar {
+		position: relative;
+		z-index: 2;
 	}
 
 	.entry-toolbar {

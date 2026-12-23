@@ -146,6 +146,8 @@
 	let screenOpen = $state(false);
 	let entryBeingEdited = $state<JourneyEntry | null>(null);
 	let entrySourceBounds = $state<ElementBounds | null>(null);
+	/** The card that was opened. An entry can have two: its own, and one under "On this day". */
+	let entrySource: HTMLElement | null = null;
 	let entryEditorState = $state<EditorState>(EMPTY_STATE);
 	let entryEditorClosing = $state(false);
 	let entryDay = $state(journeyDateKey(new Date()));
@@ -293,10 +295,20 @@
 		if (request === placeRequest && city) apply(city);
 	}
 
+	/**
+	 * The page stops scrolling behind an open entry. Where scrollbars take up room, that room is
+	 * kept, or the timeline would shift sideways as the entry opens and back as it closes.
+	 */
+	function holdPage(hold: boolean) {
+		const root = document.documentElement;
+		root.style.scrollbarGutter = hold && window.innerWidth > root.clientWidth ? 'stable' : '';
+	}
+
 	/** A new entry for `day`, growing out of the Add button. */
 	function openNewEntry(day = todayKey) {
 		const width = Math.min(window.innerWidth - 32, 220);
 		entryBeingEdited = null;
+		entrySource = null;
 		entrySourceBounds = {
 			top: window.innerHeight - 96,
 			left: (window.innerWidth - width) / 2,
@@ -310,6 +322,7 @@
 		entryPlace = null;
 		entryPlaceAuto = false;
 		screenPhotos = [];
+		holdPage(true);
 		screenOpen = true;
 		menuOpen = false;
 		galleryOpen = false;
@@ -433,6 +446,7 @@
 	function openEntry(entry: JourneyEntry, source: HTMLElement) {
 		entryBeingEdited = entry;
 		entrySourceBounds = readBounds(source);
+		entrySource = source;
 		entryEditorState = {
 			text: entry.text,
 			selectionStart: entry.text.length,
@@ -445,11 +459,21 @@
 		entryPlaceAuto = false;
 		entryPlaceTouched = false;
 		screenPhotos = [];
+		holdPage(true);
 		screenOpen = true;
 		menuOpen = false;
 		galleryOpen = false;
 		calendarOpen = false;
 		searchOpen = false;
+	}
+
+	/** The open entry's card. Moving it to another day draws a new one; search results go away. */
+	function findEntryCard() {
+		if (!entryBeingEdited) return null;
+		if (entrySource?.isConnected) return entrySource;
+		return document.querySelector<HTMLElement>(
+			`[data-entry-id="${CSS.escape(entryBeingEdited.id)}"]`
+		);
 	}
 
 	function entryChanged() {
@@ -551,8 +575,10 @@
 
 	function finishEditingEntry() {
 		screenOpen = false;
+		holdPage(false);
 		entryBeingEdited = null;
 		entrySourceBounds = null;
+		entrySource = null;
 		entryEditorState = EMPTY_STATE;
 		entryEditorClosing = false;
 		entrySaveError = '';
@@ -1139,6 +1165,7 @@
 		<JourneyEntryEditor
 			entry={entryBeingEdited}
 			sourceBounds={entrySourceBounds}
+			findCard={findEntryCard}
 			editorState={entryEditorState}
 			day={entryDay}
 			today={todayKey}

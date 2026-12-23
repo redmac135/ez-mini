@@ -26,6 +26,7 @@
 	class="photo"
 	class:square
 	class:missing
+	data-photo-id={id}
 	aria-label={missing ? 'Photo not on this device yet' : undefined}
 >
 	{#if url}<img src={url} alt={caption} loading="lazy" draggable="false" />{/if}

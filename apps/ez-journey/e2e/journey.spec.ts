@@ -675,6 +675,194 @@ for (const scheme of ['dark', 'light'] as const) {
 		await expectReadableText(page, 'Add menu');
 		await page.getByRole('menuitem', { name: 'Entry' }).click();
 		await expect(page.locator('.entry-editor')).toBeVisible();
+		// The writing fades in as the screen opens.
+		await expect(page.locator('.entry-editor')).not.toHaveClass(/waiting|moving/);
 		await expectReadableText(page, 'writer');
 	});
 }
+
+/** A 900 x 1200 photo, taller than a card shows, so the card crops it and the open entry doesn't. */
+async function tallPhoto(page: Page) {
+	const base64 = await page.evaluate(async () => {
+		const canvas = new OffscreenCanvas(900, 1200);
+		const context = canvas.getContext('2d')!;
+		const sky = context.createLinearGradient(0, 0, 0, 1200);
+		sky.addColorStop(0, '#3b6ea5');
+		sky.addColorStop(1, '#f2c288');
+		context.fillStyle = sky;
+		context.fillRect(0, 0, 900, 1200);
+		const bytes = new Uint8Array(
+			await (await canvas.convertToBlob({ type: 'image/png' })).arrayBuffer()
+		);
+		let text = '';
+		for (const byte of bytes) text += String.fromCharCode(byte);
+		return btoa(text);
+	});
+	return Buffer.from(base64, 'base64');
+}
+
+async function writePhotoEntry(page: Page, text: string) {
+	const editor = await openNewEntry(page);
+	await editor.click();
+	const chooserPromise = page.waitForEvent('filechooser');
+	await page.getByRole('button', { name: 'Add a photo' }).click();
+	const chooser = await chooserPromise;
+	await chooser.setFiles({
+		name: 'tall.png',
+		mimeType: 'image/png',
+		buffer: await tallPhoto(page)
+	});
+	await expect(page.locator('.entry-editor img')).toBeVisible();
+	await editor.press('Control+End');
+	await editor.pressSequentially(text);
+	await page.getByRole('button', { name: 'Save journal entry' }).click();
+	await expect(page.locator('.entry-editor')).toHaveCount(0);
+	const photo = page.getByRole('button', { name: /open journal entry/i }).locator('img');
+	await expect(photo).toBeVisible();
+	await expect
+		.poll(() => photo.evaluate((image: HTMLImageElement) => image.naturalHeight))
+		.toBe(1200);
+}
+
+type MotionWindow = Window & {
+	holdMotion: boolean;
+	motion: { animation: Animation; properties: string[] }[];
+};
+
+/** Notes every scripted animation in the entry screen, and can stop each at its first frame. */
+async function watchEntryMotion(page: Page) {
+	await page.evaluate(() => {
+		const view = window as unknown as MotionWindow;
+		view.motion = [];
+		view.holdMotion = true;
+		const animate = Element.prototype.animate;
+		Element.prototype.animate = function (keyframes, options) {
+			const animation = animate.call(this, keyframes, options);
+			if (this.closest('.entry-editor')) {
+				const frames = (animation.effect as KeyframeEffect).getKeyframes();
+				view.motion.push({
+					animation,
+					properties: frames.flatMap((frame) =>
+						Object.keys(frame).filter(
+							(key) => !['offset', 'computedOffset', 'easing', 'composite'].includes(key)
+						)
+					)
+				});
+				if (view.holdMotion) animation.pause();
+			}
+			return animation;
+		};
+	});
+	return {
+		started: () =>
+			expect
+				.poll(() => page.evaluate(() => (window as unknown as MotionWindow).motion.length))
+				.toBeGreaterThan(0),
+		properties: () =>
+			page.evaluate(() =>
+				[
+					...new Set(
+						(window as unknown as MotionWindow).motion.flatMap((entry) => entry.properties)
+					)
+				].sort()
+			),
+		at: (time: number) =>
+			page.evaluate((time) => {
+				for (const { animation } of (window as unknown as MotionWindow).motion) {
+					animation.currentTime = time;
+				}
+			}, time),
+		release: () =>
+			page.evaluate(() => {
+				const view = window as unknown as MotionWindow;
+				for (const { animation } of view.motion) animation.play();
+				view.motion = [];
+			})
+	};
+}
+
+function expectSameBox(
+	actual: { x: number; y: number; width: number; height: number } | null,
+	expected: { x: number; y: number; width: number; height: number } | null
+) {
+	for (const side of ['x', 'y', 'width', 'height'] as const) {
+		expect(Math.abs(actual![side] - expected![side]), side).toBeLessThan(1);
+	}
+}
+
+for (const width of [1280, 390]) {
+	test(`an entry's photo travels between its card and the open entry at ${width}px`, async ({
+		page
+	}) => {
+		await page.setViewportSize({ width, height: 844 });
+		await writePhotoEntry(page, 'Up the stairs');
+		const card = page.getByRole('button', { name: /open journal entry/i });
+		// The card's own element, which stays findable while the page behind the entry is inert.
+		const cardPhoto = page.locator('.entry-card img');
+		const cardBox = await cardPhoto.boundingBox();
+		const motion = await watchEntryMotion(page);
+		const travelling = page.locator('.entry-photos > *');
+		const picture = travelling.locator('img');
+		const openPhoto = page.locator('.entry-scroll img');
+
+		await card.click();
+		await motion.started();
+		// The keyboard belongs to the entry from the first frame.
+		await page.keyboard.type(' before breakfast');
+		// Moving and fading is all the browser can do without laying the page out on every frame.
+		expect(await motion.properties()).toEqual(['opacity', 'transform']);
+		await expect(travelling).toHaveCount(1);
+		expectSameBox(await travelling.boundingBox(), cardBox);
+		await motion.at(120);
+		const midway = (await picture.boundingBox())!;
+		expect(midway.width / midway.height).toBeCloseTo(900 / 1200, 2);
+		await motion.at(359.9);
+		const openBox = await openPhoto.boundingBox();
+		expectSameBox(await travelling.boundingBox(), openBox);
+		await motion.release();
+		await expect(travelling).toHaveCount(0);
+		await expect(openPhoto).toBeVisible();
+		expectSameBox(await openPhoto.boundingBox(), openBox);
+		await expect(page.locator('.entry-editor')).toContainText('Up the stairs before breakfast');
+
+		await page.getByRole('button', { name: 'Save journal entry' }).click();
+		await motion.started();
+		expect(await motion.properties()).toEqual(['opacity', 'transform']);
+		expectSameBox(await travelling.boundingBox(), openBox);
+		await motion.at(359.9);
+		expectSameBox(await travelling.boundingBox(), await cardPhoto.boundingBox());
+		await motion.release();
+		await expect(page.locator('.entry-editor')).toHaveCount(0);
+		await expect(cardPhoto).toBeVisible();
+		await expect(card).toContainText('Up the stairs before breakfast');
+	});
+}
+
+test('closing an entry while it is still opening turns it round', async ({ page }) => {
+	await writePhotoEntry(page, 'Up the stairs');
+	const motion = await watchEntryMotion(page);
+	const travelling = page.locator('.entry-photos > *');
+	const card = page.getByRole('button', { name: /open journal entry/i });
+	const cardPhoto = page.locator('.entry-card img');
+	await card.click();
+	await motion.started();
+	await motion.at(120);
+	const midway = await travelling.boundingBox();
+	const before = await page.evaluate(() => (window as unknown as MotionWindow).motion.length);
+	await page.evaluate(() => {
+		// Hold the turn itself still too, to see that it starts from where the photo is.
+		const reverse = Animation.prototype.reverse;
+		Animation.prototype.reverse = function () {
+			reverse.call(this);
+			this.pause();
+		};
+	});
+	await page.getByRole('button', { name: 'Close journal entry' }).click();
+	await expect(page.locator('.entry-editor')).toHaveAttribute('inert', '');
+	expectSameBox(await travelling.boundingBox(), midway);
+	// The same motion runs backwards; no second one starts.
+	expect(await page.evaluate(() => (window as unknown as MotionWindow).motion.length)).toBe(before);
+	await motion.release();
+	await expect(page.locator('.entry-editor')).toHaveCount(0);
+	await expect(cardPhoto).toBeVisible();
+});
