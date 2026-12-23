@@ -48,9 +48,10 @@ jobs:
       # check runs svelte-kit sync, which writes the tsconfig files lint reads.
       - run: pnpm check
       - run: pnpm lint
+      # Some package suites (@ez/ui's) and the Storybook tests run in Chromium.
+      - run: pnpm exec playwright install --with-deps chromium
       # pnpm test covers every package, including the account and auth suites.
       - run: pnpm test
-      - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm test-storybook
       - run: pnpm build
       - run: pnpm build-storybook
