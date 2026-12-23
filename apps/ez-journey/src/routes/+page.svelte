@@ -25,6 +25,7 @@
 		Icon,
 		Modal,
 		Navbar,
+		Sidebar,
 		Workspace,
 		ToastStack,
 		createToastController
@@ -974,7 +975,7 @@
 										onclick={() => {
 											menuOpen = false;
 											sourcesOpen = true;
-										}}>On your timeline</button
+										}}>Settings</button
 									>
 									{#if accountState.user}
 										<button
@@ -1091,20 +1092,22 @@
 			onOpen={openEntry}
 		/>
 	</aside>
-	{#if galleryOpen}
-		<button
-			type="button"
-			class="drawer-scrim"
-			aria-label="Close photos"
-			onclick={() => (galleryOpen = false)}
-		></button>
-		<aside class="gallery-drawer" aria-label="Photos">
+	<!-- The shared drawer: it stays in the page and slides, so opening and closing animate. -->
+	<Sidebar
+		open={galleryOpen}
+		label="Photos"
+		ariaHidden={!galleryOpen}
+		inert={!galleryOpen}
+		closeLabel="Close photos"
+		onClose={() => (galleryOpen = false)}
+	>
+		<div class="gallery-drawer">
 			<JourneyGallery
 				entries={savedEntries.filter((entry) => !entry.deletedAt)}
 				onOpen={openEntry}
 			/>
-		</aside>
-	{/if}
+		</div>
+	</Sidebar>
 
 	{#if jumpedDay && !screenOpen}
 		<div class="back-today">
@@ -1410,26 +1413,9 @@
 		}
 	}
 
-	.drawer-scrim {
-		position: fixed;
-		inset: 0;
-		z-index: 25;
-		border: 0;
-		background: var(--color-scrim);
-	}
-
+	/* Scrolls inside the shared drawer, which keeps its own padding and slide. */
 	.gallery-drawer {
-		position: fixed;
-		top: 0;
-		bottom: 0;
-		left: 0;
-		z-index: 26;
-		width: min(20.5rem, 86vw);
-		box-sizing: border-box;
+		height: 100%;
 		overflow-y: auto;
-		padding: calc(max(var(--space-3), env(safe-area-inset-top)) + var(--space-3)) var(--space-4)
-			var(--space-6);
-		border-right: 1px solid var(--color-border);
-		background: var(--color-bg);
 	}
 </style>

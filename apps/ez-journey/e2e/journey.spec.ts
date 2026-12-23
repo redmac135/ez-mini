@@ -513,6 +513,88 @@ test('development demo data loads more timeline pages on scroll', async ({ page 
 	await expect(entryCards.first()).toContainText('I took the longer route home');
 });
 
+test.describe('the photos drawer on a phone', () => {
+	test.use({ viewport: { width: 390, height: 844 } });
+
+	test('stays in the page and slides open and shut, closing on the scrim or Escape', async ({
+		page
+	}) => {
+		await page.goto('/');
+		await waitForJourney(page);
+		const drawer = page.getByRole('complementary', {
+			name: 'Photos',
+			exact: true,
+			includeHidden: true
+		});
+		const scrim = page.getByRole('button', { name: 'Close photos', includeHidden: true });
+		// Closed, it is still there, off to the left, so opening it can slide.
+		await expect(drawer).toHaveCount(1);
+		await expect(drawer).toHaveAttribute('aria-hidden', 'true');
+		expect(
+			await drawer.evaluate((element) => getComputedStyle(element).transitionProperty)
+		).toContain('transform');
+		const closedX = await drawer.evaluate((element) => element.getBoundingClientRect().right);
+		expect(closedX).toBeLessThanOrEqual(1);
+
+		await page.getByRole('button', { name: 'Open photos' }).click();
+		await expect(drawer).toHaveAttribute('aria-hidden', 'false');
+		await expect
+			.poll(() => drawer.evaluate((element) => element.getBoundingClientRect().left))
+			.toBe(0);
+		await expect(scrim).toHaveCSS('opacity', '1');
+		await scrim.click({ position: { x: 370, y: 400 } });
+		await expect(drawer).toHaveAttribute('aria-hidden', 'true');
+		await expect(scrim).toHaveCSS('opacity', '0');
+
+		await page.getByRole('button', { name: 'Open photos' }).click();
+		await expect(drawer).toHaveAttribute('aria-hidden', 'false');
+		await page.keyboard.press('Escape');
+		await expect(drawer).toHaveAttribute('aria-hidden', 'true');
+	});
+});
+
+test('the app menu opens Settings, where the timeline sources live', async ({ page }) => {
+	await page.goto('/');
+	await waitForJourney(page);
+	await page.getByRole('button', { name: 'Open app menu' }).click();
+	await expect(page.getByRole('menuitem', { name: 'On your timeline' })).toHaveCount(0);
+	await page.getByRole('menuitem', { name: 'Settings' }).click();
+	const settings = page.getByRole('dialog', { name: 'Settings' });
+	await expect(settings).toBeVisible();
+	await expect(settings).toContainText('Pick what shows on your timeline.');
+});
+
+for (const scheme of ['light', 'dark'] as const) {
+	test(`the day picker is the shared menu, opaque with the theme's ink, in ${scheme} mode`, async ({
+		page
+	}) => {
+		await page.goto('/');
+		await page.evaluate((value) => localStorage.setItem('ez-journey-theme', value), scheme);
+		await page.reload();
+		await waitForJourney(page);
+		await openNewEntry(page);
+		await page.getByRole('button', { name: /^For Today/ }).click();
+		const picker = page.getByRole('dialog', { name: 'Pick the day' });
+		await expect(picker).toHaveClass(/floating-menu/);
+		await expect(picker).toHaveCSS(
+			'background-color',
+			scheme === 'dark' ? 'rgb(26, 28, 30)' : 'rgb(255, 255, 255)'
+		);
+		await expect(picker.getByRole('button', { name: 'Today' })).toHaveCSS(
+			'color',
+			scheme === 'dark' ? 'rgb(241, 241, 236)' : 'rgb(17, 17, 17)'
+		);
+		// It lines up with the chip's left edge and closes on Escape.
+		const chipLeft = await page
+			.getByRole('button', { name: /^For Today/ })
+			.evaluate((element) => element.getBoundingClientRect().left);
+		const pickerLeft = await picker.evaluate((element) => element.getBoundingClientRect().left);
+		expect(Math.abs(pickerLeft - chipLeft)).toBeLessThan(1);
+		await page.keyboard.press('Escape');
+		await expect(picker).toHaveCount(0);
+	});
+}
+
 for (const scheme of ['dark', 'light'] as const) {
 	test(`the timeline, the Add menu and the writer have readable text in ${scheme} mode`, async ({
 		page

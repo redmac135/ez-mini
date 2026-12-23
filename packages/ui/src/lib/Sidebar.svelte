@@ -4,7 +4,31 @@
 	export let mobileFullScreen = false;
 	export let inert = false;
 	export let ariaHidden = false;
+	/**
+	 * Give this to have the drawer bring its own scrim: it fades in with the slide, closes the
+	 * drawer when pressed and on Escape. Leave it out when the page draws its own.
+	 */
+	export let onClose: (() => void) | undefined = undefined;
+	export let closeLabel = 'Close';
+
+	function handleKeydown(event: KeyboardEvent) {
+		if (open && onClose && event.key === 'Escape') onClose();
+	}
 </script>
+
+<svelte:window on:keydown={handleKeydown} />
+
+{#if onClose}
+	<button
+		type="button"
+		class="sidebar-scrim"
+		class:open
+		aria-label={closeLabel}
+		aria-hidden={!open}
+		tabindex="-1"
+		on:click={onClose}
+	></button>
+{/if}
 
 <aside
 	class:open
@@ -38,6 +62,28 @@
 
 	.sidebar.open {
 		transform: translateX(0);
+	}
+
+	.sidebar-scrim {
+		position: fixed;
+		inset: 0;
+		z-index: 24;
+		padding: 0;
+		border: 0;
+		background-color: var(--color-scrim);
+		opacity: 0;
+		visibility: hidden;
+		pointer-events: none;
+		transition:
+			opacity var(--duration-normal) var(--ease-standard),
+			visibility 0s linear var(--duration-normal);
+	}
+
+	.sidebar-scrim.open {
+		opacity: 1;
+		visibility: visible;
+		pointer-events: auto;
+		transition: opacity var(--duration-normal) var(--ease-standard);
 	}
 
 	@media (max-width: 720px) {

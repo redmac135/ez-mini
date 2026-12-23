@@ -656,3 +656,34 @@ test('notices move clear of the open settings menu', async ({ page }, testInfo) 
 		await expect(page.locator('.toast')).toHaveCount(0);
 	}
 });
+
+// Ethan's notes on v0.2.15: on a wide screen the count leaves with the top bar when the pages
+// sidebar opens, and the sidebar's close button slides with the sidebar instead of jumping ahead.
+test('the count leaves with the top bar and the close button slides with the sidebar', async ({
+	page
+}, testInfo) => {
+	await page.setViewportSize({ width: 1280, height: 700 });
+	await page.getByRole('textbox', { name: 'Markdown editor' }).fill(LONG_NOTE);
+	await page.mouse.move(640, 10);
+	await expect(page.locator('.count-shell')).toHaveClass(/count-visible/);
+	await page.locator('.drawer-toggle').click();
+	// Stop every transition halfway, to see where the close button is while the sidebar slides.
+	const halfway = await page.evaluate(() => {
+		for (const animation of document.getAnimations()) {
+			animation.pause();
+			animation.currentTime = 90;
+		}
+		const close = document.querySelector('.drawer-toggle')!.getBoundingClientRect();
+		const sidebar = document.querySelector('.sidebar')!.getBoundingClientRect();
+		return { close: close.right, sidebar: sidebar.right };
+	});
+	await page.screenshot({ path: testInfo.outputPath('blank-drawer-halfway.png') });
+	expect.soft(halfway.close).toBeLessThanOrEqual(halfway.sidebar + 1);
+	await page.evaluate(() => {
+		for (const animation of document.getAnimations()) animation.finish();
+	});
+	await expect.soft(page.locator('.count-shell')).not.toHaveClass(/count-visible/);
+	await expect(page.locator('.navbar-shell')).not.toHaveClass(/visible/);
+	await page.waitForTimeout(400);
+	await page.screenshot({ path: testInfo.outputPath('blank-drawer-open-wide.png') });
+});

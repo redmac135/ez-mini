@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { Icon } from '@ez/ui';
+	import { FloatingMenu, Icon } from '@ez/ui';
 	import { journeyDateKey } from './journey/navigation';
 
 	/**
@@ -58,17 +58,11 @@
 		<Icon name="calendar-days" />{label}{suffix}
 	</button>
 	{#if open}
-		<button
-			type="button"
-			class="day-scrim"
-			aria-label="Close"
-			tabindex="-1"
-			onclick={() => (open = false)}
-		></button>
-		<div class="day-sheet" role="dialog" aria-label="Pick the day">
+		<!-- The shared menu: same surface, ink, shadow and rows as every other menu. -->
+		<FloatingMenu label="Pick the day" role="dialog" align="start" onDismiss={() => (open = false)}>
 			<button type="button" onclick={() => pick(today)}>Today</button>
 			<button type="button" onclick={() => pick(yesterday)}>Yesterday</button>
-			<label>
+			<label class="another-day">
 				<span>Another day</span>
 				<input
 					type="date"
@@ -77,7 +71,7 @@
 					onchange={(event) => pick(event.currentTarget.value)}
 				/>
 			</label>
-		</div>
+		</FloatingMenu>
 	{/if}
 </div>
 
@@ -115,61 +109,25 @@
 		color: var(--color-warning);
 	}
 
-	.day-scrim {
-		position: fixed;
-		inset: 0;
-		z-index: 19;
-		border: 0;
-		background: transparent;
-		cursor: default;
-	}
-
-	.day-sheet {
-		position: absolute;
-		top: calc(100% + var(--space-2));
-		left: 0;
-		z-index: 20;
+	.another-day {
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-1);
-		width: 13rem;
-		padding: var(--space-2);
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-2);
-		background: var(--color-panel);
-		box-shadow: 0 12px 30px var(--color-shadow);
-	}
-
-	.day-sheet button {
-		padding: var(--space-2);
-		border: 0;
-		border-radius: var(--radius-1);
-		background: transparent;
-		color: inherit;
-		font: inherit;
-		text-align: left;
-		cursor: pointer;
-	}
-
-	.day-sheet button:hover {
-		background: var(--color-hover);
-	}
-
-	.day-sheet label {
-		display: flex;
-		flex-direction: column;
-		gap: var(--space-1);
-		padding: var(--space-2);
-		color: var(--color-subtle);
+		min-width: 11rem;
+		padding: var(--space-2) var(--space-3);
+		color: var(--color-muted);
 		font-size: var(--font-size-xs);
 	}
 
-	.day-sheet input {
+	.another-day input {
+		height: 2rem;
+		padding: 0 var(--space-2);
 		border: 1px solid var(--color-border);
 		border-radius: var(--radius-1);
-		padding: var(--space-1) var(--space-2);
 		background: var(--color-bg);
 		color: var(--color-fg);
 		font: inherit;
+		font-size: var(--font-size-sm);
+		transition: var(--theme-transition);
 	}
 </style>
