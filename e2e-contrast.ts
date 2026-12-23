@@ -5,6 +5,8 @@ export interface ContrastProblem {
 	ink: string;
 	surface: string;
 	ratio: number;
+	/** The painted backgrounds under the text, nearest first, to show where the surface came from. */
+	under: string;
 }
 
 /**
@@ -64,7 +66,25 @@ export async function findLowContrastText(page: Page, minimum = 3): Promise<Cont
 			for (let i = layers.length - 1; i >= 0; i--) surface = over(layers[i]!, surface);
 			return surface;
 		};
-		const problems: Array<{ text: string; ink: string; surface: string; ratio: number }> = [];
+		const under = (el: Element) => {
+			const parts: string[] = [];
+			for (let node: Element | null = el; node; node = node.parentElement) {
+				const bg = getComputedStyle(node).backgroundColor;
+				if (bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') {
+					parts.push(
+						`${node.tagName.toLowerCase()}${node.className && typeof node.className === 'string' ? `.${node.className.split(' ')[0]}` : ''} ${bg}`
+					);
+				}
+			}
+			return parts.join(' < ') || `canvas ${fmt(canvas)}`;
+		};
+		const problems: Array<{
+			text: string;
+			ink: string;
+			surface: string;
+			ratio: number;
+			under: string;
+		}> = [];
 		const fmt = (c: RGBA) => `rgb(${c.slice(0, 3).map(Math.round).join(' ')})`;
 		for (const el of document.body.querySelectorAll('*')) {
 			if (el === probe || el.closest('svg')) continue;
@@ -92,7 +112,8 @@ export async function findLowContrastText(page: Page, minimum = 3): Promise<Cont
 					text: text.slice(0, 40),
 					ink: fmt(seen),
 					surface: fmt(surface),
-					ratio: Math.round(r * 100) / 100
+					ratio: Math.round(r * 100) / 100,
+					under: under(el)
 				});
 			}
 		}

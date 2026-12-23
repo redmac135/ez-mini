@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
 	EXAMPLE_TEXT,
 	OLD_HELP_NOTE,
+	STARTER_TEXT,
 	parseLine,
 	readText,
 	removePerson,
@@ -11,6 +12,7 @@ import {
 	tidyText,
 	withoutOldHelpNote
 } from '../src/lib/distance/document.ts';
+import { createPage } from '../src/lib/distance/records.ts';
 import { CLASS_TEXT } from './fixtures.ts';
 
 test('reads each kind of line', () => {
@@ -130,4 +132,15 @@ test('the old note at the top of a page comes off, and nothing else does', () =>
 	assert.equal(withoutOldHelpNote(old), 'Maya --- Ben\n');
 	assert.equal(withoutOldHelpNote('// my own note\nMaya --- Ben'), '// my own note\nMaya --- Ben');
 	assert.equal(EXAMPLE_TEXT.startsWith('//'), false);
+});
+
+test('a new page starts with lines that show every kind of line and read cleanly', () => {
+	const { net, issues } = readText(STARTER_TEXT);
+	assert.deepEqual(issues, []);
+	assert.deepEqual([...new Set(net.ties.map((t) => t.k))].sort(), [-1, 1, 2, 3, 4]);
+	assert.deepEqual(
+		net.groups.map((g) => g.name),
+		['Family', 'Working']
+	);
+	assert.equal(createPage(null, { name: 'New' }).data.text, STARTER_TEXT);
 });

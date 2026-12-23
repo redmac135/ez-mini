@@ -123,6 +123,8 @@ test('weekly over-completions persist, cycle their shades, and leave calendar sh
 test('habits and the settings menu have readable text in light and dark mode', async ({ page }) => {
 	await page.goto('/');
 	await expect(page.getByRole('button', { name: 'Add habit' })).toBeVisible();
+	// Wait for the habits to load, which the settings menu needs, before opening it.
+	await expect(page.getByText('No habits for today')).toBeVisible();
 	await expectReadableText(page, 'habits, light');
 	await page.getByRole('button', { name: 'Open settings' }).click();
 	await expectReadableText(page, 'settings menu, light');

@@ -70,6 +70,8 @@ test('pages are kept on the device and switch from the side panel', async ({ pag
 	await page.getByRole('button', { name: 'Open pages' }).click();
 	await page.getByRole('button', { name: 'New page' }).click();
 	await expect(page.getByRole('button', { name: 'Page 2' })).toBeVisible();
+	await expect(textBox(page)).toHaveValue(/^Me\nMe - Acquaintance\n/);
+	await expect(person(page, 'Best Friend')).toBeVisible();
 	await textBox(page).press('ControlOrMeta+End');
 	await textBox(page).pressSequentially('\nAda -- Lin');
 	await expect(person(page, 'Lin')).toBeVisible();
@@ -241,9 +243,6 @@ for (const scheme of ['dark', 'light'] as const) {
 
 		await page.getByRole('button', { name: 'Open app menu' }).click();
 		await expectReadableText(page, 'app menu');
-		await page.getByRole('menuitem', { name: 'Guide' }).click();
-		await expect(page.getByRole('dialog', { name: 'Guide' })).toContainText('best friends');
-		await expectReadableText(page, 'guide');
 	});
 }
 

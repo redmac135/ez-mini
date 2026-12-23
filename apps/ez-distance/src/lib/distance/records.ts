@@ -1,4 +1,4 @@
-import { EXAMPLE_TEXT } from './document.ts';
+import { EXAMPLE_TEXT, STARTER_TEXT } from './document.ts';
 import { ANONYMOUS_USER_ID, type PageData, type Positions, type StoredPage } from './types.ts';
 
 type Clock = { now?: () => string; newId?: () => string };
@@ -31,7 +31,7 @@ export function createPage(
 		kind: 'page',
 		data: {
 			name: cleanPageName(data.name ?? 'Untitled'),
-			text: data.text ?? '',
+			text: data.text ?? STARTER_TEXT,
 			positions: roundPositions(data.positions ?? {})
 		},
 		createdAt: at,

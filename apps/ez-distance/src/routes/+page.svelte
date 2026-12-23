@@ -24,7 +24,6 @@
 	import { onMount, tick } from 'svelte';
 	import { auth, distanceApi } from '$lib/api';
 	import DistanceIcon from '$lib/components/DistanceIcon.svelte';
-	import GuideModal from '$lib/components/GuideModal.svelte';
 	import MapView from '$lib/components/MapView.svelte';
 	import PagesPanel from '$lib/components/PagesPanel.svelte';
 	import PersonPanel from '$lib/components/PersonPanel.svelte';
@@ -147,7 +146,6 @@
 	let pagesOpen = $state(false);
 	let menuOpen = $state(false);
 	let renameOpen = $state(false);
-	let guideOpen = $state(false);
 	let renameValue = $state('');
 	let confirmDeletePage = $state(false);
 	let confirmRemovePerson = $state<string | null>(null);
@@ -263,7 +261,7 @@
 			laidOut = `${next.id}\n${signature(network)}`;
 		}
 		if (next && withoutOldHelpNote(text) !== text) {
-			// The Guide in the menu replaced the note older versions put at the top of each page.
+			// New pages start with example lines instead of the note older versions put at the top.
 			text = withoutOldHelpNote(text);
 			scheduleSave();
 		}
@@ -713,14 +711,6 @@
 							}}>Delete page</button
 						>
 						<div class="menu-rule"></div>
-						<button
-							type="button"
-							role="menuitem"
-							onclick={() => {
-								menuOpen = false;
-								guideOpen = true;
-							}}>Guide</button
-						>
 						<button type="button" role="menuitem" onclick={toggleTheme}>
 							{theme === 'dark' ? 'Light mode' : 'Dark mode'}
 						</button>
@@ -861,10 +851,6 @@
 			<Button variant="primary" onclick={() => void renamePage()}>Save</Button>
 		</svelte:fragment>
 	</Modal>
-{/if}
-
-{#if guideOpen}
-	<GuideModal onClose={() => (guideOpen = false)} />
 {/if}
 
 {#if confirmDeletePage && activePage}
