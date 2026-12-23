@@ -591,6 +591,8 @@ test('on a narrow screen the top bar hides while typing and the count goes under
 	await expect
 		.poll(() => chip.evaluate((element) => getComputedStyle(element).backgroundColor))
 		.not.toBe('rgba(0, 0, 0, 0)');
+	// Let the fades and the sidebar's slide finish before the picture.
+	await page.waitForTimeout(600);
 	await page.screenshot({ path: testInfo.outputPath('blank-narrow-typing.png') });
 
 	await page.mouse.move(195, 10);
@@ -598,6 +600,8 @@ test('on a narrow screen the top bar hides while typing and the count goes under
 	await expect(page.locator('.count-shell')).toHaveClass(/count-visible/);
 	await page.getByRole('button', { name: 'Open pages' }).click();
 	await expect(page.locator('.count-shell')).not.toHaveClass(/count-visible/);
+	// Let the fades and the sidebar's slide finish before the picture.
+	await page.waitForTimeout(600);
 	await page.screenshot({ path: testInfo.outputPath('blank-narrow-sidebar.png') });
 });
 
