@@ -42,3 +42,15 @@ Lucy
 #Soccer: Marcus*, Diego, Kai, Omar, Leo, Ella
 #Debate: Hana, Ravi, Clara, Sam, Iris
 `;
+
+/** A group whose two members are pulled apart, with a close friend of one of them in between. */
+export const GROUP_STRETCH_TEXT = `Ethan --- Simon
+Simon - Trevor
+Ryan --- Simon
+Trevor x Ryan
+
+#Roblox: Simon*, Trevor, Ryan
+
+Tina x Simon
+
+#Ivey: Tina, Ethan`;

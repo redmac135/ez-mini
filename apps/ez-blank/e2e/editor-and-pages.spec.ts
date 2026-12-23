@@ -457,3 +457,115 @@ test('typing [[ links to another page, and Ctrl+click opens it', async ({ page }
 	await editor.locator('.wiki-label').click({ modifiers: ['ControlOrMeta'] });
 	await expect(editor).toHaveText('Trip plan');
 });
+
+// Issue #52: folders sit above the pages, hold pages moved there by Move to… or by dragging,
+// and deleting one lists the pages it deletes.
+test('folders hold pages, and deleting one lists and deletes them', async ({ page }) => {
+	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
+	await editor.pressSequentially('Groceries');
+	await openPages(page);
+	await page.getByRole('button', { name: 'New page' }).click();
+	await editor.pressSequentially('Taxes');
+	await openPages(page);
+	await expect(page.getByRole('navigation', { name: 'Folders' })).toHaveCount(0);
+
+	await page.getByRole('button', { name: 'New folder' }).click();
+	await page.getByRole('textbox', { name: 'New folder name' }).fill('Errands');
+	await page.keyboard.press('Enter');
+	const folders = page.getByRole('navigation', { name: 'Folders' });
+	const errands = folders.getByRole('button', { name: /^Errands/ });
+	await expect(errands).toHaveText(/Errands\s*0/);
+	await expect(folders.getByRole('button', { name: /Shared with me/ })).toHaveCount(0);
+
+	// Move to… files a page.
+	const list = page.getByRole('navigation', { name: 'Page tabs' });
+	await list.getByRole('button', { name: 'Page menu for Groceries', exact: true }).click();
+	await page.getByRole('button', { name: 'Move to…' }).click();
+	const move = page.getByRole('dialog', { name: 'Move "Groceries" to' });
+	await move.getByRole('button', { name: 'Errands' }).click();
+	await expect(move).toHaveCount(0);
+	await expect(list.getByRole('button', { name: /^Groceries/ })).toHaveCount(0);
+	await expect(errands).toHaveText(/Errands\s*1/);
+
+	// Dragging a page onto a folder files it too.
+	await list.getByRole('button', { name: /^Taxes/ }).dragTo(errands);
+	await expect(errands).toHaveText(/Errands\s*2/);
+
+	await errands.click();
+	await expect(page.getByRole('heading', { name: 'Errands' })).toBeVisible();
+	await expect(list.getByRole('button', { name: /^Groceries/ })).toBeVisible();
+	await expect(list.getByRole('button', { name: /^Taxes/ })).toBeVisible();
+	await page.getByRole('button', { name: 'Back to all pages' }).click();
+	await expect(page.getByRole('heading', { name: 'Pages' })).toBeVisible();
+
+	await folders.getByRole('button', { name: 'Folder menu for Errands' }).click();
+	await page.getByRole('button', { name: 'Delete', exact: true }).click();
+	const confirm = page.getByRole('dialog', { name: 'Delete "Errands"?' });
+	await expect(confirm.getByRole('listitem')).toHaveText(['Taxes', 'Groceries']);
+	await confirm.getByRole('button', { name: 'Delete folder and 2 pages' }).click();
+	await expect(folders).toHaveCount(0);
+	await expect(list.getByRole('button', { name: /^(Groceries|Taxes)/ })).toHaveCount(0);
+});
+
+// Issue #53: Vim mode in the editor, and a Keyboard shortcuts page.
+test('Vim mode edits with normal-mode keys and Escape stays in the editor', async ({ page }) => {
+	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
+	await page.mouse.move(400, 20);
+	await page.getByRole('button', { name: 'Open editor settings' }).click();
+	await page.getByRole('button', { name: 'Vim mode off' }).click();
+	await editor.click();
+	await expect(page.locator('.vim-mode')).toHaveText('NORMAL');
+
+	// Normal-mode keys type nothing.
+	await page.keyboard.type('x');
+	await page.keyboard.type('ihello world');
+	await expect(page.locator('.vim-mode')).toHaveText('-- INSERT --');
+	await page.keyboard.press('Escape');
+	await expect(page.locator('.vim-mode')).toHaveText('NORMAL');
+	await expect(editor).toBeFocused();
+	await expect(editor).toHaveText('hello world');
+	await page.keyboard.type('0dw');
+	await expect(editor).toHaveText('world');
+	await page.keyboard.type('u');
+	await expect(editor).toHaveText('hello world');
+});
+
+test('Vim shows relative line numbers and plays macros', async ({ page }) => {
+	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
+	const numbers = page.locator('.line-numbers span');
+	await page.mouse.move(400, 20);
+	await page.getByRole('button', { name: 'Open editor settings' }).click();
+	await page.getByRole('button', { name: 'Vim mode off' }).click();
+	await editor.click();
+	await page.keyboard.type('ione');
+	await page.keyboard.press('Enter');
+	await page.keyboard.type('two');
+	await page.keyboard.press('Enter');
+	await page.keyboard.type('three');
+	await page.keyboard.press('Escape');
+	await expect(numbers).toHaveText(['2', '1', '3']);
+	await page.keyboard.type('gg');
+	await expect(numbers).toHaveText(['1', '1', '2']);
+
+	await page.keyboard.type('qaA!');
+	await expect(page.locator('.vim-mode')).toHaveText('-- INSERT -- recording @a');
+	await page.keyboard.press('Escape');
+	await page.keyboard.type('jq2@a');
+	await expect(editor).toHaveText('one!two!three!');
+	await expect(page.locator('.vim-mode')).toHaveText('NORMAL');
+});
+
+test('a shortcut can be rebound on the Keyboard shortcuts page', async ({ page }) => {
+	await page.mouse.move(400, 20);
+	await page.getByRole('button', { name: 'Open editor settings' }).click();
+	await page.getByRole('button', { name: 'Keyboard shortcuts' }).click();
+	const dialog = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+	await dialog.getByRole('button', { name: /^Search pages: Ctrl\+K/ }).click();
+	await page.keyboard.press('Control+j');
+	await expect(dialog.getByRole('button', { name: /^Search pages: Ctrl\+J/ })).toBeVisible();
+	await dialog.getByRole('button', { name: 'Done' }).click();
+	await expect(dialog).toHaveCount(0);
+
+	await page.keyboard.press('Control+j');
+	await expect(page.getByRole('dialog', { name: 'Search pages' })).toBeVisible();
+});

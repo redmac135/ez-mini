@@ -7,8 +7,12 @@
  * 3. Stress majorization places people so screen distances match targets, weighting near pairs
  *    most (w = 1/d²). It starts from classical MDS, so the same network always draws the same way.
  * 4. After an edit it starts from the old picture with a pull back to each old spot, so nothing
- *    reshuffles. A fresh layout ("Tidy") starts from scratch.
+ *    reshuffles. It also tries a fresh layout turned to match the old picture; when that fits the
+ *    ties clearly better (an edit left someone stuck on the wrong side), it moves there instead.
+ *    A fresh layout ("Tidy") starts from scratch.
  * 5. Tension is a one-sided minimum distance.
+ * 5b. Nobody sits inside a group they're not in: each outsider keeps a one-sided minimum distance
+ *    from the hull of the group's members, and the members nearest them make way too.
  * 6. Separate circles are laid out on their own and packed; people with no ties sit in a row.
  * 7. Name labels are pushed apart until none overlap.
  */
@@ -23,6 +27,9 @@ export const CLOSENESS_LENGTH: Record<Exclude<Closeness, -1>, number> = {
 };
 const GROUP_LENGTH = 1.3;
 export const TENSION_MIN = 2.6;
+/** How far (in units) an outsider stays from the hull of a group's members. */
+export const OUTSIDE_MIN = 0.8;
+const OUTSIDE_WEIGHT = 8;
 
 type Edge = [to: number, length: number];
 interface Graph {
@@ -31,6 +38,7 @@ interface Graph {
 	n: number;
 	adj: Edge[][];
 	tension: Array<[number, number]>;
+	groups: number[][];
 }
 
 export function hash(text: string) {
@@ -70,11 +78,17 @@ function buildGraph(net: Network, withGroups = true): Graph {
 		const existing = lengths.get(key);
 		if (existing === undefined || length < existing) lengths.set(key, length);
 	}
+	const groups: number[][] = [];
 	if (withGroups) {
 		for (const group of net.groups) {
-			const members = group.members
-				.map((id) => index.get(id))
-				.filter((value): value is number => value !== undefined);
+			const members = [
+				...new Set(
+					group.members
+						.map((id) => index.get(id))
+						.filter((value): value is number => value !== undefined)
+				)
+			];
+			if (members.length) groups.push(members);
 			for (let a = 0; a < members.length; a++) {
 				for (let b = a + 1; b < members.length; b++) {
 					const key = pairKey(members[a]!, members[b]!);
@@ -88,7 +102,7 @@ function buildGraph(net: Network, withGroups = true): Graph {
 		adj[i]!.push([j, length]);
 		adj[j]!.push([i, length]);
 	}
-	return { ids, index, n, adj, tension };
+	return { ids, index, n, adj, tension, groups };
 }
 
 function allPairs(graph: Graph) {
@@ -203,6 +217,129 @@ function classicalMDS(nodes: number[], D: Float64Array[]): Vec[] {
 	return nodes.map((_, i) => [e1.v[i]! * s1, e2.v[i]! * s2]);
 }
 
+function hull2(points: Vec[]): Vec[] {
+	const p = [...points].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+	if (p.length < 3) return p;
+	const cross = (o: Vec, a: Vec, b: Vec) =>
+		(a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+	const lower: Vec[] = [];
+	const upper: Vec[] = [];
+	for (const pt of p) {
+		while (lower.length >= 2 && cross(lower.at(-2)!, lower.at(-1)!, pt) <= 1e-12) lower.pop();
+		lower.push(pt);
+	}
+	for (let i = p.length - 1; i >= 0; i--) {
+		const pt = p[i]!;
+		while (upper.length >= 2 && cross(upper.at(-2)!, upper.at(-1)!, pt) <= 1e-12) upper.pop();
+		upper.push(pt);
+	}
+	upper.pop();
+	lower.pop();
+	return lower.concat(upper);
+}
+
+/**
+ * How far a point is from a convex polygon (negative inside), the nearest point on its edge, and
+ * which corners that point lies between (as indexes into the polygon, with the share of each).
+ */
+export function hullDistance(v: Vec, hull: Vec[]) {
+	if (hull.length === 1) {
+		const d = Math.hypot(v[0] - hull[0]![0], v[1] - hull[0]![1]);
+		return { d, c: hull[0]!, a: 0, b: 0, t: 0 };
+	}
+	let best = { d: Infinity, c: hull[0]!, a: 0, b: 0, t: 0 };
+	const edges = hull.length === 2 ? 1 : hull.length;
+	for (let i = 0; i < edges; i++) {
+		const j = (i + 1) % hull.length;
+		const p = hull[i]!;
+		const q = hull[j]!;
+		const vx = q[0] - p[0];
+		const vy = q[1] - p[1];
+		const l = vx * vx + vy * vy;
+		const t = l ? Math.max(0, Math.min(1, ((v[0] - p[0]) * vx + (v[1] - p[1]) * vy) / l)) : 0;
+		const c: Vec = [p[0] + t * vx, p[1] + t * vy];
+		const d = Math.hypot(v[0] - c[0], v[1] - c[1]);
+		if (d < best.d) best = { d, c, a: i, b: j, t };
+	}
+	if (hull.length >= 3) {
+		let inside = true;
+		for (let i = 0; i < hull.length && inside; i++) {
+			const p = hull[i]!;
+			const q = hull[(i + 1) % hull.length]!;
+			if ((q[0] - p[0]) * (v[1] - p[1]) - (q[1] - p[1]) * (v[0] - p[0]) < 0) inside = false;
+		}
+		if (inside) best.d = -best.d;
+	}
+	return best;
+}
+
+type Push = { node: number; x: number; y: number; w: number };
+
+/** Every outsider too near a group, and where it and the nearest members should go. */
+function outsiderPushes(
+	X: Vec[],
+	groups: number[][],
+	m: number
+): { pushes: Push[]; penalty: number } {
+	const pushes: Push[] = [];
+	let penalty = 0;
+	for (const members of groups) {
+		const inGroup = new Set(members);
+		const corners = hull2(members.map((i) => X[i]!));
+		const owner = corners.map((pt) => members.find((i) => X[i] === pt) ?? members[0]!);
+		const w = OUTSIDE_WEIGHT / (OUTSIDE_MIN * OUTSIDE_MIN);
+		for (let v = 0; v < m; v++) {
+			if (inGroup.has(v)) continue;
+			const hit = hullDistance(X[v]!, corners);
+			if (hit.d >= OUTSIDE_MIN) continue;
+			penalty += w * (OUTSIDE_MIN - hit.d) ** 2;
+			let ux = X[v]![0] - hit.c[0];
+			let uy = X[v]![1] - hit.c[1];
+			let len = Math.hypot(ux, uy);
+			if (hit.d < 0) {
+				ux = -ux;
+				uy = -uy;
+			}
+			if (len < 1e-9) {
+				// On the edge: step out from the middle of the group.
+				const cx = corners.reduce((s, p) => s + p[0], 0) / corners.length;
+				const cy = corners.reduce((s, p) => s + p[1], 0) / corners.length;
+				ux = X[v]![0] - cx;
+				uy = X[v]![1] - cy;
+				len = Math.hypot(ux, uy);
+				if (len < 1e-9) {
+					ux = 1;
+					uy = 0;
+					len = 1;
+				}
+			} else len = Math.hypot(ux, uy);
+			ux /= len;
+			uy /= len;
+			const gap = OUTSIDE_MIN - hit.d;
+			// The outsider takes most of the step; the members either side of it take the rest.
+			pushes.push({ node: v, x: X[v]![0] + ux * gap * 0.7, y: X[v]![1] + uy * gap * 0.7, w });
+			const ends: Array<[number, number]> =
+				hit.a === hit.b
+					? [[hit.a, 1]]
+					: [
+							[hit.a, 1 - hit.t],
+							[hit.b, hit.t]
+						];
+			for (const [corner, share] of ends) {
+				if (share <= 0) continue;
+				const node = owner[corner]!;
+				pushes.push({
+					node,
+					x: X[node]![0] - ux * gap * 0.3,
+					y: X[node]![1] - uy * gap * 0.3,
+					w: w * share
+				});
+			}
+		}
+	}
+	return { pushes, penalty };
+}
+
 type Anchor = { x: number; y: number; w: number };
 
 function stressLayout(
@@ -223,6 +360,11 @@ function stressLayout(
 		const j = local.get(b);
 		if (i !== undefined && j !== undefined) tense.add(pairKey(i, j));
 	}
+	const groups = graph.groups
+		.map((members) =>
+			members.map((v) => local.get(v)).filter((value): value is number => value !== undefined)
+		)
+		.filter((members) => members.length > 0 && members.length < m);
 	const T: Float64Array[] = [];
 	const W: Float64Array[] = [];
 	for (let i = 0; i < m; i++) {
@@ -248,10 +390,14 @@ function stressLayout(
 				s += W[i]![j]! * (dist - T[i]![j]!) ** 2;
 			}
 		}
-		return s;
+		return s + (groups.length ? outsiderPushes(X, groups, m).penalty : 0);
 	};
 	let previous = stress();
 	for (let step = 0; step < iterations; step++) {
+		const byNode: Push[][] = Array.from({ length: m }, () => []);
+		if (groups.length) {
+			for (const push of outsiderPushes(X, groups, m).pushes) byNode[push.node]!.push(push);
+		}
 		for (let i = 0; i < m; i++) {
 			let sx = 0;
 			let sy = 0;
@@ -268,6 +414,11 @@ function stressLayout(
 				sy += w * (X[j]![1] + (target * dy) / dist);
 				sw += w;
 			}
+			for (const push of byNode[i]!) {
+				sx += push.w * push.x;
+				sy += push.w * push.y;
+				sw += push.w;
+			}
 			const anchor = anchors?.[i];
 			if (anchor) {
 				sx += anchor.w * anchor.x;
@@ -277,12 +428,64 @@ function stressLayout(
 			if (sw > 0) X[i] = [sx / sw, sy / sw];
 		}
 		const current = stress();
-		const settled = Math.abs(previous - current) / (previous || 1) < 1e-6;
+		const settled = Math.abs(previous - current) / (previous || 1) < 1e-4;
 		previous = current;
 		if (settled) break;
 	}
 	return { X, stress: previous };
 }
+
+/** Turns, flips and shifts `from` to sit as close as it can to `to` (same size). */
+function alignTo(from: Vec[], to: Array<Vec | null>): Vec[] {
+	const pairs = from
+		.map((p, i) => [p, to[i]] as const)
+		.filter((pair): pair is [Vec, Vec] => !!pair[1]);
+	if (!pairs.length) return from;
+	const ca: Vec = [0, 0];
+	const cb: Vec = [0, 0];
+	for (const [a, b] of pairs) {
+		ca[0] += a[0] / pairs.length;
+		ca[1] += a[1] / pairs.length;
+		cb[0] += b[0] / pairs.length;
+		cb[1] += b[1] / pairs.length;
+	}
+	let best: { flip: number; c: number; s: number; err: number } | null = null;
+	for (const flip of [1, -1]) {
+		let dot = 0;
+		let cross = 0;
+		for (const [a, b] of pairs) {
+			const ax = a[0] - ca[0];
+			const ay = (a[1] - ca[1]) * flip;
+			const bx = b[0] - cb[0];
+			const by = b[1] - cb[1];
+			dot += ax * bx + ay * by;
+			cross += ax * by - ay * bx;
+		}
+		const angle = Math.atan2(cross, dot);
+		const c = Math.cos(angle);
+		const s = Math.sin(angle);
+		let err = 0;
+		for (const [a, b] of pairs) {
+			const ax = a[0] - ca[0];
+			const ay = (a[1] - ca[1]) * flip;
+			err += (ax * c - ay * s + cb[0] - b[0]) ** 2 + (ax * s + ay * c + cb[1] - b[1]) ** 2;
+		}
+		if (!best || err < best.err) best = { flip, c, s, err };
+	}
+	const { flip, c, s } = best!;
+	return from.map(([x, y]) => {
+		const ax = x - ca[0];
+		const ay = (y - ca[1]) * flip;
+		return [ax * c - ay * s + cb[0], ax * s + ay * c + cb[1]];
+	});
+}
+
+/**
+ * An edit moves people to a fresh arrangement only when it fits the ties much better (cost below
+ * RETHINK_GAIN of keeping), counting each move away from an old spot at RETHINK_MOVE of the pull.
+ */
+const RETHINK_GAIN = 0.7;
+const RETHINK_MOVE = 0.25;
 
 function normalizeRotation(X: Vec[]): Vec[] {
 	const m = X.length;
@@ -394,11 +597,13 @@ export function layout(net: Network, options: LayoutOptions = {}) {
 		}
 		let start: Vec[];
 		let anchors: Array<Anchor | undefined> | null = null;
+		let oldSpots: Array<Vec | null> = [];
 		if (previous && known >= Math.max(1, Math.ceil(nodes.length / 2))) {
 			const startOrNull: Array<Vec | null> = nodes.map((v) => {
 				const p = previous[graph.ids[v]!];
 				return p ? [p.x / UNIT, p.y / UNIT] : null;
 			});
+			oldSpots = [...startOrNull];
 			anchors = nodes.map((v) => {
 				const id = graph.ids[v]!;
 				const pin = pinned[id];
@@ -438,7 +643,38 @@ export function layout(net: Network, options: LayoutOptions = {}) {
 		} else {
 			start = normalizeRotation(classicalMDS(nodes, D));
 		}
-		const result = stressLayout(nodes, D, graph, start, anchors, iterations);
+		let result = stressLayout(nodes, D, graph, start, anchors, iterations);
+		const dragging = nodes.some((v) => pinned[graph.ids[v]!]);
+		if (anchors && !dragging && nodes.length >= 3 && nodes.length <= 150) {
+			// An edit can leave someone stuck where the old picture had them. Try the fresh shape,
+			// turned to match the old picture and loosely held to it, and keep it if it fits clearly better.
+			const fresh = stressLayout(
+				nodes,
+				D,
+				graph,
+				normalizeRotation(classicalMDS(nodes, D)),
+				null,
+				iterations
+			);
+			const loose = anchors.map((a) => (a ? { ...a, w: a.w * 0.1 } : a));
+			const rethought = stressLayout(
+				nodes,
+				D,
+				graph,
+				alignTo(fresh.X, oldSpots),
+				loose,
+				iterations
+			);
+			// Count how far each would move people from where they were.
+			const moved = (X: Vec[]) =>
+				X.reduce((sum, [x, y], i) => {
+					const a = anchors![i];
+					return a ? sum + a.w * ((x - a.x) ** 2 + (y - a.y) ** 2) : sum;
+				}, 0);
+			const keepCost = result.stress + RETHINK_MOVE * moved(result.X);
+			const rethinkCost = rethought.stress + RETHINK_MOVE * moved(rethought.X);
+			if (rethinkCost < keepCost * RETHINK_GAIN) result = rethought;
+		}
 		totalStress += result.stress;
 		const X = anchors ? result.X : normalizeRotation(result.X);
 		parts.push({

@@ -348,17 +348,17 @@
 	}
 
 	.shape {
-		fill: var(--dt-line);
-		fill-opacity: 0.035;
+		fill: none;
 		stroke: var(--dt-line);
-		stroke-opacity: 0.3;
+		stroke-opacity: 0.4;
 		stroke-width: 1;
+		stroke-linejoin: round;
 		transition: opacity var(--duration-fast, 0.15s);
 	}
 
 	.shape.focused {
-		fill-opacity: 0.08;
-		stroke-opacity: 0.6;
+		stroke-opacity: 0.75;
+		stroke-width: 1.5;
 	}
 
 	.suggestion {

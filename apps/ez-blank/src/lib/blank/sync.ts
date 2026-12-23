@@ -1,5 +1,17 @@
 import * as Y from 'yjs';
 import { fromBase64, toBase64 } from './doc';
+import {
+	FOLDERS_KEY,
+	folderLock,
+	mergeRemote,
+	pendingFolders,
+	pendingPlacements,
+	readFolderState,
+	toRemoteFolder,
+	toRemotePlacement,
+	type RemoteFolder,
+	type RemotePlacement
+} from './folders';
 import type { LocalStore, PageAccess, PageLink, PageMeta } from './local-store';
 import type { Locks } from './locks';
 import type { TabBus, TabMessage } from './tab-bus';
@@ -61,6 +73,15 @@ export interface AccountApi extends DocApi {
 	feed(since: string | null, signal?: AbortSignal): Promise<{ pages: FeedPage[]; cursor: string }>;
 	shared(signal?: AbortSignal): Promise<{ pages: SharedFeedPage[] }>;
 	deletePage(pageId: string, signal?: AbortSignal): Promise<{ deleted: boolean }>;
+	/** The account's folders and filing (issue #52); optional so older test fakes still work. */
+	listFolders?(
+		since: string | null,
+		signal?: AbortSignal
+	): Promise<{ folders: RemoteFolder[]; placements: RemotePlacement[] }>;
+	putFolder?(
+		body: ReturnType<typeof toRemoteFolder> | ReturnType<typeof toRemotePlacement>,
+		signal?: AbortSignal
+	): Promise<unknown>;
 }
 
 export interface SyncState {
@@ -362,12 +383,46 @@ export class AccountSync {
 					await this.pullPage(meta.id);
 				}
 			});
+			if (api) await this.syncFolders(api);
 			const now = this.options.now?.() ?? Date.now();
 			this.options.lastPass?.write(now);
 			this.setState({ running: false, error: null, updateRequired: false, lastSyncedAt: now });
 		} catch (error) {
 			this.setState({ running: false });
 			throw error;
+		}
+	}
+
+	/**
+	 * Sends this device's folder changes and merges the server's (issue #52). Folders are a
+	 * view of the pages, so a failure here never stops pages from syncing; what was not sent
+	 * stays pending for the next pass.
+	 */
+	private async syncFolders(api: AccountApi) {
+		if (!api.listFolders || !api.putFolder) return;
+		const { store, locks } = this.options;
+		try {
+			const sent = readFolderState(await store.getSetting<unknown>(this.scope, FOLDERS_KEY));
+			for (const folder of pendingFolders(sent)) {
+				await api.putFolder(toRemoteFolder(folder), this.signal);
+			}
+			for (const placement of pendingPlacements(sent)) {
+				await api.putFolder(toRemotePlacement(placement), this.signal);
+			}
+			const remote = await api.listFolders(sent.cursor, this.signal);
+			if (!Array.isArray(remote?.folders) || !Array.isArray(remote?.placements)) return;
+			const changed = await locks.run(folderLock(this.scope), async () => {
+				// What another tab saved meanwhile is kept: a newer local change wins the merge.
+				const latest = readFolderState(await store.getSetting<unknown>(this.scope, FOLDERS_KEY));
+				const merged = mergeRemote(latest, remote);
+				if (JSON.stringify(merged) === JSON.stringify(latest)) return false;
+				await store.putSetting(this.scope, FOLDERS_KEY, merged);
+				return true;
+			});
+			if (changed) this.announce({ type: 'folders' });
+		} catch (error) {
+			if (status(error) === 401) throw error;
+			console.warn('Could not sync folders.', error);
 		}
 	}
 

@@ -12,7 +12,15 @@ import {
 	type ResolvedCursor,
 	type TextSelection
 } from './doc';
+import {
+	FOLDERS_KEY,
+	emptyFolders,
+	folderLock,
+	readFolderState,
+	type FolderState
+} from './folders';
 import type { LocalStore, PageAccess, PageLink, PageMeta, StoredPage } from './local-store';
+import type { Locks } from './locks';
 import type { TabBus, TabMessage } from './tab-bus';
 
 /**
@@ -58,6 +66,10 @@ export interface WorkspaceOptions {
 	onStored?(pageId: string): void;
 	/** The person edited a page here: the update, at once, before it is stored or sent. */
 	onLocalUpdate?(pageId: string, update: Uint8Array): void;
+	/** The person changed folders here, which sync should send. */
+	onFoldersChanged?(): void;
+	/** Orders this tab's folder changes with other tabs' and with sync's. */
+	locks?: Locks;
 	now?: () => string;
 }
 
@@ -88,6 +100,8 @@ export class Workspace {
 	saveFailed = false;
 	/** Reading this device's storage failed. */
 	loadFailed = false;
+	/** The account's folders and where its pages are filed (issue #52). */
+	folders: FolderState = emptyFolders();
 
 	private readonly options: WorkspaceOptions;
 	private readonly entries = new Map<string, Entry>();
@@ -159,6 +173,7 @@ export class Workspace {
 		for (const [id, entry] of this.entries) {
 			if (!seen.has(id) && !entry.draft) this.drop(id);
 		}
+		await this.loadFolders();
 		this.hydrated = true;
 		this.loadFailed = false;
 		this.emit();
@@ -512,6 +527,49 @@ export class Workspace {
 			case 'scope':
 				void this.refresh();
 				return;
+			case 'folders':
+				void this.loadFolders().then(() => this.emit());
+				return;
+		}
+	}
+
+	private async loadFolders() {
+		try {
+			const stored = await this.options.store.getSetting<unknown>(this.scope, FOLDERS_KEY);
+			if (!this.destroyed) this.folders = readFolderState(stored);
+		} catch {
+			// Folders are a view of the pages; without them every page shows unfiled.
+		}
+	}
+
+	/**
+	 * Changes the account's folders: at once in this tab, then on the device under the folder
+	 * lock, applied to what is stored so a change another tab or sync made in between is kept.
+	 */
+	async changeFolders(change: (state: FolderState, now: string) => FolderState) {
+		if (this.destroyed) return;
+		const now = this.now();
+		this.folders = change(this.folders, now);
+		this.emit();
+		const save = async () => {
+			const stored = readFolderState(
+				await this.options.store.getSetting<unknown>(this.scope, FOLDERS_KEY)
+			);
+			const next = change(stored, now);
+			await this.options.store.putSetting(this.scope, FOLDERS_KEY, next);
+			return next;
+		};
+		try {
+			const next = this.options.locks
+				? await this.options.locks.run(folderLock(this.scope), save)
+				: await save();
+			if (this.destroyed) return;
+			this.folders = next;
+			this.emit();
+			this.options.bus.post({ type: 'folders', scope: this.scope, from: this.options.tabId });
+			this.options.onFoldersChanged?.();
+		} catch (error) {
+			console.error('Could not save folders on this device.', error);
 		}
 	}
 

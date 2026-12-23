@@ -789,6 +789,11 @@ test('recipient can read, gains edit access, and loses the cached page after rev
 	const sync = () => page.keyboard.press('Control+Shift+s');
 	await expect(async () => {
 		await openPages(page);
+		// A page shared with you is listed under Shared with me (issue #52).
+		await page
+			.getByRole('button', { name: /^Shared with me/ })
+			.click({ timeout: 1000 })
+			.catch(() => {});
 		await page.getByRole('button', { name: /Trip plans.*View only/ }).click({ timeout: 1000 });
 	}).toPass({ timeout: 20000 });
 	await expect(editor).toHaveText(note.content);

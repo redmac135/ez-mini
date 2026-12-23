@@ -76,11 +76,12 @@ async function typeAtStart(page: Page, value: string) {
 
 async function selectPageNamed(page: Page, name: RegExp | string) {
 	await openPages(page);
-	await page
-		.getByRole('navigation', { name: 'Page tabs' })
-		.getByRole('button', { name })
-		.first()
-		.click();
+	const target = page.getByRole('navigation', { name: 'Page tabs' }).getByRole('button', { name });
+	// A page shared with you is listed under Shared with me (issue #52).
+	if (!(await target.first().isVisible())) {
+		await page.getByRole('button', { name: /^Shared with me/ }).click();
+	}
+	await target.first().click();
 }
 
 test('tabs of one browser type into one page together, keep every character, and show each other’s carets', async ({
