@@ -6,6 +6,7 @@ export {
 	type EditorDocument
 } from './basic/parser';
 export type { BlockNode, InlineNode } from './basic/ast';
+export { LiveDocument, diffText, type DocumentStats, type TextEdit } from './basic/live-document';
 export { renderExportContent, type ExportMode } from './basic/export';
 export type { EditorState } from './basic/history';
 export type { RemoteCursor } from './basic/remote-cursors';

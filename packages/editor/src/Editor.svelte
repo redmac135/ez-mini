@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
-	import { buildDocument, type EditorDocument } from './basic/parser';
-	import { reindexLineElements, syncEditorDom } from './basic/dom';
+	import { LiveDocument, type DocLine, type TextEdit } from './basic/live-document';
 	import { extractText, getTextOffset, restoreTextOffset } from './basic/selection';
 	import { cutSelection, pasteText, writeSelectionToClipboard } from './basic/clipboard';
 	import {
@@ -31,8 +30,14 @@
 	type Props = {
 		initialState?: EditorState;
 		placeholder?: string;
-		onChange?: (state: EditorState) => void;
-		onDocumentChange?: (document: EditorDocument) => void;
+		/**
+		 * The text and caret after each change. `edit` is the span this change replaced, in the
+		 * text before it, when the editor knows it, so the host can apply it without comparing
+		 * whole texts; null for a caret move or when several edits are reported at once.
+		 */
+		onChange?: (state: EditorState, edit: TextEdit | null) => void;
+		/** The page as the editor holds it: its counts, and its parsed blocks for exports. */
+		onDocumentChange?: (document: LiveDocument) => void;
 		onFocusChange?: (focused: boolean) => void;
 		spellcheckEnabled?: boolean;
 		readOnly?: boolean;
@@ -93,7 +98,15 @@
 	let text = $state('');
 	let selectionStart = $state(0);
 	let selectionEnd = $state(0);
-	let documentModel: EditorDocument = buildDocument('');
+	let doc = new LiveDocument('');
+	/** The span the text changed by since the host was last told; null when it is not one span. */
+	let unreported: TextEdit | null | undefined;
+	/** A native edit the editor could not follow line by line: the next draw redraws every line. */
+	let redrawAll = false;
+	/** The browser's own changes to the text, read after a native edit. */
+	let mutations: MutationObserver | null = null;
+	/** Renumbering a list reads only the lines of that list. */
+	const listContext = { regionStart: (offset: number) => doc.regionStart(offset) };
 	let editor: HTMLDivElement;
 	let container: HTMLDivElement;
 	let editorHistory: EditorHistory;
@@ -139,38 +152,54 @@
 		'deleteCompositionText'
 	];
 
+	/** Notes the span an edit replaced, to report with the next change. */
+	function noteEdit(edit: TextEdit | null) {
+		if (!edit) return;
+		unreported = unreported === undefined ? edit : null;
+	}
+
+	/** Our own DOM changes are not native edits; the observer forgets them. */
+	function forgetMutations() {
+		mutations?.takeRecords();
+	}
+
+	/**
+	 * Moves the editor to `nextText`. Only the lines the change touches are re-read and redrawn.
+	 */
 	function commitText(
 		nextText: string,
 		nextSelectionStart?: number,
 		nextSelectionEnd?: number,
 		restoreSelection = true
 	) {
-		const previousDocument = documentModel;
-		const nextDocument = buildDocument(nextText);
+		noteEdit(doc.setText(nextText));
+		text = doc.text;
+		onDocumentChange(doc);
+		hydrateImages(doc.created);
+		forgetMutations();
 
-		text = nextDocument.text;
-		documentModel = nextDocument;
-		onDocumentChange(nextDocument);
-		syncEditorDom(editor, previousDocument, nextDocument);
-		hydrateImages();
-
-		const start = Math.max(0, Math.min(nextSelectionStart ?? 0, nextDocument.text.length));
-		const end = Math.max(0, Math.min(nextSelectionEnd ?? start, nextDocument.text.length));
+		const start = Math.max(0, Math.min(nextSelectionStart ?? 0, text.length));
+		const end = Math.max(0, Math.min(nextSelectionEnd ?? start, text.length));
 		selectionStart = start;
 		selectionEnd = end;
-		if (restoreSelection) restoreTextOffset(editor, documentModel, start, end);
+		if (restoreSelection) restoreTextOffset(editor, doc, start, end);
 	}
 
 	function applyState(state: EditorState, forceRerender = false, restoreSelection = true) {
 		if (forceRerender) {
-			const nextDocument = buildDocument(state.text);
-			text = nextDocument.text;
-			documentModel = nextDocument;
-			onDocumentChange(nextDocument);
-			syncEditorDom(editor, null, nextDocument);
-			hydrateImages();
+			// Draws the page from scratch: once when the editor opens, or after a native edit it
+			// could not follow line by line.
+			const previous = doc.text;
+			doc = new LiveDocument(state.text);
+			doc.mount(editor);
+			if (doc.text !== previous) unreported = null;
+			text = doc.text;
+			redrawAll = false;
+			onDocumentChange(doc);
+			hydrateImages(doc.created);
+			forgetMutations();
 			if (restoreSelection) {
-				restoreTextOffset(editor, documentModel, state.selectionStart, state.selectionEnd);
+				restoreTextOffset(editor, doc, state.selectionStart, state.selectionEnd);
 			}
 			return;
 		}
@@ -184,7 +213,9 @@
 		// The host holds newer text than the editor; reporting ours would erase it.
 		if (composition?.external) return;
 		const state = { text, selectionStart, selectionEnd };
-		onChange(state);
+		const edit = unreported ?? null;
+		unreported = undefined;
+		onChange(state, edit);
 		updateLinkMenu();
 	}
 
@@ -300,7 +331,7 @@
 	}
 
 	function runVim(input: VimKey) {
-		const { start, end } = getTextOffset(editor, documentModel);
+		const { start, end } = getTextOffset(editor, doc);
 		const before = vim.register;
 		const result = handleVimInput(vim, input, text, { start, end });
 		vim = result.vim;
@@ -316,7 +347,7 @@
 			}
 			applyControlledEdit(result.change.text, result.change.start, result.change.end);
 		} else if (result.select) {
-			restoreTextOffset(editor, documentModel, result.select.start, result.select.end);
+			restoreTextOffset(editor, doc, result.select.start, result.select.end);
 			emitState(result.select.start, result.select.end);
 		}
 		if (result.action === 'undo') editorHistory.undo();
@@ -325,29 +356,44 @@
 		return true;
 	}
 
-	/** Relative line numbers: the caret's line shows its own number, the rest count from it. */
+	/**
+	 * Relative line numbers: the caret's line shows its own number, the rest count from it. Only
+	 * the lines on screen are measured: the first is found by halving the page, so a long page
+	 * costs a few measurements more, not one per line.
+	 */
 	function measureLineNumbers() {
 		if (!showVim || !editor || !container) return [];
 		const visual = vim.mode === 'visual' || vim.mode === 'visual-line';
 		const caret = visual ? vim.head : selectionStart;
-		let current = 0;
-		for (let index = text.indexOf('\n'); index !== -1 && index < caret; ) {
-			current += 1;
-			index = text.indexOf('\n', index + 1);
-		}
+		const current = doc.at(Math.min(caret, text.length)).index;
 		const origin = container.getBoundingClientRect();
-		const lines = Array.from(editor.querySelectorAll<HTMLElement>('.line'));
-		return lines.map((line, index) => {
+		const viewBottom = window.innerHeight;
+		const rectOf = (index: number) => doc.tree.get(index).element?.getBoundingClientRect() ?? null;
+		// The first line that ends below the top of the window.
+		let low = 0;
+		let high = doc.tree.count - 1;
+		while (low < high) {
+			const middle = (low + high) >> 1;
+			const rect = rectOf(middle);
+			if (rect && rect.bottom < 0) low = middle + 1;
+			else high = middle;
+		}
+		const numbers: { top: number; height: number; label: string; current: boolean }[] = [];
+		for (let index = low; index < doc.tree.count; index += 1) {
+			const line = doc.tree.get(index).element;
+			if (!line) continue;
 			const rect = line.getBoundingClientRect();
+			if (rect.top > viewBottom) break;
 			// The number sits beside the line's first row, which a heading makes taller.
 			const lineHeight = Number.parseFloat(getComputedStyle(line).lineHeight) || rect.height;
-			return {
+			numbers.push({
 				top: rect.top - origin.top,
 				height: Math.min(rect.height, lineHeight),
 				label: String(index === current ? index + 1 : Math.abs(index - current)),
 				current: index === current
-			};
-		});
+			});
+		}
+		return numbers;
 	}
 
 	/** A click or drag ends a visual selection Vim was tracking; the browser's selection wins. */
@@ -367,7 +413,7 @@
 
 	function reportSelection() {
 		if (!editor) return;
-		const { start, end } = getTextOffset(editor, documentModel);
+		const { start, end } = getTextOffset(editor, doc);
 		emitState(start, end);
 	}
 
@@ -383,6 +429,8 @@
 		// while someone is typing in another field, such as the page title.
 		const focused = editor.contains(document.activeElement);
 		commitText(state.text, state.selectionStart, state.selectionEnd, focused);
+		// The host already holds this text; it is not an edit of ours to report.
+		unreported = undefined;
 	}
 
 	function onFocusIn() {
@@ -397,31 +445,80 @@
 
 	function onCopy(event: ClipboardEvent) {
 		event.preventDefault();
-		const { start, end } = getTextOffset(editor, documentModel);
-		writeSelectionToClipboard(event.clipboardData, text, documentModel, { start, end });
-	}
-
-	/** Updates the model after the browser edited the text itself, leaving that text alone. */
-	function readNativeEdit(): EditorState {
-		reindexLineElements(editor);
-		documentModel = buildDocument(extractText(editor));
-		text = documentModel.text;
-		const { start, end } = getTextOffset(editor, documentModel);
-		return { text, selectionStart: start, selectionEnd: end };
+		const { start, end } = getTextOffset(editor, doc);
+		writeSelectionToClipboard(event.clipboardData, text, doc, { start, end });
 	}
 
 	/**
-	 * Redraws the whole document. A native edit can leave the DOM unlike the previous model
-	 * (merged or cloned lines), so it cannot be patched line by line.
+	 * Updates the model after the browser edited the text itself, leaving that text alone. The
+	 * observer says which lines the browser changed, and only those are read again. A change it
+	 * cannot place on a line, such as lines merged, split or added, re-reads the whole page.
+	 */
+	function readNativeEdit(): EditorState {
+		const records = mutations?.takeRecords() ?? [];
+		if (redrawAll || !mutations || !readChangedLines(records)) {
+			redrawAll = true;
+			const previous = doc.text;
+			doc = new LiveDocument(extractText(editor));
+			if (!doc.adopt(editor)) doc.mount(editor);
+			if (doc.text !== previous) unreported = null;
+		}
+		text = doc.text;
+		const { start, end } = getTextOffset(editor, doc);
+		return { text, selectionStart: start, selectionEnd: end };
+	}
+
+	/** Reads again the lines the browser changed. False when a change is not inside one line. */
+	function readChangedLines(records: MutationRecord[]) {
+		// A native edit touches a line or two, so a list is enough.
+		const changed: DocLine[] = [];
+		for (const record of records) {
+			if (record.target === editor) return false;
+			const target = record.target instanceof Element ? record.target : record.target.parentElement;
+			const element = target?.closest('.line') ?? null;
+			const line = doc.lineOf(element);
+			if (!line || element?.parentNode !== editor) return false;
+			if (!changed.includes(line)) changed.push(line);
+		}
+		// Bottom to top, so the lines above each one keep their place.
+		const ordered = changed
+			.map((line) => ({ line, start: doc.startOf(line) }))
+			.sort((left, right) => right.start - left.start);
+		for (const { line, start } of ordered) {
+			const next = line.element?.textContent ?? '';
+			if (next.includes('\n')) return false;
+			if (next === line.text) continue;
+			const edit = { from: start, to: start + line.text.length, insert: next };
+			doc.apply(edit, { draw: false });
+			noteEdit(edit);
+		}
+		return true;
+	}
+
+	/**
+	 * Draws the lines a native edit changed, as the browser left them unlike our drawing. An edit
+	 * that could not be followed line by line redraws the page.
 	 */
 	function renderNativeEdit(state: EditorState) {
-		applyState(state, true, editor.contains(document.activeElement));
+		const focused = editor.contains(document.activeElement);
+		if (redrawAll) {
+			applyState(state, true, focused);
+		} else {
+			doc.redrawStale();
+			hydrateImages(doc.created);
+			forgetMutations();
+			if (state.text !== doc.text) {
+				commitText(state.text, state.selectionStart, state.selectionEnd, focused);
+			} else if (focused) {
+				restoreTextOffset(editor, doc, state.selectionStart, state.selectionEnd);
+			}
+		}
 		emitState(state.selectionStart, state.selectionEnd);
 	}
 
 	function beginComposition() {
 		if (readOnly || composition) return;
-		const { start, end } = getTextOffset(editor, documentModel);
+		const { start, end } = getTextOffset(editor, doc);
 		composition = { before: { text, selectionStart: start, selectionEnd: end }, external: null };
 		lastEditType = null;
 	}
@@ -451,8 +548,8 @@
 	function onCut(event: ClipboardEvent) {
 		event.preventDefault();
 		finishComposition();
-		const { start, end } = getTextOffset(editor, documentModel);
-		writeSelectionToClipboard(event.clipboardData, text, documentModel, { start, end });
+		const { start, end } = getTextOffset(editor, doc);
+		writeSelectionToClipboard(event.clipboardData, text, doc, { start, end });
 		if (readOnly) return;
 		editorHistory.push({ text, selectionStart: start, selectionEnd: end });
 		const change = cutSelection(text, { start, end });
@@ -460,10 +557,19 @@
 		emitState(change.selectionStart, change.selectionEnd);
 	}
 
-	/** Asks the host for each picture line's URL once; lines re-rendered later ask again. */
-	function hydrateImages() {
+	/**
+	 * Asks the host for each picture line's URL once; lines re-rendered later ask again. Looks only
+	 * in the lines just drawn.
+	 */
+	function hydrateImages(lines: Iterable<HTMLElement>) {
 		if (!editor) return;
-		for (const image of editor.querySelectorAll<HTMLImageElement>('.image-frame img[data-src]')) {
+		const images: HTMLImageElement[] = [];
+		for (const line of lines) {
+			if (line.classList.contains('image')) {
+				images.push(...line.querySelectorAll<HTMLImageElement>('.image-frame img[data-src]'));
+			}
+		}
+		for (const image of images) {
 			if (image.dataset.state) continue;
 			const source = image.dataset.src ?? '';
 			if (!resolveImage) {
@@ -529,7 +635,7 @@
 		const pasted = event.clipboardData?.getData('text/plain') ?? '';
 		if (!pasted) return;
 
-		const { start, end } = getTextOffset(editor, documentModel);
+		const { start, end } = getTextOffset(editor, doc);
 		editorHistory.push({ text, selectionStart: start, selectionEnd: end });
 		const change = pasteText(text, { start, end }, pasted);
 		commitText(change.text, change.selectionStart, change.selectionEnd);
@@ -564,7 +670,7 @@
 			event.inputType === 'deleteContentBackward' || event.inputType === 'deleteContentForward';
 		const currentEditType: EditType = isTyping ? 'typing' : isDeleting ? 'deleting' : 'command';
 
-		const { start, end } = getTextOffset(editor, documentModel);
+		const { start, end } = getTextOffset(editor, doc);
 		const hasSelection = start !== end;
 		const shouldPush =
 			currentEditType === 'command' ||
@@ -588,14 +694,14 @@
 
 		if (event.inputType === 'deleteContentBackward') {
 			event.preventDefault();
-			const change = applyDeleteBackward(text, { start, end });
+			const change = applyDeleteBackward(text, { start, end }, listContext);
 			applyControlledEdit(change.text, change.selectionStart, change.selectionEnd);
 			return;
 		}
 
 		if (event.inputType === 'deleteContentForward') {
 			event.preventDefault();
-			const change = applyDeleteForward(text, { start, end });
+			const change = applyDeleteForward(text, { start, end }, listContext);
 			applyControlledEdit(change.text, change.selectionStart, change.selectionEnd);
 			return;
 		}
@@ -603,7 +709,7 @@
 		// Virtual keyboards and dictation can break a line without pressing Enter.
 		if (event.inputType === 'insertParagraph' || event.inputType === 'insertLineBreak') {
 			event.preventDefault();
-			const change = applyEnterKey(text, { start, end });
+			const change = applyEnterKey(text, { start, end }, listContext);
 			applyControlledEdit(change.text, change.selectionStart, change.selectionEnd);
 		}
 	}
@@ -617,7 +723,7 @@
 		// A drag move deletes, then inserts at a drop point held in the current DOM.
 		const dragging = inputType === 'deleteByDrag';
 		if (composition || isComposing || dragging) {
-			onDocumentChange(documentModel);
+			onDocumentChange(doc);
 			emitState(state.selectionStart, state.selectionEnd);
 			// The text may have been dragged out of the editor, with no insert to follow.
 			if (dragging) {
@@ -641,12 +747,12 @@
 			event.preventDefault();
 			return;
 		}
-		const { start, end } = getTextOffset(editor, documentModel);
+		const { start, end } = getTextOffset(editor, doc);
 
 		if (event.key === 'Tab' && !(event.ctrlKey || event.metaKey)) {
 			event.preventDefault();
 			editorHistory.push({ text, selectionStart: start, selectionEnd: end });
-			const change = applyTabKey(text, { start, end }, event.shiftKey);
+			const change = applyTabKey(text, { start, end }, event.shiftKey, listContext);
 			commitText(change.text, change.selectionStart, change.selectionEnd);
 			emitState(change.selectionStart, change.selectionEnd);
 			return;
@@ -655,7 +761,7 @@
 		if (event.key === 'Enter') {
 			event.preventDefault();
 			editorHistory.push({ text, selectionStart: start, selectionEnd: end });
-			const change = applyEnterKey(text, { start, end });
+			const change = applyEnterKey(text, { start, end }, listContext);
 			commitText(change.text, change.selectionStart, change.selectionEnd);
 			emitState(change.selectionStart, change.selectionEnd);
 			return;
@@ -679,7 +785,7 @@
 	onMount(() => {
 		editorHistory = new EditorHistory(
 			() => {
-				const { start, end } = getTextOffset(editor, documentModel);
+				const { start, end } = getTextOffset(editor, doc);
 				return { text, selectionStart: start, selectionEnd: end };
 			},
 			(state: EditorState) => {
@@ -691,15 +797,38 @@
 		editorHistory.push(initialState);
 		// Placing the selection in the text would also give the editor the caret.
 		applyState(initialState, true, autofocus);
+		// The host gave this text; it is not an edit to report back.
+		unreported = undefined;
 		mounted = true;
 		if (autofocus) editor.focus();
+
+		// The browser's own edits (typing through an input method, a drag) are read from here.
+		if (typeof MutationObserver !== 'undefined') {
+			mutations = new MutationObserver(() => {});
+			mutations.observe(editor, { childList: true, characterData: true, subtree: true });
+		}
 
 		// Text reflows when the editor resizes or fonts load; cursors follow it.
 		const relayout = () => (layoutVersion += 1);
 		const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(relayout);
 		observer?.observe(editor);
 		void document.fonts?.ready.then(relayout);
-		return () => observer?.disconnect();
+		// Line numbers are drawn for the lines on screen, so they follow scrolling.
+		let scrollFrame = 0;
+		const onScroll = () => {
+			if (!showVim || scrollFrame) return;
+			scrollFrame = requestAnimationFrame(() => {
+				scrollFrame = 0;
+				lineNumbers = measureLineNumbers();
+			});
+		};
+		document.addEventListener('scroll', onScroll, { capture: true, passive: true });
+		return () => {
+			observer?.disconnect();
+			mutations?.disconnect();
+			document.removeEventListener('scroll', onScroll, { capture: true });
+			if (scrollFrame) cancelAnimationFrame(scrollFrame);
+		};
 	});
 
 	// Turning Vim on starts in normal mode; turning it off leaves plain typing.
@@ -740,7 +869,7 @@
 		void layoutVersion;
 		if (!mounted) return;
 		untrack(() => {
-			measuredCursors = measureRemoteCursors(editor, container, documentModel, cursors);
+			measuredCursors = measureRemoteCursors(editor, container, doc, cursors);
 		});
 	});
 

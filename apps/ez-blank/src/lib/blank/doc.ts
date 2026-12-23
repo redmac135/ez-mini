@@ -53,8 +53,9 @@ export function newPageDoc(): Y.Doc {
 	return new Y.Doc({ gc: true });
 }
 
-export function readPageText(doc: Y.Doc): PageText {
-	const content = doc.getText(DOC_CONTENT).toString();
+/** The page's text and title. `known`, when given, is the text as already known. */
+export function readPageText(doc: Y.Doc, known: string | null = null): PageText {
+	const content = known ?? doc.getText(DOC_CONTENT).toString();
 	const customTitle = doc.getText(DOC_TITLE).toString().trim();
 	return { content, title: customTitle.slice(0, MAX_TITLE_LENGTH) || derivePageTitle(content) };
 }
@@ -62,6 +63,22 @@ export function readPageText(doc: Y.Doc): PageText {
 /** Records the editor's new text as this tab's edit. */
 export function setPageContent(doc: Y.Doc, content: string, origin: unknown) {
 	doc.transact(() => applyTextDiff(doc.getText(DOC_CONTENT), content), origin);
+}
+
+/**
+ * Records one replaced span of the page text as this tab's edit: what the editor reports after
+ * each input. Touches only that span, however long the page is.
+ */
+export function applyTextSpan(
+	doc: Y.Doc,
+	edit: { from: number; to: number; insert: string },
+	origin: unknown
+) {
+	const text = doc.getText(DOC_CONTENT);
+	doc.transact(() => {
+		if (edit.to > edit.from) text.delete(edit.from, edit.to - edit.from);
+		if (edit.insert) text.insert(edit.from, edit.insert);
+	}, origin);
 }
 
 /** Sets a custom title, or clears it when it matches the derived title. */

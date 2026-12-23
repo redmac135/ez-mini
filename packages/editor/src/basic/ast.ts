@@ -56,6 +56,9 @@ export interface CodeBlock {
 	language: string | null;
 	openFence: string;
 	closeFence: string | null;
+	/** The opening and closing fence lines as written. */
+	openLine: string;
+	closeLine: string | null;
 	lines: Array<{
 		range: SourceRange;
 		text: string;

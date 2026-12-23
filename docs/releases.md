@@ -6,6 +6,20 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 `pnpm release:check` fails when the newest section below does not match the code.
 
+## v0.2.17
+
+| Component          | Version                                                   |
+| ------------------ | --------------------------------------------------------- |
+| Apps               | 0.2.17                                                    |
+| API Worker         | 0.2.17                                                    |
+| Sync protocol      | 2 (oldest supported: 1)                                   |
+| Database migration | `20261225000000_blank_folders`                            |
+| Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1, ez-distance 1 |
+
+- blank and journey: the editor works only on the lines an edit touches. Typing on a long page, or after pasting a very large block, no longer re-reads, redraws and re-counts the whole page on every key, and the page document takes each edit as the span it changed.
+
+Deploy notes: no migration runs.
+
 ## v0.2.16
 
 | Component          | Version                                                   |

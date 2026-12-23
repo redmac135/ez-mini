@@ -1,4 +1,4 @@
-import type { EditorDocument } from './parser';
+import type { LiveDocument } from './live-document.ts';
 import { createTextRange, getLineElementAt } from './selection';
 
 /** A collaborator's selection in this editor's text. `end` is where their caret is. */
@@ -35,7 +35,7 @@ const FALLBACK_COLOR = '#6b7280';
 export function measureRemoteCursors(
 	editor: HTMLDivElement,
 	container: HTMLElement,
-	documentModel: EditorDocument,
+	doc: LiveDocument,
 	cursors: readonly RemoteCursor[]
 ): MeasuredRemoteCursor[] {
 	if (cursors.length === 0) return [];
@@ -48,11 +48,11 @@ export function measureRemoteCursors(
 	});
 	const measured: MeasuredRemoteCursor[] = [];
 	for (const cursor of cursors) {
-		const caret = caretBox(editor, documentModel, cursor.end);
+		const caret = caretBox(editor, doc, cursor.end);
 		if (!caret) continue;
 		const selection: Box[] = [];
 		if (cursor.start < cursor.end) {
-			const range = createTextRange(editor, documentModel, cursor.start, cursor.end);
+			const range = createTextRange(editor, doc, cursor.start, cursor.end);
 			for (const rect of range ? Array.from(range.getClientRects()) : []) {
 				if (rect.width > 0 && rect.height > 0) selection.push(relative(rect));
 			}
@@ -68,15 +68,15 @@ export function measureRemoteCursors(
 	return measured;
 }
 
-function caretBox(editor: HTMLDivElement, documentModel: EditorDocument, offset: number) {
-	const range = createTextRange(editor, documentModel, offset, offset);
+function caretBox(editor: HTMLDivElement, doc: LiveDocument, offset: number) {
+	const range = createTextRange(editor, doc, offset, offset);
 	const rects = range ? Array.from(range.getClientRects()) : [];
 	const rect = rects.at(-1) ?? range?.getBoundingClientRect();
 	if (rect && rect.height > 0) {
 		return { left: rect.left, top: rect.top, width: 0, height: rect.height };
 	}
 	// An empty line has no text to measure; use the start of the line itself.
-	const line = getLineElementAt(editor, documentModel, offset);
+	const line = getLineElementAt(doc, offset);
 	if (!line) return null;
 	const lineRect = line.getBoundingClientRect();
 	const style = getComputedStyle(line);

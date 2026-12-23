@@ -1,9 +1,13 @@
 export const UNTITLED_PAGE = 'Untitled';
 export const MAX_TITLE_LENGTH = 48;
 
+/**
+ * The title a page shows: its first meaningful line, without Markdown marks. Reads line by line
+ * from the top and stops at that line, so a long page is not split up to find it.
+ */
 export function derivePageTitle(content: string): string {
 	let inFence = false;
-	for (const rawLine of content.split(/\r\n?|\n/)) {
+	for (const rawLine of linesOf(content)) {
 		let line = rawLine.trim();
 		if (/^(`{3,}|~{3,})(?:\s*\S.*)?$/.test(line)) {
 			inFence = !inFence;
@@ -25,4 +29,14 @@ export function derivePageTitle(content: string): string {
 		if (line) return line.slice(0, MAX_TITLE_LENGTH);
 	}
 	return UNTITLED_PAGE;
+}
+
+function* linesOf(content: string) {
+	const lineBreak = /\r\n?|\n/g;
+	let start = 0;
+	for (let found = lineBreak.exec(content); found; found = lineBreak.exec(content)) {
+		yield content.slice(start, found.index);
+		start = lineBreak.lastIndex;
+	}
+	yield content.slice(start);
 }
