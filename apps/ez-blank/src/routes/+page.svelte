@@ -512,9 +512,7 @@
 	$: countPinnedVisible = preferences.countVisibility === 'pinned';
 	// The count belongs to the top bar, so it leaves with the bar when the pages sidebar opens.
 	$: countVisible =
-		countVisibleInChrome &&
-		!drawerOpen &&
-		(countPinnedVisible || chromeVisible || countMenuOpen);
+		countVisibleInChrome && !drawerOpen && (countPinnedVisible || chromeVisible || countMenuOpen);
 	$: countDockedRight = countPinnedVisible && !chromeVisible && !settingsMenuOpen;
 	$: pageTheme = preferences.themeMode;
 	$: deletePage = deletePageId ? (pages.find((page) => page.id === deletePageId) ?? null) : null;
