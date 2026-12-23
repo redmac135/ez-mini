@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readText } from '../src/lib/distance/document.ts';
 import { communities, labelBox, layout, UNIT } from '../src/lib/distance/layout.ts';
-import { buildScene, bubbleShape } from '../src/lib/distance/shapes.ts';
-import type { Network, Point } from '../src/lib/distance/types.ts';
-import { CLASS_TEXT } from './fixtures.ts';
+import { buildScene, bubbleShape, outlineShape } from '../src/lib/distance/shapes.ts';
+import type { Network, Point, Positions } from '../src/lib/distance/types.ts';
+import { CLASS_TEXT, GROUP_STRETCH_TEXT } from './fixtures.ts';
 
 const net = readText(CLASS_TEXT).net;
 const dist = (p: Point, q: Point) => Math.hypot(p.x - q.x, p.y - q.y);
@@ -114,4 +114,87 @@ test('200 people lay out quickly enough', () => {
 	const started = Date.now();
 	layout({ people, ties: ties.filter((t) => t.a !== t.b), groups: [] });
 	assert.ok(Date.now() - started < 8000);
+});
+
+/** Whether a point falls inside an SVG path made of straight closed loops. */
+function covers(d: string, p: Point) {
+	return d
+		.split('Z')
+		.filter(Boolean)
+		.some((loop) => {
+			const pts = loop
+				.replace('M', '')
+				.split('L')
+				.map((pair) => pair.split(',').map(Number) as [number, number]);
+			let inside = false;
+			for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+				const [xi, yi] = pts[i]!;
+				const [xj, yj] = pts[j]!;
+				if (yi > p.y !== yj > p.y && p.x < ((xj - xi) * (p.y - yi)) / (yj - yi) + xi) {
+					inside = !inside;
+				}
+			}
+			return inside;
+		});
+}
+
+function outsidersCovered(network: Network, pos: Positions) {
+	const found: string[] = [];
+	for (const groupStyle of ['outline', 'bubble'] as const) {
+		const scene = buildScene(network, pos, { groupStyle });
+		for (const group of network.groups) {
+			const shape = scene.shapes.find((s) => s.id === group.id);
+			if (!shape) continue;
+			for (const person of network.people) {
+				if (group.members.includes(person.id)) continue;
+				if (covers(shape.d, pos[person.id]!))
+					found.push(`${groupStyle}: ${person.name} in ${group.name}`);
+			}
+		}
+	}
+	return found;
+}
+
+/** Lays the text out the way the app does while someone types it, one letter at a time. */
+function typed(text: string) {
+	let pos: Positions | null = null;
+	for (let n = 1; n <= text.length; n++)
+		pos = layout(readText(text.slice(0, n)).net, { previous: pos }).pos;
+	return pos!;
+}
+
+test('a group outline never covers someone who is not in it', () => {
+	const stretch = readText(GROUP_STRETCH_TEXT).net;
+	assert.deepEqual(outsidersCovered(stretch, layout(stretch).pos), []);
+	assert.deepEqual(outsidersCovered(stretch, typed(GROUP_STRETCH_TEXT)), []);
+	assert.deepEqual(outsidersCovered(net, layout(net).pos), []);
+	assert.deepEqual(outsidersCovered(net, typed(CLASS_TEXT)), []);
+});
+
+test('outsiders keep clear of a group, even after edits', () => {
+	const stretch = readText(GROUP_STRETCH_TEXT).net;
+	const pos = typed(GROUP_STRETCH_TEXT);
+	const ivey = stretch.groups.find((g) => g.name === 'Ivey')!;
+	const [a, b] = ivey.members.map((id) => pos[id]!) as [Point, Point];
+	for (const id of ['simon', 'ryan', 'trevor']) {
+		const p = pos[id]!;
+		const vx = b.x - a.x;
+		const vy = b.y - a.y;
+		const t = Math.max(0, Math.min(1, ((p.x - a.x) * vx + (p.y - a.y) * vy) / (vx * vx + vy * vy)));
+		const gap = Math.hypot(p.x - a.x - t * vx, p.y - a.y - t * vy);
+		assert.ok(gap > 0.55 * UNIT, `${id} is ${gap.toFixed(0)}px from Ivey`);
+	}
+});
+
+test('a straight outline bends around someone it would otherwise cover', () => {
+	const members = [
+		{ x: 0, y: 0 },
+		{ x: 240, y: 0 }
+	];
+	const outsider = { x: 120, y: 10 };
+	const plain = outlineShape(members, []);
+	const bent = outlineShape(members, [outsider]);
+	assert.ok(plain && covers(plain.d, outsider));
+	assert.ok(bent && !covers(bent.d, outsider));
+	assert.ok(covers(bent.d, members[0]!) && covers(bent.d, members[1]!));
 });
