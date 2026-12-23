@@ -7,6 +7,13 @@
 		| 'check'
 		| 'chevron-left'
 		| 'chevron-right'
+		| 'arrow-left'
+		| 'copy'
+		| 'folder'
+		| 'folder-plus'
+		| 'globe'
+		| 'link'
+		| 'users'
 		| 'ellipsis-horizontal'
 		| 'export'
 		| 'share'
@@ -83,6 +90,131 @@
 			stroke-linecap="round"
 			stroke-linejoin="round"
 			stroke-width="1.7"
+		></path>
+	</svg>
+{:else if name === 'arrow-left'}
+	<svg viewBox="0 0 24 24" aria-hidden="true">
+		<path
+			d="M10.5 19.5L3 12l7.5-7.5M3 12h18"
+			fill="none"
+			stroke="currentColor"
+			stroke-linecap="round"
+			stroke-linejoin="round"
+			stroke-width="1.6"
+		></path>
+	</svg>
+{:else if name === 'copy'}
+	<svg viewBox="0 0 24 24" aria-hidden="true">
+		<path
+			d="M15.75 17.25v3a.75.75 0 01-.75.75H4.5a.75.75 0 01-.75-.75V8.25a.75.75 0 01.75-.75h3"
+			fill="none"
+			stroke="currentColor"
+			stroke-linecap="round"
+			stroke-linejoin="round"
+			stroke-width="1.6"
+		></path>
+		<path
+			d="M9 3.75h10.5a.75.75 0 01.75.75v10.5a.75.75 0 01-.75.75H9a.75.75 0 01-.75-.75V4.5A.75.75 0 019 3.75z"
+			fill="none"
+			stroke="currentColor"
+			stroke-linecap="round"
+			stroke-linejoin="round"
+			stroke-width="1.6"
+		></path>
+	</svg>
+{:else if name === 'folder'}
+	<svg viewBox="0 0 24 24" aria-hidden="true">
+		<path
+			d="M2.25 12.75V6a1.5 1.5 0 011.5-1.5h4.88a1.5 1.5 0 011.06.44l1.62 1.62a1.5 1.5 0 001.06.44h7.88a1.5 1.5 0 011.5 1.5v9.75a1.5 1.5 0 01-1.5 1.5H3.75a1.5 1.5 0 01-1.5-1.5v-5.25z"
+			fill="none"
+			stroke="currentColor"
+			stroke-linecap="round"
+			stroke-linejoin="round"
+			stroke-width="1.6"
+		></path>
+	</svg>
+{:else if name === 'folder-plus'}
+	<svg viewBox="0 0 24 24" aria-hidden="true">
+		<path
+			d="M12 10.5v6m3-3H9"
+			fill="none"
+			stroke="currentColor"
+			stroke-linecap="round"
+			stroke-linejoin="round"
+			stroke-width="1.6"
+		></path>
+		<path
+			d="M2.25 12.75V6a1.5 1.5 0 011.5-1.5h4.88a1.5 1.5 0 011.06.44l1.62 1.62a1.5 1.5 0 001.06.44h7.88a1.5 1.5 0 011.5 1.5v9.75a1.5 1.5 0 01-1.5 1.5H3.75a1.5 1.5 0 01-1.5-1.5v-5.25z"
+			fill="none"
+			stroke="currentColor"
+			stroke-linecap="round"
+			stroke-linejoin="round"
+			stroke-width="1.6"
+		></path>
+	</svg>
+{:else if name === 'globe'}
+	<svg viewBox="0 0 24 24" aria-hidden="true">
+		<path
+			d="M12 21a9 9 0 100-18 9 9 0 000 18z"
+			fill="none"
+			stroke="currentColor"
+			stroke-linecap="round"
+			stroke-linejoin="round"
+			stroke-width="1.6"
+		></path>
+		<path
+			d="M3.6 9h16.8M3.6 15h16.8"
+			fill="none"
+			stroke="currentColor"
+			stroke-linecap="round"
+			stroke-linejoin="round"
+			stroke-width="1.6"
+		></path>
+		<path
+			d="M12 3a14.25 14.25 0 010 18M12 3a14.25 14.25 0 000 18"
+			fill="none"
+			stroke="currentColor"
+			stroke-linecap="round"
+			stroke-linejoin="round"
+			stroke-width="1.6"
+		></path>
+	</svg>
+{:else if name === 'link'}
+	<svg viewBox="0 0 24 24" aria-hidden="true">
+		<path
+			d="M13.19 8.69a4.5 4.5 0 011.24 7.24l-3 3a4.5 4.5 0 01-6.36-6.36l1.76-1.76"
+			fill="none"
+			stroke="currentColor"
+			stroke-linecap="round"
+			stroke-linejoin="round"
+			stroke-width="1.6"
+		></path>
+		<path
+			d="M10.81 15.31a4.5 4.5 0 01-1.24-7.24l3-3a4.5 4.5 0 016.36 6.36l-1.76 1.76"
+			fill="none"
+			stroke="currentColor"
+			stroke-linecap="round"
+			stroke-linejoin="round"
+			stroke-width="1.6"
+		></path>
+	</svg>
+{:else if name === 'users'}
+	<svg viewBox="0 0 24 24" aria-hidden="true">
+		<path
+			d="M15 19.13a9.38 9.38 0 002.63.37 9.34 9.34 0 004.12-.95 4.13 4.13 0 00-7.53-2.49M15 19.13v-.01c0-1.11-.29-2.16-.78-3.07M15 19.13v.1A12.3 12.3 0 018.62 21c-2.33 0-4.51-.64-6.37-1.77v-.11a6.38 6.38 0 0111.96-3.08"
+			fill="none"
+			stroke="currentColor"
+			stroke-linecap="round"
+			stroke-linejoin="round"
+			stroke-width="1.6"
+		></path>
+		<path
+			d="M12 6.38a3.38 3.38 0 11-6.75 0 3.38 3.38 0 016.75 0zM20.25 8.63a2.63 2.63 0 11-5.25 0 2.63 2.63 0 015.25 0z"
+			fill="none"
+			stroke="currentColor"
+			stroke-linecap="round"
+			stroke-linejoin="round"
+			stroke-width="1.6"
 		></path>
 	</svg>
 {:else if name === 'chevron-left'}

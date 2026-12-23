@@ -76,6 +76,21 @@
 	import SyncStatus, { type SyncIndicator } from '$lib/SyncStatus.svelte';
 	import KeyboardShortcuts from '$lib/KeyboardShortcuts.svelte';
 	import { ANONYMOUS_SCOPE, BlankDevice } from '$lib/blank/device';
+	import {
+		ROOT_FOLDER,
+		SHARED_FOLDER,
+		createFolder,
+		deleteFolder,
+		emptyFolders,
+		folderContents,
+		folderList,
+		folderOfPage,
+		isLiveFolder,
+		pagesInFolder,
+		placePage,
+		renameFolder,
+		type FolderState
+	} from '$lib/blank/folders';
 	import { readLinkKey, UNLISTED_LINK_PATH } from '$lib/editor/sharing';
 	import {
 		fromBase64,
@@ -137,6 +152,19 @@
 	} | null = null;
 
 	let drawerOpen = false;
+	/** The sidebar's open folder (issue #52): null for the top, SHARED_FOLDER, or a folder id. */
+	let openFolder: string | null = null;
+	let folders: FolderState = emptyFolders();
+	let folderMenuId: string | null = null;
+	/** A folder whose name is being typed: 'new' for one being created. */
+	let editingFolderId: string | null = null;
+	let folderDraft = '';
+	let folderInput: HTMLInputElement | null = null;
+	let deleteFolderId: string | null = null;
+	let movePageId: string | null = null;
+	let draggingPageId: string | null = null;
+	/** Where a dragged page would land: a folder id, or ROOT_FOLDER for no folder. */
+	let dropTarget: string | null = null;
 	let searchOpen = false;
 	let searchQuery = '';
 	let searchInput: HTMLInputElement | null = null;
@@ -375,6 +403,7 @@
 		pendingCount = source.pendingCount();
 		if (firstHydration) applyPreHydration(source);
 		pages = source.pages();
+		folders = source.folders;
 		if (hydrated) ensureActivePage(source);
 		tabPeerVersion += 1;
 		updateSyncStatus();
@@ -437,6 +466,41 @@
 	// Whether the page on screen is one the server refused depends on which page that is.
 	$: if (shownPage) updateSyncStatus();
 	$: visiblePages = pages;
+	$: if (openFolder && openFolder !== SHARED_FOLDER && !isLiveFolder(folders, openFolder)) {
+		openFolder = null;
+	}
+	$: folderRows = folderList(folders).map((folder) => ({
+		folder,
+		count: pagesInFolder(folders, pages, folder.id).length
+	}));
+	$: sharedPages = pagesInFolder(folders, pages, SHARED_FOLDER, editedAt);
+	$: if (openFolder === SHARED_FOLDER && sharedPages.length === 0) openFolder = null;
+	$: listedPages = pagesInFolder(folders, pages, openFolder ?? ROOT_FOLDER, editedAt);
+	$: drawerHeading =
+		openFolder === null
+			? 'Pages'
+			: openFolder === SHARED_FOLDER
+				? 'Shared with me'
+				: (folders.folders[openFolder]?.name ?? 'Pages');
+	$: deletingFolder = deleteFolderId ? (folders.folders[deleteFolderId] ?? null) : null;
+	$: deletingContents = deleteFolderId
+		? folderContents(folders, pages, deleteFolderId)
+		: { deleted: [], unfiled: [] };
+	$: showFolderList =
+		openFolder === null &&
+		(folderRows.length > 0 || sharedPages.length > 0 || editingFolderId === 'new');
+	$: unfiledNote = sharedNote(deletingContents.unfiled.map((page) => page.title));
+	$: deleteFolderMessage =
+		deletingContents.deleted.length === 1
+			? 'This deletes the folder and this page for good:'
+			: `This deletes the folder and these ${deletingContents.deleted.length} pages for good:`;
+	$: deleteFolderLabel =
+		deletingContents.deleted.length === 0
+			? 'Delete folder'
+			: `Delete folder and ${deletingContents.deleted.length} ${
+					deletingContents.deleted.length === 1 ? 'page' : 'pages'
+				}`;
+	$: movingPage = movePageId ? (pages.find((page) => page.id === movePageId) ?? null) : null;
 	$: activeText = shownPage.content;
 	$: hasDocumentContent = activeText.length > 0;
 	$: countOptions = buildCountOptions(activeText);
@@ -922,6 +986,8 @@
 	function addPage() {
 		if (editingBlocked || !workspace || !hydrated) return;
 		const id = workspace.createDraft();
+		// A page made inside a folder is filed there.
+		if (openFolder && openFolder !== SHARED_FOLDER) fileOpenPage(id, openFolder);
 		selectPage(id);
 		menuPageId = null;
 		drawerOpen = false;
@@ -967,6 +1033,132 @@
 	function cancelTitleEdit() {
 		editingPageId = null;
 		titleDraft = '';
+	}
+
+	// ---------------------------------------------------------------------------------------
+	// Folders (issue #52)
+
+	function editedAt(page: { updatedAt: string }) {
+		return page.updatedAt;
+	}
+
+	function sharedNote(titles: string[]) {
+		if (titles.length === 0) return '';
+		const one = titles.length === 1;
+		return `${titles.join(', ')} ${one ? 'is' : 'are'} shared with you, so ${
+			one ? 'it only leaves' : 'they only leave'
+		} this folder and ${one ? 'stays' : 'stay'} in Shared with me.`;
+	}
+
+	function fileOpenPage(pageId: string, folderId: string | null) {
+		void workspace?.changeFolders((state, now) => placePage(state, pageId, folderId, now));
+	}
+
+	async function startNewFolder() {
+		if (editingBlocked) return;
+		folderMenuId = null;
+		editingFolderId = 'new';
+		folderDraft = '';
+		await tick();
+		folderInput?.focus();
+	}
+
+	async function startRenamingFolder(folderId: string) {
+		folderMenuId = null;
+		editingFolderId = folderId;
+		folderDraft = folders.folders[folderId]?.name ?? '';
+		await tick();
+		folderInput?.focus();
+		folderInput?.select();
+	}
+
+	function confirmFolderName() {
+		const target = editingFolderId;
+		const name = folderDraft;
+		editingFolderId = null;
+		folderDraft = '';
+		if (!target || !name.trim() || !workspace) return;
+		if (target === 'new') {
+			const id = crypto.randomUUID();
+			void workspace.changeFolders((state, now) => createFolder(state, { id, name }, now));
+		} else {
+			void workspace.changeFolders((state, now) => renameFolder(state, target, name, now));
+		}
+	}
+
+	function cancelFolderName() {
+		editingFolderId = null;
+		folderDraft = '';
+	}
+
+	async function toggleFolderMenu(folderId: string, button: HTMLButtonElement) {
+		folderMenuId = folderMenuId === folderId ? null : folderId;
+		menuPageId = null;
+		if (folderMenuId) {
+			await tick();
+			button.parentElement?.querySelector('[role="menu"]')?.scrollIntoView({ block: 'nearest' });
+		}
+	}
+
+	function askDeleteFolder(folderId: string) {
+		folderMenuId = null;
+		deleteFolderId = folderId;
+	}
+
+	/** Deletes the folder and your own pages in it; pages shared with you only leave it. */
+	async function confirmDeleteFolder() {
+		const folderId = deleteFolderId;
+		const source = workspace;
+		deleteFolderId = null;
+		if (!folderId || !source) return;
+		const { deleted } = folderContents(source.folders, source.pages(), folderId);
+		if (openFolder === folderId) openFolder = null;
+		await source.changeFolders((state, now) => deleteFolder(state, folderId, now));
+		for (const page of deleted) await source.delete(page.id);
+		if (deleted.some((page) => page.id === activePageId)) ensureActivePage(source);
+	}
+
+	function openMoveModal(pageId: string) {
+		menuPageId = null;
+		movePageId = pageId;
+	}
+
+	function movePage(folderId: string | null) {
+		const pageId = movePageId;
+		movePageId = null;
+		if (pageId) fileOpenPage(pageId, folderId);
+	}
+
+	function startDrag(event: DragEvent, pageId: string) {
+		if (editingBlocked || !event.dataTransfer) return;
+		draggingPageId = pageId;
+		menuPageId = null;
+		event.dataTransfer.effectAllowed = 'move';
+		event.dataTransfer.setData('text/plain', pageId);
+	}
+
+	function endDrag() {
+		draggingPageId = null;
+		dropTarget = null;
+	}
+
+	function dragOver(event: DragEvent, target: string) {
+		if (!draggingPageId) return;
+		event.preventDefault();
+		if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+		dropTarget = target;
+	}
+
+	function dragLeave(target: string) {
+		if (dropTarget === target) dropTarget = null;
+	}
+
+	function dropOn(event: DragEvent, target: string) {
+		if (!draggingPageId) return;
+		event.preventDefault();
+		const pageId = draggingPageId;
+		endDrag();
+		fileOpenPage(pageId, target === ROOT_FOLDER ? null : target);
 	}
 
 	function openDeleteModal(pageId: string) {
@@ -1982,6 +2174,7 @@
 			<button
 				bind:this={drawerToggleButton}
 				class="drawer-toggle"
+				class:drawer-open={drawerOpen}
 				type="button"
 				aria-label={drawerOpen ? 'Close pages' : 'Open pages'}
 				aria-expanded={drawerOpen}
@@ -2277,6 +2470,57 @@
 		/>
 	{/if}
 
+	{#if deletingFolder}
+		<Modal title={`Delete "${deletingFolder.name}"?`} onClose={() => (deleteFolderId = null)}>
+			<div class="folder-delete">
+				{#if deletingContents.deleted.length > 0}
+					<p>{deleteFolderMessage}</p>
+					<ul>
+						{#each deletingContents.deleted as page (page.id)}
+							<li>{page.title}</li>
+						{/each}
+					</ul>
+				{:else}
+					<p>This deletes the folder. It has no pages of yours.</p>
+				{/if}
+				{#if deletingContents.unfiled.length > 0}
+					<p class="folder-delete-note">{unfiledNote}</p>
+				{/if}
+			</div>
+			<svelte:fragment slot="actions">
+				<Button onclick={() => (deleteFolderId = null)}>Cancel</Button>
+				<Button variant="danger" onclick={() => void confirmDeleteFolder()}
+					>{deleteFolderLabel}</Button
+				>
+			</svelte:fragment>
+		</Modal>
+	{/if}
+
+	{#if movingPage}
+		{@const current = folderOfPage(folders, movingPage.id)}
+		<Modal title={`Move "${movingPage.title}" to`} onClose={() => (movePageId = null)}>
+			<div class="move-list" role="list">
+				<button type="button" class:current={current === null} on:click={() => movePage(null)}
+					>No folder{current === null ? ' ✓' : ''}</button
+				>
+				{#each folderRows as { folder } (folder.id)}
+					<button
+						type="button"
+						class:current={current === folder.id}
+						on:click={() => movePage(folder.id)}
+						><Icon name="folder" />{folder.name}{current === folder.id ? ' ✓' : ''}</button
+					>
+				{/each}
+				{#if folderRows.length === 0}
+					<p class="move-empty">No folders yet. Make one with New folder in the sidebar.</p>
+				{/if}
+			</div>
+			<svelte:fragment slot="actions">
+				<Button onclick={() => (movePageId = null)}>Cancel</Button>
+			</svelte:fragment>
+		</Modal>
+	{/if}
+
 	<AccountDialogs
 		controller={account}
 		onExportData={downloadAccountPages}
@@ -2317,7 +2561,19 @@
 	>
 		<div class="drawer-content">
 			<div class="drawer-header">
-				<h1>Pages</h1>
+				{#if openFolder !== null}
+					<button
+						type="button"
+						class="add-page back-to-pages"
+						class:drop-target={dropTarget === ROOT_FOLDER}
+						aria-label="Back to all pages"
+						on:click={() => (openFolder = null)}
+						on:dragover={(event) => dragOver(event, ROOT_FOLDER)}
+						on:dragleave={() => dragLeave(ROOT_FOLDER)}
+						on:drop={(event) => dropOn(event, ROOT_FOLDER)}><Icon name="arrow-left" /></button
+					>
+				{/if}
+				<h1>{drawerHeading}</h1>
 				<div class="drawer-actions">
 					<button
 						type="button"
@@ -2325,6 +2581,15 @@
 						aria-label="Search pages"
 						on:click={() => void openSearch()}><Icon name="magnifying-glass" /></button
 					>
+					{#if openFolder === null}
+						<button
+							type="button"
+							class="add-page"
+							aria-label="New folder"
+							disabled={editingBlocked}
+							on:click={() => void startNewFolder()}><Icon name="folder-plus" /></button
+						>
+					{/if}
 					<button
 						type="button"
 						class="add-page"
@@ -2335,9 +2600,137 @@
 				</div>
 			</div>
 
-			<nav class="page-list" aria-label="Page tabs">
-				{#each visiblePages as page (page.id)}
-					<div class:active={page.id === activePageId} class="page-row">
+			{#if showFolderList}
+				<nav class="folder-list" aria-label="Folders">
+					{#each folderRows as { folder, count } (folder.id)}
+						<div
+							class="page-row folder-row"
+							class:drop-target={dropTarget === folder.id}
+							role="group"
+							aria-label={folder.name}
+							on:dragover={(event) => dragOver(event, folder.id)}
+							on:dragleave={() => dragLeave(folder.id)}
+							on:drop={(event) => dropOn(event, folder.id)}
+						>
+							{#if editingFolderId === folder.id}
+								<div class="page-tab page-tab-editing">
+									<input
+										bind:this={folderInput}
+										bind:value={folderDraft}
+										class="title-input"
+										type="text"
+										maxlength="80"
+										aria-label="Folder name"
+										on:blur={confirmFolderName}
+										on:keydown={(event) => {
+											if (event.key === 'Enter') {
+												event.preventDefault();
+												confirmFolderName();
+											}
+											if (event.key === 'Escape') {
+												event.preventDefault();
+												cancelFolderName();
+											}
+										}}
+									/>
+								</div>
+							{:else}
+								<button type="button" class="folder-tab" on:click={() => (openFolder = folder.id)}>
+									<Icon name="folder" />
+									<span class="page-title">{folder.name}</span>
+									<span class="folder-count">{count}</span>
+								</button>
+								{#if !editingBlocked}
+									<div class="page-actions">
+										<button
+											type="button"
+											class="menu-toggle"
+											aria-label={`Folder menu for ${folder.name}`}
+											aria-expanded={folderMenuId === folder.id}
+											on:click={(event) => void toggleFolderMenu(folder.id, event.currentTarget)}
+										>
+											<Icon name="ellipsis-horizontal" />
+										</button>
+										{#if folderMenuId === folder.id}
+											<FloatingMenu label={`Folder menu for ${folder.name}`}>
+												<button type="button" on:click={() => void startRenamingFolder(folder.id)}
+													>Rename</button
+												>
+												<button type="button" on:click={() => askDeleteFolder(folder.id)}
+													>Delete</button
+												>
+											</FloatingMenu>
+										{/if}
+									</div>
+								{/if}
+							{/if}
+						</div>
+					{/each}
+					{#if editingFolderId === 'new'}
+						<div class="page-row folder-row">
+							<div class="page-tab page-tab-editing">
+								<input
+									bind:this={folderInput}
+									bind:value={folderDraft}
+									class="title-input"
+									type="text"
+									maxlength="80"
+									placeholder="Folder name"
+									aria-label="New folder name"
+									on:blur={confirmFolderName}
+									on:keydown={(event) => {
+										if (event.key === 'Enter') {
+											event.preventDefault();
+											confirmFolderName();
+										}
+										if (event.key === 'Escape') {
+											event.preventDefault();
+											cancelFolderName();
+										}
+									}}
+								/>
+							</div>
+						</div>
+					{/if}
+					{#if sharedPages.length > 0}
+						<div class="page-row folder-row">
+							<button
+								type="button"
+								class="folder-tab"
+								on:click={() => (openFolder = SHARED_FOLDER)}
+							>
+								<Icon name="users" />
+								<span class="page-title">Shared with me</span>
+								<span class="folder-count">{sharedPages.length}</span>
+							</button>
+						</div>
+					{/if}
+				</nav>
+			{/if}
+
+			<nav
+				class="page-list"
+				class:drop-target={openFolder === null && dropTarget === ROOT_FOLDER}
+				aria-label="Page tabs"
+				on:dragover={(event) => {
+					if (openFolder === null) dragOver(event, ROOT_FOLDER);
+				}}
+				on:dragleave={() => dragLeave(ROOT_FOLDER)}
+				on:drop={(event) => {
+					if (openFolder === null) dropOn(event, ROOT_FOLDER);
+				}}
+			>
+				{#each listedPages as page (page.id)}
+					<div
+						class:active={page.id === activePageId}
+						class:dragging={draggingPageId === page.id}
+						class="page-row"
+						role="group"
+						aria-label={page.title}
+						draggable={!editingBlocked && editingPageId !== page.id}
+						on:dragstart={(event) => startDrag(event, page.id)}
+						on:dragend={endDrag}
+					>
 						{#if editingPageId === page.id}
 							<div class="page-tab page-tab-editing">
 								<input
@@ -2376,7 +2769,7 @@
 									>{/if}
 							</button>
 						{/if}
-						{#if !editingBlocked && (page.access !== 'view' || page.link)}
+						{#if !editingBlocked}
 							<div class="page-actions">
 								<button
 									type="button"
@@ -2393,6 +2786,7 @@
 												type="button"
 												on:click={() => startEditingTitle(page.id)}>Edit title</button
 											>{/if}
+										<button type="button" on:click={() => openMoveModal(page.id)}>Move to…</button>
 										{#if page.access === 'owner' || page.link}<button
 												type="button"
 												on:click={() => openDeleteModal(page.id)}
@@ -2840,6 +3234,18 @@
 		color: var(--color-fg);
 	}
 
+	/* While the pages sidebar is open, its close button sits at the sidebar's top right. */
+	.drawer-toggle.drawer-open {
+		left: calc(min(18rem, 82vw) - 2rem - var(--space-3));
+	}
+
+	@media (max-width: 720px) {
+		.drawer-toggle.drawer-open {
+			left: auto;
+			right: max(var(--space-3), env(safe-area-inset-right));
+		}
+	}
+
 	.action-toggle {
 		width: var(--chrome-action-size);
 		height: var(--chrome-action-size);
@@ -2967,6 +3373,112 @@
 	.page-list::-webkit-scrollbar-thumb {
 		background-color: #a8a8ad;
 		border-radius: 999px;
+	}
+
+	.folder-list {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-1);
+		margin-bottom: var(--space-2);
+		padding-bottom: var(--space-2);
+		border-bottom: 1px solid var(--color-border);
+	}
+
+	.folder-tab {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		min-width: 0;
+		padding: var(--space-2) var(--space-3);
+		border: 0;
+		background: transparent;
+		font: inherit;
+		color: inherit;
+		text-align: left;
+		cursor: pointer;
+	}
+
+	.folder-tab :global(svg) {
+		flex: none;
+		color: var(--color-muted);
+	}
+
+	.folder-count {
+		margin-left: auto;
+		color: var(--color-subtle);
+		font-size: var(--font-size-sm);
+	}
+
+	.drawer-header h1 {
+		flex: 1;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.back-to-pages {
+		margin-right: var(--space-1);
+	}
+
+	.drop-target {
+		outline: 2px solid var(--color-fg);
+		outline-offset: -2px;
+		background-color: var(--color-hover);
+	}
+
+	.page-list.drop-target {
+		border-radius: var(--radius-1);
+	}
+
+	.page-row.dragging {
+		opacity: 0.5;
+	}
+
+	.folder-delete ul {
+		margin: 0 0 var(--space-3);
+		padding-left: var(--space-5);
+		max-height: 12rem;
+		overflow-y: auto;
+	}
+
+	.folder-delete-note {
+		color: var(--color-muted);
+		font-size: var(--font-size-md);
+	}
+
+	.move-list {
+		display: grid;
+		gap: var(--space-1);
+		max-height: 18rem;
+		overflow-y: auto;
+	}
+
+	.move-list button {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		padding: var(--space-2) var(--space-3);
+		border: 1px solid transparent;
+		border-radius: var(--radius-1);
+		background: transparent;
+		font: inherit;
+		color: inherit;
+		text-align: left;
+		cursor: pointer;
+	}
+
+	.move-list button:hover,
+	.move-list button:focus-visible {
+		background-color: var(--color-hover);
+	}
+
+	.move-list button.current {
+		border-color: var(--color-border);
+	}
+
+	.move-empty {
+		color: var(--color-muted);
 	}
 
 	.page-row {
