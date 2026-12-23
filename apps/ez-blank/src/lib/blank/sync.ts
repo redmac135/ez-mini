@@ -125,6 +125,19 @@ const PUSH_MAX_DELAY_MS = 600;
 const PULL_DELAY_MS = 250;
 const RETRY_DELAYS_MS = [2_000, 5_000, 15_000, 30_000, 60_000];
 const FEED_CURSOR = 'feedCursor';
+/**
+ * Pages fetched at once in a full pass. A device that was away a while has many pages to
+ * fetch, and one request at a time made it wait for every round trip in turn.
+ */
+const PULL_CONCURRENCY = 6;
+
+interface PagePull {
+	id: string;
+	/** When the server says the page last changed, so the page list can order it. */
+	updatedAt: string;
+	/** A page new to this device, shown once its text is here. */
+	isNew: boolean;
+}
 
 /** A tab message before sync stamps it with its account and sender. */
 type Announcement = TabMessage extends infer Message
@@ -454,6 +467,7 @@ export class AccountSync {
 			throw new Error('The server sent an invalid page list. Try again later.');
 		}
 		const local = new Map((await store.listPages(this.scope)).map((meta) => [meta.id, meta]));
+		const pulls: PagePull[] = [];
 		for (const row of feed.pages) {
 			const meta = local.get(row.id);
 			if (row.deleted_at !== null) {
@@ -472,8 +486,7 @@ export class AccountSync {
 					remote: true,
 					serverSeq: '0'
 				});
-				this.announce({ type: 'page', pageId: row.id });
-				await this.pullPage(row.id);
+				pulls.push({ id: row.id, updatedAt: row.updated_at, isNew: true });
 				continue;
 			}
 			if (meta.deletedAt !== null) continue;
@@ -482,8 +495,11 @@ export class AccountSync {
 				await store.updateMeta(this.scope, row.id, { access: 'owner', link: undefined });
 				this.announce({ type: 'page', pageId: row.id });
 			}
-			if (BigInt(row.head_seq) > BigInt(meta.serverSeq)) await this.pullPage(row.id);
+			if (BigInt(row.head_seq) > BigInt(meta.serverSeq)) {
+				pulls.push({ id: row.id, updatedAt: row.updated_at, isNew: false });
+			}
 		}
+		await this.pullPages(pulls);
 		await store.putSetting(this.scope, FEED_CURSOR, feed.cursor);
 	}
 
@@ -503,6 +519,7 @@ export class AccountSync {
 			if (meta.access === 'owner' || meta.link) continue;
 			if (!granted.has(meta.id)) await this.remove(meta.id);
 		}
+		const pulls: PagePull[] = [];
 		for (const row of shared.pages) {
 			const meta = local.get(row.id);
 			if (!meta) {
@@ -516,8 +533,7 @@ export class AccountSync {
 					remote: true,
 					serverSeq: '0'
 				});
-				this.announce({ type: 'page', pageId: row.id });
-				await this.pullPage(row.id);
+				pulls.push({ id: row.id, updatedAt: row.updated_at, isNew: true });
 				continue;
 			}
 			if (meta.access === 'owner') continue;
@@ -529,8 +545,45 @@ export class AccountSync {
 				await this.changeAccess(meta, row.role);
 				continue;
 			}
-			if (BigInt(row.head_seq) > BigInt(meta.serverSeq)) await this.pullPage(row.id);
+			if (BigInt(row.head_seq) > BigInt(meta.serverSeq)) {
+				pulls.push({ id: row.id, updatedAt: row.updated_at, isNew: false });
+			}
 		}
+		await this.pullPages(pulls);
+	}
+
+	/**
+	 * Fetches pages a few at a time, the most recently changed first, so the top of the page
+	 * list fills in first. A new page is shown once its text is stored, never as an empty page
+	 * that fills in later, and every fetched page takes the server's time of its last change, so
+	 * the list keeps the order the other devices see. The first failure is thrown once every
+	 * fetch has settled.
+	 */
+	private async pullPages(pulls: PagePull[]) {
+		const queue = [...pulls].sort((left, right) =>
+			left.updatedAt === right.updatedAt
+				? left.id.localeCompare(right.id)
+				: left.updatedAt < right.updatedAt
+					? 1
+					: -1
+		);
+		const failures: unknown[] = [];
+		const worker = async () => {
+			for (let next = queue.shift(); next; next = queue.shift()) {
+				const pull = next;
+				try {
+					await this.pullPage(pull.id, { updatedAt: pull.updatedAt });
+				} catch (error) {
+					failures.push(error);
+				} finally {
+					if (pull.isNew) this.announce({ type: 'page', pageId: pull.id });
+				}
+			}
+		};
+		await Promise.all(
+			Array.from({ length: Math.min(PULL_CONCURRENCY, queue.length) }, () => worker())
+		);
+		if (failures.length > 0) throw failures[0];
 	}
 
 	/**
@@ -622,7 +675,7 @@ export class AccountSync {
 	}
 
 	/** Fetches what the server has for a page beyond the device's log position. */
-	async pullPage(pageId: string) {
+	async pullPage(pageId: string, options: { updatedAt?: string } = {}) {
 		const { store, locks } = this.options;
 		await locks.run(`blank-pull:${this.scope}:${pageId}`, async () => {
 			for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -661,7 +714,13 @@ export class AccountSync {
 				].map(fromBase64);
 				this.clearStaleError();
 				if (updates.length === 0 && doc.head_seq === meta.serverSeq) return;
-				const result = await store.addRemoteUpdates(this.scope, pageId, updates, doc.head_seq);
+				const result = await store.addRemoteUpdates(
+					this.scope,
+					pageId,
+					updates,
+					doc.head_seq,
+					options.updatedAt ? { patch: { updatedAt: options.updatedAt } } : {}
+				);
 				if (result === 'stored' && updates.length > 0) {
 					this.announce({
 						type: 'update',
