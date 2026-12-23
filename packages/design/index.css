@@ -9,3 +9,20 @@
 *::after {
 	box-sizing: border-box;
 }
+
+/*
+ * Every page starts on the theme's surface and ink, so anything drawn outside an app's own
+ * container (a drawer, a modal, a menu) inherits readable text in both themes instead of the
+ * browser's black. Form controls take their parent's ink instead of the browser's button text.
+ */
+body {
+	background-color: var(--color-bg);
+	color: var(--color-fg);
+}
+
+button,
+input,
+select,
+textarea {
+	color: inherit;
+}

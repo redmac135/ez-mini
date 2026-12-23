@@ -1,4 +1,5 @@
 import { expect, test, type Page } from 'playwright/test';
+import { expectReadableText } from '../../../e2e-contrast';
 
 test.use({ baseURL: 'http://127.0.0.1:1355', viewport: { width: 390, height: 844 } });
 
@@ -600,3 +601,21 @@ test('distance sort measures from the city you pick', async ({ page }) => {
 	await expect(sections.nth(2)).toHaveText(/London, UK · 5,\d00 km/);
 	await expect(page.getByText('Distance from Toronto, Canada')).toBeVisible();
 });
+
+for (const scheme of ['dark', 'light'] as const) {
+	test(`contacts, the Add menu and a new contact have readable text in ${scheme} mode`, async ({
+		page
+	}) => {
+		await page.emulateMedia({ colorScheme: scheme });
+		await mockSignedOut(page);
+		await page.goto('/');
+		await expect(page.getByText('No contacts yet.')).toBeVisible();
+		await expect(page.locator('body')).toHaveAttribute('data-theme', scheme);
+		await expectReadableText(page, 'contacts');
+		await page.getByRole('button', { name: 'Add', exact: true }).click();
+		await expectReadableText(page, 'Add menu');
+		await page.getByRole('menuitem', { name: 'New contact' }).click();
+		await expect(page.getByLabel('First name')).toBeVisible();
+		await expectReadableText(page, 'new contact');
+	});
+}
