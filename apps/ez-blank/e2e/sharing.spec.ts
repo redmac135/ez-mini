@@ -1,5 +1,12 @@
 import { expect, test, type Locator, type Page } from 'playwright/test';
-import { FakeServer, accountA, accountB, pageUpdate, rememberSignIn } from './support/fake-server';
+import {
+	FakeServer,
+	accountA,
+	accountB,
+	batchAnswer,
+	pageUpdate,
+	rememberSignIn
+} from './support/fake-server';
 import { openPages } from './support/helpers';
 
 const account = {
@@ -111,6 +118,7 @@ async function mockOwner(
 						? [
 								{
 									id: remote.id,
+									title: note.title,
 									created_at: remote.created_at,
 									updated_at: remote.updated_at,
 									deleted_at: null,
@@ -123,6 +131,22 @@ async function mockOwner(
 			});
 		}
 		if (path === '/v1/pages/shared') return route.fulfill({ json: { pages: [] } });
+		if (path === '/v1/pages/docs' && method === 'POST') {
+			return route.fulfill({
+				json: batchAnswer(request.postDataJSON(), (id, since) =>
+					remote && remote.id === id
+						? {
+								role: 'owner',
+								head_seq: String(serverLog.length),
+								snapshot: null,
+								updates: serverLog
+									.map((update, index) => ({ seq: String(index + 1), update: b64(update) }))
+									.slice(since)
+							}
+						: null
+				)
+			});
+		}
 		const docMatch = /^\/v1\/pages\/([^/]+)\/doc$/.exec(path);
 		if (docMatch) {
 			if (method === 'POST') {
@@ -709,6 +733,7 @@ test('invitation link opens Login offline and opens the authorized page after em
 						? [
 								{
 									id: note.id,
+									title: note.title,
 									role: 'view',
 									created_at: note.created_at,
 									updated_at: note.updated_at,
@@ -717,6 +742,15 @@ test('invitation link opens Login offline and opens the authorized page after em
 							]
 						: []
 				}
+			});
+		}
+		if (verified && pathname === '/v1/pages/docs') {
+			return route.fulfill({
+				json: batchAnswer(request.postDataJSON(), (id) =>
+					id === note.id
+						? { role: 'view', head_seq: '1', snapshot: b64(noteUpdate), updates: [] }
+						: null
+				)
 			});
 		}
 		if (verified && pathname === `/v1/pages/${note.id}/doc`) {

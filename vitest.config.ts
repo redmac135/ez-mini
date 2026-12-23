@@ -14,6 +14,8 @@ export default defineConfig({
 				plugins: [storybookTest({ configDir: path.join(root, '.storybook') })],
 				test: {
 					name: 'storybook',
+					// The long-paste story times a 100,000-line paste and typing after it.
+					testTimeout: 60_000,
 					browser: {
 						enabled: true,
 						connectTimeout: 120_000,

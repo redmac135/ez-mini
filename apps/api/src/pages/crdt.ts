@@ -53,7 +53,128 @@ type PageDocRecord = {
 };
 
 export function isPageDocPath(path: string) {
-	return PAGE_DOC_PATH.test(path);
+	return PAGE_DOC_PATH.test(path) || path === PAGE_DOCS_PATH;
+}
+
+const PAGE_DOCS_PATH = '/pages/docs';
+/** Pages one `POST /pages/docs` may name. The device sends a long list in several batches. */
+export const MAX_BATCH_PAGES = 50;
+/**
+ * Document bytes the database reads for one batch before it defers the rest. Keeps one answer
+ * small enough to arrive quickly and to fit the Worker's memory, whatever the pages hold.
+ */
+const MAX_BATCH_BYTES = 4 * 1024 * 1024;
+/** A Yjs state vector is a few bytes per writer; this bounds a hostile one. */
+const MAX_STATE_VECTOR_BASE64 = 64 * 1024;
+
+type BatchRecord =
+	| { page_id: string; missing: true }
+	| { page_id: string; deferred: true }
+	| { page_id: string; role: PageDocRecord['role']; head_seq: string; ahead: true }
+	| (Pick<PageDocRecord, 'page_id' | 'role' | 'head_seq' | 'compacted_seq' | 'snapshot'> & {
+			updates: PageDocUpdate[];
+	  });
+
+/** One page in a batch answer. `update` is one Yjs update holding everything the device lacks. */
+export type BatchDoc =
+	| { id: string; missing: true }
+	| { id: string; deferred: true }
+	| { id: string; ahead: true }
+	| { id: string; single: true }
+	| { id: string; role: PageDocRecord['role']; head_seq: string; update: string | null };
+
+/**
+ * `POST /pages/docs`: many pages' documents in one round trip, for a device catching up.
+ *
+ * The device names each page with its log position and, when it already holds some of the
+ * page, its Yjs state vector. Each answer is a single update: the stored snapshot and log merged
+ * into one, cut down to what the state vector says the device is missing. So a device that is
+ * far behind downloads each page's current state once, not its history one update at a time.
+ *
+ * The owner's answer is merged without building the document, which keeps a large batch cheap.
+ * Anyone else gets the page's current state re-encoded, without text that was typed and then
+ * deleted, exactly as `GET /pages/:id/doc` gives them.
+ */
+async function handlePageDocsBatch(request: Request, env: Env, active: StoredSession) {
+	if (request.method !== 'POST') throw new ApiError(405, 'Method not allowed.');
+	const body = await readJson<{ pages?: unknown } | null>(request);
+	const requested = readBatchRequest(body?.pages);
+	if (requested.length === 0) return { pages: [] };
+	const answer = await supabaseRest<{ pages: BatchRecord[] }>(env, active, '/rpc/get_page_docs', {
+		method: 'POST',
+		schema: 'blank',
+		body: {
+			p_pages: requested.map(({ id, since }) => ({ id, since_seq: since })),
+			p_worker_key: env.CRDT_WORKER_KEY ?? null,
+			p_max_bytes: MAX_BATCH_BYTES
+		}
+	});
+	const vectors = new Map(requested.map((page) => [page.id, page.stateVector]));
+	const pages: BatchDoc[] = [];
+	for (const record of answer?.pages ?? []) {
+		const id = record.page_id;
+		if ('missing' in record) pages.push({ id, missing: true });
+		else if ('deferred' in record) pages.push({ id, deferred: true });
+		else if ('ahead' in record) pages.push({ id, ahead: true });
+		else pages.push(batchDoc(record, vectors.get(id) ?? null));
+	}
+	return { pages };
+}
+
+function readBatchRequest(value: unknown) {
+	if (!Array.isArray(value) || value.length > MAX_BATCH_PAGES) {
+		throw new ApiError(400, 'Invalid page list.');
+	}
+	return value.map((entry) => {
+		if (!entry || typeof entry !== 'object') throw new ApiError(400, 'Invalid page list.');
+		const { id, since_seq: since = '0', state_vector: vector } = entry as Record<string, unknown>;
+		if (typeof since !== 'string' || !/^(0|[1-9]\d{0,17})$/.test(since)) {
+			throw new ApiError(400, 'Invalid document cursor.');
+		}
+		let stateVector: Uint8Array | null = null;
+		if (vector !== undefined && vector !== null) {
+			if (
+				typeof vector !== 'string' ||
+				vector.length > MAX_STATE_VECTOR_BASE64 ||
+				vector.length % 4 !== 0 ||
+				!/^[A-Za-z0-9+/]*={0,2}$/.test(vector)
+			) {
+				throw new ApiError(400, 'Invalid state vector.');
+			}
+			stateVector = decodeBase64(vector);
+		}
+		return { id: decodePageId(typeof id === 'string' ? id : ''), since, stateVector };
+	});
+}
+
+function batchDoc(
+	record: Extract<BatchRecord, { updates: PageDocUpdate[] }>,
+	stateVector: Uint8Array | null
+): BatchDoc {
+	const base = { id: record.page_id, role: record.role, head_seq: record.head_seq };
+	try {
+		if (record.role !== 'owner') {
+			// The record was read from the start; send the current state, minus what the device has.
+			const doc = decodePageDoc({ ...record, enabled: true } as PageDocRecord);
+			const state = stateVector
+				? Y.encodeStateAsUpdate(doc, stateVector)
+				: Y.encodeStateAsUpdate(doc);
+			return { ...base, update: encodeBase64(state) };
+		}
+		const parts = [
+			...(record.snapshot ? [decodeBase64(record.snapshot)] : []),
+			...record.updates.map((entry) => decodeBase64(entry.update))
+		];
+		if (parts.length === 0) return { ...base, update: null };
+		let merged = parts.length === 1 ? parts[0]! : Y.mergeUpdates(parts);
+		// Only a snapshot can repeat what the device has; the log after its cursor never does.
+		if (stateVector && record.snapshot) merged = Y.diffUpdate(merged, stateVector);
+		return { ...base, update: encodeBase64(merged) };
+	} catch {
+		// A stored update Yjs cannot merge. The single-page read sends the entries as stored and
+		// the device skips the bad one, as it always has, so the device reads this page alone.
+		return { id: record.page_id, single: true };
+	}
 }
 
 /**
@@ -67,6 +188,9 @@ export async function handlePageDocs(
 	context: RequestContext,
 	path: string
 ) {
+	if (path === PAGE_DOCS_PATH) {
+		return handlePageDocsBatch(request, env, await requireActiveSession(env, context));
+	}
 	const match = PAGE_DOC_PATH.exec(path)!;
 	const pageId = decodePageId(match[1]!);
 	const action = match[2];

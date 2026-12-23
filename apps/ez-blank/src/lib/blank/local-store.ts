@@ -44,6 +44,13 @@ export interface PageMeta {
 	remote: boolean;
 	/** The server's update log position already stored here. */
 	serverSeq: string;
+	/**
+	 * The page's title as the server's page list gave it, shown while the page's text is still
+	 * on its way, so a device catching up lists every page at once.
+	 */
+	title?: string;
+	/** Listed by the server but its text not fetched yet: the page shows as loading. */
+	awaitingText?: boolean;
 }
 
 export interface StoredUpdate {

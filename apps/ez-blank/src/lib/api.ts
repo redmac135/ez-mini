@@ -192,6 +192,7 @@ export function accountApi(sessionId: string): AccountApi {
 				signal
 			),
 		pushDoc: (pageId, body, signal) => request(pageDocPath(pageId), 'POST', body, signal),
+		getDocs: (pages, signal) => request('/pages/docs', 'POST', { pages }, signal),
 		deletePage: (pageId, signal) =>
 			request(`/pages/${encodeURIComponent(pageId)}`, 'DELETE', undefined, signal),
 		listFolders: (since, signal) =>

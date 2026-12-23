@@ -35,6 +35,8 @@ import type { TabBus, TabMessage } from './tab-bus';
 
 export interface FeedPage {
 	id: string;
+	/** The server's plain-text title, so the page list can show the page before its text. */
+	title: string;
 	created_at: string;
 	updated_at: string;
 	deleted_at: string | null;
@@ -43,6 +45,7 @@ export interface FeedPage {
 
 export interface SharedFeedPage {
 	id: string;
+	title: string;
 	role: 'view' | 'edit';
 	created_at: string;
 	updated_at: string;
@@ -55,6 +58,25 @@ export interface DocResponse {
 	snapshot: string | null;
 	updates: Array<{ seq: string; update: string }>;
 }
+
+/** One page in a batch read: where this device's copy of it stands. */
+export interface BatchRequest {
+	id: string;
+	since_seq: string;
+	/** The Yjs state vector of what this device holds, so the server sends only the rest. */
+	state_vector?: string;
+}
+
+/**
+ * One page of a batch answer. `update` holds everything the device lacks as one Yjs update.
+ * A deferred page did not fit in this answer; `ahead` and `single` ask for the page on its own.
+ */
+export type BatchDoc =
+	| { id: string; missing: true }
+	| { id: string; deferred: true }
+	| { id: string; ahead: true }
+	| { id: string; single: true }
+	| { id: string; role: PageAccess; head_seq: string; update: string | null };
 
 export interface PushBody {
 	update: string;
@@ -73,6 +95,8 @@ export interface AccountApi extends DocApi {
 	feed(since: string | null, signal?: AbortSignal): Promise<{ pages: FeedPage[]; cursor: string }>;
 	shared(signal?: AbortSignal): Promise<{ pages: SharedFeedPage[] }>;
 	deletePage(pageId: string, signal?: AbortSignal): Promise<{ deleted: boolean }>;
+	/** Many pages' documents in one request; optional so older test fakes still work. */
+	getDocs(pages: BatchRequest[], signal?: AbortSignal): Promise<{ pages: BatchDoc[] }>;
 	/** The account's folders and filing (issue #52); optional so older test fakes still work. */
 	listFolders?(
 		since: string | null,
@@ -129,13 +153,19 @@ const FEED_CURSOR = 'feedCursor';
  * Pages fetched at once in a full pass. A device that was away a while has many pages to
  * fetch, and one request at a time made it wait for every round trip in turn.
  */
-const PULL_CONCURRENCY = 6;
+/**
+ * Pages in one batch read, and batch reads at once. A device catching up on a hundred pages
+ * makes a handful of requests instead of a hundred, and the server's byte budget defers what
+ * does not fit in one answer.
+ */
+const BATCH_SIZE = 25;
+const BATCH_CONCURRENCY = 3;
 
 interface PagePull {
 	id: string;
 	/** When the server says the page last changed, so the page list can order it. */
 	updatedAt: string;
-	/** A page new to this device, shown once its text is here. */
+	/** A page new to this device: listed at once with the server's title, its text to follow. */
 	isNew: boolean;
 }
 
@@ -171,6 +201,11 @@ export class AccountSync {
 	private readonly pushTimers = new Map<string, { timer: unknown; deadline: unknown }>();
 	private readonly pullTimers = new Map<string, unknown>();
 	private readonly unsubscribe: () => void;
+	/** The page the person has open, fetched before every other page. */
+	private openPageId: string | null = null;
+	/** Pages a full pass has yet to fetch, so the open page can jump the queue. */
+	private pullQueue: PagePull[] | null = null;
+	/** The API answered a batch read with 404: it predates them, so pages are read one by one. */
 
 	constructor(options: AccountSyncOptions) {
 		this.options = options;
@@ -325,6 +360,24 @@ export class AccountSync {
 				});
 			}, PULL_DELAY_MS)
 		);
+	}
+
+	/**
+	 * Names the page the person has open. A pass fetching many pages fetches it next, on its own,
+	 * so the page on screen never waits behind the rest of a long catch-up.
+	 */
+	setOpenPage(pageId: string | null) {
+		if (this.openPageId === pageId) return;
+		this.openPageId = pageId;
+		const queue = this.pullQueue;
+		if (!pageId || !queue) return;
+		const index = queue.findIndex((pull) => pull.id === pageId);
+		if (index === -1) return;
+		const [pull] = queue.splice(index, 1);
+		void this.pullPage(pull!.id, { updatedAt: pull!.updatedAt }).catch((error) => {
+			if (this.stopped || isAbort(error)) return;
+			this.handleError(error);
+		});
 	}
 
 	/**
@@ -484,9 +537,12 @@ export class AccountSync {
 					updatedAt: row.updated_at,
 					deletedAt: null,
 					remote: true,
-					serverSeq: '0'
+					serverSeq: '0',
+					title: shortTitle(row.title),
+					awaitingText: true
 				});
 				pulls.push({ id: row.id, updatedAt: row.updated_at, isNew: true });
+				this.announce({ type: 'page', pageId: row.id });
 				continue;
 			}
 			if (meta.deletedAt !== null) continue;
@@ -531,9 +587,12 @@ export class AccountSync {
 					updatedAt: row.updated_at,
 					deletedAt: null,
 					remote: true,
-					serverSeq: '0'
+					serverSeq: '0',
+					title: shortTitle(row.title),
+					awaitingText: true
 				});
 				pulls.push({ id: row.id, updatedAt: row.updated_at, isNew: true });
+				this.announce({ type: 'page', pageId: row.id });
 				continue;
 			}
 			if (meta.access === 'owner') continue;
@@ -553,37 +612,141 @@ export class AccountSync {
 	}
 
 	/**
-	 * Fetches pages a few at a time, the most recently changed first, so the top of the page
-	 * list fills in first. A new page is shown once its text is stored, never as an empty page
-	 * that fills in later, and every fetched page takes the server's time of its last change, so
-	 * the list keeps the order the other devices see. The first failure is thrown once every
-	 * fetch has settled.
+	 * Fetches pages the most recently changed first, so the top of the page list fills in first,
+	 * and the page the person has open before any other. Pages come a batch at a time: each
+	 * answer holds each page's current state as one update, so a device far behind downloads
+	 * every page once, in a handful of requests. A new page is already in the list with the
+	 * server's title; its text follows. Every fetched page takes the server's time of its last
+	 * change, so the list keeps the order the other devices see. The first failure is
+	 * thrown once every fetch has settled.
 	 */
 	private async pullPages(pulls: PagePull[]) {
 		const queue = [...pulls].sort((left, right) =>
-			left.updatedAt === right.updatedAt
-				? left.id.localeCompare(right.id)
-				: left.updatedAt < right.updatedAt
+			left.id === this.openPageId
+				? -1
+				: right.id === this.openPageId
 					? 1
-					: -1
+					: left.updatedAt === right.updatedAt
+						? left.id.localeCompare(right.id)
+						: left.updatedAt < right.updatedAt
+							? 1
+							: -1
 		);
+		const api = this.options.api;
 		const failures: unknown[] = [];
-		const worker = async () => {
-			for (let next = queue.shift(); next; next = queue.shift()) {
-				const pull = next;
-				try {
-					await this.pullPage(pull.id, { updatedAt: pull.updatedAt });
-				} catch (error) {
-					failures.push(error);
-				} finally {
-					if (pull.isNew) this.announce({ type: 'page', pageId: pull.id });
+		this.pullQueue = queue;
+		try {
+			if (!api) return;
+			const worker = async () => {
+				while (queue.length > 0) {
+					// The open page goes alone, so its answer is not held up by the others'.
+					const size = queue[0]!.id === this.openPageId ? 1 : BATCH_SIZE;
+					const batch = queue.splice(0, size);
+					try {
+						const deferred = await this.pullBatch(api, batch);
+						queue.push(...deferred);
+					} catch (error) {
+						failures.push(error);
+					}
 				}
-			}
-		};
-		await Promise.all(
-			Array.from({ length: Math.min(PULL_CONCURRENCY, queue.length) }, () => worker())
-		);
+			};
+			await Promise.all(
+				Array.from({ length: Math.min(BATCH_CONCURRENCY, queue.length) }, () => worker())
+			);
+		} finally {
+			if (this.pullQueue === queue) this.pullQueue = null;
+		}
 		if (failures.length > 0) throw failures[0];
+	}
+
+	private async pullOne(pull: PagePull) {
+		await this.pullPage(pull.id, { updatedAt: pull.updatedAt });
+	}
+
+	/**
+	 * Reads a batch of pages in one request and stores each answer under the page's own lock.
+	 * Returns the pages the server deferred, to ask for again. A page the server wants read on its
+	 * own, or whose position moved meanwhile, is fetched alone.
+	 */
+	private async pullBatch(api: AccountApi, batch: PagePull[]): Promise<PagePull[]> {
+		const { store } = this.options;
+		const requests: BatchRequest[] = [];
+		const sent = new Map<string, { pull: PagePull; since: string }>();
+		for (const pull of batch) {
+			const meta = await store.getMeta(this.scope, pull.id);
+			if (!meta || meta.deletedAt !== null || meta.link) continue;
+			if (!meta.remote && meta.access === 'owner') continue;
+			const request: BatchRequest = { id: pull.id, since_seq: meta.serverSeq };
+			// A device that holds part of the page says what, so a snapshot the server compacted
+			// past its position comes back as just the missing part.
+			if (meta.serverSeq !== '0') {
+				const vector = await this.localStateVector(pull.id);
+				if (vector) request.state_vector = toBase64(vector);
+			}
+			requests.push(request);
+			sent.set(pull.id, { pull, since: meta.serverSeq });
+		}
+		if (requests.length === 0) return [];
+		const answer = await api.getDocs(requests, this.signal);
+		if (!Array.isArray(answer?.pages)) {
+			throw new Error('The server sent an invalid page batch. Try again later.');
+		}
+		this.clearStaleError();
+		const deferred: PagePull[] = [];
+		const alone: PagePull[] = [];
+		const answered = new Set<string>();
+		for (const doc of answer.pages) {
+			const entry = sent.get(doc?.id);
+			if (!entry || answered.has(doc.id)) continue;
+			answered.add(doc.id);
+			if ('deferred' in doc) {
+				deferred.push(entry.pull);
+				continue;
+			}
+			if ('ahead' in doc || 'single' in doc) {
+				alone.push(entry.pull);
+				continue;
+			}
+			if ('missing' in doc) {
+				await this.remove(doc.id);
+				continue;
+			}
+			const stored = await this.options.locks.run(
+				`blank-pull:${this.scope}:${doc.id}`,
+				async () => {
+					const meta = await store.getMeta(this.scope, doc.id);
+					if (!meta || meta.deletedAt !== null) return true;
+					// Another fetch moved the page meanwhile; this answer may not fit it any more.
+					if (meta.serverSeq !== entry.since) return false;
+					const response: DocResponse = {
+						role: doc.role,
+						head_seq: doc.head_seq,
+						snapshot: doc.update,
+						updates: []
+					};
+					return this.applyDoc(meta, response, { updatedAt: entry.pull.updatedAt });
+				}
+			);
+			if (!stored) alone.push(entry.pull);
+		}
+		// A page the answer left out is asked for again.
+		for (const [id, entry] of sent) if (!answered.has(id)) deferred.push(entry.pull);
+		for (const pull of alone) await this.pullOne(pull);
+		return deferred;
+	}
+
+	/** What this device holds of a page, as a Yjs state vector, or null when it holds nothing. */
+	private async localStateVector(pageId: string) {
+		const page = await this.options.store.loadPage(this.scope, pageId);
+		const updates = page?.updates.map((entry) => entry.update) ?? [];
+		if (updates.length === 0) return null;
+		try {
+			return Y.encodeStateVectorFromUpdate(
+				updates.length === 1 ? updates[0]! : Y.mergeUpdates(updates)
+			);
+		} catch {
+			return null;
+		}
 	}
 
 	/**
@@ -699,38 +862,51 @@ export class AccountSync {
 					}
 					throw error;
 				}
-				if (
-					!meta.link &&
-					meta.access !== 'owner' &&
-					doc.role !== meta.access &&
-					doc.role !== 'owner'
-				) {
-					await this.changeAccessInPull(meta, doc.role);
-					if (doc.role === 'view') continue;
-				}
-				const updates = [
-					...(doc.snapshot ? [doc.snapshot] : []),
-					...doc.updates.map((entry) => entry.update)
-				].map(fromBase64);
-				this.clearStaleError();
-				if (updates.length === 0 && doc.head_seq === meta.serverSeq) return;
-				const result = await store.addRemoteUpdates(
-					this.scope,
-					pageId,
-					updates,
-					doc.head_seq,
-					options.updatedAt ? { patch: { updatedAt: options.updatedAt } } : {}
-				);
-				if (result === 'stored' && updates.length > 0) {
-					this.announce({
-						type: 'update',
-						pageId,
-						update: updates.length === 1 ? updates[0]! : Y.mergeUpdates(updates)
-					});
-				}
-				return;
+				if (await this.applyDoc(meta, doc, options)) return;
 			}
 		});
+	}
+
+	/**
+	 * Stores what the server sent for a page. Returns false when the page must be read again,
+	 * because losing edit access just reset it.
+	 */
+	private async applyDoc(meta: PageMeta, doc: DocResponse, options: { updatedAt?: string }) {
+		const { store } = this.options;
+		const pageId = meta.id;
+		if (!meta.link && meta.access !== 'owner' && doc.role !== meta.access && doc.role !== 'owner') {
+			await this.changeAccessInPull(meta, doc.role);
+			if (doc.role === 'view') return false;
+		}
+		const updates = [
+			...(doc.snapshot ? [doc.snapshot] : []),
+			...doc.updates.map((entry) => entry.update)
+		].map(fromBase64);
+		this.clearStaleError();
+		if (updates.length === 0 && doc.head_seq === meta.serverSeq) {
+			// An empty page: nothing to fetch, so it stops showing as loading.
+			if (meta.awaitingText) {
+				await store.updateMeta(this.scope, pageId, { awaitingText: false });
+				this.announce({ type: 'page', pageId });
+			}
+			return true;
+		}
+		const result = await store.addRemoteUpdates(this.scope, pageId, updates, doc.head_seq, {
+			patch: {
+				...(options.updatedAt ? { updatedAt: options.updatedAt } : {}),
+				...(meta.awaitingText ? { awaitingText: false } : {})
+			}
+		});
+		if (result === 'stored' && updates.length > 0) {
+			this.announce({
+				type: 'update',
+				pageId,
+				update: updates.length === 1 ? updates[0]! : Y.mergeUpdates(updates)
+			});
+		} else if (result === 'stored' && meta.awaitingText) {
+			this.announce({ type: 'page', pageId });
+		}
+		return true;
 	}
 
 	private async changeAccessInPull(meta: PageMeta, role: PageAccess) {
@@ -756,6 +932,11 @@ export class AccountSync {
 		else if (result === 'skipped') this.requestPull(pageId);
 		return result;
 	}
+}
+
+/** The server's title for a page whose text has not arrived yet, kept short for the list. */
+function shortTitle(title: string): string {
+	return typeof title === 'string' ? title.slice(0, 200) : '';
 }
 
 function batches(keys: number[], updates: Uint8Array[]) {
