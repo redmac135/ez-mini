@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
 	import { SvelteMap } from 'svelte/reactivity';
-	import { Button, ChipInput, FloatingMenu, Modal, SegmentedControl } from '@ez/ui';
+	import { Button, ChipInput, FloatingMenu, Icon, Modal, SegmentedControl } from '@ez/ui';
 	import {
 		composeLinkUrl,
 		normalizeRecipient,
@@ -45,10 +45,21 @@
 		{ value: 'edit', label: 'Can edit' }
 	] as const;
 	const levels = [
-		{ value: 'private', label: 'Private' },
-		{ value: 'view', label: 'Public view' },
-		{ value: 'edit', label: 'Public edit' }
+		{ value: 'private', label: 'Private', note: 'Only people you invite' },
+		{ value: 'view', label: 'Public view', note: 'Anyone with the address can read' },
+		{ value: 'edit', label: 'Public edit', note: 'Anyone with the address can edit' }
 	] as const;
+	/** The owner's dialog is an overview that opens one view per way of sharing (issue #74). */
+	type View = 'overview' | 'access' | 'links' | 'people';
+	const VIEW_TITLES: Record<View, string> = {
+		overview: 'Share',
+		access: 'General access',
+		links: 'Unlisted links',
+		people: 'Invite people'
+	};
+	let view = $state<View>('overview');
+	let pageLinkCopied = $state(false);
+	let pageLinkTimer: ReturnType<typeof setTimeout> | undefined;
 	const SLUG_CHECK_DELAY_MS = 300;
 	const COPIED_MS = 1500;
 	type Check = 'checking' | 'found' | 'missing' | 'failed' | 'limited';
@@ -112,7 +123,7 @@
 	onMount(() => {
 		const initialFocus =
 			mode === 'owner'
-				? root.querySelector<HTMLElement>('.chip-field input')
+				? root.querySelector<HTMLElement>('.view-card')
 				: root.querySelector<HTMLElement>('input, [data-initial-focus] button');
 		initialFocus?.focus();
 		if (mode === 'owner' && online) {
@@ -124,8 +135,63 @@
 			slugRequest?.abort();
 			clearTimeout(slugTimer);
 			clearTimeout(copiedTimer);
+			clearTimeout(pageLinkTimer);
 		};
 	});
+
+	/** Opens one view of the owner's dialog and puts the caret in its first field. */
+	async function openView(next: Exclude<View, 'overview'>) {
+		closeMenu();
+		closeLinkMenu();
+		view = next;
+		await tick();
+		const first = root.querySelector<HTMLElement>(
+			next === 'people'
+				? '.chip-field input'
+				: next === 'access'
+					? '#page-link-slug:not(:disabled), input[name="public-level"]:checked'
+					: '#new-link-label:not(:disabled)'
+		);
+		first?.focus();
+	}
+
+	async function showOverview() {
+		const previous = view;
+		closeMenu();
+		closeLinkMenu();
+		confirmingPublicEdit = false;
+		view = 'overview';
+		await tick();
+		root.querySelector<HTMLElement>(`.view-card[data-view="${previous}"]`)?.focus();
+	}
+
+	function levelLabel(level: PublicLevel) {
+		return levels.find((option) => option.value === level)?.label ?? 'Private';
+	}
+
+	function addressNote() {
+		if (usernameSlug && savedSlug) return `${usernameSlug}/${savedSlug}`;
+		return "Choose this page's address";
+	}
+
+	let accessOpen = $derived(publicLevel !== 'private');
+	let peopleCount = $derived(`${shares.length} ${shares.length === 1 ? 'person' : 'people'}`);
+	/** The page's own address, once it has one. Private pages open only for invited people. */
+	let pageAddress = $derived(
+		usernameSlug && savedSlug ? `${window.location.origin}/${usernameSlug}/${savedSlug}` : ''
+	);
+
+	async function copyPageLink() {
+		if (!pageAddress) return;
+		try {
+			await navigator.clipboard.writeText(pageAddress);
+			pageLinkCopied = true;
+			clearTimeout(pageLinkTimer);
+			pageLinkTimer = setTimeout(() => (pageLinkCopied = false), COPIED_MS);
+		} catch {
+			linkError = 'Could not copy the link. Try again.';
+		}
+	}
 
 	function canRequest() {
 		return mode === 'owner' && online && navigator.onLine && !network.signal.aborted && isCurrent();
@@ -580,6 +646,7 @@
 			event.preventDefault();
 			if (linkMenuId) closeLinkMenu(true);
 			else if (menuEmail) closeMenu(true);
+			else if (mode === 'owner' && view !== 'overview') void showOverview();
 			else onClose();
 			return;
 		}
@@ -614,8 +681,28 @@
 
 <svelte:window ononline={reconnect} onoffline={disconnect} onkeydown={handleKeydown} />
 
+{#snippet offlineNotice()}
+	{#if !online}
+		<div class="offline" role="status">
+			<p>You're offline. Sharing needs a connection.</p>
+			<Button size="sm" onclick={reconnect}>Retry</Button>
+		</div>
+	{/if}
+{/snippet}
+
+{#snippet linkMessages()}
+	{#if linkError}<p class="error" role="alert">{linkError}</p>{/if}
+	{#if linkNotice}<p class="status" role="status">{linkNotice}</p>{/if}
+{/snippet}
+
 <div bind:this={root}>
-	<Modal title="Share" {onClose}>
+	<Modal
+		title={mode === 'owner' ? VIEW_TITLES[view] : 'Share'}
+		{onClose}
+		onBack={mode === 'owner' && view !== 'overview' ? () => void showOverview() : null}
+		backLabel="Back to Share"
+		closeButton={mode === 'owner'}
+	>
 		{#if mode === 'signed-out'}
 			<p>Log in to share this page.</p>
 		{:else if mode === 'recipient'}
@@ -636,15 +723,61 @@
 				{#if linkError}<p class="error" role="alert">{linkError}</p>{/if}
 				{#if linkNotice}<p class="status" role="status">{linkNotice}</p>{/if}
 			</div>
-		{:else}
+		{:else if view === 'overview'}
 			<div class="form">
-				{#if !online}
-					<div class="offline" role="status">
-						<p>You're offline. Sharing needs a connection.</p>
-						<Button size="sm" onclick={reconnect}>Retry</Button>
-					</div>
-				{/if}
-				<section aria-labelledby="share-links-heading" class="link-section">
+				{@render offlineNotice()}
+				<div class="views">
+					<button
+						type="button"
+						class="view-card"
+						data-view="access"
+						onclick={() => void openView('access')}
+					>
+						<span class="view-icon" class:on={accessOpen}><Icon name="globe" /></span>
+						<span class="view-text">
+							<span class="view-title">General access</span>
+							<span class="view-note">{addressNote()}</span>
+						</span>
+						<span class="badge">{levelLabel(publicLevel)}</span>
+						<Icon name="chevron-right" />
+					</button>
+					<button
+						type="button"
+						class="view-card"
+						data-view="links"
+						onclick={() => void openView('links')}
+					>
+						<span class="view-icon"><Icon name="link" /></span>
+						<span class="view-text">
+							<span class="view-title">Unlisted links</span>
+							<span class="view-note">Private links you can turn off</span>
+						</span>
+						<span class="badge">{links.length} active</span>
+						<Icon name="chevron-right" />
+					</button>
+					<button
+						type="button"
+						class="view-card"
+						data-view="people"
+						onclick={() => void openView('people')}
+					>
+						<span class="view-icon"><Icon name="users" /></span>
+						<span class="view-text">
+							<span class="view-title">Invite people</span>
+							<span class="view-note">Access by email</span>
+						</span>
+						<span class="badge">{peopleCount}</span>
+						<Icon name="chevron-right" />
+					</button>
+				</div>
+				{#if listError}<p class="error" role="alert">{listError}</p>{/if}
+				{@render linkMessages()}
+			</div>
+		{:else if view === 'access'}
+			<div class="form">
+				{@render offlineNotice()}
+				<section class="link-section">
+					<p class="group-label">Page address</p>
 					<div class="slug-field">
 						<label for="page-link-slug" class="url-label">
 							<span class="url-prefix">{window.location.host}/{usernameSlug ?? '…'}/</span>
@@ -687,21 +820,26 @@
 						{:else if slugStatus === 'checking'}<p class="status" role="status">Checking…</p>
 						{:else if slugStatus === 'available'}<p class="status" role="status">Available</p>{/if}
 					</div>
-					<h3 id="share-links-heading">General access</h3>
 					<fieldset class="level-field" disabled={!online || levelSaving || linksLoading}>
-						<legend class="visually-hidden">General access</legend>
+						<legend class="group-label">Who can open this page</legend>
 						{#each levels as option (option.value)}
-							<label class="level-option">
+							<label class="level-option" class:selected={publicLevel === option.value}>
 								<input
 									type="radio"
 									name="public-level"
 									value={option.value}
 									checked={publicLevel === option.value}
 									disabled={option.value !== 'private' && !publicUrlReady}
+									aria-describedby={`level-${option.value}-note`}
 									onclick={option.value === 'edit' ? askPublicEdit : undefined}
 									onchange={() => void applyLevel(option.value)}
 								/>
-								<span>{option.label}</span>
+								<span class="level-text">
+									<span class="level-name">{option.label}</span>
+									<span class="level-note" id={`level-${option.value}-note`} aria-hidden="true"
+										>{option.note}</span
+									>
+								</span>
 							</label>
 						{/each}
 					</fieldset>
@@ -721,7 +859,13 @@
 							</div>
 						</div>
 					{/if}
-					<h3>Unlisted links</h3>
+				</section>
+				{@render linkMessages()}
+			</div>
+		{:else if view === 'links'}
+			<div class="form">
+				{@render offlineNotice()}
+				<section class="link-section" aria-label="Unlisted links">
 					<div class="new-link">
 						<label for="new-link-label">Label</label>
 						<input
@@ -743,7 +887,7 @@
 							{linkBusy === 'create' ? 'Creating…' : 'Create & copy link'}
 						</Button>
 					</div>
-					<h4>Active links ({links.length})</h4>
+					<h4 class="group-label">Active links ({links.length})</h4>
 					{#each links as item (item.id)}
 						<div class="link-row">
 							<span class="link-name">
@@ -821,9 +965,12 @@
 						</div>
 					{/each}
 					{#if linksLoading}<p class="status" role="status">Loading…</p>{/if}
-					{#if linkError}<p class="error" role="alert">{linkError}</p>{/if}
-					{#if linkNotice}<p class="status" role="status">{linkNotice}</p>{/if}
 				</section>
+				{@render linkMessages()}
+			</div>
+		{:else}
+			<div class="form">
+				{@render offlineNotice()}
 				<div>
 					<ChipInput
 						{values}
@@ -940,6 +1087,15 @@
 				<span data-initial-focus><Button variant="primary" onclick={onLogin}>Login</Button></span>
 			{:else if mode === 'recipient'}
 				<span data-initial-focus><Button onclick={onClose}>Done</Button></span>
+			{:else if view !== 'people'}
+				{#if view !== 'links'}
+					<span class="copy-page-link">
+						<Button disabled={!pageAddress} onclick={() => void copyPageLink()}
+							><Icon name="copy" />{pageLinkCopied ? 'Copied' : 'Copy link'}</Button
+						>
+					</span>
+				{/if}
+				<Button onclick={onClose}>Done</Button>
 			{:else}
 				<Button onclick={onClose}>Done</Button>
 				<Button
@@ -968,7 +1124,85 @@
 	}
 	.link-section {
 		padding-bottom: var(--space-2);
-		border-bottom: 1px solid var(--color-border);
+	}
+	.views {
+		display: grid;
+		gap: var(--space-2);
+	}
+	.view-card {
+		display: flex;
+		align-items: center;
+		gap: var(--space-3);
+		width: 100%;
+		padding: var(--space-3);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-2);
+		background: transparent;
+		color: var(--color-fg);
+		font: inherit;
+		text-align: left;
+		cursor: pointer;
+	}
+	.view-card:hover,
+	.view-card:focus-visible {
+		background-color: var(--color-hover);
+	}
+	.view-card > :global(svg) {
+		flex: none;
+		color: var(--color-muted);
+	}
+	.view-icon {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 2rem;
+		height: 2rem;
+		flex: none;
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-1);
+		color: var(--color-muted);
+	}
+	.view-icon.on {
+		border-color: var(--color-fg);
+		background: var(--color-fg);
+		color: var(--color-bg);
+	}
+	.view-text {
+		display: grid;
+		flex: 1;
+		min-width: 0;
+		gap: var(--space-1);
+	}
+	.view-title {
+		color: var(--color-fg);
+	}
+	.badge {
+		flex: none;
+		padding: 0 var(--space-2);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-round);
+		color: var(--color-muted);
+		font-size: var(--font-size-xs);
+	}
+	.view-note {
+		overflow: hidden;
+		color: var(--color-muted);
+		font-size: var(--font-size-sm);
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.group-label {
+		margin: 0 0 var(--space-1);
+		color: var(--color-muted);
+		font-size: var(--font-size-sm);
+	}
+	.copy-page-link :global(button) {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-1);
+	}
+	.copy-page-link {
+		margin-right: auto;
 	}
 	.link-section > p,
 	.slug-field > p {
@@ -1081,7 +1315,30 @@
 		display: flex;
 		align-items: flex-start;
 		gap: var(--space-2);
-		padding: var(--space-1) 0;
+		margin-bottom: var(--space-2);
+		padding: var(--space-3);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-2);
+		cursor: pointer;
+	}
+	.level-option.selected {
+		border-color: var(--color-fg);
+		box-shadow: inset 0 0 0 1px var(--color-fg);
+	}
+	.level-option:has(input:disabled) {
+		cursor: default;
+		opacity: 0.6;
+	}
+	.level-text {
+		display: grid;
+		gap: var(--space-1);
+	}
+	.level-name {
+		color: var(--color-fg);
+	}
+	.level-note {
+		color: var(--color-muted);
+		font-size: var(--font-size-sm);
 	}
 	.confirm {
 		margin: var(--space-2) 0;
@@ -1097,7 +1354,11 @@
 		display: grid;
 		grid-template-columns: minmax(0, 1fr);
 		gap: var(--space-1);
-		margin-bottom: var(--space-2);
+		margin-bottom: var(--space-3);
+		padding: var(--space-3);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-2);
+		background: var(--color-hover);
 	}
 	.new-link input,
 	.new-link select {
