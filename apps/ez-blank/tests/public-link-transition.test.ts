@@ -34,6 +34,7 @@ test('a public link follows the shown account when its anonymous pull is stopped
 		...linkApi,
 		feed: async () => ({ pages: [], cursor: '0' }),
 		shared: async () => ({ pages: [] }),
+		getDocs: async () => ({ pages: [] }),
 		deletePage: async () => ({ deleted: true })
 	};
 	const device = new BlankDevice({
