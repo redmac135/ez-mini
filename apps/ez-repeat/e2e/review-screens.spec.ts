@@ -1,0 +1,37 @@
+// TEMPORARY: pictures of the New habit window's menus for review. Remove before merge.
+import { expect, test, type Page } from 'playwright/test';
+
+test.use({ baseURL: 'http://127.0.0.1:1352' });
+
+async function openNewHabit(page: Page) {
+	await page.goto('/');
+	await page.getByRole('button', { name: 'Add habit' }).click();
+	await expect(page.getByRole('dialog', { name: 'New habit' })).toBeVisible();
+}
+
+async function useDark(page: Page) {
+	await page.getByRole('button', { name: 'Open settings' }).click();
+	await page.getByRole('button', { name: 'Dark mode' }).click();
+	await page.getByRole('button', { name: 'Open settings' }).click();
+	await expect(page.locator('body')).toHaveAttribute('data-theme', 'dark');
+}
+
+const screens = [
+	{ name: 'desktop-count', width: 900, height: 640, dark: false, chip: '1x' },
+	{ name: 'desktop-repeat', width: 900, height: 640, dark: false, chip: 'daily' },
+	{ name: 'desktop-count-dark', width: 900, height: 640, dark: true, chip: '1x' },
+	{ name: 'phone-repeat', width: 390, height: 720, dark: false, chip: 'daily' }
+];
+
+for (const screen of screens) {
+	test(`review screen ${screen.name}`, async ({ page }, testInfo) => {
+		await page.setViewportSize({ width: screen.width, height: screen.height });
+		await page.goto('/');
+		if (screen.dark) await useDark(page);
+		await page.mouse.click(5, screen.height - 5);
+		await openNewHabit(page);
+		await page.getByRole('button', { name: screen.chip, exact: true }).click();
+		await page.waitForTimeout(400);
+		await page.screenshot({ path: testInfo.outputPath(`repeat-review-${screen.name}.png`) });
+	});
+}
