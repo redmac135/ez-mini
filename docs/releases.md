@@ -17,6 +17,7 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 | Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1, ez-distance 1 |
 
 - blank: removes the one-request-per-page fallback and the untitled page list kept for a Worker older than v0.2.17, and an editor helper that only a test used ([#160](https://github.com/redmac135/ez-mini/issues/160)). Nothing changes for people using the app.
+- repeat and blank: a menu opened inside a window, such as the **1x** and **daily** menus in repeat's New habit window or the menus in Blank's Share window, floats above the window with every option visible, instead of being cut off inside it. The repeat menu's third tab now reads "Days of week" ([#159](https://github.com/redmac135/ez-mini/pull/159)).
 
 Deploy notes: no migration runs. Release only after v0.2.17 is live, because this app reads pages only through `POST /v1/pages/docs` and expects a `title` on every page list row.
 
