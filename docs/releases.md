@@ -16,6 +16,7 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 | Database migration | `20261225000000_blank_folders`                            |
 | Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1, ez-distance 1 |
 
+- blank: Vim mode in the editor, turned on in the settings menu: normal, insert and visual modes, counts, motions, operators, macros, `.` to repeat, relative line numbers, `:w`, and yank and paste through the computer's clipboard. The mode shows beside the sync status. A Keyboard shortcuts page changes Blank's shortcuts, and Ctrl+\ opens or closes the pages sidebar (#53).
 - blank: folders for pages. Folders sit at the top of the pages sidebar, sorted by name, above the pages in no folder, newest edit first; Shared with me appears once someone shares a page with you. Move a page with Move to… in its menu or by dragging it onto a folder. Deleting a folder lists and deletes the pages in it; pages shared with you only leave it. Folders sync between your devices and stay private to your account. The close button moved to the sidebar's top right (#52).
 
 Deploy notes: the `migrate-expand` job applies `20261225000000_blank_folders`, which only adds the `blank.folders` and `blank.page_placements` tables, so the previous Worker keeps working. Deploy the Worker after it: it adds `GET` and `POST /v1/folders`.
