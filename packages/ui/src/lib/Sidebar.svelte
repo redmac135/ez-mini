@@ -28,6 +28,7 @@
 		padding: calc(var(--space-8) + var(--space-1)) var(--space-4) var(--space-4);
 		box-sizing: border-box;
 		background-color: var(--color-panel);
+		color: var(--color-fg);
 		border-right: 1px solid var(--color-border);
 		transform: translateX(-100%);
 		transition:

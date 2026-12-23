@@ -80,6 +80,7 @@
 		padding: calc(env(safe-area-inset-top) + var(--space-2)) var(--space-2) var(--space-4);
 		border-right: 1px solid var(--color-border);
 		background: var(--dt-surface);
+		color: var(--color-fg);
 		transform: translateX(-100%);
 		visibility: hidden;
 		transition:

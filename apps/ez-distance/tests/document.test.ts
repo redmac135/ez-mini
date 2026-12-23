@@ -2,12 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
 	EXAMPLE_TEXT,
+	OLD_HELP_NOTE,
 	parseLine,
 	readText,
 	removePerson,
 	renamePerson,
 	setTie,
-	tidyText
+	tidyText,
+	withoutOldHelpNote
 } from '../src/lib/distance/document.ts';
 import { CLASS_TEXT } from './fixtures.ts';
 
@@ -121,4 +123,11 @@ test('tidy text reads back to the same network', () => {
 		assert.deepEqual(after.groups, before.groups);
 		assert.equal(tidyText(tidy), tidy);
 	}
+});
+
+test('the old note at the top of a page comes off, and nothing else does', () => {
+	const old = `${OLD_HELP_NOTE}\n\nMaya --- Ben\n`;
+	assert.equal(withoutOldHelpNote(old), 'Maya --- Ben\n');
+	assert.equal(withoutOldHelpNote('// my own note\nMaya --- Ben'), '// my own note\nMaya --- Ben');
+	assert.equal(EXAMPLE_TEXT.startsWith('//'), false);
 });

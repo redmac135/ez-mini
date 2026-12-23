@@ -126,7 +126,11 @@ test('habits and the settings menu have readable text in light and dark mode', a
 	await expectReadableText(page, 'habits, light');
 	await page.getByRole('button', { name: 'Open settings' }).click();
 	await expectReadableText(page, 'settings menu, light');
-	await page.getByRole('button', { name: 'Dark mode' }).click();
+	const darkMode = page
+		.getByRole('menu', { name: 'Settings' })
+		.getByText('Dark mode', { exact: true });
+	await expect(darkMode).toBeVisible();
+	await darkMode.click();
 	await expect(page.locator('body')).toHaveAttribute('data-theme', 'dark');
 	await expectReadableText(page, 'habits, dark');
 	await page.getByRole('button', { name: 'Open settings' }).click();

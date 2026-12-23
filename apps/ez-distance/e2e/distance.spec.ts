@@ -39,7 +39,7 @@ test('typing a line adds people and a tie, and a bad line says why', async ({ pa
 	await textBox(page).pressSequentially('\nZara --- Maya\nOmar ----- Ben');
 	await expect(person(page, 'Zara')).toBeVisible();
 	await expect(
-		page.getByRole('button', { name: 'Line 19: Use one to four dashes.' })
+		page.getByRole('button', { name: 'Line 15: Use one to four dashes.' })
 	).toBeVisible();
 });
 
@@ -241,6 +241,9 @@ for (const scheme of ['dark', 'light'] as const) {
 
 		await page.getByRole('button', { name: 'Open app menu' }).click();
 		await expectReadableText(page, 'app menu');
+		await page.getByRole('menuitem', { name: 'Guide' }).click();
+		await expect(page.getByRole('dialog', { name: 'Guide' })).toContainText('best friends');
+		await expectReadableText(page, 'guide');
 	});
 }
 

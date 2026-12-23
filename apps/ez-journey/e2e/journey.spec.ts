@@ -518,6 +518,8 @@ for (const scheme of ['dark', 'light'] as const) {
 		page
 	}) => {
 		await page.emulateMedia({ colorScheme: scheme });
+		// The first visit saved the browser's theme; forget it so this one follows the scheme.
+		await page.evaluate(() => window.localStorage.removeItem('ez-journey-theme'));
 		await page.reload();
 		await waitForJourney(page);
 		await expect(page.locator('body')).toHaveAttribute('data-theme', scheme);

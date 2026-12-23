@@ -44,6 +44,7 @@
 		autocomplete="off"
 		autocapitalize="words"
 		wrap="off"
+		placeholder="Maya, Ben&#10;Maya --- Ben&#10;#Friends: Maya, Ben"
 		oninput={(event) => onInput(event.currentTarget.value)}
 	></textarea>
 	{#if issues.length}

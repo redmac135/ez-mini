@@ -2,7 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readText } from '../src/lib/distance/document.ts';
 import { communities, labelBox, layout, UNIT } from '../src/lib/distance/layout.ts';
-import { buildScene, bubbleShape, outlineShape } from '../src/lib/distance/shapes.ts';
+import {
+	buildScene,
+	bubbleShape,
+	groupLabelBox,
+	outlineShape
+} from '../src/lib/distance/shapes.ts';
 import type { Network, Point, Positions } from '../src/lib/distance/types.ts';
 import { CLASS_TEXT, GROUP_STRETCH_TEXT } from './fixtures.ts';
 
@@ -231,5 +236,33 @@ test('laying out a settled picture again moves nobody', () => {
 		const twice = layout(network, { previous: once }).pos;
 		const moved = network.people.map((p) => dist(once[p.id]!, twice[p.id]!));
 		assert.ok(Math.max(...moved) < 3, `${Math.max(...moved).toFixed(1)}px`);
+	}
+});
+
+test('group names never sit on top of each other', () => {
+	const family = readText(`Mom --- Dad
+Dad --- Ana
+Mom --- Leo
+Ana -- Leo
+#Family: Mom, Dad, Ana, Leo
+#Kids: Ana, Leo`).net;
+	// Ana is the top of both groups, so both names would go in the same spot.
+	const pos: Positions = {
+		ana: { x: 0, y: 0 },
+		leo: { x: 60, y: 40 },
+		mom: { x: -80, y: 120 },
+		dad: { x: 80, y: 120 }
+	};
+	const { shapes } = buildScene(family, pos, { groupStyle: 'outline' });
+	for (let i = 0; i < shapes.length; i++) {
+		for (let j = i + 1; j < shapes.length; j++) {
+			const a = shapes[i]!;
+			const b = shapes[j]!;
+			const wa = groupLabelBox(a.name).w;
+			const wb = groupLabelBox(b.name).w;
+			const apart =
+				Math.abs(a.labelX - b.labelX) >= (wa + wb) / 2 || Math.abs(a.labelY - b.labelY) >= 15;
+			assert.ok(apart, `${a.name} and ${b.name}`);
+		}
 	}
 });

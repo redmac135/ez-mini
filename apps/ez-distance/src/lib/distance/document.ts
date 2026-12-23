@@ -383,13 +383,19 @@ export function tidyText(text: string) {
 	return `${out.join('\n').trim()}\n`;
 }
 
-export const HELP_NOTE = `// One line each. Dashes show how close two people are:
+/** The note that older versions put at the top of every page. The Guide in the menu replaced it. */
+export const OLD_HELP_NOTE = `// One line each. Dashes show how close two people are:
 // - know   -- friends   --- close   ---- best friends   x tension
 // #Group: Name, Name*   (* is a leader)    rm Name   removes`;
 
-export const EXAMPLE_TEXT = `${HELP_NOTE}
+/** A page's text without the old note at its top, if it still has it word for word. */
+export function withoutOldHelpNote(text: string) {
+	return text.startsWith(OLD_HELP_NOTE)
+		? text.slice(OLD_HELP_NOTE.length).replace(/^\n+/, '')
+		: text;
+}
 
-Maya ---- Ben
+export const EXAMPLE_TEXT = `Maya ---- Ben
 Maya --- Priya
 Ben -- Priya, Leo
 Jo ---- Zoe
