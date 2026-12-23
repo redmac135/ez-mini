@@ -598,11 +598,31 @@ test('on a narrow screen the top bar hides while typing and the count goes under
 	await page.mouse.move(195, 10);
 	await expect(page.getByRole('button', { name: 'Open pages' })).toBeVisible();
 	await expect(page.locator('.count-shell')).toHaveClass(/count-visible/);
-	await page.getByRole('button', { name: 'Open pages' }).click();
+	// While it shows, the narrow top bar is solid, with a line under it.
+	await expect
+		.poll(() =>
+			page.evaluate(() => {
+				const bar = getComputedStyle(document.querySelector('.top-chrome')!, '::before');
+				return [bar.opacity, bar.backgroundColor, bar.borderBottomStyle].join(' ');
+			})
+		)
+		.toMatch(/^1 rgb\(.*\) solid$/);
+	await page.waitForTimeout(600);
+	await page.screenshot({ path: testInfo.outputPath('blank-narrow-bar-shown.png') });
+	await openPages(page);
 	await expect(page.locator('.count-shell')).not.toHaveClass(/count-visible/);
 	// Let the fades and the sidebar's slide finish before the picture.
 	await page.waitForTimeout(600);
 	await page.screenshot({ path: testInfo.outputPath('blank-narrow-sidebar.png') });
+
+	await page.getByRole('button', { name: 'Close pages' }).click();
+	await page.mouse.move(300, 10);
+	await page.getByRole('button', { name: 'Open editor settings' }).click();
+	await page.getByRole('button', { name: 'Dark mode' }).click();
+	await page.keyboard.press('Escape');
+	await page.mouse.move(100, 10);
+	await page.waitForTimeout(600);
+	await page.screenshot({ path: testInfo.outputPath('blank-narrow-bar-dark.png') });
 });
 
 // A notice raised while the settings menu is open moves clear of it, then glides back.

@@ -2156,7 +2156,7 @@
 />
 
 <AppShell>
-	<div class="top-chrome">
+	<div class="top-chrome" class:bar-shown={chromeVisible && !drawerOpen}>
 		{#if chromeVisible || drawerOpen}
 			<button
 				bind:this={drawerToggleButton}
@@ -3091,6 +3091,33 @@
 
 	.top-chrome .drawer-toggle {
 		pointer-events: auto;
+	}
+
+	/* On a narrow screen the page's text reaches the controls, so the top bar, while it shows,
+	   gets a solid background and a line under it; the text scrolls under it, not through it. */
+	.top-chrome::before {
+		content: '';
+		position: absolute;
+		inset: 0 0 auto;
+		z-index: -1;
+		display: none;
+		height: calc(max(var(--space-3), env(safe-area-inset-top)) + 2rem + var(--space-3));
+		border-bottom: 1px solid var(--color-border);
+		background-color: var(--color-bg);
+		opacity: 0;
+		transition:
+			opacity var(--duration-normal) var(--ease-standard),
+			var(--theme-transition);
+	}
+
+	.top-chrome.bar-shown::before {
+		opacity: 1;
+	}
+
+	@media (max-width: 720px) {
+		.top-chrome::before {
+			display: block;
+		}
 	}
 
 	.top-chrome :global(.navbar-shell),
