@@ -18,11 +18,11 @@
 	let stack: HTMLDivElement | null = null;
 	let shift = '';
 
-	$: void placeClear(avoid, notices);
+	$: void placeClear(avoid, notices.length);
 
-	async function placeClear(menu: typeof avoid, _notices: ToastNotice[]) {
+	async function placeClear(menu: typeof avoid, count: number) {
 		await tick();
-		if (!menu || !stack) {
+		if (!menu || !stack || count === 0) {
 			shift = '';
 			return;
 		}
