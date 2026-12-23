@@ -6,6 +6,21 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 `pnpm release:check` fails when the newest section below does not match the code.
 
+## v0.2.16
+
+| Component          | Version                                                   |
+| ------------------ | --------------------------------------------------------- |
+| Apps               | 0.2.16                                                    |
+| API Worker         | 0.2.16                                                    |
+| Sync protocol      | 2 (oldest supported: 1)                                   |
+| Database migration | `20261225000000_blank_folders`                            |
+| Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1, ez-distance 1 |
+
+- journey: the photos drawer slides open and shut, as the other apps' drawers do, and closes on Escape or a tap beside it. The top right menu's "On your timeline" is now Settings. The day picker uses the shared menu (#152).
+- all apps: menus, drawers and windows have a solid background, so a photo or text behind them no longer shows through as a grey tint (#152).
+
+Deploy notes: no migration runs.
+
 ## v0.2.15
 
 | Component          | Version                                                   |
@@ -21,8 +36,6 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 - blank: Share no longer says to set a username for a page that becomes shared while the dialog is open.
 - all apps: text is readable in light and dark mode everywhere, including modals, the sidebar and ez-distance's pages drawer; every app takes its text colour and surface from the shared design tokens.
 - ez-distance: a new page starts with example lines that show each closeness, a tension and two groups, in place of the note at the top, and group names no longer draw on top of each other. ez-distance is on the ez mini homepage.
-- journey: the photos drawer slides open and shut, as the other apps' drawers do, and closes on Escape or a tap beside it. The top right menu's "On your timeline" is now Settings. The day picker uses the shared menu (#152).
-- all apps: menus, drawers and windows have a solid background, so a photo or text behind them no longer shows through as a grey tint (#152).
 
 Deploy notes: no migration runs.
 
