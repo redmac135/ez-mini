@@ -32,6 +32,7 @@
 		personId,
 		readText,
 		removePerson,
+		withoutOldHelpNote,
 		renamePerson,
 		setTie,
 		tidyText
@@ -258,6 +259,11 @@
 			const network = readText(next.data.text).net;
 			positions = layout(network, { previous: positions }).pos;
 			laidOut = `${next.id}\n${signature(network)}`;
+		}
+		if (next && withoutOldHelpNote(text) !== text) {
+			// New pages start with example lines instead of the note older versions put at the top.
+			text = withoutOldHelpNote(text);
+			scheduleSave();
 		}
 		if (options.fit) fitKey = `${activeId}:${Date.now()}`;
 	}

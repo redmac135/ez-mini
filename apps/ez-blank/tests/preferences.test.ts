@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT_KEYBINDINGS } from '../src/lib/editor/shortcuts.ts';
 import {
 	cycleCountVisibility,
 	getCountVisibilityLabel,
@@ -12,8 +11,7 @@ test('normalizePreferences falls back to safe defaults', () => {
 		themeMode: 'light',
 		spellcheckEnabled: true,
 		countVisibility: 'auto',
-		vimMode: false,
-		keybindings: DEFAULT_KEYBINDINGS
+		vimMode: false
 	});
 });
 
@@ -30,8 +28,7 @@ test('normalizePreferences keeps valid saved values', () => {
 			themeMode: 'dark',
 			spellcheckEnabled: false,
 			countVisibility: 'pinned',
-			vimMode: true,
-			keybindings: { ...DEFAULT_KEYBINDINGS, search: 'Mod+J' }
+			vimMode: true
 		}
 	);
 });

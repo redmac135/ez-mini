@@ -383,13 +383,36 @@ export function tidyText(text: string) {
 	return `${out.join('\n').trim()}\n`;
 }
 
-export const HELP_NOTE = `// One line each. Dashes show how close two people are:
+/** The note that older versions put at the top of every page. New pages start with STARTER_TEXT instead. */
+export const OLD_HELP_NOTE = `// One line each. Dashes show how close two people are:
 // - know   -- friends   --- close   ---- best friends   x tension
 // #Group: Name, Name*   (* is a leader)    rm Name   removes`;
 
-export const EXAMPLE_TEXT = `${HELP_NOTE}
+/** A page's text without the old note at its top, if it still has it word for word. */
+export function withoutOldHelpNote(text: string) {
+	return text.startsWith(OLD_HELP_NOTE)
+		? text.slice(OLD_HELP_NOTE.length).replace(/^\n+/, '')
+		: text;
+}
 
-Maya ---- Ben
+/** What a new page starts with: a few lines that show every kind of line by example. */
+export const STARTER_TEXT = `Me
+Me - Acquaintance
+Me -- Friend
+Me --- Close Friend
+Me ---- Best Friend
+
+Dad ---- Mom
+Me ---- Dad
+Me ---- Mom
+
+#Family: Me, Dad, Mom
+#Working: Friend, Acquaintance
+
+Me x Enemy
+`;
+
+export const EXAMPLE_TEXT = `Maya ---- Ben
 Maya --- Priya
 Ben -- Priya, Leo
 Jo ---- Zoe

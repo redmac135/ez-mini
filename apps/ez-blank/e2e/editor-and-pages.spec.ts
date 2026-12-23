@@ -75,6 +75,8 @@ test('note actions fit between the count and settings at a narrow phone width', 
 }) => {
 	await page.setViewportSize({ width: 320, height: 600 });
 	await page.getByRole('textbox', { name: 'Markdown editor' }).fill('a'.repeat(1204));
+	// The top bar hides while typing at every width; the pointer at the top shows it again.
+	await page.mouse.move(160, 10);
 	await page.getByRole('button', { name: /Open count menu/ }).click();
 	await page.getByRole('menuitemradio', { name: /characters/ }).click();
 
@@ -507,12 +509,13 @@ test('folders hold pages, and deleting one lists and deletes them', async ({ pag
 	await expect(list.getByRole('button', { name: /^(Groceries|Taxes)/ })).toHaveCount(0);
 });
 
-// Issue #53: Vim mode in the editor, and a Keyboard shortcuts page.
+// Issue #53: Vim mode in the editor.
 test('Vim mode edits with normal-mode keys and Escape stays in the editor', async ({ page }) => {
 	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
 	await page.mouse.move(400, 20);
 	await page.getByRole('button', { name: 'Open editor settings' }).click();
 	await page.getByRole('button', { name: 'Vim mode off' }).click();
+	await expect(page.getByRole('button', { name: 'vim mode on', exact: true })).toBeVisible();
 	await editor.click();
 	await expect(page.locator('.vim-mode')).toHaveText('NORMAL');
 
@@ -555,17 +558,101 @@ test('Vim shows relative line numbers and plays macros', async ({ page }) => {
 	await expect(page.locator('.vim-mode')).toHaveText('NORMAL');
 });
 
-test('a shortcut can be rebound on the Keyboard shortcuts page', async ({ page }) => {
+// Shortcuts are fixed: the settings menu has no page for changing them.
+test('shortcuts are fixed, with no page to change them', async ({ page }) => {
 	await page.mouse.move(400, 20);
 	await page.getByRole('button', { name: 'Open editor settings' }).click();
-	await page.getByRole('button', { name: 'Keyboard shortcuts' }).click();
-	const dialog = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
-	await dialog.getByRole('button', { name: /^Search pages: Ctrl\+K/ }).click();
-	await page.keyboard.press('Control+j');
-	await expect(dialog.getByRole('button', { name: /^Search pages: Ctrl\+J/ })).toBeVisible();
-	await dialog.getByRole('button', { name: 'Done' }).click();
-	await expect(dialog).toHaveCount(0);
+	await expect(page.getByRole('menu', { name: 'Editor settings' })).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Keyboard shortcuts' })).toHaveCount(0);
+	await page.keyboard.press('Escape');
 
 	await page.keyboard.press('Control+j');
+	await expect(page.getByRole('dialog', { name: 'Search pages' })).toHaveCount(0);
+	await page.keyboard.press('Control+k');
 	await expect(page.getByRole('dialog', { name: 'Search pages' })).toBeVisible();
+});
+
+const LONG_NOTE = Array.from(
+	{ length: 12 },
+	(_, line) => `Line ${line + 1}: a long sentence that runs across the whole width of the page.`
+).join('\n');
+
+// Ethan's Dec 22 layout fixes: on a narrow screen the top bar hides while typing, the count goes
+// under the open sidebar, and the sync chip keeps its outline and fill over the text.
+test('on a narrow screen the top bar hides while typing and the count goes under the sidebar', async ({
+	page
+}, testInfo) => {
+	await page.setViewportSize({ width: 390, height: 700 });
+	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
+	await editor.fill(LONG_NOTE);
+	await expect(page.getByRole('button', { name: 'Open pages' })).toHaveCount(0);
+	await expect(page.locator('.navbar-shell')).not.toHaveClass(/visible/);
+	const chip = page.getByRole('button', { name: /^Sync status/ });
+	await expect
+		.poll(() => chip.evaluate((element) => getComputedStyle(element).backgroundColor))
+		.not.toBe('rgba(0, 0, 0, 0)');
+	// Let the fades and the sidebar's slide finish before the picture.
+	await page.waitForTimeout(600);
+	await page.screenshot({ path: testInfo.outputPath('blank-narrow-typing.png') });
+
+	await page.mouse.move(195, 10);
+	await expect(page.getByRole('button', { name: 'Open pages' })).toBeVisible();
+	await expect(page.locator('.count-shell')).toHaveClass(/count-visible/);
+	// While it shows, the narrow top bar is solid, with a line under it.
+	await expect
+		.poll(() =>
+			page.evaluate(() => {
+				const bar = getComputedStyle(document.querySelector('.top-chrome')!, '::before');
+				return [bar.opacity, bar.backgroundColor, bar.borderBottomStyle].join(' ');
+			})
+		)
+		.toMatch(/^1 rgb\(.*\) solid$/);
+	await page.waitForTimeout(600);
+	await page.screenshot({ path: testInfo.outputPath('blank-narrow-bar-shown.png') });
+	await openPages(page);
+	await expect(page.locator('.count-shell')).not.toHaveClass(/count-visible/);
+	// Let the fades and the sidebar's slide finish before the picture.
+	await page.waitForTimeout(600);
+	await page.screenshot({ path: testInfo.outputPath('blank-narrow-sidebar.png') });
+
+	await page.locator('.drawer-toggle').click();
+	await page.mouse.move(300, 10);
+	await page.getByRole('button', { name: 'Open editor settings' }).click();
+	await page.getByRole('button', { name: 'Dark mode' }).click();
+	await page.keyboard.press('Escape');
+	await page.mouse.move(100, 10);
+	await page.waitForTimeout(600);
+	await page.screenshot({ path: testInfo.outputPath('blank-narrow-bar-dark.png') });
+});
+
+// A notice raised while the settings menu is open moves clear of it, then glides back.
+test('notices move clear of the open settings menu', async ({ page }, testInfo) => {
+	for (const width of [1280, 390]) {
+		await page.setViewportSize({ width, height: 800 });
+		await page.mouse.move(width / 2, 10);
+		await page.getByRole('button', { name: 'Open editor settings' }).click();
+		const menu = page.getByRole('menu', { name: 'Editor settings' });
+		await menu.getByRole('button', { name: /^Vim mode/ }).click();
+		await expect(menu).toBeVisible();
+		const notice = page.locator('.toast').first();
+		await expect(notice).toBeVisible();
+		await expect
+			.poll(async () => {
+				const [box, menuBox] = [(await notice.boundingBox())!, (await menu.boundingBox())!];
+				return box.x + box.width <= menuBox.x + 1 || box.y >= menuBox.y + menuBox.height - 1;
+			})
+			.toBe(true);
+		await page.screenshot({ path: testInfo.outputPath(`blank-notice-beside-menu-${width}.png`) });
+
+		await page.keyboard.press('Escape');
+		await expect(menu).toHaveCount(0);
+		await expect
+			.poll(async () => {
+				const box = await notice.boundingBox();
+				return box ? Math.round(width - (box.x + box.width)) : 0;
+			})
+			.toBeLessThanOrEqual(17);
+		await page.locator('.toast').first().click();
+		await expect(page.locator('.toast')).toHaveCount(0);
+	}
 });

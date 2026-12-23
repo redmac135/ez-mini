@@ -221,6 +221,29 @@ export function bubbleShape(
 	return { d: loops.map(fmt).join(''), top, topX };
 }
 
+/** Roughly how much room a group's name takes on the map (12px mono, slight letter spacing). */
+export function groupLabelBox(name: string) {
+	return { w: name.length * 7.7 + 10, h: 15 };
+}
+
+/** Moves group names up, one line at a time, until no two sit on top of each other. */
+function placeLabels(shapes: SceneShape[]) {
+	const placed: Array<{ x: number; y: number; w: number; h: number }> = [];
+	const order = [...shapes].sort((a, b) => b.labelY - a.labelY || a.labelX - b.labelX);
+	for (const shape of order) {
+		const { w, h } = groupLabelBox(shape.name);
+		const hits = (y: number) =>
+			placed.some(
+				(box) =>
+					Math.abs(box.x - shape.labelX) < (box.w + w) / 2 && Math.abs(box.y - y) < (box.h + h) / 2
+			);
+		let y = shape.labelY;
+		for (let guard = 0; guard < 50 && hits(y); guard++) y -= h;
+		shape.labelY = y;
+		placed.push({ x: shape.labelX, y, w, h });
+	}
+}
+
 const EDGE = {
 	'-1': { w: 1, o: 0.55, dash: '1.5 4' },
 	1: { w: 0.7, o: 0.3, dash: '' },
@@ -345,6 +368,8 @@ export function buildScene(net: Network, pos: Positions, options: SceneOptions =
 			});
 		}
 	}
+
+	placeLabels(shapes);
 
 	const suggestions: SceneSuggestion[] = [];
 	if (options.suggest) {

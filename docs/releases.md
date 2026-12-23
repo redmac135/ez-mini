@@ -6,6 +6,24 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 `pnpm release:check` fails when the newest section below does not match the code.
 
+## v0.2.15
+
+| Component          | Version                                                   |
+| ------------------ | --------------------------------------------------------- |
+| Apps               | 0.2.15                                                    |
+| API Worker         | 0.2.15                                                    |
+| Sync protocol      | 2 (oldest supported: 1)                                   |
+| Database migration | `20261225000000_blank_folders`                            |
+| Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1, ez-distance 1 |
+
+- blank: on a narrow screen the top bar hides while you type, as it does on a computer, and a touch or the pointer near the top shows it; while it shows it is solid, with a line under it, so the text never runs through it. The count goes under the open pages sidebar on a narrow screen, the sync chip keeps its outline and fill where text can run under it, and a notice raised while the settings menu is open waits beside or below the menu, then moves back. The vim notice reads "vim mode on". Keyboard shortcuts are fixed again: the Keyboard shortcuts page is gone.
+- blank: a device that was away fetches its pages six at a time, newest first, shows each new page once its text is here, and orders pages edited on another device as that device does.
+- blank: Share no longer says to set a username for a page that becomes shared while the dialog is open.
+- all apps: text is readable in light and dark mode everywhere, including modals, the sidebar and ez-distance's pages drawer; every app takes its text colour and surface from the shared design tokens.
+- ez-distance: a new page starts with example lines that show each closeness, a tension and two groups, in place of the note at the top, and group names no longer draw on top of each other. ez-distance is on the ez mini homepage.
+
+Deploy notes: no migration runs.
+
 ## v0.2.14
 
 | Component          | Version                                                   |
