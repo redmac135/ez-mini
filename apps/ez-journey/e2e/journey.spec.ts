@@ -801,7 +801,7 @@ for (const width of [1280, 390]) {
 		const cardPhoto = page.locator('.entry-card img');
 		const cardBox = await cardPhoto.boundingBox();
 		const motion = await watchEntryMotion(page);
-		const travelling = page.locator('.entry-photos > *');
+		const travelling = page.locator('.photo-travel > *');
 		const picture = travelling.locator('img');
 		const openPhoto = page.locator('.entry-scroll img');
 
@@ -841,7 +841,7 @@ for (const width of [1280, 390]) {
 test('closing an entry while it is still opening turns it round', async ({ page }) => {
 	await writePhotoEntry(page, 'Up the stairs');
 	const motion = await watchEntryMotion(page);
-	const travelling = page.locator('.entry-photos > *');
+	const travelling = page.locator('.photo-travel > *');
 	const card = page.getByRole('button', { name: /open journal entry/i });
 	const cardPhoto = page.locator('.entry-card img');
 	await card.click();

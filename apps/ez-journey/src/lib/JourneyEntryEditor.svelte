@@ -140,14 +140,15 @@
 		phase = 'moving';
 		// The motion was measured with the writing where it is now. If it is scrolled meanwhile,
 		// the photos would arrive in the wrong place, so finish at once.
-		const scrollTop = scroller.scrollTop;
+		const writing = scroller;
+		const scrollTop = writing.scrollTop;
 		const onScroll = () => {
-			if (Math.abs(scroller.scrollTop - scrollTop) > 1) opening.finish();
+			if (Math.abs(writing.scrollTop - scrollTop) > 1) opening.finish();
 		};
-		scroller.addEventListener('scroll', onScroll, { passive: true });
+		writing.addEventListener('scroll', onScroll, { passive: true });
 		// Clearing a motion part-way cancels it; whoever cleared it takes over from there.
 		await opening.finished.catch(() => {});
-		scroller.removeEventListener('scroll', onScroll);
+		writing.removeEventListener('scroll', onScroll);
 		if (!closeStarted && !disposed) settle();
 	}
 
@@ -198,7 +199,7 @@
 	inert={closing}
 >
 	<div class="entry-sheet" bind:this={sheet}></div>
-	<div class="entry-photos" bind:this={photoLayer} aria-hidden="true"></div>
+	<div class="photo-travel" bind:this={photoLayer} aria-hidden="true"></div>
 	<header class="entry-toolbar" bind:this={toolbar} aria-label="Entry actions">
 		<Button
 			size="icon"
@@ -303,13 +304,13 @@
 	}
 
 	/* Over the writing, under the top bar. Empty except while photos travel. */
-	.entry-photos {
+	.photo-travel {
 		position: absolute;
 		inset: 0;
 		pointer-events: none;
 	}
 
-	.entry-editor.moving .entry-photos {
+	.entry-editor.moving .photo-travel {
 		z-index: 1;
 	}
 
