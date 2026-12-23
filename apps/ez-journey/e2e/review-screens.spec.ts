@@ -61,7 +61,7 @@ for (const theme of ['light', 'dark'] as const) {
 			clip: { x: 500, y: 0, width: 500, height: 360 }
 		});
 		await page.keyboard.press('Escape');
-		await page.mouse.click(500, 700);
+		await expect(page.getByRole('menu', { name: 'App menu' })).toHaveCount(0);
 
 		await page.getByRole('button', { name: 'Add', exact: true }).click();
 		await page.getByRole('menuitem', { name: 'Entry' }).click();
