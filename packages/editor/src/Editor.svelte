@@ -99,8 +99,6 @@
 	let selectionStart = $state(0);
 	let selectionEnd = $state(0);
 	let doc = new LiveDocument('');
-	/** A page long enough that the browser should skip laying out the lines off screen. */
-	let longPage = $state(false);
 	/** The span the text changed by since the host was last told; null when it is not one span. */
 	let unreported: TextEdit | null | undefined;
 	/** A native edit the editor could not follow line by line: the next draw redraws every line. */
@@ -108,12 +106,6 @@
 	/** The browser's own changes to the text, read after a native edit. */
 	let mutations: MutationObserver | null = null;
 	/** Renumbering a list reads only the lines of that list. */
-	/**
-	 * Lines past which the browser lays out and paints only the lines near the screen
-	 * (`content-visibility: auto`). Each change otherwise re-lays out every line, which on a
-	 * page of a hundred thousand lines takes longer than the edit itself.
-	 */
-	const LONG_PAGE_LINES = 2000;
 	const listContext = { regionStart: (offset: number) => doc.regionStart(offset) };
 	let editor: HTMLDivElement;
 	let container: HTMLDivElement;
@@ -183,7 +175,6 @@
 		// The caret before the edit is where the change almost always begins.
 		noteEdit(doc.setText(nextText, Math.min(selectionStart, selectionEnd)));
 		text = doc.text;
-		longPage = doc.tree.count > LONG_PAGE_LINES;
 		onDocumentChange(doc);
 		hydrateImages(doc.created);
 		forgetMutations();
@@ -204,7 +195,6 @@
 			doc.mount(editor);
 			if (doc.text !== previous) unreported = null;
 			text = doc.text;
-			longPage = doc.tree.count > LONG_PAGE_LINES;
 			redrawAll = false;
 			onDocumentChange(doc);
 			hydrateImages(doc.created);
@@ -900,7 +890,6 @@
 		class:empty={!readOnly && text.length === 0}
 		class:vim-normal={vimNormal}
 		class:vim-numbers={showVim}
-		class:long-page={longPage}
 		data-placeholder={placeholder}
 		contenteditable={!readOnly}
 		spellcheck={!readOnly && spellcheckEnabled}
@@ -1105,12 +1094,6 @@
 		min-height: 1.7em;
 		margin: 0;
 		padding: 0;
-	}
-
-	/* Off-screen lines of a long page keep their last measured height and are not laid out. */
-	.long-page :global(.line) {
-		content-visibility: auto;
-		contain-intrinsic-size: auto 1.7em;
 	}
 
 	:global(.editable .line.list) {
