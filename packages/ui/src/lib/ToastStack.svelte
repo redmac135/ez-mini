@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { tick } from 'svelte';
+
 	interface ToastNotice {
 		id: number;
 		message: string;
@@ -6,10 +8,46 @@
 
 	export let notices: ToastNotice[] = [];
 	export let onDismiss: (id: number) => void = () => {};
+	/**
+	 * An open menu, in viewport pixels, that notices move clear of: to its left when they fit
+	 * there, otherwise below it. They glide back to their own place once it closes.
+	 */
+	export let avoid: { left: number; bottom: number } | null = null;
+
+	const GAP = 12;
+	let stack: HTMLDivElement | null = null;
+	let shift = '';
+
+	$: void placeClear(avoid, notices);
+
+	async function placeClear(menu: typeof avoid, _notices: ToastNotice[]) {
+		await tick();
+		if (!menu || !stack) {
+			shift = '';
+			return;
+		}
+		// offsetLeft and offsetTop ignore the transform, so these are the stack's own place.
+		const left = stack.offsetLeft;
+		const right = left + stack.offsetWidth;
+		const top = stack.offsetTop;
+		if (right <= menu.left - GAP || top >= menu.bottom + GAP) {
+			shift = '';
+		} else if (menu.left - GAP - stack.offsetWidth >= GAP) {
+			shift = `translateX(${menu.left - GAP - right}px)`;
+		} else {
+			shift = `translateY(${menu.bottom + GAP - top}px)`;
+		}
+	}
 </script>
 
 {#if notices.length > 0}
-	<div class="toast-stack" aria-live="polite" aria-atomic="false">
+	<div
+		bind:this={stack}
+		class="toast-stack"
+		style:transform={shift || null}
+		aria-live="polite"
+		aria-atomic="false"
+	>
 		{#each notices as notice (notice.id)}
 			<button type="button" class="toast" onclick={() => onDismiss(notice.id)}>
 				<span class="toast-message">{notice.message}</span>
@@ -33,6 +71,7 @@
 		align-items: flex-end;
 		gap: var(--space-3);
 		pointer-events: none;
+		transition: transform var(--duration-slow) var(--ease-standard);
 	}
 
 	.toast {

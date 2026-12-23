@@ -75,6 +75,8 @@ test('note actions fit between the count and settings at a narrow phone width', 
 }) => {
 	await page.setViewportSize({ width: 320, height: 600 });
 	await page.getByRole('textbox', { name: 'Markdown editor' }).fill('a'.repeat(1204));
+	// The top bar hides while typing at every width; the pointer at the top shows it again.
+	await page.mouse.move(160, 10);
 	await page.getByRole('button', { name: /Open count menu/ }).click();
 	await page.getByRole('menuitemradio', { name: /characters/ }).click();
 

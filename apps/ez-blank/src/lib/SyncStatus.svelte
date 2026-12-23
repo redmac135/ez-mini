@@ -94,6 +94,15 @@
 		color: var(--color-fg);
 	}
 
+	/* Where the page's text can run under the corner, the chip keeps its outline and fill so
+	   the status stays readable over the words. */
+	@media (max-width: 1000px) {
+		.sync-status {
+			border-color: var(--color-border);
+			background: var(--color-panel);
+		}
+	}
+
 	.sync-status[data-tone='bad'] {
 		color: var(--color-danger);
 	}

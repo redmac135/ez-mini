@@ -197,6 +197,9 @@
 
 	let countMenuOpen = false;
 	let settingsMenuOpen = false;
+	/** Where the open settings menu sits, so notices move clear of it. */
+	let settingsMenuBounds: { left: number; bottom: number } | null = null;
+	let settingsControl: HTMLDivElement | null = null;
 	type ShareContext = {
 		pageId: string;
 		accountKey: string;
@@ -507,9 +510,11 @@
 		countOptions.find((option) => option.id === countDisplayMode)?.label ?? countOptions[0]!.label;
 	$: countVisibleInChrome = preferences.countVisibility !== 'hidden';
 	$: countPinnedVisible = preferences.countVisibility === 'pinned';
+	// On a narrow screen the open pages sidebar reaches the count, so the count goes under it.
 	$: countVisible =
 		countVisibleInChrome &&
-		(countPinnedVisible || chromeVisible || countMenuOpen || isMobileViewport);
+		!(drawerOpen && isMobileViewport) &&
+		(countPinnedVisible || chromeVisible || countMenuOpen);
 	$: countDockedRight = countPinnedVisible && !chromeVisible && !settingsMenuOpen;
 	$: pageTheme = preferences.themeMode;
 	$: deletePage = deletePageId ? (pages.find((page) => page.id === deletePageId) ?? null) : null;
@@ -593,16 +598,11 @@
 		clearHideChromeTimeout();
 	}
 
-	$: if (isMobileViewport) {
-		chromeVisible = true;
-		clearHideChromeTimeout();
-	}
-
 	$: if (activeText !== previousActiveText) {
 		const textIsEmpty = activeText.length === 0;
 		previousActiveText = activeText;
 
-		if (isMobileViewport || textIsEmpty) {
+		if (textIsEmpty) {
 			chromeVisible = true;
 			clearHideChromeTimeout();
 		} else if (!drawerOpen && !countMenuOpen && !shareContext) {
@@ -1258,7 +1258,6 @@
 	function scheduleChromeHide() {
 		clearHideChromeTimeout();
 		if (
-			isMobileViewport ||
 			!hasDocumentContent ||
 			drawerOpen ||
 			countMenuOpen ||
@@ -1276,7 +1275,7 @@
 
 	function revealChrome(persist = false) {
 		chromeVisible = true;
-		if (persist || isMobileViewport) {
+		if (persist) {
 			clearHideChromeTimeout();
 			return;
 		}
@@ -1551,6 +1550,20 @@
 	/** Vim's mode while it is on, shown beside the sync status. */
 	let vimStatus: string | null = null;
 
+	$: void measureSettingsMenu(settingsMenuOpen);
+
+	async function measureSettingsMenu(open: boolean) {
+		if (!open) {
+			settingsMenuBounds = null;
+			return;
+		}
+		await tick();
+		const menu = settingsControl?.querySelector('.floating-menu');
+		if (!settingsMenuOpen || !menu) return;
+		const { left, bottom } = menu.getBoundingClientRect();
+		settingsMenuBounds = { left, bottom };
+	}
+
 	function setVimMode(on: boolean) {
 		updatePreferences({ ...preferences, vimMode: on });
 		showStatusNotice(on ? 'vim mode on' : 'vim mode off');
@@ -1627,14 +1640,6 @@
 	}
 
 	function cycleWordCountVisibility() {
-		if (isMobileViewport) {
-			updatePreferences({
-				...preferences,
-				countVisibility: preferences.countVisibility === 'hidden' ? 'auto' : 'hidden'
-			});
-			return;
-		}
-
 		updatePreferences({
 			...preferences,
 			countVisibility: cycleCountVisibility(preferences.countVisibility)
@@ -1642,7 +1647,6 @@
 	}
 
 	function handleMouseMove(event: MouseEvent) {
-		if (isMobileViewport) return;
 		if (event.clientY <= TOP_REVEAL_HEIGHT) {
 			revealChrome();
 		}
@@ -1676,6 +1680,10 @@
 	}
 
 	function handleTouchStart(event: TouchEvent) {
+		// A touch near the top shows the top bar again, as the pointer does on a computer.
+		const first = event.touches[0];
+		if (first && first.clientY <= TOP_REVEAL_HEIGHT) revealChrome();
+
 		if (!isMobileViewport || drawerOpen || event.touches.length !== 1) {
 			sidebarSwipeStart = null;
 			sidebarSwipeTracking = false;
@@ -1947,10 +1955,6 @@
 		const mobileViewportMedia = window.matchMedia(MOBILE_VIEWPORT_QUERY);
 		const syncMobileViewport = () => {
 			isMobileViewport = mobileViewportMedia.matches;
-			if (isMobileViewport) {
-				chromeVisible = true;
-				clearHideChromeTimeout();
-			}
 		};
 		syncMobileViewport();
 		mobileViewportMedia.addEventListener('change', syncMobileViewport);
@@ -2141,6 +2145,7 @@
 </script>
 
 <svelte:window
+	on:resize={() => void measureSettingsMenu(settingsMenuOpen)}
 	on:pageshow={handleWindowPageShow}
 	on:pagehide={handleWindowPageHide}
 	on:blur={handleWindowBlur}
@@ -2210,7 +2215,7 @@
 		</div>
 
 		<Navbar visible={chromeVisible && !drawerOpen}>
-			<div class="settings-control">
+			<div class="settings-control" bind:this={settingsControl}>
 				<button
 					class="action-toggle photo-toggle"
 					type="button"
@@ -2272,11 +2277,7 @@
 							aria-label={`Cycle word count visibility, currently ${getCountVisibilityLabel(preferences.countVisibility).toLowerCase()}`}
 							on:click={cycleWordCountVisibility}
 						>
-							{isMobileViewport
-								? preferences.countVisibility === 'hidden'
-									? 'Count hidden'
-									: 'Count shown'
-								: getCountVisibilityLabel(preferences.countVisibility)}
+							{getCountVisibilityLabel(preferences.countVisibility)}
 						</button>
 						{#if authUser}
 							<button type="button" disabled={authBusy} on:click={switchAccount}>
@@ -2946,7 +2947,7 @@
 			onclick={() => requestImmediateSync({ showSuccessNotice: true })}
 		/>
 	</div>
-	<ToastStack notices={toastNotices} onDismiss={dismissToast} />
+	<ToastStack notices={toastNotices} onDismiss={dismissToast} avoid={settingsMenuBounds} />
 </AppShell>
 
 <style>
