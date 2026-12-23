@@ -100,26 +100,45 @@ test('CI checks dev and pull requests, and runs nothing for prod', () => {
 	assert.doesNotMatch(JSON.stringify(ci), /secrets\.|refs\/heads\/prod/);
 });
 
-test('the shared checks run the release check and the whole suite', () => {
+test('the shared checks run the release check and the whole suite, each suite once', () => {
 	assert.ok(checksWorkflow.on.workflow_call);
-	const checks = job(checksWorkflow, 'checks');
-	assert.deepEqual(checks.permissions, { contents: 'read' });
-	const [checkout] = checkouts(checks);
-	assert.equal(checkout.with.ref, '${{ inputs.ref }}');
-	assert.equal(checkout.with['persist-credentials'], false);
+	assert.deepEqual(Object.keys(checksWorkflow.jobs).sort(), ['e2e', 'verify']);
+	for (const name of ['verify', 'e2e']) {
+		const value = job(checksWorkflow, name);
+		assert.deepEqual(value.permissions, { contents: 'read' }, name);
+		const [checkout] = checkouts(value);
+		assert.equal(checkout.with.ref, '${{ inputs.ref }}', name);
+		assert.equal(checkout.with['persist-credentials'], false, name);
+	}
+	const verify = job(checksWorkflow, 'verify');
 	assertCommandOrder(
-		checks,
+		verify,
 		'pnpm install --frozen-lockfile',
 		'pnpm release:check',
-		'pnpm test:account-flow',
-		'pnpm test',
-		'pnpm test-storybook',
-		'pnpm test:e2e',
 		'pnpm check',
 		'pnpm lint',
+		'pnpm test',
+		'pnpm test-storybook',
 		'pnpm build',
 		'pnpm build-storybook'
 	);
+	const e2e = job(checksWorkflow, 'e2e');
+	assert.deepEqual(e2e.strategy.matrix.shard, [1, 2]);
+	assertCommandOrder(e2e, 'pnpm install --frozen-lockfile', 'pnpm test:e2e');
+	// pnpm test already runs every package's unit tests, the account and auth suites included.
+	const all = Object.values(checksWorkflow.jobs).flatMap((value) => commands(value));
+	assert.equal(
+		all.filter(({ line }) => line.startsWith('pnpm test:account-flow')).length,
+		0,
+		'test:account-flow repeats suites that pnpm test runs'
+	);
+	for (const suite of ['pnpm test', 'pnpm test-storybook', 'pnpm test:e2e']) {
+		assert.equal(
+			all.filter(({ line }) => line === suite || line.startsWith(`${suite} `)).length,
+			1,
+			`${suite} runs once`
+		);
+	}
 	assert.doesNotMatch(JSON.stringify(checksWorkflow), /secrets\./);
 });
 

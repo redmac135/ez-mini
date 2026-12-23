@@ -1,4 +1,4 @@
-import { getListMetadata, normalizeOrderedListNumbers } from './lists';
+import { getListMetadata, normalizeOrderedListNumbers, type ListContext } from './lists';
 import {
 	deleteBackward,
 	deleteForward,
@@ -8,19 +8,28 @@ import {
 	type TextChange
 } from './text';
 
+/**
+ * Each command takes an optional `ListContext` from the editor's line index, so renumbering a
+ * list reads only that list. Without it, lists are found from the start of the page.
+ */
 export function applyTabKey(
 	text: string,
 	selection: SelectionRange,
-	shiftKey: boolean
+	shiftKey: boolean,
+	context?: ListContext
 ): TextChange {
 	if (selection.start !== selection.end) {
-		return applyTabToSelection(text, selection, shiftKey);
+		return applyTabToSelection(text, selection, shiftKey, context);
 	}
 
-	return applyTabToLine(text, selection.start, shiftKey);
+	return applyTabToLine(text, selection.start, shiftKey, context);
 }
 
-export function applyEnterKey(text: string, selection: SelectionRange): TextChange {
+export function applyEnterKey(
+	text: string,
+	selection: SelectionRange,
+	context?: ListContext
+): TextChange {
 	const { start, end } = selection;
 	const { lineStart, lineEnd } = getCurrentLineBounds(text, start);
 	const lineText = text.slice(lineStart, lineEnd);
@@ -36,10 +45,15 @@ export function applyEnterKey(text: string, selection: SelectionRange): TextChan
 
 	if (metadata.ordered && lineText.trim().match(/^\d+\.$/)) {
 		const nextText = text.slice(0, lineStart) + text.slice(lineEnd);
-		return normalizeListEdit(nextText, getSplitListAffectedRange(nextText, lineStart), {
-			start: lineStart,
-			end: lineStart
-		});
+		return normalizeListEdit(
+			nextText,
+			getSplitListAffectedRange(nextText, lineStart),
+			{
+				start: lineStart,
+				end: lineStart
+			},
+			context
+		);
 	}
 
 	if (!metadata.ordered && lineText.trim() === '-') {
@@ -57,30 +71,50 @@ export function applyEnterKey(text: string, selection: SelectionRange): TextChan
 	return normalizeListEdit(
 		text.slice(0, start) + '\n' + prefix + text.slice(end),
 		{ start: lineStart, end: nextSelection },
-		{ start: nextSelection, end: nextSelection }
+		{ start: nextSelection, end: nextSelection },
+		context
 	);
 }
 
-export function applyDeleteBackward(text: string, selection: SelectionRange): TextChange {
+export function applyDeleteBackward(
+	text: string,
+	selection: SelectionRange,
+	context?: ListContext
+): TextChange {
 	const change = deleteBackward(text, selection);
-	return normalizeListEdit(change.text, getDeleteAffectedRange(text, selection, 'backward'), {
-		start: change.selectionStart,
-		end: change.selectionEnd
-	});
+	return normalizeListEdit(
+		change.text,
+		getDeleteAffectedRange(text, selection, 'backward'),
+		{
+			start: change.selectionStart,
+			end: change.selectionEnd
+		},
+		context
+	);
 }
 
-export function applyDeleteForward(text: string, selection: SelectionRange): TextChange {
+export function applyDeleteForward(
+	text: string,
+	selection: SelectionRange,
+	context?: ListContext
+): TextChange {
 	const change = deleteForward(text, selection);
-	return normalizeListEdit(change.text, getDeleteAffectedRange(text, selection, 'forward'), {
-		start: change.selectionStart,
-		end: change.selectionEnd
-	});
+	return normalizeListEdit(
+		change.text,
+		getDeleteAffectedRange(text, selection, 'forward'),
+		{
+			start: change.selectionStart,
+			end: change.selectionEnd
+		},
+		context
+	);
 }
 
 function applyTabToSelection(
 	text: string,
 	selection: SelectionRange,
-	shiftKey: boolean
+	shiftKey: boolean,
+	context?: ListContext
 ): TextChange {
 	const { blockStart, blockEnd } = getSelectedBlockBounds(text, selection);
 	const block = text.slice(blockStart, blockEnd);
@@ -101,11 +135,17 @@ function applyTabToSelection(
 	return normalizeListEdit(
 		text.slice(0, blockStart) + nextBlock + text.slice(blockEnd),
 		{ start: blockStart, end: blockStart + nextBlock.length },
-		{ start: blockStart, end: blockStart + nextBlock.length }
+		{ start: blockStart, end: blockStart + nextBlock.length },
+		context
 	);
 }
 
-function applyTabToLine(text: string, position: number, shiftKey: boolean): TextChange {
+function applyTabToLine(
+	text: string,
+	position: number,
+	shiftKey: boolean,
+	context?: ListContext
+): TextChange {
 	const { lineStart, lineEnd } = getCurrentLineBounds(text, position);
 	const lineText = text.slice(lineStart, lineEnd);
 	const metadata = getListMetadata(lineText);
@@ -115,7 +155,8 @@ function applyTabToLine(text: string, position: number, shiftKey: boolean): Text
 			return normalizeListEdit(
 				text.slice(0, lineStart) + lineText.slice(4) + text.slice(lineEnd),
 				{ start: lineStart, end: lineEnd - 4 },
-				{ start: position - 4, end: position - 4 }
+				{ start: position - 4, end: position - 4 },
+				context
 			);
 		}
 
@@ -125,7 +166,8 @@ function applyTabToLine(text: string, position: number, shiftKey: boolean): Text
 			return normalizeListEdit(
 				text.slice(0, lineStart) + updatedLine + text.slice(lineEnd),
 				{ start: lineStart, end: lineStart + updatedLine.length },
-				{ start: nextSelection, end: nextSelection }
+				{ start: nextSelection, end: nextSelection },
+				context
 			);
 		}
 
@@ -140,7 +182,8 @@ function applyTabToLine(text: string, position: number, shiftKey: boolean): Text
 		return normalizeListEdit(
 			text.slice(0, lineStart) + '    ' + text.slice(lineStart),
 			{ start: lineStart, end: lineEnd + 4 },
-			{ start: position + 4, end: position + 4 }
+			{ start: position + 4, end: position + 4 },
+			context
 		);
 	}
 
@@ -151,8 +194,13 @@ function applyTabToLine(text: string, position: number, shiftKey: boolean): Text
 	};
 }
 
-function normalizeListEdit(text: string, affectedRange: SelectionRange, selection: SelectionRange) {
-	return normalizeOrderedListNumbers(text, affectedRange, selection);
+function normalizeListEdit(
+	text: string,
+	affectedRange: SelectionRange,
+	selection: SelectionRange,
+	context?: ListContext
+) {
+	return normalizeOrderedListNumbers(text, affectedRange, selection, context);
 }
 
 function getDeleteAffectedRange(

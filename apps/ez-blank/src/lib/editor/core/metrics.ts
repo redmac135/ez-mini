@@ -14,6 +14,21 @@ export function buildCountOptions(text: string): readonly CountOption[] {
 	] as const;
 }
 
+/** The same options from counts the editor already keeps, without reading the text. */
+export function countOptionsFrom(stats: {
+	words: number;
+	characters: number;
+	paragraphs: number;
+	lines: number;
+}): readonly CountOption[] {
+	return [
+		{ id: 'words', label: pluralize(stats.words, 'word') },
+		{ id: 'characters', label: pluralize(stats.characters, 'character') },
+		{ id: 'paragraphs', label: pluralize(stats.paragraphs, 'paragraph') },
+		{ id: 'lines', label: pluralize(stats.lines, 'line') }
+	] as const;
+}
+
 function getWordCount(value: string) {
 	const trimmed = value.trim();
 	return trimmed ? trimmed.split(/\s+/).length : 0;

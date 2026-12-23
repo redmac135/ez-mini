@@ -1,0 +1,32 @@
+# CI and checks
+
+Three workflows live in `.github/workflows/`.
+
+| Workflow      | Runs on                                             | What it does                                                    |
+| ------------- | --------------------------------------------------- | --------------------------------------------------------------- |
+| `ci.yml`      | Pull requests (except into `prod`), pushes to `dev` | Runs `checks.yml`, plus a migration rehearsal on pull requests. |
+| `checks.yml`  | Called by `ci.yml` and `release.yml`                | The whole test suite, once.                                     |
+| `release.yml` | **Actions > Release > Run workflow** from `dev`     | Cuts, checks, approves, deploys, merges into `prod` and tags.   |
+
+## What `checks.yml` runs
+
+Two jobs run side by side, so a lint or type error shows up in about two minutes instead of waiting for the browser tests:
+
+- **verify**: `pnpm release:check`, `pnpm check` (svelte-check and the API's type-check), `pnpm lint` (Prettier and ESLint), `pnpm test` (every package's unit tests and the `scripts/` tests), `pnpm test-storybook` (interaction stories in Chromium), then `pnpm build` and `pnpm build-storybook`.
+- **e2e**: `pnpm test:e2e`, the Playwright tests in `apps/*/e2e`, split across two runners with `--shard`. Each shard starts the five app dev servers, warms them up (`e2e-warmup.ts`) and retries a failed test once. Screenshots and traces are uploaded as artifacts.
+
+Each suite runs exactly once. `pnpm test:account-flow` is a shortcut for running only the account and auth suites while you work; CI doesn't run it, because `pnpm test` already covers those packages. `scripts/release-workflow.test.mjs` checks this, along with the rest of the workflow layout.
+
+`ci.yml` cancels an older run when a pull request gets a new push. Each push to `dev` keeps its own run.
+
+## Migration rehearsal
+
+On a pull request that changes `supabase/migrations/`, the `migration-rehearsal` job plans the new migrations and applies, exports and restores them on a disposable Postgres with verified TLS. On any other pull request it ends in a few seconds.
+
+## Release
+
+`release.yml` runs `checks.yml` again on the release commit before anything deploys, then waits for approval in **Review deployments**. The full flow is in [versioning.md](versioning.md).
+
+## Branch rules
+
+`prod` requires the **Release deployed** status, which only the Release workflow sets. `dev` requires a pull request but no status checks today, so a pull request can be merged while CI is red. Requiring **Lint, type-check, unit tests and builds** and both **Browser tests** jobs on `dev` would close that gap; it's a repository setting.
