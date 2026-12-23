@@ -257,12 +257,13 @@ export function playEntryMotion(
 		0,
 		ENTRY_MOTION_MS
 	);
+	// The fades overlap, so there is never a moment with neither the card nor the writing to see.
 	if (opening) {
-		play(parts.sheet, [{ opacity: 0 }, { opacity: 1 }], 0, 60);
-		for (const part of parts.contents) play(part, [{ opacity: 0 }, { opacity: 1 }], 90, 180);
+		play(parts.sheet, [{ opacity: 0 }, { opacity: 1 }], 0, 90);
+		for (const part of parts.contents) play(part, [{ opacity: 0 }, { opacity: 1 }], 45, 180);
 	} else {
-		for (const part of parts.contents) play(part, [{ opacity: 1 }, { opacity: 0 }], 0, 90);
-		play(parts.sheet, [{ opacity: 1 }, { opacity: 0 }], ENTRY_MOTION_MS - 110, 110);
+		for (const part of parts.contents) play(part, [{ opacity: 1 }, { opacity: 0 }], 0, 140);
+		play(parts.sheet, [{ opacity: 1 }, { opacity: 0 }], 110, 190);
 	}
 
 	for (const { inEditor, rest, path, radius } of travelling) {
