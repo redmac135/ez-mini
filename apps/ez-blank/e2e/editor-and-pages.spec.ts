@@ -507,12 +507,13 @@ test('folders hold pages, and deleting one lists and deletes them', async ({ pag
 	await expect(list.getByRole('button', { name: /^(Groceries|Taxes)/ })).toHaveCount(0);
 });
 
-// Issue #53: Vim mode in the editor, and a Keyboard shortcuts page.
+// Issue #53: Vim mode in the editor.
 test('Vim mode edits with normal-mode keys and Escape stays in the editor', async ({ page }) => {
 	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
 	await page.mouse.move(400, 20);
 	await page.getByRole('button', { name: 'Open editor settings' }).click();
 	await page.getByRole('button', { name: 'Vim mode off' }).click();
+	await expect(page.getByRole('button', { name: 'vim mode on', exact: true })).toBeVisible();
 	await editor.click();
 	await expect(page.locator('.vim-mode')).toHaveText('NORMAL');
 
@@ -555,11 +556,19 @@ test('Vim shows relative line numbers and plays macros', async ({ page }) => {
 	await expect(page.locator('.vim-mode')).toHaveText('NORMAL');
 });
 
-test('a shortcut can be rebound on the Keyboard shortcuts page', async ({ page }) => {
+// Shortcuts are fixed: the settings menu has no page for changing them.
+test('shortcuts are fixed, with no page to change them', async ({ page }) => {
 	await page.mouse.move(400, 20);
 	await page.getByRole('button', { name: 'Open editor settings' }).click();
-	await page.getByRole('button', { name: 'Keyboard shortcuts' }).click();
-	const dialog = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+	await expect(page.getByRole('menu', { name: 'Editor settings' })).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Keyboard shortcuts' })).toHaveCount(0);
+	await page.keyboard.press('Escape');
+
+	await page.keyboard.press('Control+j');
+	await expect(page.getByRole('dialog', { name: 'Search pages' })).toHaveCount(0);
+	await page.keyboard.press('Control+k');
+	await expect(page.getByRole('dialog', { name: 'Search pages' })).toBeVisible();
+});
 	await dialog.getByRole('button', { name: /^Search pages: Ctrl\+K/ }).click();
 	await page.keyboard.press('Control+j');
 	await expect(dialog.getByRole('button', { name: /^Search pages: Ctrl\+J/ })).toBeVisible();

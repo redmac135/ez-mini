@@ -25,7 +25,7 @@
 		consumeQueuedAppUpdatedNotice
 	} from '$lib/pwa-update-notice';
 	import { downloadPdf } from '$lib/editor/pdf-download';
-	import { GLOBAL_SHORTCUTS, appShortcutFor, type Keybindings } from '$lib/editor/shortcuts';
+	import { GLOBAL_SHORTCUTS, appShortcutFor } from '$lib/editor/shortcuts';
 	import {
 		clearCachedAuthSessionForUser as clearCachedAuthSessionForUserInStorage,
 		readCachedAuthSession as readCachedAuthSessionFromStorage,
@@ -74,7 +74,6 @@
 	import { listenForUpdate, safeToReload } from '$lib/pwa/update-listener';
 	import ShareModal from '$lib/ShareModal.svelte';
 	import SyncStatus, { type SyncIndicator } from '$lib/SyncStatus.svelte';
-	import KeyboardShortcuts from '$lib/KeyboardShortcuts.svelte';
 	import { ANONYMOUS_SCOPE, BlankDevice } from '$lib/blank/device';
 	import {
 		ROOT_FOLDER,
@@ -1549,22 +1548,12 @@
 		void device?.store.putSetting(currentScope(), PREFERENCES_KEY, nextPreferences).catch(() => {});
 	}
 
-	let shortcutsOpen = false;
 	/** Vim's mode while it is on, shown beside the sync status. */
 	let vimStatus: string | null = null;
 
 	function setVimMode(on: boolean) {
 		updatePreferences({ ...preferences, vimMode: on });
-		showStatusNotice(on ? 'Vim mode on. Press i to type.' : 'Vim mode off');
-	}
-
-	function setKeybindings(keybindings: Keybindings) {
-		updatePreferences({ ...preferences, keybindings });
-	}
-
-	function openShortcuts() {
-		settingsMenuOpen = false;
-		shortcutsOpen = true;
+		showStatusNotice(on ? 'vim mode on' : 'vim mode off');
 	}
 
 	/** Vim's :w syncs like Ctrl+S; :q leaves the editor. */
@@ -1739,8 +1728,8 @@
 	function handleWindowKeydown(event: KeyboardEvent) {
 		// Sync and PDF export work under every dialog and always replace the browser's own save
 		// and print. The others wait until no dialog is open.
-		const shortcut = appShortcutFor(event, preferences.keybindings);
-		if (shortcut && !GLOBAL_SHORTCUTS.has(shortcut) && (shareContext || shortcutsOpen)) return;
+		const shortcut = appShortcutFor(event);
+		if (shortcut && !GLOBAL_SHORTCUTS.has(shortcut) && shareContext) return;
 		if (shortcut === 'sync') {
 			event.preventDefault();
 			requestImmediateSync({ showSuccessNotice: true });
@@ -1773,7 +1762,6 @@
 			}
 			return;
 		}
-		if (shortcutsOpen) return;
 		if (shortcut === 'search') {
 			event.preventDefault();
 			void openSearch();
@@ -2275,7 +2263,6 @@
 						>
 							{preferences.vimMode ? 'Vim mode on' : 'Vim mode off'}
 						</button>
-						<button type="button" on:click={openShortcuts}>Keyboard shortcuts</button>
 						<button type="button" disabled={!hydrated} on:click={toggleSpellcheck}>
 							{preferences.spellcheckEnabled ? 'Spellcheck on' : 'Spellcheck off'}
 						</button>
@@ -2947,13 +2934,6 @@
 				{/if}
 			</div>
 		</section>
-	{/if}
-	{#if shortcutsOpen}
-		<KeyboardShortcuts
-			bindings={preferences.keybindings}
-			onChange={setKeybindings}
-			onClose={() => (shortcutsOpen = false)}
-		/>
 	{/if}
 	<div class="sync-corner">
 		{#if vimStatus}
