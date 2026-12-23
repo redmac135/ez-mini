@@ -52,6 +52,11 @@ export interface PageView {
 	pending: boolean;
 	/** Shown but not stored: a new page nobody has typed in yet. */
 	draft: boolean;
+	/**
+	 * Listed by the server, its text still on the way. The title is the server's; the page is
+	 * shown read-only until the text arrives, which sync fetches first once the page is open.
+	 */
+	loading: boolean;
 	selectionStart: number;
 	selectionEnd: number;
 }
@@ -293,9 +298,10 @@ export class Workspace {
 	private viewOf(entry: Entry): PageView {
 		if (entry.view) return entry.view;
 		const text = readPageText(entry.doc, entry.content);
+		const loading = !!entry.meta.awaitingText && text.content === '' && !entry.draft;
 		entry.view = {
 			id: entry.meta.id,
-			title: text.title,
+			title: loading && entry.meta.title ? entry.meta.title : text.title,
 			content: text.content,
 			access: entry.meta.access,
 			...(entry.meta.link ? { link: entry.meta.link } : {}),
@@ -304,6 +310,7 @@ export class Workspace {
 			remote: entry.meta.remote,
 			pending: entry.pending || entry.queue.length > 0,
 			draft: entry.draft,
+			loading,
 			selectionStart: Math.min(entry.selection.selectionStart, text.content.length),
 			selectionEnd: Math.min(entry.selection.selectionEnd, text.content.length)
 		};
@@ -538,6 +545,8 @@ export class Workspace {
 			case 'update': {
 				const entry = this.entries.get(message.pageId);
 				if (entry && !entry.draft) {
+					// The page's text has arrived; it stops showing as loading.
+					if (entry.meta.awaitingText) entry.meta = { ...entry.meta, awaitingText: false };
 					this.applyExternal(entry, message.update);
 					void this.refreshUpdatedAt(message.pageId);
 				} else void this.reloadPage(message.pageId);

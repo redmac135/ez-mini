@@ -621,21 +621,31 @@ test('a public edit link page syncs through the link and goes away when the link
 	visitor.closeAll();
 });
 
-test('a device that was away fetches pages a few at a time, newest first, and orders them as the server does', async () => {
+/** Batch reads at once, as AccountSync makes them. */
+const BATCH_CONCURRENCY = 3;
+
+/** Pages made on one device, oldest first, each in its own sync so their times differ. */
+async function makePages(on: Tab, count: number, text = (index: number) => `page ${index}`) {
+	const ids: string[] = [];
+	for (let index = 0; index < count; index += 1) {
+		const id = on.ws.createDraft();
+		type(on.ws, id, text(index));
+		ids.push(id);
+		await on.ws.flush();
+		await on.sync.syncAll();
+	}
+	return ids;
+}
+
+test('without batch reads, a device that was away fetches pages a few at a time, newest first', async () => {
 	const server = new FakeBlankServer();
+	server.batching = false;
 	const laptop = device(server, 'ann');
 	const phone = device(server, 'ann');
 	const onLaptop = laptop.tab();
 	const onPhone = phone.tab();
 	await Promise.all([onLaptop.ws.hydrate(), onPhone.ws.hydrate()]);
-	const ids: string[] = [];
-	for (let index = 0; index < 10; index += 1) {
-		const id = onLaptop.ws.createDraft();
-		type(onLaptop.ws, id, `page ${index}`);
-		ids.push(id);
-		await onLaptop.ws.flush();
-		await onLaptop.sync.syncAll();
-	}
+	const ids = await makePages(onLaptop, 10);
 
 	let inFlight = 0;
 	let most = 0;
@@ -648,20 +658,48 @@ test('a device that was away fetches pages a few at a time, newest first, and or
 		await new Promise((resolve) => setTimeout(resolve, 5));
 		inFlight -= 1;
 	};
-	const shownEmpty = new Set<string>();
-	const stop = onPhone.ws.subscribe(() => {
-		for (const page of onPhone.ws.pages()) if (page.content === '') shownEmpty.add(page.id);
-	});
 	await onPhone.sync.syncAll();
 	await settle();
-	stop();
 	assert.ok(most > 1 && most <= 6, `fetched ${most} pages at once`);
 	assert.deepEqual(fetched, [...ids].reverse(), 'the most recently changed page comes first');
 	assert.deepEqual(
-		onPhone.ws.pages().map((page) => page.id),
-		[...ids].reverse()
+		onPhone.ws.pages().map((page) => [page.id, page.content, page.loading]),
+		[...ids].reverse().map((id, index) => [id, `page ${9 - index}`, false])
 	);
-	assert.deepEqual([...shownEmpty], [], 'a new page shows with its text');
+	laptop.closeAll();
+	phone.closeAll();
+});
+
+test('a device that was away lists every page at once by title, then fetches them in a batch', async () => {
+	const server = new FakeBlankServer();
+	const laptop = device(server, 'ann');
+	const phone = device(server, 'ann');
+	const onLaptop = laptop.tab();
+	const onPhone = phone.tab();
+	await Promise.all([onLaptop.ws.hydrate(), onPhone.ws.hydrate()]);
+	const ids = await makePages(onLaptop, 10);
+
+	const docRequests: string[] = [];
+	let listed: Array<[string, string, boolean]> | null = null;
+	server.beforeAnswer = async (request) => {
+		if (!request.includes(' doc')) return;
+		docRequests.push(request);
+		// When the text is asked for, the page list already shows every page, newest first.
+		await settle();
+		listed ??= onPhone.ws.pages().map((page) => [page.title, page.content, page.loading]);
+	};
+	await onPhone.sync.syncAll();
+	await settle();
+	assert.deepEqual(
+		listed,
+		[...ids].reverse().map((_, index) => [`page ${9 - index}`, '', true]),
+		'listed by title, as loading, before any text arrives'
+	);
+	assert.deepEqual(docRequests, [`ann POST docs ${[...ids].reverse().join(',')}`]);
+	assert.deepEqual(
+		onPhone.ws.pages().map((page) => [page.id, page.content, page.loading]),
+		[...ids].reverse().map((id, index) => [id, `page ${9 - index}`, false])
+	);
 
 	// A page edited on the laptop moves to the top on the phone too.
 	server.beforeAnswer = null;
@@ -719,5 +757,168 @@ test('edits the editor reports as spans go into the page as those spans', async 
 		)
 	);
 	assert.equal(tab.ws.page(id)?.content, next);
+	phone.closeAll();
+});
+
+test('the open page is fetched first, on its own, even partway through a long catch-up', async () => {
+	const server = new FakeBlankServer();
+	const laptop = device(server, 'ann');
+	const phone = device(server, 'ann');
+	const onLaptop = laptop.tab();
+	const onPhone = phone.tab();
+	await Promise.all([onLaptop.ws.hydrate(), onPhone.ws.hydrate()]);
+	const ids = await makePages(onLaptop, 60);
+
+	// Opened before the pass: it goes alone in the first request.
+	onPhone.sync.setOpenPage(ids[3]!);
+	const docRequests: string[] = [];
+	server.beforeAnswer = (request) => {
+		if (request.includes(' doc')) docRequests.push(request);
+	};
+	await onPhone.sync.syncAll();
+	await settle();
+	assert.equal(docRequests[0], `ann POST docs ${ids[3]}`);
+	assert.ok(docRequests.length <= 5, docRequests.join('\n'));
+	assert.equal(onPhone.ws.page(ids[3]!)?.content, 'page 3');
+
+	// Opened during a pass: it jumps every batch still waiting.
+	const tablet = device(server, 'ann');
+	const onTablet = tablet.tab();
+	await onTablet.ws.hydrate();
+	const order: string[] = [];
+	let opened = false;
+	server.beforeAnswer = async (request) => {
+		if (!request.includes(' doc')) return;
+		order.push(request);
+		if (!opened) {
+			opened = true;
+			onTablet.sync.setOpenPage(ids[0]!);
+		}
+		await new Promise((resolve) => setTimeout(resolve, 5));
+	};
+	await onTablet.sync.syncAll();
+	await settle();
+	assert.ok(order.indexOf(`ann GET doc ${ids[0]} 0`) <= BATCH_CONCURRENCY, order.join('\n'));
+	assert.equal(
+		order.filter((request) => request.includes(ids[0]!)).length,
+		1,
+		'fetched once, not again in a batch'
+	);
+	assert.equal(onTablet.ws.page(ids[0]!)?.content, 'page 0');
+	laptop.closeAll();
+	phone.closeAll();
+	tablet.closeAll();
+});
+
+test('a device behind a compaction sends its state vector and downloads only what it lacks', async () => {
+	const server = new FakeBlankServer();
+	const laptop = device(server, 'ann');
+	const phone = device(server, 'ann');
+	const onLaptop = laptop.tab();
+	const onPhone = phone.tab();
+	await Promise.all([onLaptop.ws.hydrate(), onPhone.ws.hydrate()]);
+	const long = 'x'.repeat(20_000);
+	const [id] = await makePages(onLaptop, 1, () => long);
+	await onPhone.sync.syncAll();
+	await settle();
+	assert.equal(onPhone.ws.page(id!)?.content, long);
+
+	insertAt(onLaptop.ws, id!, 0, 'new ');
+	await onLaptop.ws.flush();
+	await onLaptop.sync.syncAll();
+	server.compact(id!);
+	const before = server.batchAnswers.length;
+	await onPhone.sync.syncAll();
+	await settle();
+	assert.equal(onPhone.ws.page(id!)?.content, `new ${long}`);
+	const sent = server.batchAnswers.slice(before);
+	assert.equal(sent.length, 1);
+	assert.ok(sent[0]! < 200, `downloaded ${sent[0]} bytes for a 4-character edit`);
+	laptop.closeAll();
+	phone.closeAll();
+});
+
+test('pages that do not fit in one batch answer are asked for again', async () => {
+	const server = new FakeBlankServer();
+	server.batchBytes = 1;
+	const laptop = device(server, 'ann');
+	const phone = device(server, 'ann');
+	const onLaptop = laptop.tab();
+	const onPhone = phone.tab();
+	await Promise.all([onLaptop.ws.hydrate(), onPhone.ws.hydrate()]);
+	const ids = await makePages(onLaptop, 4);
+	const before = server.batchAnswers.length;
+	await onPhone.sync.syncAll();
+	await settle();
+	assert.deepEqual(
+		ids.map((id) => onPhone.ws.page(id)?.content),
+		['page 0', 'page 1', 'page 2', 'page 3']
+	);
+	assert.equal(
+		server.batchAnswers.length - before,
+		4,
+		'one page per answer under a one-byte budget'
+	);
+	laptop.closeAll();
+	phone.closeAll();
+});
+
+test('timing: a 100-page sign-in on a slow connection', async (t) => {
+	const latencyMs = 30;
+	const run = async (batching: boolean) => {
+		const server = new FakeBlankServer();
+		const laptop = device(server, 'ann');
+		const onLaptop = laptop.tab();
+		await onLaptop.ws.hydrate();
+		await makePages(onLaptop, 100, (index) => `page ${index}\n${'some text '.repeat(200)}`);
+		server.batching = batching;
+		let docRequests = 0;
+		server.beforeAnswer = async (request) => {
+			if (request.includes(' doc')) docRequests += 1;
+			await new Promise((resolve) => setTimeout(resolve, latencyMs));
+		};
+		const phone = device(server, 'ann');
+		const onPhone = phone.tab();
+		await onPhone.ws.hydrate();
+		const started = performance.now();
+		await onPhone.sync.syncAll();
+		await settle();
+		const ms = performance.now() - started;
+		assert.equal(onPhone.ws.pages().filter((page) => !page.loading).length, 100);
+		laptop.closeAll();
+		phone.closeAll();
+		return { ms, docRequests };
+	};
+	const before = await run(false);
+	const after = await run(true);
+	t.diagnostic(
+		`100 pages at ${latencyMs} ms per request: one request per page ${before.docRequests} requests ` +
+			`in ${before.ms.toFixed(0)} ms; batched ${after.docRequests} requests in ${after.ms.toFixed(0)} ms`
+	);
+	assert.equal(before.docRequests, 100);
+	assert.ok(after.docRequests <= 4, `${after.docRequests} requests`);
+	assert.ok(after.ms < before.ms / 2, `batched ${after.ms} ms vs ${before.ms} ms`);
+});
+
+test('against an API without batch reads, pages are fetched one by one', async () => {
+	const server = new FakeBlankServer();
+	const laptop = device(server, 'ann');
+	const phone = device(server, 'ann');
+	const onLaptop = laptop.tab();
+	const onPhone = phone.tab();
+	await Promise.all([onLaptop.ws.hydrate(), onPhone.ws.hydrate()]);
+	const ids = await makePages(onLaptop, 3);
+	server.beforeAnswer = (request) => {
+		if (request.includes('POST docs')) throw Object.assign(new Error('Not found'), { status: 404 });
+	};
+	await onPhone.sync.syncAll();
+	await settle();
+	assert.equal(onPhone.sync.state.error, null);
+	assert.deepEqual(
+		ids.map((id) => onPhone.ws.page(id)?.content),
+		['page 0', 'page 1', 'page 2']
+	);
+	assert.equal(server.requests.filter((request) => request.includes('POST docs')).length, 1);
+	laptop.closeAll();
 	phone.closeAll();
 });

@@ -555,7 +555,9 @@
 	}
 	$: savingBlocked = !hydrated && preHydration !== null;
 	$: editingBlocked = loadFailed && !hydrated;
-	$: readOnly = editingBlocked || shownPage.access === 'view';
+	$: readOnly = editingBlocked || shownPage.access === 'view' || shownPage.loading;
+	// Sync fetches the page on screen before every other page it is catching up on.
+	$: device?.sync(currentScope())?.setOpenPage(activePage?.id ?? null);
 
 	function placeholderPage(
 		picture: PageSnapshot | null,
@@ -574,6 +576,7 @@
 			remote: false,
 			pending: false,
 			draft: !picture,
+			loading: false,
 			selectionStart: typed?.start ?? content.length,
 			selectionEnd: typed?.end ?? content.length
 		};
@@ -2832,7 +2835,9 @@
 			{/if}
 			<!-- Keep a departing editor's blur/selection events tied to its own page ID. -->
 			{#each workspace ? [shownPage] : [] as page (page.id)}
-				{#if page.access === 'view'}
+				{#if page.loading}
+					<p class="view-only" role="status">Loading this page…</p>
+				{:else if page.access === 'view'}
 					<p class="view-only" role="status">View only</p>
 				{/if}
 				<Editor
