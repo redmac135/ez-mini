@@ -5,14 +5,20 @@ test.use({ baseURL: 'http://127.0.0.1:1352' });
 
 async function openNewHabit(page: Page) {
 	await page.goto('/');
-	await page.getByRole('button', { name: 'Add habit' }).click();
-	await expect(page.getByRole('dialog', { name: 'New habit' })).toBeVisible();
+	const dialog = page.getByRole('dialog', { name: 'New habit' });
+	await expect(async () => {
+		await page.getByRole('button', { name: 'Add habit' }).click();
+		await expect(dialog).toBeVisible({ timeout: 1000 });
+	}).toPass();
 }
 
 async function useDark(page: Page) {
-	await page.getByRole('button', { name: 'Open settings' }).click();
-	await page.getByRole('button', { name: 'Dark mode' }).click();
-	await page.getByRole('button', { name: 'Open settings' }).click();
+	const darkMode = page.getByRole('button', { name: 'Dark mode' });
+	await expect(async () => {
+		await page.getByRole('button', { name: 'Open settings' }).click();
+		await expect(darkMode).toBeVisible({ timeout: 1000 });
+	}).toPass();
+	await darkMode.click();
 	await expect(page.locator('body')).toHaveAttribute('data-theme', 'dark');
 }
 
@@ -30,6 +36,7 @@ for (const screen of screens) {
 		if (screen.dark) await useDark(page);
 		await page.mouse.click(5, screen.height - 5);
 		await openNewHabit(page);
+		if (screen.dark) await expect(page.locator('body')).toHaveAttribute('data-theme', 'dark');
 		await page.getByRole('button', { name: screen.chip, exact: true }).click();
 		await page.waitForTimeout(400);
 		await page.screenshot({ path: testInfo.outputPath(`repeat-review-${screen.name}.png`) });

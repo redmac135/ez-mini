@@ -4,9 +4,12 @@ test.use({ baseURL: 'http://127.0.0.1:1352' });
 
 async function openNewHabit(page: Page) {
 	await page.goto('/');
-	await page.getByRole('button', { name: 'Add habit' }).click();
 	const dialog = page.getByRole('dialog', { name: 'New habit' });
-	await expect(dialog).toBeVisible();
+	// A click before the app has started does nothing, so try until the window opens.
+	await expect(async () => {
+		await page.getByRole('button', { name: 'Add habit' }).click();
+		await expect(dialog).toBeVisible({ timeout: 1000 });
+	}).toPass();
 	return dialog;
 }
 
@@ -76,12 +79,15 @@ for (const size of sizes) {
 
 test("the New habit window's menus keep the dark theme's colours", async ({ page }) => {
 	await page.goto('/');
-	await page.getByRole('button', { name: 'Open settings' }).click();
-	await page.getByRole('button', { name: 'Dark mode' }).click();
+	const darkMode = page.getByRole('button', { name: 'Dark mode' });
+	await expect(async () => {
+		await page.getByRole('button', { name: 'Open settings' }).click();
+		await expect(darkMode).toBeVisible({ timeout: 1000 });
+	}).toPass();
+	await darkMode.click();
 	await expect(page.locator('body')).toHaveAttribute('data-theme', 'dark');
-	await page.getByRole('button', { name: 'Open settings' }).click();
-	await page.getByRole('button', { name: 'Add habit' }).click();
-	const dialog = page.getByRole('dialog', { name: 'New habit' });
+	const dialog = await openNewHabit(page);
+	await expect(page.locator('body')).toHaveAttribute('data-theme', 'dark');
 	await dialog.getByRole('button', { name: 'daily', exact: true }).click();
 	const recurrence = page.getByRole('menu', { name: 'Habit recurrence' });
 	await expect(recurrence).toHaveCSS('background-color', 'rgb(26, 28, 30)');
