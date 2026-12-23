@@ -443,9 +443,17 @@
 		}
 	}
 
+	/**
+	 * Published, as far as the link settings this dialog has read go. A page can reach the
+	 * server while the dialog is open, before its settings were read; until then it is treated
+	 * as unpublished, so Save publishes it and reads them.
+	 */
+	function knownPublished() {
+		return isPublished() && linksLoaded;
+	}
+
 	async function saveSlug() {
-		// A page can reach the server while the dialog is open, before its settings were read.
-		const published = isPublished() && linksLoaded;
+		const published = knownPublished();
 		if (
 			!canRequest() ||
 			slugSaving ||
@@ -788,7 +796,7 @@
 								value={slugDraft}
 								maxlength="96"
 								placeholder="my-page"
-								disabled={!online || slugSaving || (isPublished() && !usernameSlug)}
+								disabled={!online || slugSaving || (knownPublished() && !usernameSlug)}
 								oninput={(event) => {
 									slugDraft = event.currentTarget.value;
 									slugError = '';
@@ -800,13 +808,13 @@
 								disabled={!online ||
 									slugSaving ||
 									!slugDraft.trim() ||
-									(isPublished() && (slugStatus !== 'available' || slugDraft === savedSlug))}
+									(knownPublished() && (slugStatus !== 'available' || slugDraft === savedSlug))}
 								onclick={() => void saveSlug()}
 							>
 								{slugSaving ? 'Saving…' : 'Save'}
 							</Button>
 						</div>
-						{#if isPublished() && linksLoaded && !usernameSlug && !linksLoading}<p class="status">
+						{#if knownPublished() && !usernameSlug && !linksLoading}<p class="status">
 								Set a username in Profile first.
 							</p>{/if}
 						{#if slugError}<p class="error" role="alert">{slugError}</p>
