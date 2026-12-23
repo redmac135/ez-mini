@@ -571,12 +571,64 @@ test('shortcuts are fixed, with no page to change them', async ({ page }) => {
 	await page.keyboard.press('Control+k');
 	await expect(page.getByRole('dialog', { name: 'Search pages' })).toBeVisible();
 });
-	await dialog.getByRole('button', { name: /^Search pages: Ctrl\+K/ }).click();
-	await page.keyboard.press('Control+j');
-	await expect(dialog.getByRole('button', { name: /^Search pages: Ctrl\+J/ })).toBeVisible();
-	await dialog.getByRole('button', { name: 'Done' }).click();
-	await expect(dialog).toHaveCount(0);
 
-	await page.keyboard.press('Control+j');
-	await expect(page.getByRole('dialog', { name: 'Search pages' })).toBeVisible();
+const LONG_NOTE = Array.from(
+	{ length: 12 },
+	(_, line) => `Line ${line + 1}: a long sentence that runs across the whole width of the page.`
+).join('\n');
+
+// Ethan's Dec 22 layout fixes: on a narrow screen the top bar hides while typing, the count goes
+// under the open sidebar, and the sync chip keeps its outline and fill over the text.
+test('on a narrow screen the top bar hides while typing and the count goes under the sidebar', async ({
+	page
+}, testInfo) => {
+	await page.setViewportSize({ width: 390, height: 700 });
+	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
+	await editor.fill(LONG_NOTE);
+	await expect(page.getByRole('button', { name: 'Open pages' })).toHaveCount(0);
+	await expect(page.locator('.navbar-shell')).not.toHaveClass(/visible/);
+	const chip = page.getByRole('button', { name: /^Sync status/ });
+	await expect
+		.poll(() => chip.evaluate((element) => getComputedStyle(element).backgroundColor))
+		.not.toBe('rgba(0, 0, 0, 0)');
+	await page.screenshot({ path: testInfo.outputPath('blank-narrow-typing.png') });
+
+	await page.mouse.move(195, 10);
+	await expect(page.getByRole('button', { name: 'Open pages' })).toBeVisible();
+	await expect(page.locator('.count-shell')).toHaveClass(/count-visible/);
+	await page.getByRole('button', { name: 'Open pages' }).click();
+	await expect(page.locator('.count-shell')).not.toHaveClass(/count-visible/);
+	await page.screenshot({ path: testInfo.outputPath('blank-narrow-sidebar.png') });
+});
+
+// A notice raised while the settings menu is open moves clear of it, then glides back.
+test('notices move clear of the open settings menu', async ({ page }, testInfo) => {
+	for (const width of [1280, 390]) {
+		await page.setViewportSize({ width, height: 800 });
+		await page.mouse.move(width / 2, 10);
+		await page.getByRole('button', { name: 'Open editor settings' }).click();
+		const menu = page.getByRole('menu', { name: 'Editor settings' });
+		await menu.getByRole('button', { name: /^Vim mode/ }).click();
+		await expect(menu).toBeVisible();
+		const notice = page.locator('.toast').first();
+		await expect(notice).toBeVisible();
+		await expect
+			.poll(async () => {
+				const [box, menuBox] = [(await notice.boundingBox())!, (await menu.boundingBox())!];
+				return box.x + box.width <= menuBox.x + 1 || box.y >= menuBox.y + menuBox.height - 1;
+			})
+			.toBe(true);
+		await page.screenshot({ path: testInfo.outputPath(`blank-notice-beside-menu-${width}.png`) });
+
+		await page.keyboard.press('Escape');
+		await expect(menu).toHaveCount(0);
+		await expect
+			.poll(async () => {
+				const box = await notice.boundingBox();
+				return box ? Math.round(width - (box.x + box.width)) : 0;
+			})
+			.toBeLessThanOrEqual(17);
+		await page.locator('.toast').first().click();
+		await expect(page.locator('.toast')).toHaveCount(0);
+	}
 });

@@ -1257,13 +1257,7 @@
 
 	function scheduleChromeHide() {
 		clearHideChromeTimeout();
-		if (
-			!hasDocumentContent ||
-			drawerOpen ||
-			countMenuOpen ||
-			settingsMenuOpen ||
-			shareContext
-		) {
+		if (!hasDocumentContent || drawerOpen || countMenuOpen || settingsMenuOpen || shareContext) {
 			return;
 		}
 
