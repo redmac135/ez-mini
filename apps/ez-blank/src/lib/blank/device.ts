@@ -77,6 +77,8 @@ export class BlankDevice {
 			tabId: this.options.tabId,
 			onGone: (pageId) => this.options.onGone?.(scope, pageId),
 			onLocalUpdate: (pageId, update) => this.options.onLocalUpdate?.(scope, pageId, update),
+			onFoldersChanged: () => this.syncs.get(scope)?.sync.requestSync(),
+			locks: this.options.locks,
 			onStored: (pageId) => this.syncs.get(scope)?.sync.requestPush(pageId)
 		});
 	}

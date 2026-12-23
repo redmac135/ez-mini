@@ -15,7 +15,9 @@ export type TabMessage =
 	/** Many pages of a scope changed at once, such as an account removed from this device. */
 	| { type: 'scope'; scope: string; from: string }
 	/** A tab asks whichever tab can to sync a scope now. */
-	| { type: 'sync'; scope: string; from: string };
+	| { type: 'sync'; scope: string; from: string }
+	/** The account's folders, or where its pages are filed, changed (issue #52). */
+	| { type: 'folders'; scope: string; from: string };
 
 export interface TabBus {
 	post(message: TabMessage): void;
@@ -106,6 +108,7 @@ function readMessage(value: unknown): TabMessage | null {
 			return typeof message.pageId === 'string' ? (message as TabMessage) : null;
 		case 'scope':
 		case 'sync':
+		case 'folders':
 			return message as TabMessage;
 		default:
 			return null;

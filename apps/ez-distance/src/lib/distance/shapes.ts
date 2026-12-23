@@ -47,6 +47,32 @@ export function hullShape(members: Point[], pad = 34): Shape | null {
 	return { d: fmt(hull), top: top[1], topX: top[0] };
 }
 
+function insidePolygon(x: number, y: number, pts: Pt[]) {
+	let inside = false;
+	for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+		const [xi, yi] = pts[i]!;
+		const [xj, yj] = pts[j]!;
+		if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+	}
+	return inside;
+}
+
+/**
+ * The group's outline. Straight sides when nobody else is inside them; when an outsider would be,
+ * the outline bends around them instead, so it never looks like they belong.
+ */
+export function outlineShape(members: Point[], others: Point[], pad = 34): Shape | null {
+	if (!members.length) return null;
+	const hull = hullShape(members, pad + 10);
+	if (!hull) return null;
+	const corners = hull.d
+		.slice(1, -1)
+		.split('L')
+		.map((pair) => pair.split(',').map(Number) as Pt);
+	const covered = others.some((q) => insidePolygon(q.x, q.y, corners));
+	return covered ? bubbleShape(members, others) : hullShape(members, pad);
+}
+
 function segmentDistance(px: number, py: number, a: Point, b: Point) {
 	const vx = b.x - a.x;
 	const vy = b.y - a.y;
@@ -298,13 +324,13 @@ export function buildScene(net: Network, pos: Positions, options: SceneOptions =
 			const members = group.members.filter((id) => pos[id]);
 			const memberSet = new Set(members);
 			const memberPts = members.map((id) => pos[id]!);
+			const others = net.people
+				.filter((p) => !memberSet.has(p.id) && pos[p.id])
+				.map((p) => pos[p.id]!);
 			const shape =
 				options.groupStyle === 'bubble'
-					? bubbleShape(
-							memberPts,
-							net.people.filter((p) => !memberSet.has(p.id) && pos[p.id]).map((p) => pos[p.id]!)
-						)
-					: hullShape(memberPts);
+					? bubbleShape(memberPts, others)
+					: outlineShape(memberPts, others);
 			if (!shape) continue;
 			shapes.push({
 				id: group.id,
