@@ -2960,7 +2960,7 @@
 		padding: var(--space-1) var(--space-2);
 		border: 1px solid var(--color-border);
 		border-radius: var(--radius-round);
-		background: var(--color-panel);
+		background: var(--color-bg);
 		color: var(--color-fg);
 		font-family: var(--font-family-mono);
 		font-size: var(--font-size-sm);

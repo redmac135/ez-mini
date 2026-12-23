@@ -94,12 +94,12 @@
 		color: var(--color-fg);
 	}
 
-	/* Where the page's text can run under the corner, the chip keeps its outline and fill so
-	   the status stays readable over the words. */
+	/* Where the page's text can run under the corner, the chip keeps its outline and a solid
+	   fill, so the status stays readable over the words and none of them show through. */
 	@media (max-width: 1000px) {
 		.sync-status {
 			border-color: var(--color-border);
-			background: var(--color-panel);
+			background: var(--color-bg);
 		}
 	}
 
