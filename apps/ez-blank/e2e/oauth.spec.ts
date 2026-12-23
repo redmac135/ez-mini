@@ -1,5 +1,5 @@
 import { expect, test, type Page, type Route } from 'playwright/test';
-import { pageUpdate, seedDevicePage } from './support/fake-server';
+import { batchAnswer, pageUpdate, seedDevicePage } from './support/fake-server';
 
 /**
  * Makes reading an account's settings from IndexedDB slow, from the next load on, so loading
@@ -528,6 +528,7 @@ test('profile exports current account pages as JSON', async ({ page }) => {
 					pages: [
 						{
 							id: 'remote',
+							title: 'Remote note',
 							created_at: '2026-01-01T00:00:00.000Z',
 							updated_at: '2026-01-01T00:00:00.000Z',
 							deleted_at: null,
@@ -537,6 +538,24 @@ test('profile exports current account pages as JSON', async ({ page }) => {
 					],
 					cursor: '1'
 				}
+			});
+		} else if (pathname.endsWith('/pages/docs')) {
+			await route.fulfill({
+				json: batchAnswer(route.request().postDataJSON(), (id) =>
+					id === 'remote'
+						? {
+								role: 'owner',
+								head_seq: '1',
+								snapshot: null,
+								updates: [
+									{
+										seq: '1',
+										update: Buffer.from(pageUpdate('hello', 'Remote note')).toString('base64')
+									}
+								]
+							}
+						: null
+				)
 			});
 		} else if (pathname.endsWith('/pages/remote/doc')) {
 			await route.fulfill({
