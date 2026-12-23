@@ -18,6 +18,7 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 - blank: Vim mode in the editor, turned on in the settings menu: normal, insert and visual modes, counts, motions, operators, macros, `.` to repeat, relative line numbers, `:w`, and yank and paste through the computer's clipboard. The mode shows beside the sync status. A Keyboard shortcuts page changes Blank's shortcuts, and Ctrl+\ opens or closes the pages sidebar (#53).
 - blank: folders for pages. Folders sit at the top of the pages sidebar, sorted by name, above the pages in no folder, newest edit first; Shared with me appears once someone shares a page with you. Move a page with Move to… in its menu or by dragging it onto a folder. Deleting a folder lists and deletes the pages in it; pages shared with you only leave it. Folders sync between your devices and stay private to your account. The close button moved to the sidebar's top right (#52).
+- blank: the Share dialog opens on an overview of the three ways to share a page, each with its state: General access (the page's address and who can open it), Unlisted links (how many are active) and Invite people (how many have access). Each opens its own view with a back arrow, and Copy link copies the page's address (#74).
 
 Deploy notes: the `migrate-expand` job applies `20261225000000_blank_folders`, which only adds the `blank.folders` and `blank.page_placements` tables, so the previous Worker keeps working. Deploy the Worker after it: it adds `GET` and `POST /v1/folders`.
 
