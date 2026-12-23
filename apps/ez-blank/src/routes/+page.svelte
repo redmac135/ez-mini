@@ -3213,9 +3213,9 @@
 	}
 
 	.drawer-toggle {
+		position: absolute;
 		--toggle-left: max(var(--space-3), env(safe-area-inset-left));
 		--open-left: calc(min(18rem, 82vw) - 2rem - var(--space-3));
-		position: absolute;
 		top: max(var(--space-3), env(safe-area-inset-top));
 		left: var(--toggle-left);
 		z-index: 22;
