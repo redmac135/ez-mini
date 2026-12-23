@@ -6,6 +6,21 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 `pnpm release:check` fails when the newest section below does not match the code.
 
+## v0.2.19
+
+| Component          | Version                                                   |
+| ------------------ | --------------------------------------------------------- |
+| Apps               | 0.2.19                                                    |
+| API Worker         | 0.2.19                                                    |
+| Sync protocol      | 2 (oldest supported: 1)                                   |
+| Database migration | `20261226000000_blank_page_docs_batch`                    |
+| Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1, ez-distance 1 |
+
+- blank: use root-relative asset and service worker URLs when the app shell is served at a nested share link, so JavaScript and CSS load instead of receiving the HTML fallback ([#165](https://github.com/redmac135/ez-mini/pull/165)).
+- journey: the entry editor owns its fixed toolbar and scroll area independently of the timeline; entry transitions reveal a stable layout, preserve the timeline scroll position and prevent duplicate saves while writing.
+
+Deploy notes: no migration runs.
+
 ## v0.2.18
 
 | Component          | Version                                                   |

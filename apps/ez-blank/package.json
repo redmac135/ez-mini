@@ -5,7 +5,7 @@
 	"type": "module",
 	"scripts": {
 		"dev": "vite dev",
-		"build": "vite build",
+		"build": "vite build && node scripts/check-built-shell.mjs",
 		"deploy": "wrangler pages deploy build --project-name ez-blank --branch prod",
 		"preview": "vite preview",
 		"prepare": "svelte-kit sync || echo ''",
