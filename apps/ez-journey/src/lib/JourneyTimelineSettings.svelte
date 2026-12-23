@@ -35,7 +35,8 @@
 	}
 </script>
 
-<Modal title="On your timeline" {onClose}>
+<Modal title="Settings" {onClose}>
+	<p class="sources-note">Pick what shows on your timeline.</p>
 	{#if !signedIn}
 		<p class="sources-note">Sign in to see what you log in connect and repeat here.</p>
 	{/if}

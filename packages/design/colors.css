@@ -1,9 +1,13 @@
 :root {
+	/*
+	 * --color-panel is opaque: menus, drawers and modals sit over photos and text, and a
+	 * see-through surface lets them show through as a grey cast with faded ink.
+	 */
 	--color-bg: #ffffff;
 	--color-fg: #111111;
 	--color-muted: rgb(0 0 0 / 68%);
 	--color-subtle: rgb(0 0 0 / 50%);
-	--color-panel: rgb(255 255 255 / 94%);
+	--color-panel: #ffffff;
 	--color-border: rgb(0 0 0 / 14%);
 	--color-shadow: rgb(0 0 0 / 6%);
 	--color-hover: rgb(0 0 0 / 10%);
@@ -34,7 +38,7 @@
 		--color-fg: #f1f1ec;
 		--color-muted: rgb(241 241 236 / 70%);
 		--color-subtle: rgb(241 241 236 / 56%);
-		--color-panel: rgb(26 28 30 / 94%);
+		--color-panel: #1a1c1e;
 		--color-border: rgb(255 255 255 / 14%);
 		--color-shadow: rgb(0 0 0 / 34%);
 		--color-hover: rgb(255 255 255 / 10%);
@@ -56,7 +60,7 @@ body[data-theme='light'] {
 	--color-fg: #111111;
 	--color-muted: rgb(0 0 0 / 68%);
 	--color-subtle: rgb(0 0 0 / 50%);
-	--color-panel: rgb(255 255 255 / 94%);
+	--color-panel: #ffffff;
 	--color-border: rgb(0 0 0 / 14%);
 	--color-shadow: rgb(0 0 0 / 6%);
 	--color-hover: rgb(0 0 0 / 10%);
@@ -76,7 +80,7 @@ body[data-theme='dark'] {
 	--color-fg: #f1f1ec;
 	--color-muted: rgb(241 241 236 / 70%);
 	--color-subtle: rgb(241 241 236 / 56%);
-	--color-panel: rgb(26 28 30 / 94%);
+	--color-panel: #1a1c1e;
 	--color-border: rgb(255 255 255 / 14%);
 	--color-shadow: rgb(0 0 0 / 34%);
 	--color-hover: rgb(255 255 255 / 10%);
