@@ -64,6 +64,17 @@ for (const size of sizes) {
 		await expect(recurrence).toHaveCount(0);
 		await expect(dialog.getByRole('button', { name: 'weekly', exact: true })).toBeVisible();
 
+		// Each tab names what it repeats by; the third picks days of the week.
+		await dialog.getByRole('button', { name: 'weekly', exact: true }).click();
+		const tabs = recurrence.locator('.segmented button');
+		await expect(tabs).toHaveText(['Days', 'Weeks', 'Days of week']);
+		await recurrence.getByRole('button', { name: 'Days of week', exact: true }).click();
+		const everyOtherWeek = recurrence.getByRole('button', { name: 'Every other week' });
+		await expectWholeMenu(page, recurrence, everyOtherWeek);
+		await recurrence.getByRole('button', { name: 'Every week', exact: true }).click();
+		await expect(recurrence).toHaveCount(0);
+		await expect(dialog.getByRole('button', { name: 'Mon, Wed, Fri', exact: true })).toBeVisible();
+
 		// A click elsewhere in the window, or Escape, closes the menu and leaves the window open.
 		await dialog.getByRole('button', { name: '3x', exact: true }).click();
 		await expect(frequency).toBeVisible();

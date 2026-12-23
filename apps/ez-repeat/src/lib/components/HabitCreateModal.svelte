@@ -118,7 +118,7 @@
 									type="button"
 									onclick={() => (recurrenceMode = 'daysOfWeek')}
 								>
-									Days
+									Days of week
 								</button>
 							</div>
 
@@ -231,6 +231,10 @@
 	.segmented button,
 	.day-grid button {
 		text-align: center;
+	}
+
+	.segmented button {
+		white-space: nowrap;
 	}
 
 	.active {
