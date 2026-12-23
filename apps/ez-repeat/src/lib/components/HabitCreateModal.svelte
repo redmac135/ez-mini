@@ -83,7 +83,7 @@
 					{formatFrequency(parsed.targetCount)}
 				</Chip>
 				{#if openMenu === 'frequency'}
-					<FloatingMenu label="Habit frequency" onDismiss={() => (openMenu = null)}>
+					<FloatingMenu label="Habit frequency" align="start" onDismiss={() => (openMenu = null)}>
 						{#each [1, 2, 3, 4, 5, 6, 7, 8, 9] as count (count)}
 							<button type="button" onclick={() => setTargetCount(count)}>{count}x</button>
 						{/each}
@@ -96,7 +96,7 @@
 					{formatRecurrence(parsed.recurrence)}
 				</Chip>
 				{#if openMenu === 'recurrence'}
-					<FloatingMenu label="Habit recurrence" onDismiss={() => (openMenu = null)}>
+					<FloatingMenu label="Habit recurrence" align="start" onDismiss={() => (openMenu = null)}>
 						<div class="recurrence-menu">
 							<div class="segmented">
 								<button
