@@ -144,11 +144,6 @@
 
 	/** The entry screen: a new entry (`entryBeingEdited` null) or one opened from the timeline. */
 	let screenOpen = $state(false);
-	/**
-	 * The screen has finished growing out of what was tapped. Until then the top bar shows
-	 * nothing, so its controls never arrive ahead of the screen they belong to.
-	 */
-	let screenReady = $state(false);
 	let entryBeingEdited = $state<JourneyEntry | null>(null);
 	let entrySourceBounds = $state<ElementBounds | null>(null);
 	let entryEditorState = $state<EditorState>(EMPTY_STATE);
@@ -158,7 +153,6 @@
 	let entryPlaceAuto = $state(false);
 	/** Photo ids added on the entry screen, so any left out of the saved text can be binned. */
 	let screenPhotos: string[] = [];
-	let entryScreen = $state<{ pickPhotos(): void }>();
 	let position = $state<Position | null>(null);
 	let city = $state<EntryPlace | null>(null);
 	/** Bumps each time a screen opens, so a slow location answer can't fill a later one. */
@@ -188,6 +182,7 @@
 	let anonymousImportBusy = $state(false);
 	let anonymousImportError = $state('');
 	let entrySaveError = $state('');
+	let entrySaving = $state(false);
 	let syncStatus = $state<AppSyncStatus>('synced');
 	let now = $state(new Date());
 	let todayKey = $derived(journeyDateKey(now));
@@ -310,14 +305,16 @@
 		};
 		entryEditorState = EMPTY_STATE;
 		entryEditorClosing = false;
+		entrySaveError = '';
 		entryDay = day > todayKey ? todayKey : day;
 		entryPlace = null;
 		entryPlaceAuto = false;
 		screenPhotos = [];
-		screenReady = false;
 		screenOpen = true;
 		menuOpen = false;
 		galleryOpen = false;
+		calendarOpen = false;
+		searchOpen = false;
 		void locate((place) => {
 			if (screenOpen && !entryBeingEdited && entryPlace === null && !entryPlaceTouched) {
 				entryPlace = place;
@@ -442,15 +439,17 @@
 			selectionEnd: entry.text.length
 		};
 		entryEditorClosing = false;
+		entrySaveError = '';
 		entryDay = journeyEntryDateKey(entry.createdAt);
 		entryPlace = entry.place ? { name: entry.place, placeId: entry.placeId ?? null } : null;
 		entryPlaceAuto = false;
 		entryPlaceTouched = false;
 		screenPhotos = [];
-		screenReady = false;
 		screenOpen = true;
 		menuOpen = false;
 		galleryOpen = false;
+		calendarOpen = false;
+		searchOpen = false;
 	}
 
 	function entryChanged() {
@@ -459,12 +458,13 @@
 		return (
 			entryEditorState.text !== original.text ||
 			(entryPlace?.name ?? null) !== (original.place ?? null) ||
+			(entryPlace?.placeId ?? null) !== (original.placeId ?? null) ||
 			entryDay !== journeyEntryDateKey(original.createdAt)
 		);
 	}
 
 	function requestCloseEntry() {
-		if (!screenOpen) return;
+		if (!screenOpen || entrySaving || entryEditorClosing) return;
 		if (entryChanged()) {
 			discardEntryConfirmationOpen = true;
 			return;
@@ -482,80 +482,80 @@
 	}
 
 	function beginCloseEntry() {
-		if (!screenOpen) return;
-		screenReady = false;
+		if (!screenOpen || entryEditorClosing) return;
 		entryEditorClosing = true;
 	}
 
 	async function saveCurrentEntry() {
 		const text = entryEditorState.text.trim();
-		if (!text) return;
-		const userId = accountState.user?.userId ?? 'anonymous';
-		const current = new Date();
-		const place = entryPlace;
-		let saved: StoredJourneyEntry;
-		let before = '';
-		if (entryBeingEdited) {
-			const entries = await JourneyStorage.loadEntries(userId);
-			const existing = entries.find((entry) => entry.id === entryBeingEdited?.id);
-			if (!existing) {
-				beginCloseEntry();
-				return;
-			}
-			before = existing.text;
-			const movedDay = entryDay !== journeyEntryDateKey(existing.createdAt);
-			saved = {
-				...existing,
-				text,
-				place: place?.name ?? null,
-				placeId: place?.placeId ?? null,
-				createdAt: movedDay
-					? timeOnDay(entryDay, new Date(existing.createdAt)).toISOString()
-					: existing.createdAt,
-				writtenAt: movedDay ? (existing.writtenAt ?? existing.createdAt) : existing.writtenAt,
-				updatedAt: current.toISOString()
-			};
-		} else {
-			const backdated = entryDay !== journeyDateKey(current);
-			const createdAt = timeOnDay(entryDay, current).toISOString();
-			saved = {
-				id: crypto.randomUUID(),
-				userId,
-				text,
-				createdAt,
-				updatedAt: backdated ? current.toISOString() : createdAt,
-				deletedAt: null,
-				place: place?.name ?? null,
-				placeId: place?.placeId ?? null,
-				writtenAt: backdated ? current.toISOString() : null,
-				lastSyncedAt: null,
-				lastRemoteChangeAt: null
-			};
-		}
+		if (!text || !screenOpen || entrySaving || entryEditorClosing) return;
+		entrySaving = true;
+		entrySaveError = '';
 		try {
+			const userId = accountState.user?.userId ?? 'anonymous';
+			const current = new Date();
+			const place = entryPlace;
+			let saved: StoredJourneyEntry;
+			let before = '';
+			if (entryBeingEdited) {
+				const entries = await JourneyStorage.loadEntries(userId);
+				const existing = entries.find((entry) => entry.id === entryBeingEdited?.id);
+				if (!existing)
+					throw new Error('This entry could not be found. Your changes are still here.');
+				before = existing.text;
+				const movedDay = entryDay !== journeyEntryDateKey(existing.createdAt);
+				saved = {
+					...existing,
+					text,
+					place: place?.name ?? null,
+					placeId: place?.placeId ?? null,
+					createdAt: movedDay
+						? timeOnDay(entryDay, new Date(existing.createdAt)).toISOString()
+						: existing.createdAt,
+					writtenAt: movedDay ? (existing.writtenAt ?? existing.createdAt) : existing.writtenAt,
+					updatedAt: current.toISOString()
+				};
+			} else {
+				const backdated = entryDay !== journeyDateKey(current);
+				const createdAt = timeOnDay(entryDay, current).toISOString();
+				saved = {
+					id: crypto.randomUUID(),
+					userId,
+					text,
+					createdAt,
+					updatedAt: backdated ? current.toISOString() : createdAt,
+					deletedAt: null,
+					place: place?.name ?? null,
+					placeId: place?.placeId ?? null,
+					writtenAt: backdated ? current.toISOString() : null,
+					lastSyncedAt: null,
+					lastRemoteChangeAt: null
+				};
+			}
 			await JourneyStorage.saveEntries([saved]);
+			binDroppedPhotos(before, text);
+			if (place && !entryPlaceAuto) rememberPlace(place);
+			submittedEntries = [saved, ...submittedEntries.filter((entry) => entry.id !== saved.id)].sort(
+				(a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)
+			);
+			entrySaveError = '';
+			scheduleSync();
+			void refreshSavedEntries();
+			beginCloseEntry();
 		} catch (error) {
 			entrySaveError = error instanceof Error ? error.message : 'Could not save this entry.';
-			return;
+		} finally {
+			entrySaving = false;
 		}
-		binDroppedPhotos(before, text);
-		if (place && !entryPlaceAuto) rememberPlace(place);
-		submittedEntries = [saved, ...submittedEntries.filter((entry) => entry.id !== saved.id)].sort(
-			(a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)
-		);
-		entrySaveError = '';
-		scheduleSync();
-		void refreshSavedEntries();
-		beginCloseEntry();
 	}
 
 	function finishEditingEntry() {
 		screenOpen = false;
-		screenReady = false;
 		entryBeingEdited = null;
 		entrySourceBounds = null;
 		entryEditorState = EMPTY_STATE;
 		entryEditorClosing = false;
+		entrySaveError = '';
 		entryPlaceTouched = false;
 		screenPhotos = [];
 	}
@@ -854,22 +854,10 @@
 </svelte:head>
 
 <AppShell>
-	<Navbar visible>
-		<div class="navbar-content">
-			<div class="navbar-start">
-				{#if screenOpen}
-					{#if screenReady}
-						<span class="navbar-fade" transition:fade={{ duration: 160 }}>
-							<Button
-								size="icon"
-								ariaLabel={entryBeingEdited ? 'Close journal entry' : 'Close new entry'}
-								onclick={requestCloseEntry}
-							>
-								<Icon name="x-mark" />
-							</Button>
-						</span>
-					{/if}
-				{:else}
+	<div class="journey-background" inert={screenOpen}>
+		<Navbar visible>
+			<div class="navbar-content">
+				<div class="navbar-start">
 					<span class="narrow-only" in:fade={{ duration: 160 }}>
 						<Button
 							size="icon"
@@ -890,33 +878,9 @@
 							></Button
 						>
 					</span>
-				{/if}
-			</div>
+				</div>
 
-			<div class="navbar-actions">
-				{#if screenOpen}
-					{#if screenReady}
-						<div class="navbar-tools" transition:fade={{ duration: 160 }}>
-							<span class="pointer-only">
-								<Button
-									size="icon"
-									ariaLabel="Add a photo"
-									onclick={() => entryScreen?.pickPhotos()}
-								>
-									<Icon name="photo-plus" />
-								</Button>
-							</span>
-							<Button
-								size="icon"
-								ariaLabel="Save journal entry"
-								disabled={!entryEditorState.text.trim()}
-								onclick={saveCurrentEntry}
-							>
-								<Icon name="check" />
-							</Button>
-						</div>
-					{/if}
-				{:else}
+				<div class="navbar-actions">
 					<div class="navbar-tools" in:fade={{ duration: 160 }}>
 						<Button
 							size="icon"
@@ -1015,164 +979,164 @@
 							{/if}
 						</div>
 					</div>
-				{/if}
-			</div>
-		</div>
-	</Navbar>
-	{#if calendarOpen}<JourneyCalendar
-			selectedDate={jumpedDay ?? todayKey}
-			entries={savedEntries.filter((entry) => !entry.deletedAt)}
-			onSelect={jumpToDate}
-			onClose={() => (calendarOpen = false)}
-		/>{/if}
-	{#if searchOpen}
-		<div
-			class="search-backdrop"
-			role="presentation"
-			onclick={(event) => {
-				if (event.target === event.currentTarget) searchOpen = false;
-			}}
-		>
-			<section class="search-panel" aria-label="Search Journey entries">
-				<input
-					bind:this={searchInput}
-					bind:value={searchQuery}
-					placeholder="Search your entries"
-					aria-label="Search Journey entries"
-					onkeydown={(event) => {
-						if (event.key === 'Escape') searchOpen = false;
-					}}
-				/>
-				{#each searchJourneyEntries(savedEntries, searchQuery).slice(0, 8) as entry (entry.id)}<button
-						class="search-result"
-						onclick={() => {
-							searchOpen = false;
-							openEntry(entry, document.body);
-						}}>{entry.text}<small>{new Date(entry.createdAt).toLocaleDateString()}</small></button
-					>{/each}
-			</section>
-		</div>
-	{/if}
-
-	<Workspace maxWidth="calc(680px + var(--space-5) + var(--space-5))">
-		<div class="timeline-page">
-			<div class="timeline-sentinel" bind:this={newerLoadSentinel} aria-hidden="true"></div>
-			{#if memories.length && !newerEntryCursor}
-				<div class="memory-slot narrow-only">
-					<JourneyMemory entry={memories[0]} today={now} onOpen={openEntry} />
 				</div>
-			{/if}
-			<JourneyTimeline
-				entries={submittedEntries}
-				logs={timelineLogs}
-				emptyDay={jumpedDay}
-				onOpen={openEntry}
-				onWriteFor={(day) => openNewEntry(day)}
-			/>
-			<div class="timeline-sentinel" bind:this={loadSentinel} aria-hidden="true"></div>
-			{#if loadingOlderEntries}<p class="timeline-loading" aria-live="polite">
-					Loading entries…
-				</p>{/if}
-		</div>
-		{#if entrySaveError}<p class="save-error" role="alert">{entrySaveError}</p>{/if}
-	</Workspace>
+			</div>
+		</Navbar>
+		{#if calendarOpen}<JourneyCalendar
+				selectedDate={jumpedDay ?? todayKey}
+				entries={savedEntries.filter((entry) => !entry.deletedAt)}
+				onSelect={jumpToDate}
+				onClose={() => (calendarOpen = false)}
+			/>{/if}
+		{#if searchOpen}
+			<div
+				class="search-backdrop"
+				role="presentation"
+				onclick={(event) => {
+					if (event.target === event.currentTarget) searchOpen = false;
+				}}
+			>
+				<section class="search-panel" aria-label="Search Journey entries">
+					<input
+						bind:this={searchInput}
+						bind:value={searchQuery}
+						placeholder="Search your entries"
+						aria-label="Search Journey entries"
+						onkeydown={(event) => {
+							if (event.key === 'Escape') searchOpen = false;
+						}}
+					/>
+					{#each searchJourneyEntries(savedEntries, searchQuery).slice(0, 8) as entry (entry.id)}<button
+							class="search-result"
+							onclick={(event) => {
+								searchOpen = false;
+								openEntry(entry, event.currentTarget);
+							}}>{entry.text}<small>{new Date(entry.createdAt).toLocaleDateString()}</small></button
+						>{/each}
+				</section>
+			</div>
+		{/if}
 
-	<!-- Wide windows: one line across the top marks off the side panels, in place of two side lines. -->
-	<div class="top-rule" aria-hidden="true"></div>
-	<aside class="side-gallery" aria-label="Photos sidebar">
-		<JourneyGallery entries={savedEntries.filter((entry) => !entry.deletedAt)} onOpen={openEntry} />
-	</aside>
-	<aside class="side-today">
-		<JourneyTodayPanel
-			habits={todayHabits}
-			people={todayPeople}
-			{memories}
-			signedIn={Boolean(accountState.user)}
-			today={now}
-			onOpen={openEntry}
-		/>
-	</aside>
-	<!-- The shared drawer: it stays in the page and slides, so opening and closing animate. -->
-	<Sidebar
-		open={galleryOpen}
-		label="Photos"
-		ariaHidden={!galleryOpen}
-		inert={!galleryOpen}
-		closeLabel="Close photos"
-		onClose={() => (galleryOpen = false)}
-	>
-		<div class="gallery-drawer">
+		<Workspace maxWidth="calc(680px + var(--space-5) + var(--space-5))">
+			<div class="timeline-page">
+				<div class="timeline-sentinel" bind:this={newerLoadSentinel} aria-hidden="true"></div>
+				{#if memories.length && !newerEntryCursor}
+					<div class="memory-slot narrow-only">
+						<JourneyMemory entry={memories[0]} today={now} onOpen={openEntry} />
+					</div>
+				{/if}
+				<JourneyTimeline
+					entries={submittedEntries}
+					logs={timelineLogs}
+					emptyDay={jumpedDay}
+					onOpen={openEntry}
+					onWriteFor={(day) => openNewEntry(day)}
+				/>
+				<div class="timeline-sentinel" bind:this={loadSentinel} aria-hidden="true"></div>
+				{#if loadingOlderEntries}<p class="timeline-loading" aria-live="polite">
+						Loading entries…
+					</p>{/if}
+			</div>
+		</Workspace>
+
+		<!-- Wide windows: one line across the top marks off the side panels, in place of two side lines. -->
+		<div class="top-rule" aria-hidden="true"></div>
+		<aside class="side-gallery" aria-label="Photos sidebar">
 			<JourneyGallery
 				entries={savedEntries.filter((entry) => !entry.deletedAt)}
 				onOpen={openEntry}
 			/>
-		</div>
-	</Sidebar>
-
-	{#if jumpedDay && !screenOpen}
-		<div class="back-today">
-			<button type="button" onclick={() => void backToToday()}>Back to today</button>
-		</div>
-	{/if}
-	{#if !screenOpen && !quickPhotoFile}
-		<AddButton
-			options={[
-				{ id: 'entry', label: 'Entry' },
-				{ id: 'photo', label: 'Photo' }
-			]}
-			onPick={(choice) => (choice === 'entry' ? openNewEntry() : openPhotoPicker())}
+		</aside>
+		<aside class="side-today">
+			<JourneyTodayPanel
+				habits={todayHabits}
+				people={todayPeople}
+				{memories}
+				signedIn={Boolean(accountState.user)}
+				today={now}
+				onOpen={openEntry}
+			/>
+		</aside>
+		<!-- The shared drawer: it stays in the page and slides, so opening and closing animate. -->
+		<Sidebar
+			open={galleryOpen}
+			label="Photos"
+			ariaHidden={!galleryOpen}
+			inert={!galleryOpen}
+			closeLabel="Close photos"
+			onClose={() => (galleryOpen = false)}
 		>
-			{#snippet icon(id)}<Icon name={id === 'entry' ? 'edit' : 'photo-plus'} />{/snippet}
-		</AddButton>
-	{/if}
-	<!-- No `capture`, so the phone offers its own menu: photo library, camera or files. -->
-	<input
-		bind:this={photoPickInput}
-		type="file"
-		accept="image/*"
-		hidden
-		onchange={(event) => {
-			const input = event.currentTarget;
-			const file = input.files?.[0] ?? null;
-			input.value = '';
-			if (file) startQuickPhoto(file);
-		}}
-	/>
-	{#if quickPhotoFile}
-		<JourneyQuickPhoto
-			file={quickPhotoFile}
-			today={todayKey}
-			place={quickPlace}
-			placeAuto={quickPlaceAuto}
-			{position}
-			{city}
-			busy={quickPhotoBusy}
-			error={quickPhotoError}
-			onPlaceChange={(next) => {
-				quickPlaceTouched = true;
-				quickPlace = next;
-				quickPlaceAuto = false;
-			}}
-			onSave={(details) => void saveQuickPhoto(details)}
-			onCancel={() => {
-				quickPhotoFile = null;
-				quickPlaceTouched = false;
-			}}
-		/>
-	{/if}
-	{#if sourcesOpen}
-		<JourneyTimelineSettings
-			sources={timelineSources}
-			habits={lifeLog ? habitChoices(lifeLog.habits) : []}
-			signedIn={Boolean(accountState.user)}
-			onChange={updateTimelineSources}
-			onClose={() => (sourcesOpen = false)}
-		/>
-	{/if}
+			<div class="gallery-drawer">
+				<JourneyGallery
+					entries={savedEntries.filter((entry) => !entry.deletedAt)}
+					onOpen={openEntry}
+				/>
+			</div>
+		</Sidebar>
 
+		{#if jumpedDay && !screenOpen}
+			<div class="back-today">
+				<button type="button" onclick={() => void backToToday()}>Back to today</button>
+			</div>
+		{/if}
+		{#if !screenOpen && !quickPhotoFile}
+			<AddButton
+				options={[
+					{ id: 'entry', label: 'Entry' },
+					{ id: 'photo', label: 'Photo' }
+				]}
+				onPick={(choice) => (choice === 'entry' ? openNewEntry() : openPhotoPicker())}
+			>
+				{#snippet icon(id)}<Icon name={id === 'entry' ? 'edit' : 'photo-plus'} />{/snippet}
+			</AddButton>
+		{/if}
+		<!-- No `capture`, so the phone offers its own menu: photo library, camera or files. -->
+		<input
+			bind:this={photoPickInput}
+			type="file"
+			accept="image/*"
+			hidden
+			onchange={(event) => {
+				const input = event.currentTarget;
+				const file = input.files?.[0] ?? null;
+				input.value = '';
+				if (file) startQuickPhoto(file);
+			}}
+		/>
+		{#if quickPhotoFile}
+			<JourneyQuickPhoto
+				file={quickPhotoFile}
+				today={todayKey}
+				place={quickPlace}
+				placeAuto={quickPlaceAuto}
+				{position}
+				{city}
+				busy={quickPhotoBusy}
+				error={quickPhotoError}
+				onPlaceChange={(next) => {
+					quickPlaceTouched = true;
+					quickPlace = next;
+					quickPlaceAuto = false;
+				}}
+				onSave={(details) => void saveQuickPhoto(details)}
+				onCancel={() => {
+					quickPhotoFile = null;
+					quickPlaceTouched = false;
+				}}
+			/>
+		{/if}
+		{#if sourcesOpen}
+			<JourneyTimelineSettings
+				sources={timelineSources}
+				habits={lifeLog ? habitChoices(lifeLog.habits) : []}
+				signedIn={Boolean(accountState.user)}
+				onChange={updateTimelineSources}
+				onClose={() => (sourcesOpen = false)}
+			/>
+		{/if}
+	</div>
 	{#if screenOpen && entrySourceBounds}
 		<JourneyEntryEditor
-			bind:this={entryScreen}
 			entry={entryBeingEdited}
 			sourceBounds={entrySourceBounds}
 			editorState={entryEditorState}
@@ -1183,12 +1147,15 @@
 			{position}
 			{city}
 			closing={entryEditorClosing}
+			saving={entrySaving}
+			saveError={entrySaveError}
+			onSave={saveCurrentEntry}
+			onRequestClose={requestCloseEntry}
 			onChange={(state) => (entryEditorState = state)}
 			onDayChange={(day) => (entryDay = day)}
 			onPlaceChange={changeEntryPlace}
 			onPhotosAdded={(ids) => (screenPhotos = [...screenPhotos, ...ids])}
 			onPhotoError={showStatusNotice}
-			onOpened={() => (screenReady = true)}
 			onClosed={finishEditingEntry}
 		/>
 	{/if}
@@ -1239,6 +1206,14 @@
 </AppShell>
 
 <style>
+	/* Keep the timeline mounted at its old scroll position, but never interactive while writing. */
+	.journey-background {
+		display: contents;
+	}
+	:global(html:has(.entry-editor)),
+	:global(body:has(.entry-editor)) {
+		overflow: hidden;
+	}
 	.navbar-content {
 		width: 100%;
 		min-height: 2rem;
@@ -1258,9 +1233,6 @@
 
 	.navbar-tools {
 		gap: var(--space-1);
-	}
-	.navbar-fade {
-		display: inline-flex;
 	}
 	.navbar-tools :global(svg) {
 		width: 1.25rem;
@@ -1327,12 +1299,6 @@
 		text-align: center;
 	}
 
-	.save-error {
-		margin: 0;
-		color: var(--color-danger);
-		font-size: var(--font-size-xs);
-	}
-
 	.back-today {
 		position: fixed;
 		top: calc(max(var(--space-3), env(safe-area-inset-top)) + var(--space-1));
@@ -1356,13 +1322,6 @@
 		box-shadow: 0 4px 14px var(--color-shadow);
 		cursor: pointer;
 		pointer-events: auto;
-	}
-
-	/* Phones add photos from the bar above the keyboard, so the top bar's button is for pointers. */
-	@media (hover: none) and (pointer: coarse) {
-		.pointer-only {
-			display: none;
-		}
 	}
 
 	.memory-slot {

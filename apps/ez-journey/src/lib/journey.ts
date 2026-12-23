@@ -38,46 +38,27 @@ export function readBounds(element: Element): ElementBounds {
 	return { top, left, width, height };
 }
 
-export function setFixedBounds(element: HTMLElement, bounds: ElementBounds) {
-	element.style.position = 'fixed';
-	element.style.inset = 'auto';
-	element.style.top = `${bounds.top}px`;
-	element.style.left = `${bounds.left}px`;
-	element.style.width = `${bounds.width}px`;
-	element.style.height = `${bounds.height}px`;
+// Reveal the final layout through the source rectangle. Animating layout bounds would
+// resize the editor and its scroll area on every frame (including during close).
+export function entryClipPath(source: ElementBounds, viewport: ElementBounds): string {
+	const clamp = (value: number, max: number) => Math.min(max, Math.max(0, value));
+	const top = clamp(source.top - viewport.top, viewport.height);
+	const left = clamp(source.left - viewport.left, viewport.width);
+	const bottom = clamp(source.top + source.height - viewport.top, viewport.height);
+	const right = clamp(source.left + source.width - viewport.left, viewport.width);
+	return `inset(${top}px ${viewport.width - right}px ${viewport.height - bottom}px ${left}px)`;
 }
 
-export function clearFixedBounds(element: HTMLElement) {
-	element.style.removeProperty('position');
-	element.style.removeProperty('inset');
-	element.style.removeProperty('top');
-	element.style.removeProperty('left');
-	element.style.removeProperty('width');
-	element.style.removeProperty('height');
-}
-
-export function animateBounds(
+export function animateEntryReveal(
 	element: HTMLElement,
-	from: ElementBounds,
-	to: ElementBounds
+	from: string,
+	to: string,
+	closing = false
 ): Animation | undefined {
 	if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return undefined;
-
-	return element.animate(
-		[
-			{
-				top: `${from.top}px`,
-				left: `${from.left}px`,
-				width: `${from.width}px`,
-				height: `${from.height}px`
-			},
-			{
-				top: `${to.top}px`,
-				left: `${to.left}px`,
-				width: `${to.width}px`,
-				height: `${to.height}px`
-			}
-		],
-		{ duration: 360, easing: 'cubic-bezier(0.2, 0, 0, 1)' }
-	);
+	return element.animate([{ clipPath: from }, { clipPath: to }], {
+		duration: 360,
+		easing: 'cubic-bezier(0.2, 0, 0, 1)',
+		fill: closing ? 'forwards' : 'none'
+	});
 }

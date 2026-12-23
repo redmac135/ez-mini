@@ -4,7 +4,7 @@ import { expectReadableText } from '../../../e2e-contrast';
 test.use({ baseURL: 'http://127.0.0.1:1353' });
 
 // Intent: journey has one way to add something, the Add button, with Entry and Photo. Entries are
-// written on a full screen with a day chip and a place chip; the page scrolls as a whole; the
+// written on a full screen with its own scroller; only the timeline page scrolls as a whole; the
 // calendar only moves the timeline.
 
 /**
@@ -353,6 +353,71 @@ test('saved entries open as editable full-screen entries', async ({ page }) => {
 	await expect(page.locator('.entry-editor')).toHaveCount(0);
 	await expect(entryCard).toContainText('A moment worth keeping and more');
 });
+
+for (const width of [1280, 390]) {
+	test(`the entry owns scrolling and saves an edit from a scrolled timeline at ${width}px`, async ({
+		page
+	}) => {
+		await page.setViewportSize({ width, height: 700 });
+		await page.emulateMedia({ reducedMotion: width === 390 ? 'reduce' : 'no-preference' });
+		await page.goto('/?demo=journey');
+		await expect(page.getByRole('button', { name: /open journal entry/i })).toHaveCount(30);
+		const id = '00000000-0000-4000-8000-000000000005';
+		const original = Array.from({ length: 80 }, (_, i) => `Synthetic line ${i + 1}`).join('\n');
+		await page.evaluate(
+			async ({ id, original }) => {
+				const db = await new Promise<IDBDatabase>((resolve, reject) => {
+					const request = indexedDB.open('journey', 3);
+					request.onsuccess = () => resolve(request.result);
+					request.onerror = () => reject(request.error);
+				});
+				const tx = db.transaction('entries', 'readwrite');
+				const store = tx.objectStore('entries');
+				const request = store.get(id);
+				request.onsuccess = () => store.put({ ...request.result, text: original });
+				await new Promise<void>((resolve, reject) => {
+					tx.oncomplete = () => resolve();
+					tx.onerror = () => reject(tx.error);
+				});
+				db.close();
+			},
+			{ id, original }
+		);
+		await page.reload();
+		const card = page.locator(`[data-entry-id="${id}"]`).first();
+		await expect(card).toContainText('Synthetic line 80');
+		await card.scrollIntoViewIfNeeded();
+		await card.click();
+		const screen = page.getByRole('dialog', { name: 'Edit journal entry' });
+		const close = screen.getByRole('button', { name: 'Close journal entry' });
+		const save = screen.getByRole('button', { name: 'Save journal entry' });
+		const editor = screen.getByRole('textbox', { name: 'Markdown editor' });
+		const scroll = screen.locator('.entry-scroll');
+		await expect(close).toBeInViewport();
+		await expect(save).toBeInViewport();
+		await expect(page.locator('.journey-background')).toHaveAttribute('inert', '');
+		const backgroundY = await page.evaluate(() => window.scrollY);
+		expect(backgroundY).toBeGreaterThan(0);
+		await scroll.evaluate((el) => (el.scrollTop = 0));
+		const closeY = (await close.boundingBox())!.y;
+		const saveY = (await save.boundingBox())!.y;
+		await scroll.hover();
+		await page.mouse.wheel(0, 450);
+		await expect.poll(() => scroll.evaluate((el) => el.scrollTop)).toBeGreaterThan(100);
+		expect(await page.evaluate(() => window.scrollY)).toBe(backgroundY);
+		expect((await close.boundingBox())!.y).toBeCloseTo(closeY, 0);
+		expect((await save.boundingBox())!.y).toBeCloseTo(saveY, 0);
+
+		await editor.press('Control+End');
+		await editor.pressSequentially(' edited');
+		await save.click();
+		await expect(screen).toHaveCount(0);
+		await expect(page.locator('.journey-background')).not.toHaveAttribute('inert', '');
+		expect(await page.evaluate(() => window.scrollY)).toBe(backgroundY);
+		await page.reload();
+		await expect(card).toContainText('Synthetic line 80 edited');
+	});
+}
 
 test('the calendar only scrolls the timeline, and an empty day offers to write for it', async ({
 	page
