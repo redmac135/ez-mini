@@ -6,6 +6,24 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 `pnpm release:check` fails when the newest section below does not match the code.
 
+## v0.2.15
+
+| Component          | Version                                                   |
+| ------------------ | --------------------------------------------------------- |
+| Apps               | 0.2.15                                                    |
+| API Worker         | 0.2.15                                                    |
+| Sync protocol      | 2 (oldest supported: 1)                                   |
+| Database migration | `20261225000000_blank_folders`                            |
+| Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1, ez-distance 1 |
+
+- blank: on a narrow screen the top bar hides while you type, as it does on a computer, and a touch or the pointer near the top shows it; while it shows it is solid, with a line under it, so the text never runs through it. The count goes under the open pages sidebar on a narrow screen, the sync chip keeps its outline and fill where text can run under it, and a notice raised while the settings menu is open waits beside or below the menu, then moves back. The vim notice reads "vim mode on". Keyboard shortcuts are fixed again: the Keyboard shortcuts page is gone.
+- blank: a device that was away fetches its pages six at a time, newest first, shows each new page once its text is here, and orders pages edited on another device as that device does.
+- blank: Share no longer says to set a username for a page that becomes shared while the dialog is open.
+- all apps: text is readable in light and dark mode everywhere, including modals, the sidebar and ez-distance's pages drawer; every app takes its text colour and surface from the shared design tokens.
+- ez-distance: a new page starts with example lines that show each closeness, a tension and two groups, in place of the note at the top, and group names no longer draw on top of each other. ez-distance is on the ez mini homepage.
+
+Deploy notes: no migration runs.
+
 ## v0.2.14
 
 | Component          | Version                                                   |
@@ -16,12 +34,10 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 | Database migration | `20261225000000_blank_folders`                            |
 | Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1, ez-distance 1 |
 
-- blank: Vim mode in the editor, turned on in the settings menu: normal, insert and visual modes, counts, motions, operators, macros, `.` to repeat, relative line numbers, `:w`, and yank and paste through the computer's clipboard. The mode shows beside the sync status, and Ctrl+\ opens or closes the pages sidebar (#53).
+- blank: Vim mode in the editor, turned on in the settings menu: normal, insert and visual modes, counts, motions, operators, macros, `.` to repeat, relative line numbers, `:w`, and yank and paste through the computer's clipboard. The mode shows beside the sync status. A Keyboard shortcuts page changes Blank's shortcuts, and Ctrl+\ opens or closes the pages sidebar (#53).
 - blank: folders for pages. Folders sit at the top of the pages sidebar, sorted by name, above the pages in no folder, newest edit first; Shared with me appears once someone shares a page with you. Move a page with Move to… in its menu or by dragging it onto a folder. Deleting a folder lists and deletes the pages in it; pages shared with you only leave it. Folders sync between your devices and stay private to your account. The close button moved to the sidebar's top right (#52).
 - blank: the Share dialog opens on an overview of the three ways to share a page, each with its state: General access (the page's address and who can open it), Unlisted links (how many are active) and Invite people (how many have access). Each opens its own view with a back arrow, and Copy link copies the page's address (#74).
 - ez-distance: nobody sits inside a group they're not in. The layout keeps people clear of groups they don't belong to, and a straight outline bends around anyone it would still cover. After an edit, the map also tries a fresh arrangement and moves to it when it fits the ties clearly better, so a group an edit left stretched across another comes back together. Group outlines are lines only, without shading (#147).
-- blank: the top bar hides while you type on a narrow screen too; a touch or the pointer near the top shows it. The count goes under the open pages sidebar on a narrow screen, the sync chip keeps its outline and fill where text can run under it, and a notice raised while the settings menu is open waits beside or below the menu, then moves back. The vim notice reads "vim mode on". Keyboard shortcuts are fixed again, with no page to change them.
-- blank: a device that was away fetches its pages six at a time, newest first, shows each new page once its text is here, and orders pages edited on another device as that device does.
 
 Deploy notes: the `migrate-expand` job applies `20261225000000_blank_folders`, which only adds the `blank.folders` and `blank.page_placements` tables, so the previous Worker keeps working. Deploy the Worker after it: it adds `GET` and `POST /v1/folders`.
 
