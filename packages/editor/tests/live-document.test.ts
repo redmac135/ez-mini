@@ -188,3 +188,21 @@ test('timing: a 100,000-line paste and typing after it touch only the changed li
 	// string once (a native copy of about 3 MB), not work per line.
 	assert.ok(liveKey < fullKey / 20, `a keystroke took ${liveKey} ms against ${fullKey} ms`);
 });
+
+test('a caret hint never changes what the diff says, only how fast it is found', () => {
+	const random = seeded(99);
+	for (let round = 0; round < 3000; round += 1) {
+		const previous = randomText(random, 1 + random(6));
+		const from = random(previous.length + 1);
+		const to = Math.min(previous.length, from + random(5));
+		const next = previous.slice(0, from) + ['', 'a', '\n', 'xyz'][random(4)] + previous.slice(to);
+		const hint = random(3) === 0 ? random(previous.length + 2) : from;
+		const edit = diffText(previous, next, hint);
+		if (!edit) {
+			assert.equal(previous, next);
+			continue;
+		}
+		assert.equal(previous.slice(0, edit.from) + edit.insert + previous.slice(edit.to), next);
+		assert.deepEqual(edit, diffText(previous, next));
+	}
+});

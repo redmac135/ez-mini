@@ -111,8 +111,8 @@ export class LiveDocument {
 	 * compare; only the lines in the changed span are re-read and redrawn. Returns the span, or
 	 * null when nothing changed.
 	 */
-	setText(next: string): TextEdit | null {
-		const edit = diffText(this.text, normalizeLineBreaks(next));
+	setText(next: string, hint?: number): TextEdit | null {
+		const edit = diffText(this.text, normalizeLineBreaks(next), hint);
 		if (!edit) {
 			this.created = [];
 			return null;
@@ -361,10 +361,19 @@ export function normalizeLineBreaks(text: string) {
  * equality, then narrows down inside the block that differs, so a long page costs a memory
  * compare, not a character-by-character loop. Never splits a surrogate pair.
  */
-export function diffText(previous: string, next: string): TextEdit | null {
+export function diffText(previous: string, next: string, hint?: number): TextEdit | null {
 	if (previous === next) return null;
 	const limit = Math.min(previous.length, next.length);
-	let prefix = commonPrefix(previous, next, limit);
+	// Where the caret was: an edit almost always starts there, so one compare of everything
+	// before it usually settles the prefix.
+	const start =
+		hint !== undefined &&
+		hint > 0 &&
+		hint <= limit &&
+		previous.slice(0, hint) === next.slice(0, hint)
+			? hint
+			: 0;
+	let prefix = commonPrefix(previous, next, limit, start);
 	if (prefix > 0 && isHighSurrogate(previous.charCodeAt(prefix - 1))) prefix -= 1;
 	let suffix = commonSuffix(previous, next, limit - prefix);
 	if (suffix > 0 && isLowSurrogate(previous.charCodeAt(previous.length - suffix))) suffix -= 1;
@@ -377,8 +386,8 @@ export function diffText(previous: string, next: string): TextEdit | null {
 
 const BLOCK = 1024;
 
-function commonPrefix(left: string, right: string, limit: number) {
-	let index = 0;
+function commonPrefix(left: string, right: string, limit: number, from = 0) {
+	let index = from;
 	while (
 		index + BLOCK <= limit &&
 		left.slice(index, index + BLOCK) === right.slice(index, index + BLOCK)
@@ -390,6 +399,10 @@ function commonPrefix(left: string, right: string, limit: number) {
 }
 
 function commonSuffix(left: string, right: string, limit: number) {
+	// Everything after the edit usually matches: one compare settles it.
+	if (limit > 0 && left.slice(left.length - limit) === right.slice(right.length - limit)) {
+		return limit;
+	}
 	let count = 0;
 	while (
 		count + BLOCK <= limit &&
