@@ -56,6 +56,40 @@ const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64');
 const unb64 = (text: string) => new Uint8Array(Buffer.from(text, 'base64'));
 
 /** A Yjs update that writes `content` into an empty page document. */
+/** One page as the single-page route answers it, before it is merged for a batch answer. */
+export interface SingleDoc {
+	role: 'owner' | 'edit' | 'view';
+	head_seq: string;
+	snapshot: string | null;
+	updates: Array<{ seq: string; update: string }>;
+}
+
+/**
+ * Answers `POST /v1/pages/docs` from a single-page answer per page, as the Worker does: each
+ * page comes back as one merged update. `docOf` returns null for a page the account can't read.
+ */
+export function batchAnswer(
+	body: { pages: Array<{ id: string; since_seq: string }> },
+	docOf: (id: string, since: number) => SingleDoc | null
+) {
+	return {
+		pages: body.pages.map(({ id, since_seq }) => {
+			const doc = docOf(id, Number(since_seq));
+			if (!doc) return { id, missing: true };
+			const parts = [
+				...(doc.snapshot ? [unb64(doc.snapshot)] : []),
+				...doc.updates.map((entry) => unb64(entry.update))
+			];
+			return {
+				id,
+				role: doc.role,
+				head_seq: doc.head_seq,
+				update: parts.length === 0 ? null : b64(Y.mergeUpdates(parts))
+			};
+		})
+	};
+}
+
 export function pageUpdate(content: string, title = '') {
 	const doc = new Y.Doc();
 	doc.getText('content').insert(0, content);
@@ -184,6 +218,41 @@ export class FakeServer {
 		if (page.owner === userId) return 'owner';
 		const account = [...this.accounts.values()].find((entry) => entry.userId === userId);
 		return (account && this.shares.get(id)?.get(account.email)) ?? null;
+	}
+
+	/** A page's title as the Worker lists it: its custom title, else its first line. */
+	titleOf(id: string) {
+		const page = this.pages.get(id);
+		if (!page) return 'Untitled';
+		const doc = new Y.Doc();
+		for (const update of page.log) Y.applyUpdate(doc, update);
+		const custom = doc.getText('title').toString().trim();
+		const first = doc
+			.getText('content')
+			.toString()
+			.split('\n')
+			.find((line) => line.trim())
+			?.trim();
+		doc.destroy();
+		return (custom || first || 'Untitled').slice(0, 200);
+	}
+
+	/** One page as the single-page route answers it, or null when the account can't read it. */
+	singleDoc(id: string, userId: string, since: number): SingleDoc | null {
+		const role = this.roleOf(id, userId);
+		if (!role) return null;
+		const page = this.pages.get(id)!;
+		return {
+			role,
+			head_seq: String(page.log.length),
+			snapshot: role === 'owner' || page.log.length === 0 ? null : b64(Y.mergeUpdates(page.log)),
+			updates:
+				role === 'owner'
+					? page.log
+							.map((update, index) => ({ seq: String(index + 1), update: b64(update) }))
+							.slice(since)
+					: []
+		};
 	}
 
 	/** Who is in a page's live room. */
@@ -326,6 +395,7 @@ export class FakeServer {
 					.sort((left, right) => left.changeSeq - right.changeSeq)
 					.map((page) => ({
 						id: page.id,
+						title: this.titleOf(page.id),
 						created_at: page.createdAt,
 						updated_at: page.updatedAt,
 						deleted_at: page.deletedAt,
@@ -341,6 +411,7 @@ export class FakeServer {
 						? [
 								{
 									id: page.id,
+									title: this.titleOf(page.id),
 									role,
 									created_at: page.createdAt,
 									updated_at: page.updatedAt,
@@ -357,6 +428,11 @@ export class FakeServer {
 			if (!page || page.owner !== user) return json({ deleted: false });
 			if (!page.deletedAt) this.deletePage(page.id);
 			return json({ deleted: true });
+		}
+		if (path === '/pages/docs' && method === 'POST') {
+			return json(
+				batchAnswer(request.postDataJSON(), (id, since) => this.singleDoc(id, user, since))
+			);
 		}
 		const doc = /^\/pages\/([^/]+)\/doc(\/topic)?$/.exec(path);
 		if (doc) {
@@ -387,26 +463,11 @@ export class FakeServer {
 				if (role === 'view') return json({ error: 'This page is shared view only.' }, 403);
 				return json({ seq: this.append(id, unb64(body.update)), revision: 1 });
 			}
-			const role = this.roleOf(id, user);
-			if (!role) return json({ error: 'page not found' }, 404);
-			const page = this.pages.get(id)!;
 			const since = Number(url.searchParams.get('since_seq') ?? 0);
-			if (since > page.log.length) return json({ error: 'ahead' }, 409);
-			return json({
-				page_id: id,
-				role,
-				enabled: true,
-				revision: 1,
-				head_seq: String(page.log.length),
-				compacted_seq: '0',
-				snapshot: role === 'owner' || page.log.length === 0 ? null : b64(Y.mergeUpdates(page.log)),
-				updates:
-					role === 'owner'
-						? page.log
-								.map((update, index) => ({ seq: String(index + 1), update: b64(update) }))
-								.slice(since)
-						: []
-			});
+			const answer = this.singleDoc(id, user, since);
+			if (!answer) return json({ error: 'page not found' }, 404);
+			if (since > Number(answer.head_seq)) return json({ error: 'ahead' }, 409);
+			return json({ page_id: id, enabled: true, revision: 1, compacted_seq: '0', ...answer });
 		}
 		if (path === '/pages/shares/lookup' && method === 'POST') {
 			const { email } = request.postDataJSON();

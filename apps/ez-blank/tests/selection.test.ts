@@ -1,23 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildDocument } from '../../../packages/editor/src/basic/parser.ts';
-import { getEditorContainerOffset } from '../../../packages/editor/src/basic/selection.ts';
+import { LiveDocument } from '../../../packages/editor/src/basic/live-document.ts';
 import { applyDeleteBackward } from '../../../packages/editor/src/basic/commands.ts';
 
-test('getEditorContainerOffset maps editor child boundaries to text offsets', () => {
-	const document = buildDocument('```js\nconst x = 1;\n```');
-
-	assert.equal(getEditorContainerOffset(document, 0), 0);
-	assert.equal(getEditorContainerOffset(document, 1), document.lines[1]?.range.start);
-	assert.equal(getEditorContainerOffset(document, 2), document.lines[2]?.range.start);
-	assert.equal(getEditorContainerOffset(document, 3), document.text.length);
-});
-
-test('getEditorContainerOffset preserves boundaries around empty lines', () => {
-	const document = buildDocument('```\n\n```');
-
-	assert.equal(getEditorContainerOffset(document, 1), document.lines[1]?.range.start);
-	assert.equal(getEditorContainerOffset(document, 2), document.lines[2]?.range.start);
+test('a boundary between the editor lines maps to the start of the line after it', () => {
+	for (const text of ['```js\nconst x = 1;\n```', '```\n\n```', 'one\n\n\ntwo']) {
+		const document = buildDocument(text);
+		const live = new LiveDocument(text);
+		assert.equal(live.tree.count, document.lines.length);
+		for (let index = 0; index < document.lines.length; index += 1) {
+			assert.equal(live.startOf(live.tree.get(index)), document.lines[index]?.range.start);
+		}
+		assert.equal(live.length, document.text.length);
+	}
 });
 
 test('deleting backward from the start of a pasted line removes the line break in one step', () => {

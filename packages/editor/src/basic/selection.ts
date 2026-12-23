@@ -1,5 +1,4 @@
 import type { LiveDocument } from './live-document.ts';
-import type { EditorDocument } from './parser.ts';
 
 /**
  * Converts between text offsets and places in the editor's DOM. Each lookup finds its line
@@ -72,22 +71,6 @@ export function getLineElementAt(doc: LiveDocument, offset: number): HTMLElement
 export function extractText(editor: HTMLDivElement): string {
 	const lines = Array.from(editor.querySelectorAll<HTMLElement>('.line'));
 	return lines.map((line) => line.textContent ?? '').join('\n');
-}
-
-/** The text offset of a boundary between the editor's lines, for a parsed whole document. */
-export function getEditorContainerOffset(
-	documentModel: EditorDocument,
-	childOffset: number
-): number {
-	if (childOffset <= 0 || documentModel.lines.length === 0) {
-		return 0;
-	}
-
-	if (childOffset >= documentModel.lines.length) {
-		return documentModel.text.length;
-	}
-
-	return documentModel.lines[childOffset]?.range.start ?? documentModel.text.length;
 }
 
 function countOffset(
