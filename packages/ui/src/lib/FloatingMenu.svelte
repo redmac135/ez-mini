@@ -5,9 +5,13 @@
 	export let verticalOffset = '0.25rem';
 	export let onDismiss: () => void = () => {};
 	export let dismissOnEscape = true;
+	/** `menu` for a list of actions; `dialog` when it holds a field, such as a day picker. */
+	export let role: 'menu' | 'dialog' = 'menu';
+	/** Which edge of its anchor it lines up with; it flips when that would leave the window. */
+	export let align: 'start' | 'end' = 'end';
 
 	let menu: HTMLDivElement | null = null;
-	let alignLeft = false;
+	let alignLeft = align === 'start';
 
 	async function updateAlignment() {
 		await tick();
@@ -23,7 +27,11 @@
 		const menuWidth = menu.offsetWidth;
 		const rightAlignedLeft = parentRect.right - menuWidth;
 		const leftAlignedRight = parentRect.left + menuWidth;
-		alignLeft = rightAlignedLeft < 8 && leftAlignedRight <= window.innerWidth - 8;
+		const fitsLeftAligned = leftAlignedRight <= window.innerWidth - 8;
+		alignLeft =
+			align === 'start'
+				? fitsLeftAligned || rightAlignedLeft < 8
+				: rightAlignedLeft < 8 && fitsLeftAligned;
 	}
 
 	onMount(() => {
@@ -56,7 +64,7 @@
 	bind:this={menu}
 	class:align-left={alignLeft}
 	class="floating-menu"
-	role="menu"
+	{role}
 	aria-label={label}
 	style={`top: calc(100% + ${verticalOffset})`}
 >
