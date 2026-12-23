@@ -118,6 +118,7 @@
 		box-sizing: border-box;
 		padding: var(--space-3) 0 var(--space-2);
 		background: var(--dt-surface);
+		color: var(--color-fg);
 		font-size: var(--font-size-md);
 	}
 

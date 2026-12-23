@@ -1,4 +1,5 @@
 import { expect, test } from 'playwright/test';
+import { expectReadableText } from '../../../e2e-contrast';
 
 test.use({ baseURL: 'http://127.0.0.1:1352' });
 
@@ -117,4 +118,23 @@ test('weekly over-completions persist, cycle their shades, and leave calendar sh
 		(element) => getComputedStyle(element).backgroundColor
 	);
 	expect(overCalendarShade).toBe(goalCalendarShade);
+});
+
+test('habits and the settings menu have readable text in light and dark mode', async ({ page }) => {
+	await page.goto('/');
+	await expect(page.getByRole('button', { name: 'Add habit' })).toBeVisible();
+	// Wait for the habits to load, which the settings menu needs, before opening it.
+	await expect(page.getByText('No habits for today')).toBeVisible();
+	await expectReadableText(page, 'habits, light');
+	await page.getByRole('button', { name: 'Open settings' }).click();
+	await expectReadableText(page, 'settings menu, light');
+	const darkMode = page
+		.getByRole('menu', { name: 'Settings' })
+		.getByText('Dark mode', { exact: true });
+	await expect(darkMode).toBeVisible();
+	await darkMode.click();
+	await expect(page.locator('body')).toHaveAttribute('data-theme', 'dark');
+	await expectReadableText(page, 'habits, dark');
+	await page.getByRole('button', { name: 'Open settings' }).click();
+	await expectReadableText(page, 'settings menu, dark');
 });

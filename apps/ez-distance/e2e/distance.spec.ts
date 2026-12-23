@@ -1,4 +1,5 @@
 import { expect, test, type Page } from 'playwright/test';
+import { expectReadableText } from '../../../e2e-contrast';
 
 test.use({ baseURL: 'http://127.0.0.1:1357', viewport: { width: 1280, height: 800 } });
 
@@ -38,7 +39,7 @@ test('typing a line adds people and a tie, and a bad line says why', async ({ pa
 	await textBox(page).pressSequentially('\nZara --- Maya\nOmar ----- Ben');
 	await expect(person(page, 'Zara')).toBeVisible();
 	await expect(
-		page.getByRole('button', { name: 'Line 19: Use one to four dashes.' })
+		page.getByRole('button', { name: 'Line 15: Use one to four dashes.' })
 	).toBeVisible();
 });
 
@@ -69,6 +70,8 @@ test('pages are kept on the device and switch from the side panel', async ({ pag
 	await page.getByRole('button', { name: 'Open pages' }).click();
 	await page.getByRole('button', { name: 'New page' }).click();
 	await expect(page.getByRole('button', { name: 'Page 2' })).toBeVisible();
+	await expect(textBox(page)).toHaveValue(/^Me\nMe - Acquaintance\n/);
+	await expect(person(page, 'Best Friend')).toBeVisible();
 	await textBox(page).press('ControlOrMeta+End');
 	await textBox(page).pressSequentially('\nAda -- Lin');
 	await expect(person(page, 'Lin')).toBeVisible();
@@ -212,4 +215,55 @@ test('screenshots of the main screens', async ({ page }, testInfo) => {
 	await shot('6-phone-map.png');
 	await page.getByRole('button', { name: 'Text', exact: true }).click();
 	await shot('7-phone-text.png');
+});
+
+for (const scheme of ['dark', 'light'] as const) {
+	test(`every screen has readable text in ${scheme} mode`, async ({ page }) => {
+		await page.emulateMedia({ colorScheme: scheme });
+		await mockSignedOut(page);
+		await page.goto('/');
+		await expect(person(page, 'Maya')).toBeVisible({ timeout: 15_000 });
+		await expect(page.locator('body')).toHaveAttribute('data-theme', scheme);
+		await expectReadableText(page, 'map and text');
+
+		await page.getByRole('button', { name: 'Open pages' }).click();
+		await page.waitForTimeout(400);
+		await expectReadableText(page, 'pages drawer');
+		await page.keyboard.press('Escape');
+
+		await page.getByTitle('Rename page').click();
+		await expect(page.getByRole('dialog')).toBeVisible();
+		await expectReadableText(page, 'rename dialog');
+		await page.getByRole('button', { name: 'Cancel' }).click();
+
+		await person(page, 'Lucy').click();
+		await expect(page.getByRole('complementary', { name: 'Lucy' })).toBeVisible();
+		await expectReadableText(page, 'person panel');
+		await page.getByRole('button', { name: 'Close', exact: true }).click();
+
+		await page.getByRole('button', { name: 'Open app menu' }).click();
+		await expectReadableText(page, 'app menu');
+	});
+}
+
+/** Dark-mode pictures of the drawer, the rename dialog and the person panel, for review. */
+test('dark mode screenshots', async ({ page }, testInfo) => {
+	await page.emulateMedia({ colorScheme: 'dark' });
+	await mockSignedOut(page);
+	await page.goto('/');
+	await expect(person(page, 'Maya')).toBeVisible({ timeout: 15_000 });
+	await page.waitForTimeout(600);
+	const shot = (name: string) => page.screenshot({ path: testInfo.outputPath(name) });
+	await page.getByRole('button', { name: 'Open pages' }).click();
+	await page.waitForTimeout(400);
+	await shot('dark-1-pages.png');
+	await page.keyboard.press('Escape');
+	await page.waitForTimeout(400);
+	await page.getByTitle('Rename page').click();
+	await expect(page.getByRole('dialog')).toBeVisible();
+	await shot('dark-2-rename.png');
+	await page.getByRole('button', { name: 'Cancel' }).click();
+	await person(page, 'Lucy').click();
+	await expect(page.getByRole('complementary', { name: 'Lucy' })).toBeVisible();
+	await shot('dark-3-person.png');
 });

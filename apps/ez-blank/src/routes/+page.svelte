@@ -25,7 +25,7 @@
 		consumeQueuedAppUpdatedNotice
 	} from '$lib/pwa-update-notice';
 	import { downloadPdf } from '$lib/editor/pdf-download';
-	import { GLOBAL_SHORTCUTS, appShortcutFor, type Keybindings } from '$lib/editor/shortcuts';
+	import { GLOBAL_SHORTCUTS, appShortcutFor } from '$lib/editor/shortcuts';
 	import {
 		clearCachedAuthSessionForUser as clearCachedAuthSessionForUserInStorage,
 		readCachedAuthSession as readCachedAuthSessionFromStorage,
@@ -74,7 +74,6 @@
 	import { listenForUpdate, safeToReload } from '$lib/pwa/update-listener';
 	import ShareModal from '$lib/ShareModal.svelte';
 	import SyncStatus, { type SyncIndicator } from '$lib/SyncStatus.svelte';
-	import KeyboardShortcuts from '$lib/KeyboardShortcuts.svelte';
 	import { ANONYMOUS_SCOPE, BlankDevice } from '$lib/blank/device';
 	import {
 		ROOT_FOLDER,
@@ -198,6 +197,9 @@
 
 	let countMenuOpen = false;
 	let settingsMenuOpen = false;
+	/** Where the open settings menu sits, so notices move clear of it. */
+	let settingsMenuBounds: { left: number; bottom: number } | null = null;
+	let settingsControl: HTMLDivElement | null = null;
 	type ShareContext = {
 		pageId: string;
 		accountKey: string;
@@ -508,9 +510,11 @@
 		countOptions.find((option) => option.id === countDisplayMode)?.label ?? countOptions[0]!.label;
 	$: countVisibleInChrome = preferences.countVisibility !== 'hidden';
 	$: countPinnedVisible = preferences.countVisibility === 'pinned';
+	// On a narrow screen the open pages sidebar reaches the count, so the count goes under it.
 	$: countVisible =
 		countVisibleInChrome &&
-		(countPinnedVisible || chromeVisible || countMenuOpen || isMobileViewport);
+		!(drawerOpen && isMobileViewport) &&
+		(countPinnedVisible || chromeVisible || countMenuOpen);
 	$: countDockedRight = countPinnedVisible && !chromeVisible && !settingsMenuOpen;
 	$: pageTheme = preferences.themeMode;
 	$: deletePage = deletePageId ? (pages.find((page) => page.id === deletePageId) ?? null) : null;
@@ -594,16 +598,11 @@
 		clearHideChromeTimeout();
 	}
 
-	$: if (isMobileViewport) {
-		chromeVisible = true;
-		clearHideChromeTimeout();
-	}
-
 	$: if (activeText !== previousActiveText) {
 		const textIsEmpty = activeText.length === 0;
 		previousActiveText = activeText;
 
-		if (isMobileViewport || textIsEmpty) {
+		if (textIsEmpty) {
 			chromeVisible = true;
 			clearHideChromeTimeout();
 		} else if (!drawerOpen && !countMenuOpen && !shareContext) {
@@ -1258,14 +1257,7 @@
 
 	function scheduleChromeHide() {
 		clearHideChromeTimeout();
-		if (
-			isMobileViewport ||
-			!hasDocumentContent ||
-			drawerOpen ||
-			countMenuOpen ||
-			settingsMenuOpen ||
-			shareContext
-		) {
+		if (!hasDocumentContent || drawerOpen || countMenuOpen || settingsMenuOpen || shareContext) {
 			return;
 		}
 
@@ -1277,7 +1269,7 @@
 
 	function revealChrome(persist = false) {
 		chromeVisible = true;
-		if (persist || isMobileViewport) {
+		if (persist) {
 			clearHideChromeTimeout();
 			return;
 		}
@@ -1549,22 +1541,26 @@
 		void device?.store.putSetting(currentScope(), PREFERENCES_KEY, nextPreferences).catch(() => {});
 	}
 
-	let shortcutsOpen = false;
 	/** Vim's mode while it is on, shown beside the sync status. */
 	let vimStatus: string | null = null;
 
+	$: void measureSettingsMenu(settingsMenuOpen);
+
+	async function measureSettingsMenu(open: boolean) {
+		if (!open) {
+			settingsMenuBounds = null;
+			return;
+		}
+		await tick();
+		const menu = settingsControl?.querySelector('.floating-menu');
+		if (!settingsMenuOpen || !menu) return;
+		const { left, bottom } = menu.getBoundingClientRect();
+		settingsMenuBounds = { left, bottom };
+	}
+
 	function setVimMode(on: boolean) {
 		updatePreferences({ ...preferences, vimMode: on });
-		showStatusNotice(on ? 'Vim mode on. Press i to type.' : 'Vim mode off');
-	}
-
-	function setKeybindings(keybindings: Keybindings) {
-		updatePreferences({ ...preferences, keybindings });
-	}
-
-	function openShortcuts() {
-		settingsMenuOpen = false;
-		shortcutsOpen = true;
+		showStatusNotice(on ? 'vim mode on' : 'vim mode off');
 	}
 
 	/** Vim's :w syncs like Ctrl+S; :q leaves the editor. */
@@ -1638,14 +1634,6 @@
 	}
 
 	function cycleWordCountVisibility() {
-		if (isMobileViewport) {
-			updatePreferences({
-				...preferences,
-				countVisibility: preferences.countVisibility === 'hidden' ? 'auto' : 'hidden'
-			});
-			return;
-		}
-
 		updatePreferences({
 			...preferences,
 			countVisibility: cycleCountVisibility(preferences.countVisibility)
@@ -1653,7 +1641,6 @@
 	}
 
 	function handleMouseMove(event: MouseEvent) {
-		if (isMobileViewport) return;
 		if (event.clientY <= TOP_REVEAL_HEIGHT) {
 			revealChrome();
 		}
@@ -1687,6 +1674,10 @@
 	}
 
 	function handleTouchStart(event: TouchEvent) {
+		// A touch near the top shows the top bar again, as the pointer does on a computer.
+		const first = event.touches[0];
+		if (first && first.clientY <= TOP_REVEAL_HEIGHT) revealChrome();
+
 		if (!isMobileViewport || drawerOpen || event.touches.length !== 1) {
 			sidebarSwipeStart = null;
 			sidebarSwipeTracking = false;
@@ -1739,8 +1730,8 @@
 	function handleWindowKeydown(event: KeyboardEvent) {
 		// Sync and PDF export work under every dialog and always replace the browser's own save
 		// and print. The others wait until no dialog is open.
-		const shortcut = appShortcutFor(event, preferences.keybindings);
-		if (shortcut && !GLOBAL_SHORTCUTS.has(shortcut) && (shareContext || shortcutsOpen)) return;
+		const shortcut = appShortcutFor(event);
+		if (shortcut && !GLOBAL_SHORTCUTS.has(shortcut) && shareContext) return;
 		if (shortcut === 'sync') {
 			event.preventDefault();
 			requestImmediateSync({ showSuccessNotice: true });
@@ -1773,7 +1764,6 @@
 			}
 			return;
 		}
-		if (shortcutsOpen) return;
 		if (shortcut === 'search') {
 			event.preventDefault();
 			void openSearch();
@@ -1959,10 +1949,6 @@
 		const mobileViewportMedia = window.matchMedia(MOBILE_VIEWPORT_QUERY);
 		const syncMobileViewport = () => {
 			isMobileViewport = mobileViewportMedia.matches;
-			if (isMobileViewport) {
-				chromeVisible = true;
-				clearHideChromeTimeout();
-			}
 		};
 		syncMobileViewport();
 		mobileViewportMedia.addEventListener('change', syncMobileViewport);
@@ -2153,6 +2139,7 @@
 </script>
 
 <svelte:window
+	on:resize={() => void measureSettingsMenu(settingsMenuOpen)}
 	on:pageshow={handleWindowPageShow}
 	on:pagehide={handleWindowPageHide}
 	on:blur={handleWindowBlur}
@@ -2169,7 +2156,7 @@
 />
 
 <AppShell>
-	<div class="top-chrome">
+	<div class="top-chrome" class:bar-shown={chromeVisible && !drawerOpen}>
 		{#if chromeVisible || drawerOpen}
 			<button
 				bind:this={drawerToggleButton}
@@ -2222,7 +2209,7 @@
 		</div>
 
 		<Navbar visible={chromeVisible && !drawerOpen}>
-			<div class="settings-control">
+			<div class="settings-control" bind:this={settingsControl}>
 				<button
 					class="action-toggle photo-toggle"
 					type="button"
@@ -2275,7 +2262,6 @@
 						>
 							{preferences.vimMode ? 'Vim mode on' : 'Vim mode off'}
 						</button>
-						<button type="button" on:click={openShortcuts}>Keyboard shortcuts</button>
 						<button type="button" disabled={!hydrated} on:click={toggleSpellcheck}>
 							{preferences.spellcheckEnabled ? 'Spellcheck on' : 'Spellcheck off'}
 						</button>
@@ -2285,11 +2271,7 @@
 							aria-label={`Cycle word count visibility, currently ${getCountVisibilityLabel(preferences.countVisibility).toLowerCase()}`}
 							on:click={cycleWordCountVisibility}
 						>
-							{isMobileViewport
-								? preferences.countVisibility === 'hidden'
-									? 'Count hidden'
-									: 'Count shown'
-								: getCountVisibilityLabel(preferences.countVisibility)}
+							{getCountVisibilityLabel(preferences.countVisibility)}
 						</button>
 						{#if authUser}
 							<button type="button" disabled={authBusy} on:click={switchAccount}>
@@ -2948,13 +2930,6 @@
 			</div>
 		</section>
 	{/if}
-	{#if shortcutsOpen}
-		<KeyboardShortcuts
-			bindings={preferences.keybindings}
-			onChange={setKeybindings}
-			onClose={() => (shortcutsOpen = false)}
-		/>
-	{/if}
 	<div class="sync-corner">
 		{#if vimStatus}
 			<span class="vim-mode" aria-live="polite">{vimStatus}</span>
@@ -2966,7 +2941,7 @@
 			onclick={() => requestImmediateSync({ showSuccessNotice: true })}
 		/>
 	</div>
-	<ToastStack notices={toastNotices} onDismiss={dismissToast} />
+	<ToastStack notices={toastNotices} onDismiss={dismissToast} avoid={settingsMenuBounds} />
 </AppShell>
 
 <style>
@@ -2985,7 +2960,7 @@
 		padding: var(--space-1) var(--space-2);
 		border: 1px solid var(--color-border);
 		border-radius: var(--radius-round);
-		background: var(--color-panel);
+		background: var(--color-bg);
 		color: var(--color-fg);
 		font-family: var(--font-family-mono);
 		font-size: var(--font-size-sm);
@@ -3116,6 +3091,33 @@
 
 	.top-chrome .drawer-toggle {
 		pointer-events: auto;
+	}
+
+	/* On a narrow screen the page's text reaches the controls, so the top bar, while it shows,
+	   gets a solid background and a line under it; the text scrolls under it, not through it. */
+	.top-chrome::before {
+		content: '';
+		position: absolute;
+		inset: 0 0 auto;
+		z-index: -1;
+		display: none;
+		height: calc(max(var(--space-3), env(safe-area-inset-top)) + 2rem + var(--space-3));
+		border-bottom: 1px solid var(--color-border);
+		background-color: var(--color-bg);
+		opacity: 0;
+		transition:
+			opacity var(--duration-normal) var(--ease-standard),
+			var(--theme-transition);
+	}
+
+	.top-chrome.bar-shown::before {
+		opacity: 1;
+	}
+
+	@media (max-width: 720px) {
+		.top-chrome::before {
+			display: block;
+		}
 	}
 
 	.top-chrome :global(.navbar-shell),
