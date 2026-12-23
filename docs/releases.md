@@ -18,6 +18,7 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 - journey: the photos drawer slides open and shut, as the other apps' drawers do, and closes on Escape or a tap beside it. The top right menu's "On your timeline" is now Settings. The day picker uses the shared menu (#152).
 - all apps: menus, drawers and windows have a solid background, so a photo or text behind them no longer shows through as a grey tint (#152).
+- blank: the word count leaves with the top bar when the pages sidebar opens, at every width, and the sidebar's close button slides with the sidebar instead of showing before it has slid in.
 
 Deploy notes: no migration runs.
 
