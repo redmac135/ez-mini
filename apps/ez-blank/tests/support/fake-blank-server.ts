@@ -45,8 +45,6 @@ export class FakeBlankServer {
 	readonly requests: string[] = [];
 	/** Runs before a request is answered, to interleave other work. */
 	beforeAnswer: ((request: string) => Promise<void> | void) | null = null;
-	/** Serve `POST /pages/docs`. Off, the client fetches every page on its own, as before. */
-	batching = true;
 	/** Document bytes one batch answer may hold before the rest is deferred, as the database does. */
 	batchBytes = 4 * 1024 * 1024;
 	/** Bytes of each batch answer, for assertions. */
@@ -222,38 +220,32 @@ export class FakeBlankServer {
 				if (!role) throw new ApiError(404);
 				return this.doc(this.pages.get(pageId)!, since, role);
 			},
-			...(this.batching
-				? {
-						getDocs: async (requests) => {
-							await this.enter(
-								`${userId} POST docs ${requests.map((entry) => entry.id).join(',')}`
-							);
-							const pages: BatchDoc[] = [];
-							let bytes = 0;
-							for (const entry of requests) {
-								const role = this.roleOf(entry.id, userId);
-								if (!role) {
-									pages.push({ id: entry.id, missing: true });
-									continue;
-								}
-								if (bytes >= this.batchBytes && pages.length > 0) {
-									pages.push({ id: entry.id, deferred: true });
-									continue;
-								}
-								const doc = this.batchDoc(
-									this.pages.get(entry.id)!,
-									role,
-									entry.since_seq,
-									entry.state_vector
-								);
-								if ('update' in doc && doc.update) bytes += (doc.update.length * 3) / 4;
-								pages.push(doc);
-							}
-							this.batchAnswers.push(bytes);
-							return { pages };
-						}
+			getDocs: async (requests) => {
+				await this.enter(`${userId} POST docs ${requests.map((entry) => entry.id).join(',')}`);
+				const pages: BatchDoc[] = [];
+				let bytes = 0;
+				for (const entry of requests) {
+					const role = this.roleOf(entry.id, userId);
+					if (!role) {
+						pages.push({ id: entry.id, missing: true });
+						continue;
 					}
-				: {}),
+					if (bytes >= this.batchBytes && pages.length > 0) {
+						pages.push({ id: entry.id, deferred: true });
+						continue;
+					}
+					const doc = this.batchDoc(
+						this.pages.get(entry.id)!,
+						role,
+						entry.since_seq,
+						entry.state_vector
+					);
+					if ('update' in doc && doc.update) bytes += (doc.update.length * 3) / 4;
+					pages.push(doc);
+				}
+				this.batchAnswers.push(bytes);
+				return { pages };
+			},
 			pushDoc: async (pageId, body: PushBody) => {
 				await this.enter(`${userId} POST doc ${pageId}${body.create ? ' create' : ''}`);
 				{

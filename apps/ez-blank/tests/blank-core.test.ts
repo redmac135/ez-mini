@@ -637,39 +637,6 @@ async function makePages(on: Tab, count: number, text = (index: number) => `page
 	return ids;
 }
 
-test('without batch reads, a device that was away fetches pages a few at a time, newest first', async () => {
-	const server = new FakeBlankServer();
-	server.batching = false;
-	const laptop = device(server, 'ann');
-	const phone = device(server, 'ann');
-	const onLaptop = laptop.tab();
-	const onPhone = phone.tab();
-	await Promise.all([onLaptop.ws.hydrate(), onPhone.ws.hydrate()]);
-	const ids = await makePages(onLaptop, 10);
-
-	let inFlight = 0;
-	let most = 0;
-	const fetched: string[] = [];
-	server.beforeAnswer = async (request) => {
-		if (!request.startsWith('ann GET doc ')) return;
-		fetched.push(request.split(' ')[3]!);
-		inFlight += 1;
-		most = Math.max(most, inFlight);
-		await new Promise((resolve) => setTimeout(resolve, 5));
-		inFlight -= 1;
-	};
-	await onPhone.sync.syncAll();
-	await settle();
-	assert.ok(most > 1 && most <= 6, `fetched ${most} pages at once`);
-	assert.deepEqual(fetched, [...ids].reverse(), 'the most recently changed page comes first');
-	assert.deepEqual(
-		onPhone.ws.pages().map((page) => [page.id, page.content, page.loading]),
-		[...ids].reverse().map((id, index) => [id, `page ${9 - index}`, false])
-	);
-	laptop.closeAll();
-	phone.closeAll();
-});
-
 test('a device that was away lists every page at once by title, then fetches them in a batch', async () => {
 	const server = new FakeBlankServer();
 	const laptop = device(server, 'ann');
@@ -865,60 +832,30 @@ test('pages that do not fit in one batch answer are asked for again', async () =
 
 test('timing: a 100-page sign-in on a slow connection', async (t) => {
 	const latencyMs = 30;
-	const run = async (batching: boolean) => {
-		const server = new FakeBlankServer();
-		const laptop = device(server, 'ann');
-		const onLaptop = laptop.tab();
-		await onLaptop.ws.hydrate();
-		await makePages(onLaptop, 100, (index) => `page ${index}\n${'some text '.repeat(200)}`);
-		server.batching = batching;
-		let docRequests = 0;
-		server.beforeAnswer = async (request) => {
-			if (request.includes(' doc')) docRequests += 1;
-			await new Promise((resolve) => setTimeout(resolve, latencyMs));
-		};
-		const phone = device(server, 'ann');
-		const onPhone = phone.tab();
-		await onPhone.ws.hydrate();
-		const started = performance.now();
-		await onPhone.sync.syncAll();
-		await settle();
-		const ms = performance.now() - started;
-		assert.equal(onPhone.ws.pages().filter((page) => !page.loading).length, 100);
-		laptop.closeAll();
-		phone.closeAll();
-		return { ms, docRequests };
-	};
-	const before = await run(false);
-	const after = await run(true);
-	t.diagnostic(
-		`100 pages at ${latencyMs} ms per request: one request per page ${before.docRequests} requests ` +
-			`in ${before.ms.toFixed(0)} ms; batched ${after.docRequests} requests in ${after.ms.toFixed(0)} ms`
-	);
-	assert.equal(before.docRequests, 100);
-	assert.ok(after.docRequests <= 4, `${after.docRequests} requests`);
-	assert.ok(after.ms < before.ms / 2, `batched ${after.ms} ms vs ${before.ms} ms`);
-});
-
-test('against an API without batch reads, pages are fetched one by one', async () => {
 	const server = new FakeBlankServer();
 	const laptop = device(server, 'ann');
-	const phone = device(server, 'ann');
 	const onLaptop = laptop.tab();
-	const onPhone = phone.tab();
-	await Promise.all([onLaptop.ws.hydrate(), onPhone.ws.hydrate()]);
-	const ids = await makePages(onLaptop, 3);
-	server.beforeAnswer = (request) => {
-		if (request.includes('POST docs')) throw Object.assign(new Error('Not found'), { status: 404 });
+	await onLaptop.ws.hydrate();
+	await makePages(onLaptop, 100, (index) => `page ${index}\n${'some text '.repeat(200)}`);
+	let docRequests = 0;
+	server.beforeAnswer = async (request) => {
+		if (request.includes(' doc')) docRequests += 1;
+		await new Promise((resolve) => setTimeout(resolve, latencyMs));
 	};
+	const phone = device(server, 'ann');
+	const onPhone = phone.tab();
+	await onPhone.ws.hydrate();
+	const started = performance.now();
 	await onPhone.sync.syncAll();
 	await settle();
-	assert.equal(onPhone.sync.state.error, null);
-	assert.deepEqual(
-		ids.map((id) => onPhone.ws.page(id)?.content),
-		['page 0', 'page 1', 'page 2']
-	);
-	assert.equal(server.requests.filter((request) => request.includes('POST docs')).length, 1);
+	const ms = performance.now() - started;
+	assert.equal(onPhone.ws.pages().filter((page) => !page.loading).length, 100);
 	laptop.closeAll();
 	phone.closeAll();
+	t.diagnostic(
+		`100 pages at ${latencyMs} ms per request: ${docRequests} requests in ${ms.toFixed(0)} ms`
+	);
+	// One request per page, six at a time (before v0.2.17), took 100 requests and about 630 ms here.
+	assert.ok(docRequests <= 4, `${docRequests} requests`);
+	assert.ok(ms < (100 / 6) * latencyMs, `${ms} ms`);
 });

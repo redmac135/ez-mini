@@ -36,7 +36,7 @@ import type { TabBus, TabMessage } from './tab-bus';
 export interface FeedPage {
 	id: string;
 	/** The server's plain-text title, so the page list can show the page before its text. */
-	title?: string;
+	title: string;
 	created_at: string;
 	updated_at: string;
 	deleted_at: string | null;
@@ -45,7 +45,7 @@ export interface FeedPage {
 
 export interface SharedFeedPage {
 	id: string;
-	title?: string;
+	title: string;
 	role: 'view' | 'edit';
 	created_at: string;
 	updated_at: string;
@@ -96,7 +96,7 @@ export interface AccountApi extends DocApi {
 	shared(signal?: AbortSignal): Promise<{ pages: SharedFeedPage[] }>;
 	deletePage(pageId: string, signal?: AbortSignal): Promise<{ deleted: boolean }>;
 	/** Many pages' documents in one request; optional so older test fakes still work. */
-	getDocs?(pages: BatchRequest[], signal?: AbortSignal): Promise<{ pages: BatchDoc[] }>;
+	getDocs(pages: BatchRequest[], signal?: AbortSignal): Promise<{ pages: BatchDoc[] }>;
 	/** The account's folders and filing (issue #52); optional so older test fakes still work. */
 	listFolders?(
 		since: string | null,
@@ -153,7 +153,6 @@ const FEED_CURSOR = 'feedCursor';
  * Pages fetched at once in a full pass. A device that was away a while has many pages to
  * fetch, and one request at a time made it wait for every round trip in turn.
  */
-const PULL_CONCURRENCY = 6;
 /**
  * Pages in one batch read, and batch reads at once. A device catching up on a hundred pages
  * makes a handful of requests instead of a hundred, and the server's byte budget defers what
@@ -207,7 +206,6 @@ export class AccountSync {
 	/** Pages a full pass has yet to fetch, so the open page can jump the queue. */
 	private pullQueue: PagePull[] | null = null;
 	/** The API answered a batch read with 404: it predates them, so pages are read one by one. */
-	private batchUnsupported = false;
 
 	constructor(options: AccountSyncOptions) {
 		this.options = options;
@@ -540,7 +538,8 @@ export class AccountSync {
 					deletedAt: null,
 					remote: true,
 					serverSeq: '0',
-					...titleHint(row.title)
+					title: shortTitle(row.title),
+					awaitingText: true
 				});
 				pulls.push({ id: row.id, updatedAt: row.updated_at, isNew: true });
 				this.announce({ type: 'page', pageId: row.id });
@@ -589,7 +588,8 @@ export class AccountSync {
 					deletedAt: null,
 					remote: true,
 					serverSeq: '0',
-					...titleHint(row.title)
+					title: shortTitle(row.title),
+					awaitingText: true
 				});
 				pulls.push({ id: row.id, updatedAt: row.updated_at, isNew: true });
 				this.announce({ type: 'page', pageId: row.id });
@@ -613,11 +613,11 @@ export class AccountSync {
 
 	/**
 	 * Fetches pages the most recently changed first, so the top of the page list fills in first,
-	 * and the page the person has open before any other. With a batch-capable server, pages come
-	 * a batch at a time: each answer holds each page's current state as one update, so a device
-	 * far behind downloads every page once, in a handful of requests. A new page is already in the
-	 * list with the server's title; its text follows. Every fetched page takes the server's time
-	 * of its last change, so the list keeps the order the other devices see. The first failure is
+	 * and the page the person has open before any other. Pages come a batch at a time: each
+	 * answer holds each page's current state as one update, so a device far behind downloads
+	 * every page once, in a handful of requests. A new page is already in the list with the
+	 * server's title; its text follows. Every fetched page takes the server's time of its last
+	 * change, so the list keeps the order the other devices see. The first failure is
 	 * thrown once every fetch has settled.
 	 */
 	private async pullPages(pulls: PagePull[]) {
@@ -636,52 +636,23 @@ export class AccountSync {
 		const failures: unknown[] = [];
 		this.pullQueue = queue;
 		try {
-			if (!api?.getDocs || this.batchUnsupported) {
-				const worker = async () => {
-					for (let next = queue.shift(); next; next = queue.shift()) {
-						try {
-							await this.pullOne(next);
-						} catch (error) {
-							failures.push(error);
-						}
+			if (!api) return;
+			const worker = async () => {
+				while (queue.length > 0) {
+					// The open page goes alone, so its answer is not held up by the others'.
+					const size = queue[0]!.id === this.openPageId ? 1 : BATCH_SIZE;
+					const batch = queue.splice(0, size);
+					try {
+						const deferred = await this.pullBatch(api, batch);
+						queue.push(...deferred);
+					} catch (error) {
+						failures.push(error);
 					}
-				};
-				await Promise.all(
-					Array.from({ length: Math.min(PULL_CONCURRENCY, queue.length) }, () => worker())
-				);
-			} else {
-				const worker = async () => {
-					while (queue.length > 0) {
-						if (this.batchUnsupported) {
-							try {
-								await this.pullOne(queue.shift()!);
-							} catch (error) {
-								failures.push(error);
-							}
-							continue;
-						}
-						// The open page goes alone, so its answer is not held up by the others'.
-						const size = queue[0]!.id === this.openPageId ? 1 : BATCH_SIZE;
-						const batch = queue.splice(0, size);
-						try {
-							const deferred = await this.pullBatch(api, batch);
-							queue.push(...deferred);
-						} catch (error) {
-							const code = status(error);
-							if (code === 404 || code === 405) {
-								// An older API without batch reads: fetch every page on its own.
-								this.batchUnsupported = true;
-								queue.unshift(...batch);
-							} else {
-								failures.push(error);
-							}
-						}
-					}
-				};
-				await Promise.all(
-					Array.from({ length: Math.min(BATCH_CONCURRENCY, queue.length) }, () => worker())
-				);
-			}
+				}
+			};
+			await Promise.all(
+				Array.from({ length: Math.min(BATCH_CONCURRENCY, queue.length) }, () => worker())
+			);
 		} finally {
 			if (this.pullQueue === queue) this.pullQueue = null;
 		}
@@ -716,7 +687,7 @@ export class AccountSync {
 			sent.set(pull.id, { pull, since: meta.serverSeq });
 		}
 		if (requests.length === 0) return [];
-		const answer = await api.getDocs!(requests, this.signal);
+		const answer = await api.getDocs(requests, this.signal);
 		if (!Array.isArray(answer?.pages)) {
 			throw new Error('The server sent an invalid page batch. Try again later.');
 		}
@@ -963,11 +934,9 @@ export class AccountSync {
 	}
 }
 
-/** The server's title for a page whose text has not arrived yet. */
-function titleHint(title: string | undefined): Partial<PageMeta> {
-	return typeof title === 'string'
-		? { title: title.slice(0, 200), awaitingText: true }
-		: { awaitingText: true };
+/** The server's title for a page whose text has not arrived yet, kept short for the list. */
+function shortTitle(title: string): string {
+	return typeof title === 'string' ? title.slice(0, 200) : '';
 }
 
 function batches(keys: number[], updates: Uint8Array[]) {
