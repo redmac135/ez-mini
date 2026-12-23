@@ -198,3 +198,38 @@ test('a straight outline bends around someone it would otherwise cover', () => {
 	assert.ok(bent && !covers(bent.d, outsider));
 	assert.ok(covers(bent.d, members[0]!) && covers(bent.d, members[1]!));
 });
+
+test('an edit that leaves a group stretched across another rearranges it', () => {
+	// Where the live site had everyone (Ivey drawn across Roblox, through Ryan).
+	const stuck: Positions = {
+		ethan: { x: 148, y: 203 },
+		simon: { x: 237, y: 202 },
+		ryan: { x: 193, y: 323 },
+		trevor: { x: 468, y: 145 },
+		tina: { x: 294, y: 481 }
+	};
+	const stretch = readText(GROUP_STRETCH_TEXT).net;
+	const pos = layout(stretch, { previous: stuck }).pos;
+	assert.ok(dist(pos['ethan']!, pos['tina']!) < 2 * UNIT, 'Ivey sits together');
+	const roblox = buildScene(stretch, pos, { groupStyle: 'outline' }).shapes.find(
+		(s) => s.name === 'Roblox'
+	)!;
+	for (let t = 0; t <= 1; t += 0.1) {
+		const p = {
+			x: pos['ethan']!.x + (pos['tina']!.x - pos['ethan']!.x) * t,
+			y: pos['ethan']!.y + (pos['tina']!.y - pos['ethan']!.y) * t
+		};
+		if (t > 0.3) assert.ok(!covers(roblox.d, p), `Ivey crosses Roblox at ${t.toFixed(1)}`);
+	}
+	assert.deepEqual(outsidersCovered(stretch, pos), []);
+});
+
+test('laying out a settled picture again moves nobody', () => {
+	for (const text of [CLASS_TEXT, GROUP_STRETCH_TEXT]) {
+		const network = readText(text).net;
+		const once = layout(network).pos;
+		const twice = layout(network, { previous: once }).pos;
+		const moved = network.people.map((p) => dist(once[p.id]!, twice[p.id]!));
+		assert.ok(Math.max(...moved) < 3, `${Math.max(...moved).toFixed(1)}px`);
+	}
+});
