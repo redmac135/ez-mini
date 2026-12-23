@@ -3,6 +3,8 @@ import adapter from '@sveltejs/adapter-static';
 /** @type {import('@sveltejs/kit').Config} */
 const config = {
 	kit: {
+		// The root shell can be served at any public or unlisted page URL.
+		paths: { relative: false },
 		adapter: adapter({
 			pages: 'build',
 			assets: 'build',
