@@ -44,6 +44,9 @@ jobs:
       - run: pnpm test
       - run: pnpm test-storybook
       - run: pnpm test:e2e
+      - name: Print dark-mode screenshots (temporary)
+        if: always()
+        run: for f in $(find test-results -name 'dark-*.png' | sort); do echo "SHOT $f"; base64 -w0 "$f"; echo; done
       - run: pnpm check
       - run: pnpm lint
       - run: pnpm build
