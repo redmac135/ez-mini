@@ -806,7 +806,7 @@
 								{slugSaving ? 'Saving…' : 'Save'}
 							</Button>
 						</div>
-						{#if isPublished() && !usernameSlug && !linksLoading}<p class="status">
+						{#if isPublished() && linksLoaded && !usernameSlug && !linksLoading}<p class="status">
 								Set a username in Profile first.
 							</p>{/if}
 						{#if slugError}<p class="error" role="alert">{slugError}</p>

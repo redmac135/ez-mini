@@ -514,8 +514,10 @@ export class Workspace {
 		switch (message.type) {
 			case 'update': {
 				const entry = this.entries.get(message.pageId);
-				if (entry && !entry.draft) this.applyExternal(entry, message.update);
-				else void this.reloadPage(message.pageId);
+				if (entry && !entry.draft) {
+					this.applyExternal(entry, message.update);
+					void this.refreshUpdatedAt(message.pageId);
+				} else void this.reloadPage(message.pageId);
 				return;
 			}
 			case 'page':
@@ -571,6 +573,24 @@ export class Workspace {
 		} catch (error) {
 			console.error('Could not save folders on this device.', error);
 		}
+	}
+
+	/**
+	 * Takes the stored time of a page's last change, which sync moves to the server's when
+	 * another device edited it, so the page list orders it as the other devices do.
+	 */
+	private async refreshUpdatedAt(id: string) {
+		let meta: PageMeta | null;
+		try {
+			meta = await this.options.store.getMeta(this.scope, id);
+		} catch {
+			return;
+		}
+		const entry = this.entries.get(id);
+		if (this.destroyed || !meta || !entry || meta.updatedAt <= entry.meta.updatedAt) return;
+		entry.meta = { ...entry.meta, updatedAt: meta.updatedAt };
+		entry.view = null;
+		this.emit();
 	}
 
 	private async reloadPage(id: string, rebuild = false) {

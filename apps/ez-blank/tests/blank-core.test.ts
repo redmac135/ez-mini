@@ -620,3 +620,58 @@ test('a public edit link page syncs through the link and goes away when the link
 	owner.closeAll();
 	visitor.closeAll();
 });
+
+test('a device that was away fetches pages a few at a time, newest first, and orders them as the server does', async () => {
+	const server = new FakeBlankServer();
+	const laptop = device(server, 'ann');
+	const phone = device(server, 'ann');
+	const onLaptop = laptop.tab();
+	const onPhone = phone.tab();
+	await Promise.all([onLaptop.ws.hydrate(), onPhone.ws.hydrate()]);
+	const ids: string[] = [];
+	for (let index = 0; index < 10; index += 1) {
+		const id = onLaptop.ws.createDraft();
+		type(onLaptop.ws, id, `page ${index}`);
+		ids.push(id);
+		await onLaptop.ws.flush();
+		await onLaptop.sync.syncAll();
+	}
+
+	let inFlight = 0;
+	let most = 0;
+	const fetched: string[] = [];
+	server.beforeAnswer = async (request) => {
+		if (!request.startsWith('ann GET doc ')) return;
+		fetched.push(request.split(' ')[3]!);
+		inFlight += 1;
+		most = Math.max(most, inFlight);
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		inFlight -= 1;
+	};
+	const shownEmpty = new Set<string>();
+	const stop = onPhone.ws.subscribe(() => {
+		for (const page of onPhone.ws.pages()) if (page.content === '') shownEmpty.add(page.id);
+	});
+	await onPhone.sync.syncAll();
+	await settle();
+	stop();
+	assert.ok(most > 1 && most <= 6, `fetched ${most} pages at once`);
+	assert.deepEqual(fetched, [...ids].reverse(), 'the most recently changed page comes first');
+	assert.deepEqual(
+		onPhone.ws.pages().map((page) => page.id),
+		[...ids].reverse()
+	);
+	assert.deepEqual([...shownEmpty], [], 'a new page shows with its text');
+
+	// A page edited on the laptop moves to the top on the phone too.
+	server.beforeAnswer = null;
+	type(onLaptop.ws, ids[0]!, 'page 0, edited');
+	await onLaptop.ws.flush();
+	await onLaptop.sync.syncAll();
+	await onPhone.sync.syncAll();
+	await settle();
+	assert.equal(onPhone.ws.pages()[0]?.id, ids[0]);
+	assert.equal(onPhone.ws.pages()[0]?.content, 'page 0, edited');
+	laptop.closeAll();
+	phone.closeAll();
+});
