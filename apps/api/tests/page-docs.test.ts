@@ -592,3 +592,198 @@ test('issue 56 writes readable titles through the page document route', async ()
 		assert.equal(calls.find((entry) => entry.rpc === 'project_page_doc')?.body.p_title, expected);
 	}
 });
+
+// ---------------------------------------------------------------------------------------------
+// POST /pages/docs: many pages in one round trip
+
+const SECOND_PAGE = '7c1f3d2e-5b6a-4c8d-9e0f-1a2b3c4d5e6f';
+
+function contentOf(updates: Uint8Array[]) {
+	const doc = new Y.Doc();
+	for (const update of updates) Y.applyUpdate(doc, update);
+	return doc.getText('content').toString();
+}
+
+test('a batch read merges each page into one update, without the projection', async () => {
+	const snapshot = seedState('hello');
+	const first = editOf(snapshot, (doc) => doc.getText('content').insert(5, ' world'));
+	const second = editOf(Y.mergeUpdates([snapshot, first]), (doc) =>
+		doc.getText('content').insert(11, '!')
+	);
+	const calls = mockSupabase(() => ({
+		pages: [
+			{
+				page_id: PAGE_ID,
+				role: 'owner',
+				head_seq: '5',
+				compacted_seq: '3',
+				snapshot: b64(snapshot),
+				updates: [
+					{ seq: '4', update: b64(first) },
+					{ seq: '5', update: b64(second) }
+				]
+			},
+			{ page_id: SECOND_PAGE, missing: true }
+		]
+	}));
+	const response = await call('/pages/docs', {
+		method: 'POST',
+		body: { pages: [{ id: PAGE_ID.toUpperCase(), since_seq: '0' }, { id: SECOND_PAGE }] }
+	});
+	assert.equal(response.status, 200);
+	const body = (await response.json()) as { pages: Array<Record<string, unknown>> };
+	assert.equal(body.pages.length, 2);
+	assert.deepEqual(Object.keys(body.pages[0]!).sort(), ['head_seq', 'id', 'role', 'update']);
+	assert.equal(body.pages[0]!.head_seq, '5');
+	assert.equal(contentOf([Buffer.from(body.pages[0]!.update as string, 'base64')]), 'hello world!');
+	assert.deepEqual(body.pages[1], { id: SECOND_PAGE, missing: true });
+	assert.deepEqual(calls, [
+		{
+			rpc: 'get_page_docs',
+			token: 'Bearer access-owner',
+			body: {
+				p_pages: [
+					{ id: PAGE_ID, since_seq: '0' },
+					{ id: SECOND_PAGE, since_seq: '0' }
+				],
+				p_worker_key: WORKER_KEY,
+				p_max_bytes: 4 * 1024 * 1024
+			}
+		}
+	]);
+});
+
+test('a state vector cuts a re-sent snapshot down to what the device is missing', async () => {
+	// The device holds a long page; the server compacted past its cursor meanwhile.
+	const long = seedState('x'.repeat(50_000));
+	const edit = editOf(long, (doc) => doc.getText('content').insert(0, 'new '));
+	const device = new Y.Doc();
+	Y.applyUpdate(device, long);
+	mockSupabase(() => ({
+		pages: [
+			{
+				page_id: PAGE_ID,
+				role: 'owner',
+				head_seq: '9',
+				compacted_seq: '9',
+				snapshot: b64(Y.mergeUpdates([long, edit])),
+				updates: []
+			}
+		]
+	}));
+	const response = await call('/pages/docs', {
+		method: 'POST',
+		body: {
+			pages: [{ id: PAGE_ID, since_seq: '2', state_vector: b64(Y.encodeStateVector(device)) }]
+		}
+	});
+	const [page] = ((await response.json()) as { pages: Array<{ update: string }> }).pages;
+	const update = Buffer.from(page!.update, 'base64');
+	assert.ok(update.byteLength < 200, `expected a small diff, got ${update.byteLength} bytes`);
+	Y.applyUpdate(device, update);
+	assert.equal(device.getText('content').toString(), `new ${'x'.repeat(50_000)}`);
+});
+
+test('a recipient in a batch gets the current state, never deleted text', async () => {
+	const state = seedState('keep secret');
+	const removal = editOf(state, (doc) => doc.getText('content').delete(4, 7));
+	mockSupabase(() => ({
+		pages: [
+			{
+				page_id: PAGE_ID,
+				role: 'view',
+				head_seq: '2',
+				compacted_seq: '0',
+				snapshot: b64(state),
+				updates: [{ seq: '2', update: b64(removal) }]
+			}
+		]
+	}));
+	const response = await call('/pages/docs', {
+		method: 'POST',
+		body: { pages: [{ id: PAGE_ID }] }
+	});
+	const [page] = ((await response.json()) as { pages: Array<{ update: string; role: string }> })
+		.pages;
+	assert.equal(page!.role, 'view');
+	const bytes = Buffer.from(page!.update, 'base64');
+	assert.equal(contentOf([bytes]), 'keep');
+	assert.equal(bytes.toString('latin1').includes('secret'), false);
+});
+
+test('a batch passes deferred, ahead and empty pages through', async () => {
+	mockSupabase(() => ({
+		pages: [
+			{
+				page_id: PAGE_ID,
+				role: 'owner',
+				head_seq: '0',
+				compacted_seq: '0',
+				snapshot: null,
+				updates: []
+			},
+			{ page_id: SECOND_PAGE, deferred: true }
+		]
+	}));
+	let response = await call('/pages/docs', {
+		method: 'POST',
+		body: { pages: [{ id: PAGE_ID }, { id: SECOND_PAGE }] }
+	});
+	assert.deepEqual(((await response.json()) as { pages: unknown[] }).pages, [
+		{ id: PAGE_ID, role: 'owner', head_seq: '0', update: null },
+		{ id: SECOND_PAGE, deferred: true }
+	]);
+	mockSupabase(() => ({
+		pages: [{ page_id: PAGE_ID, role: 'owner', head_seq: '1', ahead: true }]
+	}));
+	response = await call('/pages/docs', {
+		method: 'POST',
+		body: { pages: [{ id: PAGE_ID, since_seq: '7' }] }
+	});
+	assert.deepEqual(((await response.json()) as { pages: unknown[] }).pages, [
+		{ id: PAGE_ID, ahead: true }
+	]);
+});
+
+test('a page whose stored updates cannot be merged is read on its own', async () => {
+	mockSupabase(() => ({
+		pages: [
+			{
+				page_id: PAGE_ID,
+				role: 'owner',
+				head_seq: '2',
+				compacted_seq: '0',
+				snapshot: b64(seedState('hello')),
+				updates: [{ seq: '2', update: b64(new Uint8Array([9, 9, 9, 9])) }]
+			}
+		]
+	}));
+	const response = await call('/pages/docs', {
+		method: 'POST',
+		body: { pages: [{ id: PAGE_ID }] }
+	});
+	assert.deepEqual(((await response.json()) as { pages: unknown[] }).pages, [
+		{ id: PAGE_ID, single: true }
+	]);
+});
+
+test('a batch read refuses bad input or a missing session before contacting Supabase', async () => {
+	globalThis.fetch = (async () => {
+		throw new Error('Supabase must not be called.');
+	}) as typeof fetch;
+	const tooMany = Array.from({ length: 51 }, () => ({ id: PAGE_ID }));
+	for (const [options, status] of [
+		[{ method: 'POST', body: { pages: [{ id: PAGE_ID }] }, session: false }, 401],
+		[{ method: 'GET' }, 405],
+		[{ method: 'POST', body: { pages: 'all' } }, 400],
+		[{ method: 'POST', body: { pages: tooMany } }, 400],
+		[{ method: 'POST', body: { pages: [{ id: 'nope' }] } }, 400],
+		[{ method: 'POST', body: { pages: [{ id: PAGE_ID, since_seq: '-1' }] } }, 400],
+		[{ method: 'POST', body: { pages: [{ id: PAGE_ID, state_vector: '***' }] } }, 400]
+	] as const) {
+		const response = await call('/pages/docs', options);
+		assert.equal(response.status, status, JSON.stringify(options).slice(0, 80));
+	}
+	const empty = await call('/pages/docs', { method: 'POST', body: { pages: [] } });
+	assert.deepEqual(await empty.json(), { pages: [] });
+});

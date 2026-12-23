@@ -15,7 +15,7 @@ export interface ExportedPage {
 export function exportPages(pages: readonly PageView[]): { pages: ExportedPage[] } {
 	return {
 		pages: pages
-			.filter((page) => page.access === 'owner' && !page.link && !page.draft)
+			.filter((page) => page.access === 'owner' && !page.link && !page.draft && !page.loading)
 			.map(({ id, title, content, createdAt, updatedAt }) => ({
 				id,
 				title,

@@ -13,6 +13,7 @@ const page = (overrides: Partial<PageView>): PageView => ({
 	remote: true,
 	pending: false,
 	draft: false,
+	loading: false,
 	selectionStart: 3,
 	selectionEnd: 3,
 	...overrides
@@ -23,7 +24,8 @@ test('exports only the account’s own saved pages, with page fields only', () =
 		page({}),
 		page({ id: 'shared', access: 'edit' }),
 		page({ id: 'link', access: 'view', link: { path: '/a/b', role: 'view' } }),
-		page({ id: 'draft', draft: true })
+		page({ id: 'draft', draft: true }),
+		page({ id: 'loading', loading: true, content: '' })
 	]);
 	assert.deepEqual(result, {
 		pages: [
