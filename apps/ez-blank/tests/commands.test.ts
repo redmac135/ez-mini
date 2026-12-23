@@ -6,6 +6,7 @@ import {
 	applyEnterKey,
 	applyTabKey
 } from '../../../packages/editor/src/basic/commands.ts';
+import { LiveDocument } from '../../../packages/editor/src/basic/live-document.ts';
 
 test('applyTabKey renumbers the whole ordered sublist when indenting a subset selection', () => {
 	const source = '1. one\n2. two\n3. three';
@@ -120,4 +121,48 @@ test('applyDeleteForward renumbers ordered list siblings after removing a middle
 	assert.equal(change.text, '1. one\n2. three');
 	assert.equal(change.selectionStart, start);
 	assert.equal(change.selectionEnd, start);
+});
+
+test("renumbering with the editor's line index reads only the touched list and gives the same text", () => {
+	const pieces = [
+		'1. one',
+		'2. two',
+		'7. seven',
+		'    1. nested',
+		'    3. nested',
+		'- dash',
+		'```',
+		'code',
+		'plain',
+		'',
+		'# heading'
+	];
+	let state = 7;
+	const random = (limit: number) => {
+		state = (state * 1103515245 + 12345) & 0x7fffffff;
+		return state % limit;
+	};
+	for (let round = 0; round < 400; round += 1) {
+		const text = Array.from({ length: 4 + random(14) }, () => pieces[random(pieces.length)]).join(
+			'\n'
+		);
+		const live = new LiveDocument(text);
+		const context = { regionStart: (offset: number) => live.regionStart(offset) };
+		const start = random(text.length + 1);
+		const end = Math.min(text.length, start + (random(3) === 0 ? random(20) : 0));
+		const selection = { start, end };
+		for (const [name, run] of [
+			['enter', (ctx?: typeof context) => applyEnterKey(text, selection, ctx)],
+			['backspace', (ctx?: typeof context) => applyDeleteBackward(text, selection, ctx)],
+			['delete', (ctx?: typeof context) => applyDeleteForward(text, selection, ctx)],
+			['tab', (ctx?: typeof context) => applyTabKey(text, selection, false, ctx)],
+			['shift-tab', (ctx?: typeof context) => applyTabKey(text, selection, true, ctx)]
+		] as const) {
+			assert.deepEqual(
+				run(context),
+				run(),
+				`${name} at ${start}-${end} in ${JSON.stringify(text)}`
+			);
+		}
+	}
 });

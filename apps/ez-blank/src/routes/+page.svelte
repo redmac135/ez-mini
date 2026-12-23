@@ -16,8 +16,10 @@
 		pageIdFromLinkTarget,
 		pageLinkTarget,
 		rebaseText,
-		type EditorDocument,
-		type LinkSuggestion
+		type DocumentStats,
+		type LinkSuggestion,
+		type LiveDocument,
+		type TextEdit
 	} from '@ez/editor';
 	import {
 		APP_UPDATED_NOTICE,
@@ -48,7 +50,11 @@
 	} from '@ez/ui';
 	import { type AppSyncStatus } from '@ez/sync';
 	import { exportPages } from '$lib/editor/core/data-export';
-	import { buildCountOptions, type CountDisplayMode } from '$lib/editor/core/metrics';
+	import {
+		buildCountOptions,
+		countOptionsFrom,
+		type CountDisplayMode
+	} from '$lib/editor/core/metrics';
 	import {
 		cycleCountVisibility,
 		DEFAULT_PREFERENCES,
@@ -218,7 +224,9 @@
 	let exportBusy = false;
 	let exportError = '';
 	let exportDialog: HTMLDivElement | null = null;
-	let editorDocument: EditorDocument | null = null;
+	let editorDocument: LiveDocument | null = null;
+	/** The editor's counts for the page on screen, kept as it edits; none before it opens. */
+	let editorStats: (DocumentStats & { text: string }) | null = null;
 	let editorDocumentPageId = '';
 	let hideChromeTimeout: ReturnType<typeof setTimeout> | null = null;
 	let preferences: EditorPreferences = DEFAULT_PREFERENCES;
@@ -505,7 +513,11 @@
 	$: movingPage = movePageId ? (pages.find((page) => page.id === movePageId) ?? null) : null;
 	$: activeText = shownPage.content;
 	$: hasDocumentContent = activeText.length > 0;
-	$: countOptions = buildCountOptions(activeText);
+	// The editor keeps the counts as it edits, so a long page is not split up on every key.
+	$: countOptions =
+		editorStats && editorDocumentPageId === shownPage.id && editorStats.text === activeText
+			? countOptionsFrom(editorStats)
+			: buildCountOptions(activeText);
 	$: currentCountLabel =
 		countOptions.find((option) => option.id === countDisplayMode)?.label ?? countOptions[0]!.label;
 	$: countVisibleInChrome = preferences.countVisibility !== 'hidden';
@@ -828,7 +840,8 @@
 
 	function handleEditorChange(
 		pageId: string,
-		state: { text: string; selectionStart: number; selectionEnd: number }
+		state: { text: string; selectionStart: number; selectionEnd: number },
+		edit: TextEdit | null = null
 	) {
 		// A departing editor reports its selection as it goes; only the shown page is edited.
 		if (pageId !== shownPage.id) return;
@@ -850,8 +863,9 @@
 			// Only the caret moved. Text that arrived meanwhile reaches the editor next.
 			workspace.select(pageId, state);
 		} else if (page.content === base) {
-			notePhotoRemovals(base, state.text);
-			workspace.edit(pageId, state);
+			notePhotoRemovals(base, state.text, edit);
+			// The editor says which span changed, so only that span goes into the page document.
+			workspace.edit(pageId, state, edit);
 		} else {
 			// Text from another tab or person arrived after the editor's last update: keep both.
 			const rebased = rebaseText(base, state.text, page.content);
@@ -1514,7 +1528,7 @@
 		exportBusy = true;
 		exportError = '';
 		try {
-			await downloadPdf(editorDocument, shownPage.title, exportFormat === 'Formatted');
+			await downloadPdf(editorDocument.document(), shownPage.title, exportFormat === 'Formatted');
 		} catch (error) {
 			exportError =
 				error instanceof Error ? error.message : 'Could not create the PDF. Please try again.';
@@ -1603,11 +1617,24 @@
 	 * edit has had time to settle and sync, unless any page on this device still shows it, such
 	 * as after undo or a paste into another page.
 	 */
-	function notePhotoRemovals(before: string, after: string) {
-		const removed = removedPhotoIds(before, after);
+	/**
+	 * Photos whose lines an edit removed. With the edit's span, only the lines it touched are
+	 * compared; a photo still used elsewhere is kept when removals are flushed.
+	 */
+	function notePhotoRemovals(before: string, after: string, edit: TextEdit | null = null) {
+		const removed = edit ? removedPhotoIdsIn(before, after, edit) : removedPhotoIds(before, after);
 		if (removed.length === 0) return;
 		void photoLibrary.remove(removed).catch(() => {});
 		scheduleRemovalFlush();
+	}
+
+	/** Photos on the lines an edit touched before it that are gone from those lines after it. */
+	function removedPhotoIdsIn(before: string, after: string, edit: TextEdit) {
+		const start = before.lastIndexOf('\n', edit.from - 1) + 1;
+		const beforeEnd = before.indexOf('\n', edit.to);
+		const end = beforeEnd === -1 ? before.length : beforeEnd;
+		const shift = edit.insert.length - (edit.to - edit.from);
+		return removedPhotoIds(before.slice(start, end), after.slice(start, end + shift));
 	}
 
 	function scheduleRemovalFlush(delayMs = 15_000) {
@@ -2836,10 +2863,11 @@
 					vimMode={preferences.vimMode}
 					onVimCommand={handleVimCommand}
 					onVimStatus={(label) => (vimStatus = label)}
-					onChange={(state) => handleEditorChange(page.id, state)}
+					onChange={(state, edit) => handleEditorChange(page.id, state, edit)}
 					onDocumentChange={(document) => {
 						editorDocument = document;
 						editorDocumentPageId = page.id;
+						editorStats = { ...document.stats(), text: document.text };
 					}}
 				/>
 			{/each}

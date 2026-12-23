@@ -125,7 +125,7 @@ What this does not do, and what was not checked:
 - **Anonymous and private data is local to its browser context.** Another browser, a private window and a second profile never see it, and it never reaches the server. Signing in offers to move signed-out pages into the account, from where they sync.
 - **Deleting wins, and revoking wins.** Edits that had not reached the server are removed with the page. Revoked pages stay readable on a device that has not synced since.
 - **Web Locks.** Without them (very old browsers) only one tab's passes are ordered; every step is still safe to repeat, and a revoked page that a concurrent pass brought back is removed again by the next pass.
-- **The editor is a whole-text editor.** It reports text and a selection, which are diffed into the document as one edit each time; undo is the editor's own and is cleared when text from elsewhere arrives.
+- **The editor reports text, a selection and the span it changed.** The page document takes that span as one edit, so a keystroke on a long page touches only that span; text from elsewhere is still compared as a whole. Undo is the editor's own and is cleared when text from elsewhere arrives.
 
 ## Where it is tested
 

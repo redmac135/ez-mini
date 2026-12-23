@@ -714,6 +714,52 @@ test('a device that was away lists every page at once by title, then fetches the
 	phone.closeAll();
 });
 
+test('edits the editor reports as spans go into the page as those spans', async () => {
+	const phone = device(null, 'anonymous');
+	const tab = phone.tab('anonymous');
+	await tab.ws.hydrate();
+	const id = tab.ws.createDraft();
+	let text = 'first line\nsecond line';
+	type(tab.ws, id, text);
+	let state = 11;
+	const random = (limit: number) => {
+		state = (state * 1103515245 + 12345) & 0x7fffffff;
+		return state % limit;
+	};
+	for (let step = 0; step < 200; step += 1) {
+		const from = random(text.length + 1);
+		const to = Math.min(text.length, from + random(4));
+		const insert = ['', 'x', '\n', 'yz', 'é'][random(5)]!;
+		const next = text.slice(0, from) + insert + text.slice(to);
+		assert.ok(
+			tab.ws.edit(
+				id,
+				{ text: next, selectionStart: from, selectionEnd: from },
+				{ from, to, insert }
+			)
+		);
+		text = next;
+		assert.equal(tab.ws.page(id)?.content, text);
+	}
+	await tab.ws.flush();
+	// A second tab reads the stored updates back to the same text.
+	const other = phone.tab('anonymous');
+	await other.ws.hydrate();
+	assert.equal(other.ws.page(id)?.content, text);
+
+	// A span that does not fit the page falls back to comparing the texts.
+	const next = `${text}!`;
+	assert.ok(
+		tab.ws.edit(
+			id,
+			{ text: next, selectionStart: 0, selectionEnd: 0 },
+			{ from: 0, to: 0, insert: '?' }
+		)
+	);
+	assert.equal(tab.ws.page(id)?.content, next);
+	phone.closeAll();
+});
+
 test('the open page is fetched first, on its own, even partway through a long catch-up', async () => {
 	const server = new FakeBlankServer();
 	const laptop = device(server, 'ann');

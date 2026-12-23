@@ -1,20 +1,17 @@
-import { renderSelectionHtml, type EditorDocument } from './parser';
 import { replaceRange, type SelectionRange, type TextChange } from './text';
 
+/** Puts a selection on the clipboard as plain text and as HTML. */
 export function writeSelectionToClipboard(
 	clipboardData: DataTransfer | null,
 	text: string,
-	documentModel: EditorDocument,
+	page: { selectionHtml(start: number, end: number): string },
 	selection: SelectionRange
 ) {
 	if (!clipboardData) return;
 
 	const slice = text.slice(selection.start, selection.end);
 	clipboardData.setData('text/plain', slice);
-	clipboardData.setData(
-		'text/html',
-		renderSelectionHtml(documentModel, selection.start, selection.end)
-	);
+	clipboardData.setData('text/html', page.selectionHtml(selection.start, selection.end));
 }
 
 export function cutSelection(text: string, selection: SelectionRange): TextChange {

@@ -1,4 +1,5 @@
 import type { BlockNode, ListBlock } from './ast';
+import { OUTSIDE_CODE, classifyLine } from './line-model.ts';
 import { buildDocument } from './parser';
 import type { SelectionRange, TextChange } from './text';
 
@@ -44,15 +45,40 @@ export function getListMetadata(lineText: string): ListMetadata {
 	};
 }
 
+/**
+ * Where the lists around an edit begin, from the editor's line index: the start of the run of
+ * list and code lines holding `offset`. Without it, lists are read from the start of the page.
+ */
+export interface ListContext {
+	regionStart(offset: number): number;
+}
+
+/**
+ * Numbers the ordered lists an edit touched 1, 2, 3… again. Only the run of list and code lines
+ * around the edit is parsed, from the line after the plain line or heading above it (which no
+ * list crosses) to the one below it, so the work is the length of that list, not of the page.
+ */
 export function normalizeOrderedListNumbers(
 	text: string,
 	affectedRange: SelectionRange,
-	selection: SelectionRange
+	selection: SelectionRange,
+	context?: ListContext
 ): TextChange {
-	const document = buildDocument(text);
-	const replacements: TextReplacement[] = [];
+	const regionStart = Math.min(context?.regionStart(affectedRange.start) ?? 0, affectedRange.start);
+	const regionEnd = listRegionEnd(text, regionStart, affectedRange.end);
+	const document = buildDocument(text.slice(regionStart, regionEnd));
+	const found: TextReplacement[] = [];
 
-	collectOrderedListReplacements(document.blocks, affectedRange, replacements);
+	collectOrderedListReplacements(
+		document.blocks,
+		{ start: affectedRange.start - regionStart, end: affectedRange.end - regionStart },
+		found
+	);
+	const replacements = found.map((replacement) => ({
+		...replacement,
+		start: replacement.start + regionStart,
+		end: replacement.end + regionStart
+	}));
 
 	if (replacements.length === 0) {
 		return {
@@ -94,6 +120,23 @@ export function normalizeOrderedListNumbers(
 		selectionStart,
 		selectionEnd
 	};
+}
+
+/** Where the run of list and code lines from `from` ends: before the first plain line or heading past `after`. */
+function listRegionEnd(text: string, from: number, after: number) {
+	let state = OUTSIDE_CODE;
+	let position = from;
+	for (;;) {
+		const newline = text.indexOf('\n', position);
+		const end = newline === -1 ? text.length : newline;
+		const { info, after: next } = classifyLine(text.slice(position, end), state, false);
+		if (position > after && (info.kind === 'paragraph' || info.kind === 'heading')) {
+			return Math.max(from, position - 1);
+		}
+		state = next;
+		if (newline === -1) return text.length;
+		position = newline + 1;
+	}
 }
 
 function collectOrderedListReplacements(

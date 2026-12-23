@@ -1,6 +1,7 @@
 import * as Y from 'yjs';
 import {
 	anchorSelection,
+	applyTextSpan,
 	encodeCursor,
 	newPageDoc,
 	readPageText,
@@ -92,6 +93,11 @@ interface Entry {
 	view: PageView | null;
 	/** Local updates not stored yet. */
 	queue: Uint8Array[];
+	/**
+	 * The page text as of the last local edit, so showing the page after typing does not read
+	 * the whole document back out of Yjs. Cleared by any change from elsewhere.
+	 */
+	content: string | null;
 	saving: Promise<void>;
 	saveScheduled: boolean;
 }
@@ -217,11 +223,13 @@ export class Workspace {
 			selection: { selectionStart: 0, selectionEnd: 0 },
 			view: null,
 			queue: [],
+			content: null,
 			saving: Promise.resolve(),
 			saveScheduled: false
 		};
 		doc.on('update', (update: Uint8Array, origin: unknown) => {
 			entry.view = null;
+			if (origin !== LOCAL_ORIGIN) entry.content = null;
 			if (origin === LOCAL_ORIGIN) {
 				entry.queue.push(update);
 				this.scheduleSave(entry);
@@ -289,7 +297,7 @@ export class Workspace {
 
 	private viewOf(entry: Entry): PageView {
 		if (entry.view) return entry.view;
-		const text = readPageText(entry.doc);
+		const text = readPageText(entry.doc, entry.content);
 		const loading = !!entry.meta.awaitingText && text.content === '' && !entry.draft;
 		entry.view = {
 			id: entry.meta.id,
@@ -345,19 +353,34 @@ export class Workspace {
 		}
 	}
 
-	/** Records the editor's new text and caret as this tab's edit. */
-	edit(id: string, state: { text: string; selectionStart: number; selectionEnd: number }) {
+	/**
+	 * Records the editor's new text and caret as this tab's edit. With `edit`, the span the
+	 * editor replaced in the page's current text, only that span goes into the document; without
+	 * it, the two texts are compared to find it.
+	 */
+	edit(
+		id: string,
+		state: { text: string; selectionStart: number; selectionEnd: number },
+		edit: { from: number; to: number; insert: string } | null = null
+	) {
 		const entry = this.entries.get(id);
 		if (!entry || !this.canEdit(entry)) return false;
 		entry.selection = {
 			selectionStart: state.selectionStart,
 			selectionEnd: state.selectionEnd
 		};
-		const before = entry.doc.getText('content').toString();
-		if (before !== state.text) {
+		const text = entry.doc.getText('content');
+		if (edit && entry.content !== null && validSpan(edit, text.length, state.text.length)) {
 			entry.meta = { ...entry.meta, updatedAt: this.now() };
-			setPageContent(entry.doc, state.text, LOCAL_ORIGIN);
+			applyTextSpan(entry.doc, edit, LOCAL_ORIGIN);
+		} else {
+			const before = entry.content ?? text.toString();
+			if (before !== state.text) {
+				entry.meta = { ...entry.meta, updatedAt: this.now() };
+				setPageContent(entry.doc, state.text, LOCAL_ORIGIN);
+			}
 		}
+		entry.content = state.text;
 		entry.view = null;
 		this.emit();
 		return true;
@@ -630,4 +653,18 @@ export class Workspace {
 		this.entries.clear();
 		this.listeners.clear();
 	}
+}
+
+/** A span that fits the page's current length and turns it into the editor's length. */
+function validSpan(
+	edit: { from: number; to: number; insert: string },
+	length: number,
+	next: number
+) {
+	return (
+		edit.from >= 0 &&
+		edit.from <= edit.to &&
+		edit.to <= length &&
+		length - (edit.to - edit.from) + edit.insert.length === next
+	);
 }

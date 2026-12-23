@@ -289,6 +289,7 @@ function parseCodeBlock(lines: RawLine[], startIndex: number) {
 	const openPrefix = parsePrefix(openLine.text);
 	const contentLines: CodeBlock['lines'] = [];
 	let closeFence: string | null = null;
+	let closeLine: string | null = null;
 	let end = openLine.end;
 	let index = startIndex + 1;
 
@@ -297,6 +298,7 @@ function parseCodeBlock(lines: RawLine[], startIndex: number) {
 		const prefix = parsePrefix(line.text);
 		if (prefix.kind === 'code_fence') {
 			closeFence = prefix.prefix;
+			closeLine = line.text;
 			end = line.end;
 			index += 1;
 			break;
@@ -317,6 +319,8 @@ function parseCodeBlock(lines: RawLine[], startIndex: number) {
 			language: openPrefix.language,
 			openFence: openPrefix.prefix,
 			closeFence,
+			openLine: openLine.text,
+			closeLine,
 			lines: contentLines
 		} satisfies CodeBlock,
 		nextIndex: index
@@ -382,13 +386,12 @@ function appendBlockLines(block: BlockNode, lines: EditorLine[]) {
 	}
 
 	if (block.type === 'code_block') {
+		// The fence lines keep their text as written, trailing spaces and all, so the drawn line
+		// holds every character of the source and offsets past it stay right.
 		lines.push(
 			createBaseLine(
-				block.openFence + (block.language ? block.language : ''),
-				{
-					start: block.range.start,
-					end: block.range.start + block.openFence.length + (block.language?.length ?? 0)
-				},
+				block.openLine,
+				{ start: block.range.start, end: block.range.start + block.openLine.length },
 				'code_fence',
 				block.openFence,
 				block.language,
@@ -400,11 +403,11 @@ function appendBlockLines(block: BlockNode, lines: EditorLine[]) {
 			lines.push(createBaseLine(line.text, line.range, 'code_content', '', block.language, []));
 		}
 
-		if (block.closeFence) {
-			const closeStart = block.range.end - block.closeFence.length;
+		if (block.closeFence && block.closeLine !== null) {
+			const closeStart = block.range.end - block.closeLine.length;
 			lines.push(
 				createBaseLine(
-					block.closeFence,
+					block.closeLine,
 					{ start: closeStart, end: block.range.end },
 					'code_fence',
 					block.closeFence,
@@ -523,6 +526,11 @@ function parsePrefix(raw: string): LinePrefixInfo {
 		prefix: '',
 		language: null
 	};
+}
+
+/** Inline nodes of a line's text, with ranges counted from `startOffset`. */
+export function parseInlineText(raw: string, startOffset: number): InlineNode[] {
+	return parseInline(raw, startOffset);
 }
 
 function parseInline(raw: string, startOffset: number): InlineNode[] {

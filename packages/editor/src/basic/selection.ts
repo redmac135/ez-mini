@@ -1,8 +1,15 @@
-import { findLineIndex, type EditorDocument } from './parser';
+import type { LiveDocument } from './live-document.ts';
+import type { EditorDocument } from './parser.ts';
+
+/**
+ * Converts between text offsets and places in the editor's DOM. Each lookup finds its line
+ * through the document's line tree and then walks that one line's DOM, so it costs the same on
+ * a page of ten lines as on a page of a hundred thousand.
+ */
 
 export function getTextOffset(
 	editor: HTMLDivElement,
-	documentModel: EditorDocument
+	doc: LiveDocument
 ): { start: number; end: number } {
 	const selection = window.getSelection();
 	if (!selection || selection.rangeCount === 0) {
@@ -11,22 +18,22 @@ export function getTextOffset(
 
 	const range = selection.getRangeAt(0);
 	return {
-		start: countOffset(editor, documentModel, range.startContainer, range.startOffset),
-		end: countOffset(editor, documentModel, range.endContainer, range.endOffset)
+		start: countOffset(editor, doc, range.startContainer, range.startOffset),
+		end: countOffset(editor, doc, range.endContainer, range.endOffset)
 	};
 }
 
 export function restoreTextOffset(
 	editor: HTMLDivElement,
-	documentModel: EditorDocument,
+	doc: LiveDocument,
 	start: number,
 	end: number
 ) {
 	const selection = window.getSelection();
 	if (!selection) return;
 
-	const startPosition = resolvePosition(editor, documentModel, start);
-	const endPosition = resolvePosition(editor, documentModel, end);
+	const startPosition = resolvePosition(editor, doc, start);
+	const endPosition = resolvePosition(editor, doc, end);
 	if (!startPosition || !endPosition) return;
 
 	const range = document.createRange();
@@ -39,12 +46,12 @@ export function restoreTextOffset(
 /** A DOM range over text offsets in the editor, or null when the text is not rendered. */
 export function createTextRange(
 	editor: HTMLDivElement,
-	documentModel: EditorDocument,
+	doc: LiveDocument,
 	start: number,
 	end: number
 ): Range | null {
-	const startPosition = resolvePosition(editor, documentModel, start);
-	const endPosition = resolvePosition(editor, documentModel, end);
+	const startPosition = resolvePosition(editor, doc, start);
+	const endPosition = resolvePosition(editor, doc, end);
 	if (!startPosition || !endPosition) return null;
 	try {
 		const range = document.createRange();
@@ -57,22 +64,17 @@ export function createTextRange(
 }
 
 /** The rendered line holding a text offset. */
-export function getLineElementAt(
-	editor: HTMLDivElement,
-	documentModel: EditorDocument,
-	offset: number
-): HTMLElement | null {
-	if (documentModel.lines.length === 0) return null;
-	const clampedOffset = Math.max(0, Math.min(offset, documentModel.text.length));
-	const lineIndex = findLineIndex(documentModel.lines, clampedOffset);
-	return editor.querySelector<HTMLElement>(`.line[data-line-index="${lineIndex}"]`);
+export function getLineElementAt(doc: LiveDocument, offset: number): HTMLElement | null {
+	return doc.at(offset).line.element;
 }
 
+/** The text the browser shows, line by line. For re-reading the page after a native edit. */
 export function extractText(editor: HTMLDivElement): string {
 	const lines = Array.from(editor.querySelectorAll<HTMLElement>('.line'));
 	return lines.map((line) => line.textContent ?? '').join('\n');
 }
 
+/** The text offset of a boundary between the editor's lines, for a parsed whole document. */
 export function getEditorContainerOffset(
 	documentModel: EditorDocument,
 	childOffset: number
@@ -90,22 +92,22 @@ export function getEditorContainerOffset(
 
 function countOffset(
 	editor: HTMLDivElement,
-	documentModel: EditorDocument,
+	doc: LiveDocument,
 	node: Node,
 	offset: number
 ): number {
 	if (node === editor) {
-		return getEditorContainerOffset(documentModel, offset);
+		// A boundary between lines, as a select-all gives. The child after it is a line.
+		if (offset <= 0) return 0;
+		const child = editor.childNodes[offset];
+		const line = child instanceof Element ? doc.lineOf(child) : null;
+		return line ? doc.startOf(line) : doc.length;
 	}
 
 	const lineElement = getLineElement(node);
-	if (!lineElement) return documentModel.text.length;
-
-	const lineIndex = Number.parseInt(lineElement.dataset.lineIndex ?? '0', 10);
-	const line = documentModel.lines[lineIndex];
-	if (!line) return documentModel.text.length;
-
-	return line.range.start + textOffsetWithin(lineElement, node, offset);
+	const line = doc.lineOf(lineElement);
+	if (!lineElement || !line) return doc.length;
+	return doc.startOf(line) + textOffsetWithin(lineElement, node, offset);
 }
 
 function textOffsetWithin(root: Node, target: Node, targetOffset: number): number {
@@ -121,21 +123,13 @@ function textOffsetWithin(root: Node, target: Node, targetOffset: number): numbe
 
 function resolvePosition(
 	editor: HTMLDivElement,
-	documentModel: EditorDocument,
+	doc: LiveDocument,
 	offset: number
 ): { node: Node; offset: number } | null {
-	if (documentModel.lines.length === 0) {
-		return { node: editor, offset: 0 };
-	}
-
-	const clampedOffset = Math.max(0, Math.min(offset, documentModel.text.length));
-	const lineIndex = findLineIndex(documentModel.lines, clampedOffset);
-	const line = documentModel.lines[lineIndex];
-	const lineElement = editor.querySelector<HTMLElement>(`.line[data-line-index="${lineIndex}"]`);
-	if (!line || !lineElement) return null;
-
-	const localOffset = Math.max(0, Math.min(clampedOffset - line.range.start, line.raw.length));
-	return findTextPosition(lineElement, localOffset);
+	const { line, start } = doc.at(offset);
+	if (!line.element) return doc.length === 0 ? { node: editor, offset: 0 } : null;
+	const localOffset = Math.max(0, Math.min(offset - start, line.text.length));
+	return findTextPosition(line.element, localOffset);
 }
 
 function findTextPosition(root: Node, offset: number): { node: Node; offset: number } {
