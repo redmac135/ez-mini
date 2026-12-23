@@ -67,3 +67,10 @@ Finally, it applies `20261217000000_blank_default_usernames.sql` and checks defa
 `blank_page_doc_row.sql` covers `20261218000000_blank_page_doc_row.sql`: run it after every migration on a
 disposable database with the bootstrap schema. It fails if a newly created page has no `blank.page_docs`
 row, if its public link is refused, or if compaction discards updates without storing the snapshot.
+
+`blank_page_docs_batch.sql` covers `20261226000000_blank_page_docs_batch.sql`, run the same way. It checks that
+`get_page_docs` answers many pages in one call in the order asked, without the plain-text projection; sends a
+compacted page's snapshot only to a device behind the compaction; reports a cursor ahead of the server; answers a
+repeated id once; defers pages past its byte budget while always serving the first; refuses bad ids and more than
+100 pages; makes a share recipient read through the Worker's key and from the start; lists pages the caller cannot
+read as missing; and that both page feeds now carry titles.

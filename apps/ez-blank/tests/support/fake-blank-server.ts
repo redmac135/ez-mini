@@ -1,5 +1,5 @@
 import * as Y from 'yjs';
-import type { AccountApi, DocApi, DocResponse, PushBody } from '../../src/lib/blank/sync';
+import type { AccountApi, BatchDoc, DocApi, DocResponse, PushBody } from '../../src/lib/blank/sync';
 import type { PageLink } from '../../src/lib/blank/local-store';
 
 /**
@@ -24,6 +24,8 @@ interface ServerPage {
 	deletedAt: string | null;
 	log: Uint8Array[];
 	changeSeq: number;
+	/** The log up to here is kept only as a merged snapshot, as the database compacts it. */
+	compactedSeq: number;
 }
 
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64');
@@ -43,6 +45,12 @@ export class FakeBlankServer {
 	readonly requests: string[] = [];
 	/** Runs before a request is answered, to interleave other work. */
 	beforeAnswer: ((request: string) => Promise<void> | void) | null = null;
+	/** Serve `POST /pages/docs`. Off, the client fetches every page on its own, as before. */
+	batching = true;
+	/** Document bytes one batch answer may hold before the rest is deferred, as the database does. */
+	batchBytes = 4 * 1024 * 1024;
+	/** Bytes of each batch answer, for assertions. */
+	readonly batchAnswers: number[] = [];
 	/** Runs after the shared list is read and before it reaches the client, to delay an answer. */
 	afterShared: ((request: string) => Promise<void> | void) | null = null;
 
@@ -79,6 +87,46 @@ export class FakeBlankServer {
 
 	unshare(pageId: string, userId: string) {
 		this.shares.get(pageId)?.delete(userId);
+	}
+
+	/** Folds a page's log into a snapshot, as the Worker's compaction does. */
+	compact(pageId: string) {
+		const page = this.pages.get(pageId)!;
+		page.compactedSeq = page.log.length;
+	}
+
+	/** A page's title as the server projects it: its first line. */
+	title(pageId: string) {
+		const text = this.text(pageId) ?? '';
+		return (
+			text
+				.split('\n')
+				.find((line) => line.trim())
+				?.trim()
+				.slice(0, 48) ?? 'Untitled'
+		);
+	}
+
+	private batchDoc(
+		page: ServerPage,
+		role: 'owner' | 'edit' | 'view',
+		since: string,
+		vector: string | undefined
+	): BatchDoc {
+		const head = page.log.length;
+		if (BigInt(since) > BigInt(head)) return { id: page.id, ahead: true };
+		const from = role !== 'owner' || Number(since) < page.compactedSeq ? 0 : Number(since);
+		const parts = page.log.slice(from);
+		let update = parts.length === 0 ? null : parts.length === 1 ? parts[0]! : Y.mergeUpdates(parts);
+		if (update && role !== 'owner') {
+			const doc = new Y.Doc();
+			Y.applyUpdate(doc, update);
+			update = vector ? Y.encodeStateAsUpdate(doc, unb64(vector)) : Y.encodeStateAsUpdate(doc);
+			doc.destroy();
+		} else if (update && vector && from === 0 && Number(since) > 0) {
+			update = Y.diffUpdate(update, unb64(vector));
+		}
+		return { id: page.id, role, head_seq: String(head), update: update ? b64(update) : null };
 	}
 
 	text(pageId: string) {
@@ -136,6 +184,7 @@ export class FakeBlankServer {
 						.sort((left, right) => left.changeSeq - right.changeSeq)
 						.map((page) => ({
 							id: page.id,
+							title: this.title(page.id),
 							created_at: page.createdAt,
 							updated_at: page.updatedAt,
 							deleted_at: page.deletedAt,
@@ -154,6 +203,7 @@ export class FakeBlankServer {
 								? [
 										{
 											id: page.id,
+											title: this.title(page.id),
 											role,
 											created_at: page.createdAt,
 											updated_at: page.updatedAt,
@@ -172,6 +222,38 @@ export class FakeBlankServer {
 				if (!role) throw new ApiError(404);
 				return this.doc(this.pages.get(pageId)!, since, role);
 			},
+			...(this.batching
+				? {
+						getDocs: async (requests) => {
+							await this.enter(
+								`${userId} POST docs ${requests.map((entry) => entry.id).join(',')}`
+							);
+							const pages: BatchDoc[] = [];
+							let bytes = 0;
+							for (const entry of requests) {
+								const role = this.roleOf(entry.id, userId);
+								if (!role) {
+									pages.push({ id: entry.id, missing: true });
+									continue;
+								}
+								if (bytes >= this.batchBytes && pages.length > 0) {
+									pages.push({ id: entry.id, deferred: true });
+									continue;
+								}
+								const doc = this.batchDoc(
+									this.pages.get(entry.id)!,
+									role,
+									entry.since_seq,
+									entry.state_vector
+								);
+								if ('update' in doc && doc.update) bytes += (doc.update.length * 3) / 4;
+								pages.push(doc);
+							}
+							this.batchAnswers.push(bytes);
+							return { pages };
+						}
+					}
+				: {}),
 			pushDoc: async (pageId, body: PushBody) => {
 				await this.enter(`${userId} POST doc ${pageId}${body.create ? ' create' : ''}`);
 				{
@@ -195,7 +277,8 @@ export class FakeBlankServer {
 							updatedAt: now,
 							deletedAt: null,
 							log: [],
-							changeSeq: this.tick(userId)
+							changeSeq: this.tick(userId),
+							compactedSeq: 0
 						});
 					}
 				}

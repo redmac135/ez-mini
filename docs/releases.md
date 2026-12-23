@@ -6,6 +6,20 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 `pnpm release:check` fails when the newest section below does not match the code.
 
+## v0.2.17
+
+| Component          | Version                                                   |
+| ------------------ | --------------------------------------------------------- |
+| Apps               | 0.2.17                                                    |
+| API Worker         | 0.2.17                                                    |
+| Sync protocol      | 2 (oldest supported: 1)                                   |
+| Database migration | `20261226000000_blank_page_docs_batch`                    |
+| Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1, ez-distance 1 |
+
+- blank: a device that is far behind, such as an old account signing in again, lists every page at once by its title and fetches the text in a few batch requests (`POST /v1/pages/docs`) instead of one request per page. Each page arrives as one merged update, and a device that holds part of a page downloads only what it lacks. The page on screen is fetched first. A page whose text is still on its way shows as loading and can't be edited until it arrives.
+
+Deploy notes: `20261226000000_blank_page_docs_batch` is expand only (adds `blank.get_page_docs` and a `title` field to both page feeds), so the previous Worker keeps working. Deploy the Worker after it. The app falls back to one request per page if the Worker is older.
+
 ## v0.2.16
 
 | Component          | Version                                                   |
