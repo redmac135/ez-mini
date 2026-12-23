@@ -2,13 +2,17 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
 	EXAMPLE_TEXT,
+	OLD_HELP_NOTE,
+	STARTER_TEXT,
 	parseLine,
 	readText,
 	removePerson,
 	renamePerson,
 	setTie,
-	tidyText
+	tidyText,
+	withoutOldHelpNote
 } from '../src/lib/distance/document.ts';
+import { createPage } from '../src/lib/distance/records.ts';
 import { CLASS_TEXT } from './fixtures.ts';
 
 test('reads each kind of line', () => {
@@ -121,4 +125,22 @@ test('tidy text reads back to the same network', () => {
 		assert.deepEqual(after.groups, before.groups);
 		assert.equal(tidyText(tidy), tidy);
 	}
+});
+
+test('the old note at the top of a page comes off, and nothing else does', () => {
+	const old = `${OLD_HELP_NOTE}\n\nMaya --- Ben\n`;
+	assert.equal(withoutOldHelpNote(old), 'Maya --- Ben\n');
+	assert.equal(withoutOldHelpNote('// my own note\nMaya --- Ben'), '// my own note\nMaya --- Ben');
+	assert.equal(EXAMPLE_TEXT.startsWith('//'), false);
+});
+
+test('a new page starts with lines that show every kind of line and read cleanly', () => {
+	const { net, issues } = readText(STARTER_TEXT);
+	assert.deepEqual(issues, []);
+	assert.deepEqual([...new Set(net.ties.map((t) => t.k))].sort(), [-1, 1, 2, 3, 4]);
+	assert.deepEqual(
+		net.groups.map((g) => g.name),
+		['Family', 'Working']
+	);
+	assert.equal(createPage(null, { name: 'New' }).data.text, STARTER_TEXT);
 });

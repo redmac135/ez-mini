@@ -101,6 +101,7 @@
 		border: 1px solid var(--color-border);
 		border-radius: var(--radius-2);
 		background-color: var(--color-bg);
+		color: var(--color-fg);
 		transition: var(--theme-transition);
 	}
 

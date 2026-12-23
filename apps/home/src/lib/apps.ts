@@ -26,6 +26,11 @@ export const MINI_APPS: readonly MiniApp[] = [
 		name: 'connect',
 		description: 'Keep in touch with the people who matter.',
 		url: 'https://connect.ethanzhao.ca'
+	},
+	{
+		name: 'distance',
+		description: 'A map of who is close to whom.',
+		url: 'https://distance.ethanzhao.ca'
 	}
 ];
 

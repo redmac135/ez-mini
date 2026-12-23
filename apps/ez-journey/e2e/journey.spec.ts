@@ -1,4 +1,5 @@
 import { expect, test, type Page } from 'playwright/test';
+import { expectReadableText } from '../../../e2e-contrast';
 
 test.use({ baseURL: 'http://127.0.0.1:1353' });
 
@@ -511,3 +512,22 @@ test('development demo data loads more timeline pages on scroll', async ({ page 
 	await expect(entryCards).toHaveCount(60);
 	await expect(entryCards.first()).toContainText('I took the longer route home');
 });
+
+for (const scheme of ['dark', 'light'] as const) {
+	test(`the timeline, the Add menu and the writer have readable text in ${scheme} mode`, async ({
+		page
+	}) => {
+		await page.emulateMedia({ colorScheme: scheme });
+		// The first visit saved the browser's theme; forget it so this one follows the scheme.
+		await page.evaluate(() => window.localStorage.removeItem('ez-journey-theme'));
+		await page.reload();
+		await waitForJourney(page);
+		await expect(page.locator('body')).toHaveAttribute('data-theme', scheme);
+		await expectReadableText(page, 'timeline');
+		await page.getByRole('button', { name: 'Add', exact: true }).click();
+		await expectReadableText(page, 'Add menu');
+		await page.getByRole('menuitem', { name: 'Entry' }).click();
+		await expect(page.locator('.entry-editor')).toBeVisible();
+		await expectReadableText(page, 'writer');
+	});
+}
