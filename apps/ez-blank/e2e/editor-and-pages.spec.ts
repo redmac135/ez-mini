@@ -615,7 +615,7 @@ test('on a narrow screen the top bar hides while typing and the count goes under
 	await page.waitForTimeout(600);
 	await page.screenshot({ path: testInfo.outputPath('blank-narrow-sidebar.png') });
 
-	await page.getByRole('button', { name: 'Close pages' }).click();
+	await page.locator('.drawer-toggle').click();
 	await page.mouse.move(300, 10);
 	await page.getByRole('button', { name: 'Open editor settings' }).click();
 	await page.getByRole('button', { name: 'Dark mode' }).click();
