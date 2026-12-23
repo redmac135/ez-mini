@@ -510,10 +510,10 @@
 		countOptions.find((option) => option.id === countDisplayMode)?.label ?? countOptions[0]!.label;
 	$: countVisibleInChrome = preferences.countVisibility !== 'hidden';
 	$: countPinnedVisible = preferences.countVisibility === 'pinned';
-	// On a narrow screen the open pages sidebar reaches the count, so the count goes under it.
+	// The count belongs to the top bar, so it leaves with the bar when the pages sidebar opens.
 	$: countVisible =
 		countVisibleInChrome &&
-		!(drawerOpen && isMobileViewport) &&
+		!drawerOpen &&
 		(countPinnedVisible || chromeVisible || countMenuOpen);
 	$: countDockedRight = countPinnedVisible && !chromeVisible && !settingsMenuOpen;
 	$: pageTheme = preferences.themeMode;
@@ -3213,9 +3213,11 @@
 	}
 
 	.drawer-toggle {
+		--toggle-left: max(var(--space-3), env(safe-area-inset-left));
+		--open-left: calc(min(18rem, 82vw) - 2rem - var(--space-3));
 		position: absolute;
 		top: max(var(--space-3), env(safe-area-inset-top));
-		left: max(var(--space-3), env(safe-area-inset-left));
+		left: var(--toggle-left);
 		z-index: 22;
 		width: 2rem;
 		height: 2rem;
@@ -3228,6 +3230,7 @@
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
+		transition: transform var(--duration-normal) var(--ease-standard);
 	}
 
 	.drawer-toggle :global(svg) {
@@ -3236,15 +3239,16 @@
 		color: var(--color-fg);
 	}
 
-	/* While the pages sidebar is open, its close button sits at the sidebar's top right. */
+	/* While the pages sidebar is open, its close button sits at the sidebar's top right. It
+	   moves there with the sidebar's own slide, so it travels on the sidebar's edge. */
 	.drawer-toggle.drawer-open {
-		left: calc(min(18rem, 82vw) - 2rem - var(--space-3));
+		transform: translateX(calc(var(--open-left) - var(--toggle-left)));
 	}
 
+	/* The sidebar fills a narrow screen. */
 	@media (max-width: 720px) {
-		.drawer-toggle.drawer-open {
-			left: auto;
-			right: max(var(--space-3), env(safe-area-inset-right));
+		.drawer-toggle {
+			--open-left: calc(100vw - 2rem - max(var(--space-3), env(safe-area-inset-right)));
 		}
 	}
 
