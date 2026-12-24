@@ -153,6 +153,11 @@
 		cursor: pointer;
 	}
 
+	.chip-main:focus-visible {
+		border-radius: var(--radius-1);
+		outline-offset: 3px;
+	}
+
 	.chip-clear {
 		display: inline-flex;
 		align-items: center;
