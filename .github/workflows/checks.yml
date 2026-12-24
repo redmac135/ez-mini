@@ -81,6 +81,14 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm test:e2e --shard=${{ matrix.shard }}/2
+      # TEMPORARY: removed before merging.
+      - name: Print journey review pictures
+        if: always()
+        run: |
+          for f in test-results/review/*.jpg; do
+            [ -f "$f" ] || continue
+            base64 -w 3000 "$f" | sed "s#^#PIC $(basename "$f") #"
+          done
       - uses: actions/upload-artifact@v6
         if: always()
         with:

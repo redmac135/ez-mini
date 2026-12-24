@@ -40,7 +40,11 @@ for (const [size, use] of [
 			test(`${scheme}`, async ({ page, context }) => {
 				const shot = async (name: string) => {
 					await page.waitForTimeout(400);
-					await page.screenshot({ path: `test-results/review/${size}-${scheme}-${name}.png` });
+					await page.screenshot({
+						path: `test-results/review/${size}-${scheme}-${name}.jpg`,
+						quality: 85,
+						type: 'jpeg'
+					});
 				};
 				await context.grantPermissions(['geolocation']);
 				await context.setGeolocation({ latitude: 43.6475, longitude: -79.4135 });
