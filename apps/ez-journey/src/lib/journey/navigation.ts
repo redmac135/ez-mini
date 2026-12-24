@@ -8,6 +8,18 @@ export function journeyEntryDateKey(createdAt: string) {
 	return journeyDateKey(new Date(createdAt));
 }
 
+const dayLabelFormat = new Intl.DateTimeFormat(undefined, {
+	weekday: 'short',
+	month: 'long',
+	day: 'numeric',
+	year: 'numeric'
+});
+
+/** The heading of a day (`YYYY-MM-DD`), on the timeline and on the Photos page. */
+export function journeyDayLabel(date: string) {
+	return dayLabelFormat.format(new Date(`${date}T12:00:00`));
+}
+
 export function journeyEntryForDate(entries: StoredJourneyEntry[], date: string) {
 	return entries
 		.filter((entry) => !entry.deletedAt && journeyEntryDateKey(entry.createdAt) === date)
