@@ -106,16 +106,17 @@ try {
 	await request(session + '/element/' + id + '/click', 'POST', {});
 	await request(session + '/element/' + id + '/value', 'POST', { text: sample });
 	await retry(async () => (await storedText()) === sample, 'IndexedDB saves Yjs update');
-	await stop();
-	await start();
+	// WebKit automation sessions are ephemeral. Test a reload within this session;
+	// native-persistence.py independently tests process restarts with normal storage.
+	await request(session + '/refresh', 'POST', {});
 	await retry(
 		async () =>
 			(await execute('return document.querySelector(arguments[0])?.innerText', [selector])) ===
 			sample,
-		'saved note after process restart'
+		'saved note after webview reload'
 	);
 	assert.equal(await storedText(), sample);
-	console.log('Real Tauri WebKitWebView persisted an offline Yjs note across app restarts.');
+	console.log('Real Tauri WebKitWebView saved and restored an offline Yjs note across a reload.');
 } finally {
 	await stop().catch(() => {});
 	driver.kill();
