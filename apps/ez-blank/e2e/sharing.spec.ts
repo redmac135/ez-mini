@@ -774,6 +774,11 @@ test('reloading your own public page opens it as your page, with no notice and n
 	expect(await ownPages(page)).toEqual(before);
 
 	// The address belongs to that page alone: another page drops it, and a reload stays there.
+	// (This fake server knows one page and refuses others, so the new page isn't sent to it.)
+	await page.route(
+		(url) => /\/v1\/pages\/[^/]+\/doc$/.test(url.pathname) && !url.pathname.includes(note.id),
+		(route) => route.abort('internetdisconnected')
+	);
 	await openPages(page);
 	await page.getByRole('button', { name: 'New page' }).click();
 	await expect(page).toHaveURL(/\/$/);
@@ -1091,77 +1096,3 @@ test('recipient can read, gains edit access, and loses the cached page after rev
 	await expect(page.getByRole('button', { name: /Trip plans/ })).toHaveCount(0);
 	expect(server.text(note.id)).toBe('Edited ferry plans');
 });
-
-// TEMP-REVIEW-START: pictures for the pull request, removed before it is ready.
-for (const theme of ['light', 'dark']) {
-	for (const [size, width, height] of [
-		['desktop', 1280, 720],
-		['phone', 390, 760]
-	] as const) {
-		test(`review pictures ${theme} ${size}`, async ({ page }, testInfo) => {
-			test.setTimeout(120_000);
-			await page.setViewportSize({ width, height });
-			await seedAccount(page, true);
-			await mockOwner(page);
-			const shoot = async (name: string) => {
-				await page.evaluate((next) => (document.body.dataset.theme = next), theme);
-				await page.waitForTimeout(500);
-				await page.screenshot({
-					path: testInfo.outputPath(`review-${name}-${theme}-${size}.jpg`),
-					type: 'jpeg',
-					quality: 82
-				});
-			};
-			await page.goto('/');
-			const editor = page.getByRole('textbox', { name: 'Markdown editor' });
-			await expect(editor).toHaveText(note.content, { timeout: 20000 });
-			const dialog = await openShare(page);
-			await page.waitForTimeout(500);
-			await shoot('1-share-home');
-			await shareView(dialog, 'General access');
-			const field = dialog.locator('#page-link-slug');
-			await expect(field).toHaveValue('trip-plans');
-			await field.fill('spring-trip');
-			await expect(dialog.getByText('Available', { exact: true })).toBeVisible();
-			await shoot('2-unsaved-address');
-			await dialog.getByRole('button', { name: 'Save', exact: true }).click();
-			await expect(dialog.getByText('Address saved')).toBeVisible();
-			await dialog.getByRole('radio', { name: 'Public edit', exact: true }).click();
-			await shoot('3-public-edit-warning');
-			await dialog.getByRole('button', { name: 'Allow public edit', exact: true }).click();
-			await expect(dialog.getByRole('radio', { name: 'Public edit', exact: true })).toBeChecked();
-			await shoot('4-public');
-			await dialog.getByRole('button', { name: 'Done' }).click();
-			await expect(page).toHaveURL(/spring-trip$/);
-			await page.reload();
-			await expect(editor).toHaveText(note.content, { timeout: 20000 });
-			await page.waitForTimeout(1500);
-			await shoot('5-after-reload');
-			await page.evaluate(() =>
-				navigator.serviceWorker.dispatchEvent(
-					new MessageEvent('message', { data: { type: 'blank-update-ready' } })
-				)
-			);
-			await shoot('6-update-notice');
-			await page.goto('/');
-			await expect(editor).toHaveText(note.content, { timeout: 20000 });
-			await page.mouse.move(width / 2, 500);
-			const paragraph =
-				'The quick brown fox runs past the lazy dog, over the hill and down to the river.';
-			await editor.fill(Array.from({ length: 9 }, () => paragraph).join('\n'));
-			await shoot('7-vim-off');
-			await page.keyboard.press('Control+s');
-			await expect(page.locator('.toast').first()).toBeVisible();
-			await shoot('8-notice-bar-hidden');
-			await page.mouse.move(width / 2, 20);
-			await page.mouse.move(width / 2, 10);
-			await shoot('9-notice-bar-shown');
-			await page.getByRole('button', { name: 'Open editor settings' }).click();
-			await page.getByRole('menu').getByRole('button', { name: 'Vim mode off' }).click();
-			await page.keyboard.press('Escape');
-			await page.waitForTimeout(6000);
-			await shoot('7-vim-on');
-		});
-	}
-}
-// TEMP-REVIEW-END

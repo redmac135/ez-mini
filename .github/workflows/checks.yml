@@ -47,8 +47,6 @@ jobs:
         run: pnpm release:check
       # check runs svelte-kit sync, which writes the tsconfig files lint reads.
       - run: pnpm check
-      # TEMP-REVIEW: print the formatting changes lint wants. Removed before the PR is ready.
-      - run: pnpm exec prettier --write . > /dev/null; git diff | cat
       - run: pnpm lint
       # Some package suites (@ez/ui's) and the Storybook tests run in Chromium.
       - run: pnpm exec playwright install --with-deps chromium
@@ -83,13 +81,6 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm test:e2e --shard=${{ matrix.shard }}/2
-      # TEMP-REVIEW: print the review pictures. Removed before the PR is ready.
-      - name: Print review pictures
-        if: always()
-        run: |
-          for f in $(find test-results -name 'review-*.jpg' | sort); do
-            echo "REVIEW-SHOT $(basename "$f") $(base64 -w0 "$f")"
-          done
       - uses: actions/upload-artifact@v6
         if: always()
         with:
