@@ -862,7 +862,7 @@
 		toastController.dismiss(id);
 	}
 
-	/** Waiting for a calendar jump to end, to line its day up. */
+	/** Keeps a calendar jump on its day until the photos around it have loaded. */
 	let settlingJump: AbortController | null = null;
 
 	/** Scrolls the page showing now to a day, or to the nearest one before it. */
@@ -875,15 +875,16 @@
 		const settling = (settlingJump = new AbortController());
 		const { signal } = settling;
 		const stop = () => settling.abort();
-		const heading = window.scrollY + target.getBoundingClientRect().top;
-		// Photos on the way load as they come near and push the day down, so once the scroll ends,
-		// go the rest of the way. Scrolling elsewhere or tapping meanwhile leaves the page there.
-		const lineUp = () => {
-			stop();
-			if (Math.abs(window.scrollY - heading) > window.innerHeight) return;
+		// Photos above the day load as they come near and push it down, so for a moment after the
+		// scroll ends, stay with it. Scrolling elsewhere or tapping meanwhile leaves the page there.
+		let place = window.scrollY + target.getBoundingClientRect().top;
+		const growth = new ResizeObserver(() => {
+			if (Math.abs(window.scrollY - place) > window.innerHeight) return stop();
 			target.scrollIntoView({ behavior: 'instant' });
-		};
-		window.addEventListener('scrollend', lineUp, { signal });
+			place = window.scrollY;
+		});
+		signal.addEventListener('abort', () => growth.disconnect());
+		window.addEventListener('scrollend', () => growth.observe(target.parentElement!), { signal });
 		for (const type of ['wheel', 'touchstart', 'pointerdown', 'keydown']) {
 			window.addEventListener(type, stop, { signal, passive: true });
 		}
