@@ -202,6 +202,140 @@ test('a new entry starts with the city you are in', async ({ page, context }) =>
 	await expect(page.getByRole('button', { name: 'Place', exact: true })).toBeVisible();
 });
 
+/** A 1 x 1 PNG. */
+const PNG = Buffer.from(
+	'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==',
+	'base64'
+);
+
+type PromptWindow = Window & {
+	answerPrompt: (allow: boolean) => void;
+	nextRequests: Array<'position' | 'timeout' | 'wait'>;
+	givePosition: () => void;
+};
+
+/**
+ * A browser whose location prompt stays open until the test answers it. Once allowed, each request
+ * takes the next of `requests`: a position, the browser's timeout, or a wait until the test gives
+ * the position.
+ */
+async function holdLocationPrompt(page: Page, requests: PromptWindow['nextRequests'] = []) {
+	await page.addInitScript((planned) => {
+		const view = window as unknown as PromptWindow;
+		let permission: PermissionState = 'prompt';
+		let atPrompt: Array<() => void> = [];
+		let waiting: Array<() => void> = [];
+		view.nextRequests = planned;
+		view.answerPrompt = (allow) => {
+			permission = allow ? 'granted' : 'denied';
+			const requests = atPrompt;
+			atPrompt = [];
+			for (const request of requests) request();
+		};
+		view.givePosition = () => {
+			for (const give of waiting) give();
+			waiting = [];
+		};
+		Object.defineProperty(navigator, 'permissions', {
+			configurable: true,
+			value: { query: async () => ({ state: permission }) }
+		});
+		Object.defineProperty(navigator, 'geolocation', {
+			configurable: true,
+			value: {
+				getCurrentPosition(success: (value: unknown) => void, failure: (error: unknown) => void) {
+					const answer = () => {
+						if (permission === 'denied') return failure({ code: 1, message: 'denied' });
+						const give = () => success({ coords: { latitude: 43.6475, longitude: -79.4135 } });
+						const next = view.nextRequests.shift() ?? 'position';
+						if (next === 'timeout') failure({ code: 3, message: 'timeout' });
+						else if (next === 'wait') waiting.push(give);
+						else give();
+					};
+					if (permission === 'prompt') atPrompt.push(answer);
+					else setTimeout(answer, 0);
+				}
+			}
+		});
+	}, requests);
+	await page.reload();
+	await waitForJourney(page);
+}
+
+const answerPrompt = (page: Page, allow: boolean) =>
+	page.evaluate((allow) => (window as unknown as PromptWindow).answerPrompt(allow), allow);
+const givePosition = (page: Page) =>
+	page.evaluate(() => (window as unknown as PromptWindow).givePosition());
+
+test('allowing location with the entry already open fills in the city', async ({ page }) => {
+	await holdLocationPrompt(page);
+	const editor = await openNewEntry(page);
+	await editor.click();
+	await editor.pressSequentially('Typed before answering');
+	await answerPrompt(page, true);
+	await expect(
+		page.getByRole('button', { name: /^Place: Toronto, where you are now/ })
+	).toBeVisible();
+	await page.getByRole('button', { name: 'Save journal entry' }).click();
+	await expect(page.getByRole('button', { name: /open journal entry/i })).toContainText('Toronto');
+});
+
+test('a first location request that times out is made again', async ({ page }) => {
+	await holdLocationPrompt(page, ['timeout', 'position']);
+	await openNewEntry(page);
+	await answerPrompt(page, true);
+	await expect(
+		page.getByRole('button', { name: /^Place: Toronto, where you are now/ })
+	).toBeVisible();
+});
+
+test('a late location never replaces a place you picked or removed', async ({ page }) => {
+	await holdLocationPrompt(page, ['wait']);
+	await openNewEntry(page);
+	await answerPrompt(page, true);
+	await page.getByRole('button', { name: 'Finding you…' }).click();
+	const picker = page.getByRole('dialog', { name: 'Where was this?' });
+	await picker.getByRole('textbox', { name: 'Search places' }).fill('Harbourfront');
+	await picker.getByRole('textbox', { name: 'Search places' }).press('Enter');
+	const picked = page.getByRole('button', { name: /^Place: Harbourfront/ });
+	await expect(picked).toBeVisible();
+	await page.getByRole('button', { name: 'Remove place' }).click();
+	await givePosition(page);
+	// The picker offers the city once it is known, so by then the answer has been handled.
+	await page.getByRole('button', { name: 'Place', exact: true }).click();
+	await expect(picker.getByRole('button', { name: /^Toronto/ })).toBeVisible();
+	await picker.getByRole('button', { name: 'Close' }).click();
+	await expect(page.getByRole('button', { name: 'Place', exact: true })).toBeVisible();
+});
+
+test('when location is refused the entry says so, and can try again', async ({ page }) => {
+	await holdLocationPrompt(page);
+	await openNewEntry(page);
+	await answerPrompt(page, false);
+	const screen = page.locator('.entry-editor');
+	await expect(screen.getByRole('status')).toHaveText('Your location is off for this browser.');
+	await answerPrompt(page, true);
+	await screen.getByRole('button', { name: 'Try again' }).click();
+	await expect(
+		page.getByRole('button', { name: /^Place: Toronto, where you are now/ })
+	).toBeVisible();
+	await expect(screen.getByRole('status')).toHaveCount(0);
+});
+
+test('a quick photo also fills in the city once location is allowed', async ({ page }) => {
+	await holdLocationPrompt(page, ['timeout', 'position']);
+	const chooserPromise = page.waitForEvent('filechooser');
+	await page.getByRole('button', { name: 'Add', exact: true }).click();
+	await page.getByRole('menuitem', { name: 'Photo' }).click();
+	await (await chooserPromise).setFiles({ name: 'dot.png', mimeType: 'image/png', buffer: PNG });
+	const dialog = page.getByRole('dialog', { name: 'New photo' });
+	await expect(dialog).toBeVisible();
+	await answerPrompt(page, true);
+	await expect(
+		dialog.getByRole('button', { name: /^Place: Toronto, where you are now/ })
+	).toBeVisible();
+});
+
 test('Photo opens the picker with no camera-only capture, then saves a captioned photo', async ({
 	page
 }) => {
@@ -210,12 +344,7 @@ test('Photo opens the picker with no camera-only capture, then saves a captioned
 	await page.getByRole('menuitem', { name: 'Photo' }).click();
 	const chooser = await chooserPromise;
 	expect(await chooser.element().getAttribute('capture')).toBeNull();
-	// A 1 x 1 PNG.
-	const png = Buffer.from(
-		'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==',
-		'base64'
-	);
-	await chooser.setFiles({ name: 'dot.png', mimeType: 'image/png', buffer: png });
+	await chooser.setFiles({ name: 'dot.png', mimeType: 'image/png', buffer: PNG });
 	const dialog = page.getByRole('dialog', { name: 'New photo' });
 	await expect(dialog).toBeVisible();
 	await expect(dialog.getByRole('button', { name: /^For Today/ })).toBeVisible();
