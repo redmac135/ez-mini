@@ -311,6 +311,8 @@ test('a late location never replaces a place you picked or removed', async ({ pa
 });
 
 test('without a location the place just stays empty; Use my location says so', async ({ page }) => {
+	// Narrow enough that a notice in its own place would cover the picker.
+	await page.setViewportSize({ width: 700, height: 700 });
 	await holdLocationPrompt(page);
 	await openNewEntry(page);
 	await expect(page.getByRole('button', { name: 'Finding you…' })).toBeVisible();
@@ -327,10 +329,15 @@ test('without a location the place just stays empty; Use my location says so', a
 	await mine.click();
 	await expect(notice).toBeVisible();
 	await expect(mine).toBeVisible();
+	const bottom = await picker.evaluate((element) => element.getBoundingClientRect().bottom);
+	await expect
+		.poll(() => notice.evaluate((element) => element.getBoundingClientRect().top))
+		.toBeGreaterThan(bottom);
 
 	await answerPrompt(page, true);
 	await mine.click();
 	await expect(picker).toHaveCount(0);
+	await expect(notice).toHaveCount(0);
 	await expect(page.getByRole('button', { name: /^Place: Toronto/ })).toBeVisible();
 });
 

@@ -10,9 +10,10 @@
 	export let onDismiss: (id: number) => void = () => {};
 	/**
 	 * An open menu, in viewport pixels, that notices move clear of: to its left when they fit
-	 * there, otherwise below it. They glide back to their own place once it closes.
+	 * there, otherwise below it. They glide back to their own place once it closes. Give `right`
+	 * for one that may end before the notices begin, such as a window in the middle.
 	 */
-	export let avoid: { left: number; bottom: number } | null = null;
+	export let avoid: { left: number; right?: number; bottom: number } | null = null;
 	/**
 	 * For an app whose top bar hides: true while it is hidden. Notices then sit in the corner the
 	 * bar left, and glide down below it when it shows again.
@@ -35,7 +36,11 @@
 		const left = stack.offsetLeft;
 		const right = left + stack.offsetWidth;
 		const top = stack.offsetTop;
-		if (right <= menu.left - GAP || top >= menu.bottom + GAP) {
+		if (
+			right <= menu.left - GAP ||
+			top >= menu.bottom + GAP ||
+			(menu.right !== undefined && left >= menu.right + GAP)
+		) {
 			shift = '';
 		} else if (menu.left - GAP - stack.offsetWidth >= GAP) {
 			shift = `translateX(${menu.left - GAP - right}px)`;

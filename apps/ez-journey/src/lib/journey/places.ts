@@ -75,8 +75,16 @@ type FoundPosition = { position: Position; problem: null };
 type NoPosition = { position: null; problem: PositionProblem };
 export type PositionResult = FoundPosition | NoPosition;
 
-/** Looks for your city when you ask. `wanted` turns false once the answer has nowhere to go. */
-export type FindMyCity = (wanted: () => boolean) => Promise<EntryPlace | null>;
+export type PickerBounds = { left: number; right: number; bottom: number };
+
+/**
+ * Looks for your city when you ask in the place picker. `wanted` turns false once the answer has
+ * nowhere to go; `bounds` is where the picker is, so a notice can keep clear of it.
+ */
+export type FindMyCity = (picker: {
+	wanted: () => boolean;
+	bounds: () => PickerBounds | null;
+}) => Promise<EntryPlace | null>;
 
 /** The site's own location permission; its state stays current. */
 type SitePermission = { state: PermissionState; onchange: PermissionStatus['onchange'] };

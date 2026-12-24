@@ -56,6 +56,8 @@
 		LOCATE_LIMIT_MS,
 		rememberPlace,
 		type EntryPlace,
+		type FindMyCity,
+		type PickerBounds,
 		type Position,
 		type PositionProblem
 	} from '../lib/journey/places';
@@ -330,16 +332,25 @@
 		unavailable: 'Couldn’t find your location.'
 	};
 
-	/** "Use my location" in the place picker: the same look-up, but you asked, so a failure is said. */
-	async function useMyLocation(wanted: () => boolean) {
+	/** The notice that "Use my location" failed, and the picker it keeps clear of. */
+	let locationNotice = $state<{ id: number; avoid: PickerBounds | null } | null>(null);
+
+	let noticesAvoid = $derived(
+		toastNotices.some(({ id }) => id === locationNotice?.id) ? locationNotice!.avoid : null
+	);
+
+	/** "Use my location" in the place picker: the same look-up, but asked for, so it says when it fails. */
+	const useMyLocation: FindMyCity = async ({ wanted, bounds }) => {
+		if (locationNotice) toastController.dismiss(locationNotice.id);
 		const found = await findCity();
 		if (!found.city && wanted()) {
 			showStatusNotice(
 				found.problem ? LOCATE_PROBLEMS[found.problem] : 'Couldn’t find a city near you.'
 			);
+			locationNotice = { id: toastNotices[0]!.id, avoid: bounds() };
 		}
 		return found.city;
-	}
+	};
 
 	/**
 	 * The page stops scrolling behind an open entry. Where scrollbars take up room, that room is
@@ -1228,7 +1239,7 @@
 	{/if}
 
 	<AccountDialogs controller={account} {syncBusy} />
-	<ToastStack notices={toastNotices} onDismiss={dismissToast} />
+	<ToastStack notices={toastNotices} onDismiss={dismissToast} avoid={noticesAvoid} />
 	{#if discardEntryConfirmationOpen}
 		<ConfirmModal
 			title={entryBeingEdited ? 'Discard changes?' : 'Discard this entry?'}

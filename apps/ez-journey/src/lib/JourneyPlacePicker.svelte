@@ -37,6 +37,7 @@
 	let searchError = $state('');
 	let searching = $state(false);
 	let input = $state<HTMLInputElement>();
+	let panel = $state<HTMLElement>();
 	const recent = readRecentPlaces();
 	const search = placeSearch();
 	let timer: ReturnType<typeof setTimeout> | undefined;
@@ -58,8 +59,13 @@
 	async function useMyLocation() {
 		if (finding) return;
 		finding = true;
+		// Puts a phone's keyboard away, so a notice below this window can be seen.
+		input?.blur();
 		const wanted = () => !closed && query.trim() === '';
-		const found = await onLocate(wanted);
+		const found = await onLocate({
+			wanted,
+			bounds: () => panel?.getBoundingClientRect() ?? null
+		});
 		finding = false;
 		if (found && wanted()) onPick(found);
 	}
@@ -123,7 +129,13 @@
 		if (event.target === event.currentTarget) onClose();
 	}}
 >
-	<div class="picker" role="dialog" aria-modal="true" aria-label="Where was this?">
+	<div
+		bind:this={panel}
+		class="picker"
+		role="dialog"
+		aria-modal="true"
+		aria-label="Where was this?"
+	>
 		<header>
 			<h2>Where was this?</h2>
 			<button type="button" class="close" aria-label="Close" onclick={onClose}>
