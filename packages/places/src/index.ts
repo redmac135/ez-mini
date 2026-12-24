@@ -117,6 +117,25 @@ export function readPlace(value: unknown): Place | null {
 	return { label: label.slice(0, 120), lat, lon, zone };
 }
 
+/** Searches the API's fuller city list. It fails offline. */
+export type CitySearch = (query: string, signal?: AbortSignal) => Promise<Place[]>;
+
+/**
+ * City search through the API, for the towns the list on the device lacks. It needs no account.
+ * `getJson` is a plain GET with no extra headers, so the browser needs no preflight for it.
+ */
+export function createCitySearch(
+	apiUrl: string,
+	getJson: (url: string, signal?: AbortSignal) => Promise<unknown>
+): CitySearch {
+	return async (query, signal) => {
+		const params = new URLSearchParams({ q: query });
+		const body = await getJson(`${apiUrl.replace(/\/$/, '')}/places/cities?${params}`, signal);
+		const { places } = (body ?? {}) as { places?: unknown };
+		return Array.isArray(places) ? places.flatMap((value) => readPlace(value) ?? []) : [];
+	};
+}
+
 /**
  * The place a typed city most likely means: an exact label match, else the biggest city with
  * that name, in that country when one is given ("London, Canada").

@@ -6,7 +6,9 @@ The drawer switches between two pages, Timeline and Photos; Back returns to the 
 
 Use Search to find saved entries across the full journal. The calendar puts one dot under a date for every 200 words in all its entries together, counted for the day an entry is for rather than the day it was written: one dot up to 200 words, two up to 400, three beyond that. Photo captions count as words; a day with only photos has no dot. Browse months and years without changing the selected journal date, then select a day to scroll the page you are on to it. The timeline loads nearby 30-entry pages as you scroll, and date jumps load the selected date with surrounding entries so scrolling can continue in either direction.
 
-A new entry or quick photo starts with the city you are in once location is allowed. The first position can take a while (Windows asks for itself after the browser does), so journey keeps asking for about 20 seconds, shows that it is looking, and says so when none comes. A place you picked or removed is never replaced by a late answer.
+A new entry or quick photo starts with the city you are in once location is allowed. Journey looks for up to 10 seconds, asking again when the browser says no although it is allowed (Windows asks for itself after the browser does). One failure turns off **Automatically set location** in Settings, a switch kept on each device, and says "Automatic location off", so it doesn't try by itself again. Only the switch turns it back on. A place you picked or removed is never replaced by a late answer.
+
+The place picker runs the same look-up with **Use my location**, and says "Failed to get location." when it can't. Typing searches the places you use, then cities: about 7,300 on the device, also offline, and the API's fuller list online, both without an account. Signed in, Google's places join them. The places you use most are counted from the account's own entries, so they follow the account to every device.
 
 When closing an edited saved entry, Journey asks whether to discard unsaved changes. Cancel keeps the draft open; confirming discard closes the editor without changing the saved entry.
 

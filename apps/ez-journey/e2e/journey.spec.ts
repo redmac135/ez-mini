@@ -1,5 +1,5 @@
 import { expect, test, type Page } from 'playwright/test';
-import { expectReadableText } from '../../../e2e-contrast';
+import { expectReadableText, findLowContrastText } from '../../../e2e-contrast';
 
 test.use({ baseURL: 'http://127.0.0.1:1353' });
 
@@ -114,6 +114,12 @@ async function openNewEntry(page: Page) {
 	return screen.getByRole('textbox', { name: 'Markdown editor' });
 }
 
+async function openSettings(page: Page) {
+	await page.getByRole('button', { name: 'Open app menu' }).click();
+	await page.getByRole('menuitem', { name: 'Settings' }).click();
+	await expect(page.getByRole('dialog', { name: 'Settings' })).toBeVisible();
+}
+
 async function writeEntry(page: Page, text: string) {
 	const editor = await openNewEntry(page);
 	await editor.click();
@@ -194,7 +200,7 @@ test('a typed place can be picked, removed and saved', async ({ page }) => {
 		'Harbourfront'
 	);
 
-	// The place is now a recent one, offered first next time.
+	// The place is now one you use, offered next time and found by typing.
 	await openNewEntry(page);
 	await page.getByRole('button', { name: 'Place', exact: true }).click();
 	await expect(
@@ -223,24 +229,25 @@ const PNG = Buffer.from(
 
 type PromptWindow = Window & {
 	answerPrompt: (allow: boolean) => void;
-	nextRequests: Array<'position' | 'timeout' | 'wait'>;
+	nextRequests: Array<'position' | 'unavailable' | 'wait'>;
 	givePosition: () => void;
 };
 
 /**
  * A browser whose location prompt stays open until the test answers it. Once allowed, each request
- * takes the next of `requests`: a position, the browser's timeout, or a wait until the test gives
- * the position.
+ * takes the next of `requests`: a position, no position, or a wait until the test gives it.
  */
 async function holdLocationPrompt(page: Page, requests: PromptWindow['nextRequests'] = []) {
 	await page.addInitScript((planned) => {
 		const view = window as unknown as PromptWindow;
-		let permission: PermissionState = 'prompt';
+		const permission = new EventTarget() as PermissionStatus & { state: PermissionState };
+		Object.assign(permission, { state: 'prompt', onchange: null });
 		let atPrompt: Array<() => void> = [];
 		let waiting: Array<() => void> = [];
 		view.nextRequests = planned;
 		view.answerPrompt = (allow) => {
-			permission = allow ? 'granted' : 'denied';
+			Object.assign(permission, { state: allow ? 'granted' : 'denied' });
+			permission.onchange?.(new Event('change'));
 			const requests = atPrompt;
 			atPrompt = [];
 			for (const request of requests) request();
@@ -251,21 +258,21 @@ async function holdLocationPrompt(page: Page, requests: PromptWindow['nextReques
 		};
 		Object.defineProperty(navigator, 'permissions', {
 			configurable: true,
-			value: { query: async () => ({ state: permission }) }
+			value: { query: async () => permission }
 		});
 		Object.defineProperty(navigator, 'geolocation', {
 			configurable: true,
 			value: {
 				getCurrentPosition(success: (value: unknown) => void, failure: (error: unknown) => void) {
 					const answer = () => {
-						if (permission === 'denied') return failure({ code: 1, message: 'denied' });
+						if (permission.state === 'denied') return failure({ code: 1, message: 'denied' });
 						const give = () => success({ coords: { latitude: 43.6475, longitude: -79.4135 } });
 						const next = view.nextRequests.shift() ?? 'position';
-						if (next === 'timeout') failure({ code: 3, message: 'timeout' });
+						if (next === 'unavailable') failure({ code: 2, message: 'unavailable' });
 						else if (next === 'wait') waiting.push(give);
 						else give();
 					};
-					if (permission === 'prompt') atPrompt.push(answer);
+					if (permission.state === 'prompt') atPrompt.push(answer);
 					else setTimeout(answer, 0);
 				}
 			}
@@ -294,8 +301,8 @@ test('allowing location with the entry already open fills in the city', async ({
 	await expect(page.getByRole('button', { name: /open journal entry/i })).toContainText('Toronto');
 });
 
-test('a first location request that times out is made again', async ({ page }) => {
-	await holdLocationPrompt(page, ['timeout', 'position']);
+test('a first location request that fails is made again', async ({ page }) => {
+	await holdLocationPrompt(page, ['unavailable', 'position']);
 	await openNewEntry(page);
 	await answerPrompt(page, true);
 	await expect(
@@ -315,29 +322,174 @@ test('a late location never replaces a place you picked or removed', async ({ pa
 	await expect(picked).toBeVisible();
 	await page.getByRole('button', { name: 'Remove place' }).click();
 	await givePosition(page);
-	// The picker offers the city once it is known, so by then the answer has been handled.
+	// The picker names the city once it is known, so by then the answer has been handled.
 	await page.getByRole('button', { name: 'Place', exact: true }).click();
-	await expect(picker.getByRole('button', { name: /^Toronto/ })).toBeVisible();
+	await expect(picker.getByRole('button', { name: /Use my location\s+Toronto/ })).toBeVisible();
 	await picker.getByRole('button', { name: 'Close' }).click();
 	await expect(page.getByRole('button', { name: 'Place', exact: true })).toBeVisible();
 });
 
-test('when location is refused the entry says so, and can try again', async ({ page }) => {
+test('one failure turns the automatic location off until the switch turns it on', async ({
+	page
+}) => {
 	await holdLocationPrompt(page);
 	await openNewEntry(page);
+	await expect(page.getByRole('button', { name: 'Finding you…' })).toBeVisible();
 	await answerPrompt(page, false);
-	const screen = page.locator('.entry-editor');
-	await expect(screen.getByRole('status')).toHaveText('Your location is off for this browser.');
+	const chip = page.getByRole('button', { name: 'Place', exact: true });
+	await expect(chip).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Automatic location off' })).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Failed to get location.' })).toHaveCount(0);
+
+	// Also after a reload, a new entry doesn't look again: here the prompt is open once more, so
+	// looking would show.
+	await page.reload();
+	await waitForJourney(page);
+	await openNewEntry(page);
+	await page.waitForTimeout(700);
+	await expect(chip).toBeVisible();
+	await page.getByRole('button', { name: 'Close new entry' }).click();
+	await expect(page.locator('.entry-editor')).toHaveCount(0);
+
+	const setting = page.getByRole('switch', { name: 'Automatically set location' });
+	await openSettings(page);
+	await expect(setting).not.toBeChecked();
+	await setting.check();
+	await page.getByRole('button', { name: 'Done' }).click();
+	await openNewEntry(page);
 	await answerPrompt(page, true);
-	await screen.getByRole('button', { name: 'Try again' }).click();
-	await expect(
-		page.getByRole('button', { name: /^Place: Toronto, where you are now/ })
-	).toBeVisible();
-	await expect(screen.getByRole('status')).toHaveCount(0);
+	await expect(page.getByRole('button', { name: /^Place: Toronto/ })).toBeVisible();
+});
+
+test('Use my location says when it fails, and picks the city when it works', async ({ page }) => {
+	await page.evaluate(() => localStorage.setItem('ez-journey-auto-location', 'off'));
+	await holdLocationPrompt(page);
+	await openNewEntry(page);
+	await page.getByRole('button', { name: 'Place', exact: true }).click();
+	const picker = page.getByRole('dialog', { name: 'Where was this?' });
+	const mine = picker.getByRole('button', { name: 'Use my location' });
+	await mine.click();
+	await expect(picker.getByRole('button', { name: 'Finding you…' })).toBeVisible();
+	await answerPrompt(page, false);
+	await expect(page.getByRole('button', { name: 'Failed to get location.' })).toBeVisible();
+	await expect(mine).toBeVisible();
+
+	await answerPrompt(page, true);
+	await mine.click();
+	await expect(picker).toHaveCount(0);
+	await expect(page.getByRole('button', { name: /^Place: Toronto/ })).toBeVisible();
+
+	// It works, and still leaves the automatic location off.
+	expect(await page.evaluate(() => localStorage.getItem('ez-journey-auto-location'))).toBe('off');
+});
+
+test('signed out, the picker finds cities on the device and more from the API', async ({
+	page
+}) => {
+	const town = { label: 'Mississauga, Canada', lat: 43.58, lon: -79.65, zone: 'America/Toronto' };
+	await page.route('**/places/cities?**', (route) => {
+		const query = new URL(route.request().url()).searchParams.get('q') ?? '';
+		return query.startsWith('Missi') ? route.fulfill({ json: { places: [town] } }) : route.abort();
+	});
+	await openNewEntry(page);
+	await page.getByRole('button', { name: 'Place', exact: true }).click();
+	const picker = page.getByRole('dialog', { name: 'Where was this?' });
+	await expect(picker).toContainText('Sign in for more specific locations.');
+	const search = picker.getByRole('textbox', { name: 'Search places' });
+	await search.fill('Lisb');
+	await expect(picker.getByRole('button', { name: /^Lisbon\s+Portugal$/ })).toBeVisible();
+	await search.fill('Missi');
+	await picker.getByRole('button', { name: /^Mississauga\s+Canada$/ }).click();
+	await expect(page.getByRole('button', { name: /^Place: Mississauga/ })).toBeVisible();
+});
+
+/** Opens the place picker signed in, where Google's places join the cities. */
+async function openPickerSignedIn(page: Page) {
+	const user = {
+		sessionId: 'session-a',
+		userId: 'user-a',
+		email: 'journey@example.com',
+		username: 'journey-user',
+		createdAt: 1,
+		lastUsedAt: 1,
+		active: true
+	};
+	const answers: Record<string, unknown> = {
+		'/auth/session': { activeSession: user, sessions: [user] },
+		'/journey/entries': { entries: [], nextCursor: null },
+		'/places/cities': { places: [{ label: 'Toronto, Canada', lat: 43.7, lon: -79.4, zone: null }] },
+		'/places/autocomplete': {
+			suggestions: [
+				{ placeId: 'city', name: 'Toronto', detail: 'ON, Canada' },
+				{ placeId: 'zoo', name: 'Toronto Zoo', detail: 'Meadowvale Road, Toronto, ON, Canada' }
+			]
+		}
+	};
+	await page.route('**/v1/**', (route) => {
+		const { pathname } = new URL(route.request().url());
+		const path = Object.keys(answers).find((end) => pathname.endsWith(end));
+		return route.fulfill({ json: path ? answers[path] : {} });
+	});
+	await page.evaluate(() => localStorage.setItem('ez-journey-auto-location', 'off'));
+	await page.reload();
+	await waitForJourney(page);
+	await openNewEntry(page);
+	const picker = page.getByRole('dialog', { name: 'Where was this?' });
+	const search = picker.getByRole('textbox', { name: 'Search places' });
+	// The picker reads whether you are signed in as it opens, so open it until the account is there.
+	await expect(async () => {
+		if (await picker.isVisible()) await picker.getByRole('button', { name: 'Close' }).click();
+		await page.getByRole('button', { name: 'Place', exact: true }).click();
+		await expect(search).toHaveAttribute('placeholder', 'Search places', { timeout: 500 });
+	}).toPass();
+	return { picker, search };
+}
+
+for (const scheme of ['light', 'dark'] as const) {
+	test(`results name their sources, readably and with no link, in ${scheme} mode`, async ({
+		page
+	}) => {
+		await page.evaluate((scheme) => localStorage.setItem('ez-journey-theme', scheme), scheme);
+		const { picker, search } = await openPickerSignedIn(page);
+		await expect(picker).not.toContainText('Google Maps');
+		await search.fill('Toronto');
+		await expect(picker.getByRole('button', { name: /^Toronto Zoo/ })).toBeVisible();
+		// The city is on both lists and shows once.
+		await expect(
+			picker.getByRole('button', { name: /^Toronto\s+(Canada|ON, Canada)$/ })
+		).toHaveCount(1);
+		await expect(picker.getByText('cities by GeoNames')).toBeVisible();
+		const google = picker.getByText('locations by Google Maps');
+		await expect(google).toBeVisible();
+		await expect(picker.getByRole('link')).toHaveCount(0);
+		const size = await google.evaluate((element) => parseFloat(getComputedStyle(element).fontSize));
+		expect(size).toBeGreaterThanOrEqual(12);
+		const faint = await findLowContrastText(page, 4.5);
+		expect(faint.filter(({ text }) => /GeoNames|Google Maps|locations by/.test(text))).toEqual([]);
+	});
+}
+
+test('typing a place calls off Use my location', async ({ page }) => {
+	await holdLocationPrompt(page, ['unavailable', 'wait']);
+	await openNewEntry(page);
+	await answerPrompt(page, true);
+	await page.getByRole('button', { name: /^(Place|Finding you…)$/ }).click();
+	const picker = page.getByRole('dialog', { name: 'Where was this?' });
+	await picker.getByRole('button', { name: 'Use my location' }).click();
+	await expect(picker.getByRole('button', { name: 'Finding you…' })).toBeVisible();
+	// The second request, made a second after the first one failed, is the one that waits.
+	await expect
+		.poll(() => page.evaluate(() => (window as unknown as PromptWindow).nextRequests.length))
+		.toBe(0);
+	const search = picker.getByRole('textbox', { name: 'Search places' });
+	await search.fill('Harbourfront');
+	await givePosition(page);
+	await search.press('Enter');
+	await expect(page.getByRole('button', { name: /^Place: Harbourfront/ })).toBeVisible();
 });
 
 test('a quick photo also fills in the city once location is allowed', async ({ page }) => {
-	await holdLocationPrompt(page, ['timeout', 'position']);
+	await holdLocationPrompt(page, ['unavailable', 'position']);
 	const chooserPromise = page.waitForEvent('filechooser');
 	await page.getByRole('button', { name: 'Add', exact: true }).click();
 	await page.getByRole('menuitem', { name: 'Photo' }).click();

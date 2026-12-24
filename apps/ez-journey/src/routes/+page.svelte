@@ -51,11 +51,14 @@
 	} from '../lib/journey/life-log-store';
 	import { onThisDay } from '../lib/journey/memories';
 	import {
+		commonPlaces,
 		currentCity,
 		currentPosition,
-		rememberPlace,
+		LOCATE_LIMIT_MS,
+		readAutoLocation,
+		writeAutoLocation,
 		type EntryPlace,
-		type LocateStatus,
+		type FindMyCity,
 		type Position
 	} from '../lib/journey/places';
 	import JourneyEntryEditor from '../lib/JourneyEntryEditor.svelte';
@@ -165,8 +168,9 @@
 	let city = $state<EntryPlace | null>(null);
 	/** Bumps each time a screen opens, so a slow location answer can't fill a later one. */
 	let placeRequest = 0;
-	/** How finding you is going, for the place chip. */
-	let locateStatus = $state<LocateStatus>('idle');
+	/** Looking for where you are, long enough for the place chip to show it. */
+	let locating = $state(false);
+	let autoLocation = $state(readAutoLocation());
 	let discardEntryConfirmationOpen = $state(false);
 	let menuOpen = $state(false);
 	let calendarOpen = $state(false);
@@ -228,6 +232,7 @@
 			now
 		)
 	);
+	let usedPlaces = $derived(commonPlaces(savedEntries.filter((entry) => !entry.deletedAt)));
 	let todayHabits = $derived.by(() => {
 		if (!lifeLog) return [];
 		const counts = new Map(
@@ -322,23 +327,52 @@
 		window.localStorage.setItem('ez-journey-theme', theme);
 	}
 
-	/** Fills in the city you're in, unless a place was picked or removed meanwhile. */
+	/** The city you're in, or null when it can't be found. */
+	async function findCity() {
+		const found = await currentPosition();
+		const foundCity = await currentCity(found);
+		position = found;
+		city = foundCity;
+		return foundCity;
+	}
+
+	/**
+	 * Fills in the city you're in, unless a place was picked or removed meanwhile. One failure and
+	 * it doesn't try by itself again on this device; only the switch in Settings turns it back on.
+	 */
 	async function locate(apply: (place: EntryPlace) => void) {
 		const request = ++placeRequest;
-		locateStatus = 'idle';
-		// Usually there in a moment; only a longer wait is worth showing.
-		const waiting = setTimeout(() => {
-			if (request === placeRequest) locateStatus = 'finding';
-		}, 400);
-		const found = await currentPosition();
-		const foundCity = await currentCity(found.position);
-		clearTimeout(waiting);
-		if (request !== placeRequest) return;
-		position = found.position;
-		city = foundCity;
-		locateStatus = found.problem ?? (foundCity ? 'idle' : 'no-city');
-		if (foundCity) apply(foundCity);
+		locating = false;
+		if (!autoLocation) return;
+		const show = (looking: boolean) => {
+			if (request === placeRequest) locating = looking;
+		};
+		// Usually there in a moment; only a longer wait is worth showing, and not for ever while
+		// the browser's prompt goes unanswered. That is no failure yet.
+		const started = setTimeout(() => show(true), 400);
+		const stopped = setTimeout(() => show(false), LOCATE_LIMIT_MS);
+		const found = await findCity();
+		clearTimeout(started);
+		clearTimeout(stopped);
+		show(false);
+		if (!found && autoLocation) {
+			setAutoLocation(false);
+			showStatusNotice('Automatic location off');
+		}
+		if (request === placeRequest && found) apply(found);
 	}
+
+	function setAutoLocation(on: boolean) {
+		autoLocation = on;
+		writeAutoLocation(on);
+	}
+
+	/** "Use my location" in the place picker: the same look-up, but asked for, so it says when it fails. */
+	const useMyLocation: FindMyCity = async (wanted) => {
+		const found = await findCity();
+		if (!found && wanted()) showStatusNotice('Failed to get location.');
+		return found;
+	};
 
 	/**
 	 * The page stops scrolling behind an open entry. Where scrollbars take up room, that room is
@@ -374,14 +408,6 @@
 		drawerOpen = false;
 		calendarOpen = false;
 		searchOpen = false;
-		locateEntry();
-	}
-
-	let entryPlaceTouched = $state(false);
-
-	/** Starts a new entry at the city you're in. */
-	function locateEntry() {
-		entryPlaceTouched = false;
 		void locate((place) => {
 			if (screenOpen && !entryBeingEdited && entryPlace === null && !entryPlaceTouched) {
 				entryPlace = place;
@@ -389,6 +415,8 @@
 			}
 		});
 	}
+
+	let entryPlaceTouched = $state(false);
 
 	function changeEntryPlace(next: EntryPlace | null) {
 		entryPlaceTouched = true;
@@ -419,15 +447,6 @@
 		quickPlace = null;
 		quickPlaceAuto = false;
 		quickPhotoFile = file;
-		locateQuickPhoto();
-	}
-
-	let quickPlaceTouched = $state(false);
-
-	/** Starts a quick photo at the city you're in. */
-	function locateQuickPhoto() {
-		const file = quickPhotoFile;
-		quickPlaceTouched = false;
 		void locate((place) => {
 			if (quickPhotoFile === file && quickPlace === null && !quickPlaceTouched) {
 				quickPlace = place;
@@ -435,6 +454,8 @@
 			}
 		});
 	}
+
+	let quickPlaceTouched = $state(false);
 
 	async function saveQuickPhoto(details: { caption: string; createdAt: Date; timeSet: boolean }) {
 		const file = quickPhotoFile;
@@ -458,7 +479,6 @@
 				lastRemoteChangeAt: null
 			};
 			await JourneyStorage.saveEntries([entry]);
-			if (place && !quickPlaceAuto) rememberPlace(place);
 			submittedEntries = [entry, ...submittedEntries].sort(
 				(a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)
 			);
@@ -604,7 +624,6 @@
 			}
 			await JourneyStorage.saveEntries([saved]);
 			binDroppedPhotos(before, text);
-			if (place && !entryPlaceAuto) rememberPlace(place);
 			submittedEntries = [saved, ...submittedEntries.filter((entry) => entry.id !== saved.id)].sort(
 				(a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)
 			);
@@ -1188,8 +1207,9 @@
 				placeAuto={quickPlaceAuto}
 				{position}
 				{city}
-				locateStatus={quickPlaceTouched ? 'idle' : locateStatus}
-				onLocate={locateQuickPhoto}
+				common={usedPlaces}
+				locating={locating && !quickPlaceTouched}
+				onLocate={useMyLocation}
 				busy={quickPhotoBusy}
 				error={quickPhotoError}
 				onPlaceChange={(next) => {
@@ -1209,7 +1229,9 @@
 				sources={timelineSources}
 				habits={lifeLog ? habitChoices(lifeLog.habits) : []}
 				signedIn={Boolean(accountState.user)}
+				{autoLocation}
 				onChange={updateTimelineSources}
+				onAutoLocation={setAutoLocation}
 				onClose={() => (sourcesOpen = false)}
 			/>
 		{/if}
@@ -1227,8 +1249,9 @@
 			placeAuto={entryPlaceAuto}
 			{position}
 			{city}
-			locateStatus={entryBeingEdited || entryPlaceTouched ? 'idle' : locateStatus}
-			onLocate={locateEntry}
+			common={usedPlaces}
+			locating={locating && !entryBeingEdited && !entryPlaceTouched}
+			onLocate={useMyLocation}
 			closing={entryEditorClosing}
 			saving={entrySaving}
 			saveError={entrySaveError}

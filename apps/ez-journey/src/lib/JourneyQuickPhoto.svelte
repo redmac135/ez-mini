@@ -7,7 +7,7 @@
 	import JourneyTimeChip from './JourneyTimeChip.svelte';
 	import { atTime, timeOfDay, timeOnDay } from './journey/entry-time';
 	import { journeyDateKey } from './journey/navigation';
-	import type { EntryPlace, LocateStatus, Position } from './journey/places';
+	import type { EntryPlace, FindMyCity, Position } from './journey/places';
 
 	/**
 	 * A photo with a caption, saved as its own entry. It goes on the day and time the camera
@@ -20,11 +20,12 @@
 		placeAuto = false,
 		position = null,
 		city = null,
-		locateStatus = 'idle',
+		common = [],
+		locating = false,
 		busy = false,
 		error = '',
 		onPlaceChange = () => {},
-		onLocate = () => {},
+		onLocate = async () => null,
 		onSave = () => {},
 		onCancel = () => {}
 	}: {
@@ -34,13 +35,15 @@
 		placeAuto?: boolean;
 		position?: Position | null;
 		city?: EntryPlace | null;
-		/** How finding where you are is going, shown while there is no place. */
-		locateStatus?: LocateStatus;
+		/** The places you write about most, offered in the picker. */
+		common?: EntryPlace[];
+		/** Looking for where you are, to fill the place in. */
+		locating?: boolean;
 		busy?: boolean;
 		error?: string;
 		onPlaceChange?: (place: EntryPlace | null) => void;
-		/** Looks for where you are again. */
-		onLocate?: () => void;
+		/** "Use my location" in the place picker. */
+		onLocate?: FindMyCity;
 		/** `createdAt` is when the photo was taken, or now, moved to the day and time picked. */
 		onSave?: (details: { caption: string; createdAt: Date; timeSet: boolean }) => void;
 		onCancel?: () => void;
@@ -119,7 +122,8 @@
 				auto={placeAuto}
 				{position}
 				{city}
-				{locateStatus}
+				{common}
+				{locating}
 				{onLocate}
 				onChange={onPlaceChange}
 			/>
