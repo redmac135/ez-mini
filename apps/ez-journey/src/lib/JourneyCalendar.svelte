@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { Icon } from '@ez/ui';
 	import type { JourneyEntry } from './journey';
+	import { dotsByDay } from './journey/activity';
 	import { calendarYears, journeyDateKey, moveCalendarDate } from './journey/navigation';
 	let {
 		selectedDate,
@@ -39,11 +40,13 @@
 			return { date, current: date.getMonth() === shown.getMonth() };
 		});
 	});
-	const entryDays = $derived(
-		new Set(entries.map((entry) => journeyDateKey(new Date(entry.createdAt))))
-	);
+	const dots = $derived(dotsByDay(entries));
 	function key(date: Date) {
 		return journeyDateKey(date);
+	}
+	/** One item per dot under a day. */
+	function dotsFor(date: Date) {
+		return Array.from({ length: dots.get(key(date)) ?? 0 }, (_, index) => index);
 	}
 	function move(amount: number) {
 		shown = moveCalendarDate(shown, view, amount);
@@ -88,7 +91,9 @@
 						class:today={key(item.date) === journeyDateKey(new Date())}
 						aria-label={key(item.date)}
 						onclick={() => onSelect(key(item.date))}
-						>{item.date.getDate()}{#if entryDays.has(key(item.date))}<i></i>{/if}</button
+						>{item.date.getDate()}<span class="dots" aria-hidden="true"
+							>{#each dotsFor(item.date) as dot (dot)}<i></i>{/each}</span
+						></button
 					>{/each}
 			</div>
 		{:else if view === 'month'}<div class="grid months">
@@ -176,8 +181,7 @@
 		padding: 0.4rem;
 	}
 	.grid button {
-		height: 2.15rem;
-		position: relative;
+		height: 2.4rem;
 	}
 	.grid button:hover {
 		background: color-mix(in srgb, var(--color-fg) 8%, transparent);
@@ -193,15 +197,19 @@
 	.grid .today:not(.selected) {
 		outline: 1px solid var(--color-fg);
 	}
-	.grid i {
-		position: absolute;
-		bottom: 3px;
-		left: 50%;
-		width: 3px;
-		height: 3px;
+	/* Always there, so a day's number sits at the same height with or without dots. */
+	.dots {
+		display: flex;
+		justify-content: center;
+		gap: 2px;
+		height: 4px;
+		margin-top: 2px;
+	}
+	.dots i {
+		width: 4px;
+		height: 4px;
 		border-radius: 50%;
 		background: currentColor;
-		transform: translateX(-50%);
 	}
 	.months {
 		grid-template-columns: repeat(3, 1fr);
@@ -235,7 +243,7 @@
 			animation: sheet 180ms ease-out;
 		}
 		.grid button {
-			height: 2.7rem;
+			height: 2.9rem;
 		}
 		@keyframes sheet {
 			from {

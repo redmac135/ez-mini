@@ -36,7 +36,6 @@
 </script>
 
 <Modal title="Settings" {onClose}>
-	<p class="sources-note">Pick what shows on your timeline.</p>
 	{#if !signedIn}
 		<p class="sources-note">Sign in to see what you log in connect and repeat here.</p>
 	{/if}
@@ -66,7 +65,6 @@
 	{:else}
 		<p class="sources-note">No habits yet.</p>
 	{/each}
-	<p class="sources-note">Turning one off only hides it here. It stays in connect or repeat.</p>
 	<svelte:fragment slot="actions">
 		<Button variant="primary" onclick={onClose}>Done</Button>
 	</svelte:fragment>

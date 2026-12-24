@@ -4,8 +4,9 @@ import { expectReadableText } from '../../../e2e-contrast';
 test.use({ baseURL: 'http://127.0.0.1:1353' });
 
 // Intent: journey has one way to add something, the Add button, with Entry and Photo. Entries are
-// written on a full screen with its own scroller; only the timeline page scrolls as a whole; the
-// calendar only moves the timeline.
+// written on a full screen with its own scroller. The timeline and Photos are pages the drawer
+// switches between; each scrolls as a whole under a top bar that stays, with the date stuck to it;
+// the calendar only moves the page that is open.
 
 /**
  * The page is prerendered, so the Add button shows before the app has started. Wait for the app
@@ -21,6 +22,33 @@ async function waitForJourney(page: Page) {
 			)
 		)
 		.toBe(true);
+}
+
+/** Writes signed-out entries straight into the app's store; reload to see them. */
+async function putEntries(page: Page, entries: { id: string; text: string; createdAt: string }[]) {
+	await page.evaluate(async (entries) => {
+		const db = await new Promise<IDBDatabase>((resolve, reject) => {
+			const request = indexedDB.open('journey', 3);
+			request.onsuccess = () => resolve(request.result);
+			request.onerror = () => reject(request.error);
+		});
+		const tx = db.transaction('entries', 'readwrite');
+		for (const entry of entries) {
+			tx.objectStore('entries').put({
+				...entry,
+				userId: 'anonymous',
+				updatedAt: entry.createdAt,
+				deletedAt: null,
+				lastSyncedAt: null,
+				lastRemoteChangeAt: null
+			});
+		}
+		await new Promise<void>((resolve, reject) => {
+			tx.oncomplete = () => resolve();
+			tx.onerror = () => reject(tx.error);
+		});
+		db.close();
+	}, entries);
 }
 
 async function startWithAnonymousEntry(page: import('playwright/test').Page) {
@@ -58,29 +86,13 @@ async function startWithAnonymousEntry(page: import('playwright/test').Page) {
 
 	await page.goto('/');
 	await waitForJourney(page);
-	await page.evaluate(async () => {
-		const db = await new Promise<IDBDatabase>((resolve, reject) => {
-			const request = indexedDB.open('journey', 3);
-			request.onsuccess = () => resolve(request.result);
-			request.onerror = () => reject(request.error);
-		});
-		const tx = db.transaction('entries', 'readwrite');
-		tx.objectStore('entries').put({
+	await putEntries(page, [
+		{
 			id: 'offline-before-login',
-			userId: 'anonymous',
 			text: 'Saved before signing in',
-			createdAt: '2026-10-14T12:00:00.000Z',
-			updatedAt: '2026-10-14T12:00:00.000Z',
-			deletedAt: null,
-			lastSyncedAt: null,
-			lastRemoteChangeAt: null
-		});
-		await new Promise<void>((resolve, reject) => {
-			tx.oncomplete = () => resolve();
-			tx.onerror = () => reject(tx.error);
-		});
-		db.close();
-	});
+			createdAt: '2026-10-14T12:00:00.000Z'
+		}
+	]);
 	authenticated = true;
 	await page.reload();
 	await waitForJourney(page);
@@ -121,7 +133,8 @@ async function localDateAtOffset(page: import('playwright/test').Page, offset: n
 test('Add offers Entry and Photo, and Entry opens the writer for today', async ({ page }) => {
 	await page.getByRole('button', { name: 'Add', exact: true }).click();
 	const menu = page.getByRole('menu', { name: 'Add' });
-	await expect(menu.getByRole('menuitem')).toHaveText(['Entry', 'Photo']);
+	// Entry is used most, so it is the one next to the button.
+	await expect(menu.getByRole('menuitem')).toHaveText(['Photo', 'Entry']);
 	await page.getByRole('menuitem', { name: 'Entry' }).click();
 	const editor = page.locator('.entry-editor').getByRole('textbox', { name: 'Markdown editor' });
 	await expect(editor).toBeFocused();
@@ -632,25 +645,76 @@ test('distant calendar jumps can load continuously toward newer entries', async 
 	await expect(entryCards).toHaveCount(90);
 });
 
-test('the whole page scrolls, top bar included, and stays inside the viewport', async ({
-	page
-}) => {
-	await page.setViewportSize({ width: 1280, height: 800 });
-	await page.goto('/?demo=journey');
-	await expect(page.getByRole('button', { name: /open journal entry/i })).toHaveCount(30);
-	await expect
-		.poll(() => page.evaluate(() => document.documentElement.scrollHeight > window.innerHeight))
-		.toBe(true);
-	const before = (await page.getByRole('button', { name: 'Open calendar' }).boundingBox())!.y;
-	await page.evaluate(() => window.scrollTo(0, 400));
-	await expect
-		.poll(async () => (await page.getByRole('button', { name: 'Open calendar' }).boundingBox())!.y)
-		.toBeLessThan(before - 300);
-	await expect
-		.poll(() => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth))
-		.toBeLessThanOrEqual(0);
-	await expect(page.getByRole('button', { name: 'Add', exact: true })).toBeInViewport();
-});
+/** One photo entry a day, newest first; the photos themselves aren't on the device. */
+async function photoDays(page: Page, count: number) {
+	const days = await Promise.all(
+		Array.from({ length: count }, (_, index) => localDateAtOffset(page, -index))
+	);
+	await putEntries(
+		page,
+		days.map((day, index) => ({
+			id: `photo-day-${index}`,
+			text: `![Photo ${index}](photo:${String(index).padStart(20, 'a')})`,
+			createdAt: new Date(`${day}T12:00:00`).toISOString()
+		}))
+	);
+	await page.reload();
+	await waitForJourney(page);
+	// Their boxes settle once each photo is known to be missing.
+	await expect(page.locator('.timeline .photo.missing')).toHaveCount(count);
+	return days;
+}
+
+async function openPage(page: Page, name: 'Timeline' | 'Photos') {
+	await page.getByRole('button', { name: 'Open pages' }).click();
+	await page
+		.getByRole('complementary', { name: 'Pages' })
+		.getByRole('button', { name, exact: true })
+		.click();
+}
+
+for (const width of [1440, 390]) {
+	test(`the top bar stays while a page scrolls, with the date stuck under it, at ${width}px`, async ({
+		page
+	}) => {
+		await page.setViewportSize({ width, height: 800 });
+		await photoDays(page, 20);
+		const bar = page.locator('.navbar-shell');
+		for (const name of ['Timeline', 'Photos'] as const) {
+			await openPage(page, name);
+			const day = page.locator(
+				name === 'Photos' ? '.gallery [data-date]' : '.timeline [data-date]'
+			);
+			await expect(day).toHaveCount(20);
+			const group = day.nth(9);
+			const heading = group.locator('h2');
+			const barBox = (await bar.boundingBox())!;
+			expect(barBox.y).toBe(0);
+			// Into the middle of a day, where its date would have scrolled away.
+			await group.evaluate((element, barHeight) => {
+				window.scrollTo(0, element.getBoundingClientRect().top + window.scrollY - barHeight + 45);
+			}, barBox.height);
+			await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(300);
+			expect((await bar.boundingBox())!.y).toBe(0);
+			await expect
+				.poll(async () => Math.abs((await heading.boundingBox())!.y - barBox.height))
+				.toBeLessThanOrEqual(1.5);
+			// Solid, so nothing scrolls past behind the buttons.
+			await expect(bar).toHaveCSS('background-color', /^rgb\(/);
+			await expect
+				.poll(() => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth))
+				.toBeLessThanOrEqual(0);
+			await expect(page.getByRole('button', { name: 'Add', exact: true })).toBeInViewport();
+			// Still usable from here.
+			await page.getByRole('button', { name: 'Search Journey entries' }).click();
+			await expect(page.getByRole('textbox', { name: 'Search Journey entries' })).toBeFocused();
+			await page.keyboard.press('Escape');
+			await page.getByRole('button', { name: 'Open app menu' }).click();
+			await expect(page.getByRole('menuitem', { name: 'Settings' })).toBeInViewport();
+			await page.keyboard.press('Escape');
+		}
+	});
+}
 
 test('backing out of a changed journal entry asks before discarding edits', async ({ page }) => {
 	await writeEntry(page, 'A saved moment');
@@ -708,20 +772,13 @@ test('development demo data loads more timeline pages on scroll', async ({ page 
 	await expect(entryCards.first()).toContainText('I took the longer route home');
 });
 
-test.describe('the photos drawer on a phone', () => {
-	test.use({ viewport: { width: 390, height: 844 } });
-
-	test('stays in the page and slides open and shut, closing on the scrim or Escape', async ({
+for (const width of [1440, 390]) {
+	test(`the drawer slides open and shut, closing on its button, the scrim or Escape, at ${width}px`, async ({
 		page
 	}) => {
-		await page.goto('/');
-		await waitForJourney(page);
-		const drawer = page.getByRole('complementary', {
-			name: 'Photos',
-			exact: true,
-			includeHidden: true
-		});
-		const scrim = page.getByRole('button', { name: 'Close photos', includeHidden: true });
+		await page.setViewportSize({ width, height: 844 });
+		const drawer = page.getByRole('complementary', { name: 'Pages', includeHidden: true });
+		const scrim = page.locator('.sidebar-scrim');
 		// Closed, it is still there, off to the left, so opening it can slide.
 		await expect(drawer).toHaveCount(1);
 		await expect(drawer).toHaveAttribute('aria-hidden', 'true');
@@ -731,21 +788,119 @@ test.describe('the photos drawer on a phone', () => {
 		const closedX = await drawer.evaluate((element) => element.getBoundingClientRect().right);
 		expect(closedX).toBeLessThanOrEqual(1);
 
-		await page.getByRole('button', { name: 'Open photos' }).click();
-		await expect(drawer).toHaveAttribute('aria-hidden', 'false');
-		await expect
-			.poll(() => drawer.evaluate((element) => element.getBoundingClientRect().left))
-			.toBe(0);
-		await expect(scrim).toHaveCSS('opacity', '1');
-		await scrim.click({ position: { x: 370, y: 400 } });
-		await expect(drawer).toHaveAttribute('aria-hidden', 'true');
-		await expect(scrim).toHaveCSS('opacity', '0');
-
-		await page.getByRole('button', { name: 'Open photos' }).click();
-		await expect(drawer).toHaveAttribute('aria-hidden', 'false');
-		await page.keyboard.press('Escape');
-		await expect(drawer).toHaveAttribute('aria-hidden', 'true');
+		for (const close of [
+			() => drawer.getByRole('button', { name: 'Close pages' }).click(),
+			() => scrim.click({ position: { x: width - 20, y: 400 } }),
+			() => page.keyboard.press('Escape')
+		]) {
+			await page.getByRole('button', { name: 'Open pages' }).click();
+			await expect(drawer).toHaveAttribute('aria-hidden', 'false');
+			await expect
+				.poll(() => drawer.evaluate((element) => element.getBoundingClientRect().left))
+				.toBe(0);
+			await expect(scrim).toHaveCSS('opacity', '1');
+			await close();
+			await expect(drawer).toHaveAttribute('aria-hidden', 'true');
+			await expect(scrim).toHaveCSS('opacity', '0');
+		}
 	});
+}
+
+test('the drawer switches between Timeline and Photos, and each keeps its place', async ({
+	page
+}) => {
+	const days = await photoDays(page, 20);
+	const timeline = page.locator('.timeline');
+	const photos = page.getByRole('region', { name: 'Photos', exact: true });
+	const drawer = page.getByRole('complementary', { name: 'Pages', includeHidden: true });
+	await expect(photos).toHaveCount(0);
+	await page.evaluate(() => window.scrollTo(0, 700));
+
+	await page.getByRole('button', { name: 'Open pages' }).click();
+	await expect(drawer.getByRole('button', { name: 'Timeline' })).toHaveAttribute(
+		'aria-current',
+		'page'
+	);
+	await drawer.getByRole('button', { name: 'Photos' }).click();
+	await expect(drawer).toHaveAttribute('aria-hidden', 'true');
+	await expect(photos.getByRole('heading', { name: 'Photos', exact: true })).toBeInViewport();
+	await expect(photos.locator('.gallery-photo')).toHaveCount(20);
+	await expect(timeline).toBeHidden();
+	expect(await page.evaluate(() => window.scrollY)).toBe(0);
+	await page.evaluate(() => window.scrollTo(0, 500));
+
+	// Back is the way out on a phone, and Forward the way in again.
+	await page.goBack();
+	await expect(photos).toHaveCount(0);
+	await expect(timeline).toBeVisible();
+	await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(700);
+	await page.goForward();
+	await expect(photos).toBeVisible();
+	await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(500);
+
+	// A photo opens its entry over the page it is on.
+	await photos.locator(`[data-date="${days[0]}"]`).getByRole('button').click();
+	await expect(page.locator('.entry-editor')).toBeVisible();
+	await page.getByRole('button', { name: 'Close journal entry' }).click();
+	await expect(page.locator('.entry-editor')).toHaveCount(0);
+	await expect(photos).toBeVisible();
+
+	await openPage(page, 'Timeline');
+	await expect(timeline).toBeVisible();
+	await expect(photos).toHaveCount(0);
+	await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(700);
+});
+
+test('the calendar on Photos moves the photos to that day, or the nearest one before it', async ({
+	page
+}) => {
+	const days = await photoDays(page, 20);
+	await openPage(page, 'Photos');
+	// The month before may be the one with the day in it.
+	const pick = async (date: string) => {
+		await page.getByRole('button', { name: 'Open calendar' }).click();
+		const day = page.locator('.picker').getByRole('button', { name: date, exact: true });
+		if (!(await day.count())) await page.getByRole('button', { name: 'Previous' }).click();
+		await day.click();
+	};
+	await pick(days[8]);
+	const bar = await page
+		.locator('.navbar-shell')
+		.evaluate((element) => element.getBoundingClientRect().bottom);
+	await expect
+		.poll(() =>
+			page
+				.locator(`.gallery [data-date="${days[8]}"]`)
+				.evaluate((element) => element.getBoundingClientRect().top)
+		)
+		.toBeCloseTo(bar, 0);
+	await expect(page.locator('.gallery')).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Back to today' })).toHaveCount(0);
+});
+
+test('a calendar day has a dot per 100 words written for it, from one to five', async ({
+	page
+}) => {
+	await page.clock.setFixedTime(new Date('2026-10-20T15:00:00'));
+	const words = (count: number) => Array.from({ length: count }, () => 'word').join(' ');
+	const at = (day: number, hour = 12) => new Date(2026, 9, day, hour).toISOString();
+	await putEntries(page, [
+		{ id: 'short', text: 'Three words only', createdAt: at(5) },
+		{ id: 'photo', text: `![](photo:${'a'.repeat(20)})`, createdAt: at(6) },
+		{ id: 'two-a', text: words(150), createdAt: at(7, 9) },
+		{ id: 'two-b', text: words(60), createdAt: at(7, 20) },
+		{ id: 'five', text: words(1200), createdAt: at(8) }
+	]);
+	await page.reload();
+	await waitForJourney(page);
+	await page.getByRole('button', { name: 'Open calendar' }).click();
+	const dots = (day: string) =>
+		page.getByRole('button', { name: `2026-10-${day}`, exact: true }).locator('.dots i');
+	await expect(dots('08')).toHaveCount(5);
+	await expect(dots('07')).toHaveCount(2);
+	await expect(dots('06')).toHaveCount(1);
+	await expect(dots('05')).toHaveCount(1);
+	await expect(dots('04')).toHaveCount(0);
 });
 
 test('the app menu opens Settings, where the timeline sources live', async ({ page }) => {
@@ -756,7 +911,9 @@ test('the app menu opens Settings, where the timeline sources live', async ({ pa
 	await page.getByRole('menuitem', { name: 'Settings' }).click();
 	const settings = page.getByRole('dialog', { name: 'Settings' });
 	await expect(settings).toBeVisible();
-	await expect(settings).toContainText('Pick what shows on your timeline.');
+	await expect(settings.getByRole('switch', { name: 'Meetups' })).toBeChecked();
+	await expect(settings).not.toContainText('Pick what shows on your timeline');
+	await expect(settings).not.toContainText('Turning one off only hides it here');
 });
 
 for (const scheme of ['light', 'dark'] as const) {
@@ -808,6 +965,16 @@ for (const scheme of ['dark', 'light'] as const) {
 		// The writing fades in as the screen opens.
 		await expect(page.locator('.entry-editor')).not.toHaveClass(/waiting|moving/);
 		await expectReadableText(page, 'writer');
+	});
+
+	test(`the drawer and the Photos page have readable text in ${scheme} mode`, async ({ page }) => {
+		await page.evaluate((value) => localStorage.setItem('ez-journey-theme', value), scheme);
+		await photoDays(page, 3);
+		await page.getByRole('button', { name: 'Open pages' }).click();
+		await expectReadableText(page, 'drawer');
+		await page.keyboard.press('Escape');
+		await openPage(page, 'Photos');
+		await expectReadableText(page, 'Photos');
 	});
 }
 

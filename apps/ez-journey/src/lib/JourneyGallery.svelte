@@ -3,24 +3,15 @@
 	import { findPhotoRefs } from '@ez/media';
 	import JourneyPhoto from './JourneyPhoto.svelte';
 	import type { JourneyEntry } from './journey';
-	import { journeyDateKey } from './journey/navigation';
+	import { journeyDayLabel, journeyEntryDateKey } from './journey/navigation';
 
 	let {
 		entries = [],
-		columns = 3,
 		onOpen = () => {}
 	}: {
 		entries?: JourneyEntry[];
-		columns?: number;
 		onOpen?: (entry: JourneyEntry, source: HTMLElement) => void;
 	} = $props();
-
-	const monthFormat = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric' });
-	const dayFormat = new Intl.DateTimeFormat(undefined, {
-		weekday: 'short',
-		month: 'short',
-		day: 'numeric'
-	});
 
 	type Day = {
 		key: string;
@@ -28,53 +19,35 @@
 		photos: { id: string; caption: string; entry: JourneyEntry }[];
 	};
 
-	/** Every photo in every entry, newest day first, grouped by month and then by day. */
-	const months = $derived.by(() => {
-		const days = new SvelteMap<string, Day>();
+	/** Every photo in every entry, newest day first. */
+	const days = $derived.by(() => {
+		const byDay = new SvelteMap<string, Day>();
 		const sorted = [...entries].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 		for (const entry of sorted) {
 			const refs = findPhotoRefs(entry.text);
 			if (refs.length === 0) continue;
-			const date = new Date(entry.createdAt);
-			const key = journeyDateKey(date);
-			const day = days.get(key) ?? { key, label: dayFormat.format(date), photos: [] };
+			const key = journeyEntryDateKey(entry.createdAt);
+			const day = byDay.get(key) ?? { key, label: journeyDayLabel(key), photos: [] };
 			for (const ref of refs) day.photos.push({ id: ref.id, caption: ref.caption, entry });
-			days.set(key, day);
+			byDay.set(key, day);
 		}
-		const grouped: { key: string; label: string; days: Day[] }[] = [];
-		for (const day of [...days.values()].sort((a, b) => b.key.localeCompare(a.key))) {
-			const monthKey = day.key.slice(0, 7);
-			let month = grouped.at(-1);
-			if (!month || month.key !== monthKey) {
-				month = {
-					key: monthKey,
-					label: monthFormat.format(new Date(`${day.key}T12:00:00`)),
-					days: []
-				};
-				grouped.push(month);
-			}
-			month.days.push(day);
-		}
-		return grouped;
+		return [...byDay.values()].sort((a, b) => b.key.localeCompare(a.key));
 	});
-	const total = $derived(
-		months.reduce((sum, month) => sum + month.days.reduce((n, day) => n + day.photos.length, 0), 0)
-	);
+	const total = $derived(days.reduce((sum, day) => sum + day.photos.length, 0));
 </script>
 
 <section class="gallery" aria-label="Photos">
 	<header class="gallery-header">
-		<h2>Photos</h2>
+		<h1>Photos</h1>
 		<span>{total}</span>
 	</header>
 	{#if total === 0}
 		<p class="gallery-empty">Photos you add to entries show up here, by day.</p>
 	{/if}
-	{#each months as month (month.key)}
-		<h3 class="gallery-month">{month.label}</h3>
-		{#each month.days as day (day.key)}
-			<div class="gallery-day">{day.label}</div>
-			<div class="gallery-grid" style={`--columns: ${columns}`}>
+	{#each days as day (day.key)}
+		<section class="gallery-day" data-date={day.key} aria-label={day.label}>
+			<h2>{day.label}</h2>
+			<div class="gallery-grid">
 				{#each day.photos as photo, index (`${photo.id}-${index}`)}
 					<button
 						type="button"
@@ -86,7 +59,7 @@
 					</button>
 				{/each}
 			</div>
-		{/each}
+		</section>
 	{/each}
 </section>
 
@@ -99,14 +72,14 @@
 		display: flex;
 		align-items: baseline;
 		justify-content: space-between;
+		padding-bottom: var(--space-2);
 	}
-	.gallery-header h2 {
+	.gallery-header h1 {
 		margin: 0;
-		font-size: var(--font-size-md);
+		font-size: var(--font-size-lg);
 		font-weight: var(--font-weight-bold);
 	}
 	.gallery-header span,
-	.gallery-day,
 	.gallery-empty {
 		color: var(--color-subtle);
 		font-size: var(--font-size-xs);
@@ -115,17 +88,28 @@
 		margin: var(--space-3) 0 0;
 		line-height: 1.5;
 	}
-	.gallery-month {
-		margin: var(--space-4) 0 0;
-		font-size: var(--font-size-sm);
-		font-weight: var(--font-weight-bold);
-	}
 	.gallery-day {
-		padding: var(--space-3) 0 var(--space-1);
+		padding-bottom: var(--space-4);
+		scroll-margin-top: var(--bar-height, 0px);
 	}
+	/* The same date, in the same place, as on the timeline. */
+	.gallery-day h2 {
+		position: sticky;
+		top: calc(var(--bar-height, 1px) - 1px);
+		z-index: 1;
+		display: flex;
+		align-items: center;
+		min-height: 2.5rem;
+		margin: 0;
+		background: var(--color-bg);
+		font-size: var(--font-size-sm);
+		font-weight: var(--font-weight-normal);
+		line-height: 1.4;
+	}
+	/* Three across on a phone, four where there is room. */
 	.gallery-grid {
 		display: grid;
-		grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
+		grid-template-columns: repeat(auto-fill, minmax(min(30%, 9rem), 1fr));
 		gap: 3px;
 	}
 	.gallery-photo {
@@ -134,6 +118,7 @@
 		border: 0;
 		background: transparent;
 		cursor: pointer;
+		scroll-margin-top: calc(var(--bar-height, 0px) + 3.25rem);
 	}
 	.gallery-photo:focus-visible {
 		outline: 2px solid var(--color-fg);

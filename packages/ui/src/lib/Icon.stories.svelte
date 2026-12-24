@@ -16,8 +16,11 @@
 		'edit',
 		'delete',
 		'info',
+		'photo',
+		'photo-plus',
 		'plus',
 		'search',
+		'timeline',
 		'x-mark'
 	] as const;
 </script>

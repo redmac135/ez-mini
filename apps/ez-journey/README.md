@@ -2,7 +2,9 @@
 
 Journey is local-first. Entries are written to IndexedDB and remain available offline. Signing in prompts you to choose whether to claim entries created anonymously on this device. Signed-in entries sync through the Worker API and merge across devices by UUID. See the [API README](../api/README.md) for the sync and pagination contract.
 
-Use Search to find saved entries across the full journal. The calendar marks dates with entries; browse months and years without changing the selected journal date, then select a day to jump to it and open its entry or an empty editor. The timeline loads nearby 30-entry pages as you scroll, and date jumps load the selected date with surrounding entries so scrolling can continue in either direction.
+The drawer switches between two pages, Timeline and Photos; Back returns to the one before, and each keeps its scroll position. The top bar stays in place on both, with the date of the day you are looking at stuck below it.
+
+Use Search to find saved entries across the full journal. The calendar puts one dot under a date for every 100 words in its entries, counted for the day an entry is for rather than the day it was written. A day with any entry has at least one dot, a day has at most five, and photo captions count as words. Browse months and years without changing the selected journal date, then select a day to scroll the page you are on to it. The timeline loads nearby 30-entry pages as you scroll, and date jumps load the selected date with surrounding entries so scrolling can continue in either direction.
 
 A new entry or quick photo starts with the city you are in once location is allowed. The first position can take a while (Windows asks for itself after the browser does), so journey keeps asking for about 20 seconds, shows that it is looking, and says so when none comes. A place you picked or removed is never replaced by a late answer.
 
