@@ -18,6 +18,7 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 - journey: an entry can have a time of its own. A **Time** chip sits beside the day and place chips, on new entries, saved ones and quick photos; it starts empty, and the x takes a time off again. The timeline puts the entry at that time on its day and the card shows it. When the entry was written stays as it was.
 - journey: a saved entry has an info icon in its top bar, on phones and computers, which shows when it was created and last modified. It replaces the grey date beside the chips. Saving without a change no longer counts as one ([#174](https://github.com/redmac135/ez-mini/pull/174)).
+- journey: once you allow location, a new entry or quick photo fills in your city even when the first answer is slow or fails. The place chip shows **Finding you…** while it looks, and says so, with Try again, when no location comes. A place you picked or removed stays as it is ([#171](https://github.com/redmac135/ez-mini/pull/171)).
 
 Deploy notes: the expand migration adds `time_set` to `journey.entries`, false for every existing entry, so the previous Worker keeps working. The first sync after the update reads each account's entries once in full.
 
