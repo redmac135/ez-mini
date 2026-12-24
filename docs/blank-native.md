@@ -70,10 +70,20 @@ before CI can produce signed releases.
   binary on Linux, Windows and macOS, plus an ARM64 Android debug APK and an iOS
   simulator build (no physical-device signing). Linux uses
   [tauri-driver](https://v2.tauri.app/develop/tests/webdriver/) with WebKitWebDriver
-  and Xvfb to exercise the **real packaged app** and its storage across process
-  restarts. Run `xvfb-run -a pnpm --filter @ez/apps-blank test:native` after a debug
-  build and installing `tauri-driver@2.0.5` and WebKitWebDriver. The test isolates the
-  WebView's data directory. Windows native WebDriver needs a matching Edge driver;
+  and Xvfb to exercise the **real packaged app**: typing, committing Yjs updates, and
+  reloading within an automation session. WebKit automation can be ephemeral, so a
+  separate normal-process X11 test pastes a note, checks the committed database,
+  terminates the executable, removes the startup snapshot from its isolated profile,
+  and verifies the text after restarting. Run these after a debug build (install
+  `tauri-driver@2.2.0`, WebKitWebDriver, Xvfb, D-Bus, xdotool and xclip):
+
+  ```sh
+  WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 TAURI_WEBVIEW_AUTOMATION=true xvfb-run -a dbus-run-session -- pnpm --filter @ez/apps-blank test:native
+  cd apps/ez-blank
+  WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 xvfb-run -a dbus-run-session -- python3 scripts/native-persistence.py
+  ```
+
+  Both tests isolate the WebView's data directory. Windows native WebDriver needs a matching Edge driver;
   macOS has no equivalent free desktop WebDriver from Tauri. Use actual Windows
   WebView2 and iPhone/Android devices before shipping, plus Appium/XCUITest as useful.
 - Physical-device checklist: airplane-mode cold start; edit then immediately
