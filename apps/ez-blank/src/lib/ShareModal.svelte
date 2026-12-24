@@ -50,11 +50,10 @@
 		{ value: 'edit', label: 'Public edit', note: 'Anyone with the address can edit' }
 	] as const;
 	/** The owner's dialog is an overview that opens one view per way of sharing (issue #74). */
-	type View = 'overview' | 'access' | 'confirm-edit' | 'links' | 'people';
+	type View = 'overview' | 'access' | 'links' | 'people';
 	const VIEW_TITLES: Record<View, string> = {
 		overview: 'Share',
 		access: 'General access',
-		'confirm-edit': 'Allow public edit?',
 		links: 'Unlisted links',
 		people: 'Invite people'
 	};
@@ -63,6 +62,7 @@
 	let pageLinkTimer: ReturnType<typeof setTimeout> | undefined;
 	const SLUG_CHECK_DELAY_MS = 300;
 	const COPIED_MS = 1500;
+	const SHAKE_MS = 320;
 	type Check = 'checking' | 'found' | 'missing' | 'failed' | 'limited';
 	let root: HTMLDivElement;
 	let online = $state(typeof navigator === 'undefined' || navigator.onLine);
@@ -112,6 +112,7 @@
 	let usernameSlug = $state<string | null>(null);
 	let slugStatus = $state<'idle' | 'checking' | 'available' | 'taken' | 'failed'>('idle');
 	let slugSaving = $state(false);
+	let saveButton = $state<HTMLSpanElement>();
 	let slugJustSaved = $state(false);
 	let slugError = $state('');
 	let slugRequest: AbortController | null = null;
@@ -147,7 +148,7 @@
 	});
 
 	/** Opens one view of the owner's dialog and puts the caret in its first field. */
-	async function openView(next: 'access' | 'links' | 'people') {
+	async function openView(next: Exclude<View, 'overview'>) {
 		closeMenu();
 		closeLinkMenu();
 		view = next;
@@ -169,17 +170,6 @@
 		view = 'overview';
 		await tick();
 		root.querySelector<HTMLElement>(`.view-card[data-view="${previous}"]`)?.focus();
-	}
-
-	/** Leaves the question about public edit, back to the levels as they are now. */
-	async function closeEditConfirm() {
-		view = 'access';
-		await tick();
-		root.querySelector<HTMLElement>('input[name="public-level"]:checked')?.focus();
-	}
-
-	function goBack() {
-		void (view === 'confirm-edit' ? closeEditConfirm() : showOverview());
 	}
 
 	function levelLabel(level: PublicLevel) {
@@ -301,15 +291,24 @@
 		}
 	}
 
-	/** Public edit asks first, in a view of its own; nothing changes until the owner allows it. */
-	async function askPublicEdit(event: MouseEvent) {
-		if (publicLevel === 'edit') return;
+	/** The public levels wait for a saved address: choosing one points at Save instead. */
+	function chooseLevel(event: MouseEvent, level: PublicLevel) {
+		if (level === 'private' || publicUrlReady) return;
 		event.preventDefault();
-		linkNotice = '';
-		linkError = '';
-		view = 'confirm-edit';
-		await tick();
-		root.querySelector<HTMLElement>('[data-cancel-edit] button')?.focus();
+		shakeSave();
+	}
+
+	function shakeSave() {
+		// Without a username there is nothing to save yet, and the line under the address says so.
+		if (!saveButton || (knownPublished() && !usernameSlug)) return;
+		const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+		for (const running of saveButton.getAnimations()) running.cancel();
+		saveButton.animate(
+			still
+				? { opacity: [1, 0.35, 1] }
+				: { transform: [0, -6, 5, -4, 3, 0].map((x) => `translateX(${x}px)`) },
+			{ duration: still ? 400 : SHAKE_MS, easing: 'ease' }
+		);
 	}
 
 	async function applyLevel(level: PublicLevel) {
@@ -328,7 +327,6 @@
 			const result = await linkApi.setPublicLevel(pageId, level, signal);
 			if (!stillCurrent(signal)) return;
 			publicLevel = result.public;
-			if (view === 'confirm-edit') void closeEditConfirm();
 		} catch (error) {
 			if (stillCurrent(signal))
 				linkError = message(error, 'Could not change who can open this page. Try again.');
@@ -673,7 +671,7 @@
 			event.preventDefault();
 			if (linkMenuId) closeLinkMenu(true);
 			else if (menuEmail) closeMenu(true);
-			else if (mode === 'owner' && view !== 'overview') goBack();
+			else if (mode === 'owner' && view !== 'overview') void showOverview();
 			else onClose();
 			return;
 		}
@@ -726,8 +724,8 @@
 	<Modal
 		title={mode === 'owner' ? VIEW_TITLES[view] : 'Share'}
 		{onClose}
-		onBack={mode === 'owner' && view !== 'overview' ? goBack : null}
-		backLabel={view === 'confirm-edit' ? 'Back to General access' : 'Back to Share'}
+		onBack={mode === 'owner' && view !== 'overview' ? () => void showOverview() : null}
+		backLabel="Back to Share"
 		closeButton={mode === 'owner'}
 	>
 		{#if mode === 'signed-out'}
@@ -823,17 +821,19 @@
 									scheduleSlugCheck(slugDraft);
 								}}
 							/>
-							<Button
-								size="sm"
-								variant={addressUnsaved ? 'primary' : 'ghost'}
-								disabled={!online ||
-									slugSaving ||
-									!slugDraft.trim() ||
-									(knownPublished() && (slugStatus === 'taken' || slugDraft === savedSlug))}
-								onclick={() => void saveSlug()}
-							>
-								{slugSaving ? 'Saving…' : 'Save'}
-							</Button>
+							<span class="save" bind:this={saveButton}>
+								<Button
+									size="sm"
+									variant={addressUnsaved ? 'primary' : 'ghost'}
+									disabled={!online ||
+										slugSaving ||
+										!slugDraft.trim() ||
+										(knownPublished() && (slugStatus === 'taken' || slugDraft === savedSlug))}
+									onclick={() => void saveSlug()}
+								>
+									{slugSaving ? 'Saving…' : 'Save'}
+								</Button>
+							</span>
 						</div>
 						{#if knownPublished() && !usernameSlug && !linksLoading}<p class="status">
 								Set a username in Profile first.
@@ -849,29 +849,32 @@
 						{:else if slugStatus === 'checking'}<p class="status" role="status">Checking…</p>
 						{:else if slugStatus === 'available'}<p class="status" role="status">Available</p>{/if}
 					</div>
-					<fieldset class="level-field" disabled={!online || levelSaving || linksLoading}>
-						<legend class="group-label">Who can open this page</legend>
+					<fieldset
+						class="level-field"
+						aria-label="Who can open this page"
+						disabled={!online || levelSaving || linksLoading}
+					>
 						{#if addressUnsaved}
-							<p class="save-first" id="save-address-first">
-								{accessOpen
-									? 'Save the new address to change this.'
-									: 'Save the address to make this page public.'}
-							</p>
+							<!-- What the shake shows, for a screen reader. -->
+							<span class="visually-hidden" id="save-address-first">Save the address first</span>
 						{/if}
 						{#each levels as option (option.value)}
-							<label class="level-option" class:selected={publicLevel === option.value}>
+							{@const waiting = option.value !== 'private' && !publicUrlReady}
+							<label
+								class="level-option"
+								class:selected={publicLevel === option.value}
+								class:waiting
+							>
 								<input
 									type="radio"
 									name="public-level"
 									value={option.value}
 									checked={publicLevel === option.value}
-									disabled={option.value !== 'private' && !publicUrlReady}
-									aria-describedby={addressUnsaved && option.value !== 'private'
+									aria-disabled={waiting}
+									aria-describedby={waiting && addressUnsaved
 										? `level-${option.value}-note save-address-first`
 										: `level-${option.value}-note`}
-									onclick={option.value === 'edit'
-										? (event) => void askPublicEdit(event)
-										: undefined}
+									onclick={(event) => chooseLevel(event, option.value)}
 									onchange={() => void applyLevel(option.value)}
 								/>
 								<span class="level-text">
@@ -884,16 +887,6 @@
 						{/each}
 					</fieldset>
 				</section>
-				{@render linkMessages()}
-			</div>
-		{:else if view === 'confirm-edit'}
-			<div class="form confirm-edit">
-				{@render offlineNotice()}
-				<p>
-					Anyone with this address can change or erase what's on the page, even without an account.
-				</p>
-				<p class="confirm-address">{pageAddress.replace(/^https?:\/\//, '')}</p>
-				<p>You can make the page private again at any time.</p>
 				{@render linkMessages()}
 			</div>
 		{:else if view === 'links'}
@@ -1121,17 +1114,6 @@
 				<span data-initial-focus><Button variant="primary" onclick={onLogin}>Login</Button></span>
 			{:else if mode === 'recipient'}
 				<span data-initial-focus><Button onclick={onClose}>Done</Button></span>
-			{:else if view === 'confirm-edit'}
-				<span data-cancel-edit>
-					<Button disabled={levelSaving} onclick={() => void closeEditConfirm()}>Cancel</Button>
-				</span>
-				<Button
-					variant="danger"
-					disabled={!online || levelSaving}
-					onclick={() => void applyLevel('edit')}
-				>
-					{levelSaving ? 'Allowing…' : 'Allow public edit'}
-				</Button>
 			{:else if view !== 'people'}
 				{#if view === 'access' && accessOpen && publicUrlReady}
 					<!-- Copies the address in the field above. A private page has nobody to give it to. -->
@@ -1275,6 +1257,10 @@
 	.slug-field input.unsaved {
 		border-color: var(--color-fg);
 	}
+	.save {
+		display: inline-flex;
+		flex: none;
+	}
 	.url-prefix {
 		color: var(--color-muted);
 		font-size: var(--font-size-sm);
@@ -1357,10 +1343,6 @@
 		padding: 0;
 		border: 0;
 	}
-	.level-field legend {
-		margin-bottom: var(--space-1);
-		font-size: var(--font-size-sm);
-	}
 	.level-option {
 		display: flex;
 		align-items: flex-start;
@@ -1375,7 +1357,8 @@
 		border-color: var(--color-fg);
 		box-shadow: inset 0 0 0 1px var(--color-fg);
 	}
-	.level-option:has(input:disabled) {
+	.level-option:has(input:disabled),
+	.level-option.waiting {
 		cursor: default;
 		opacity: 0.6;
 	}
@@ -1388,21 +1371,6 @@
 	}
 	.level-note {
 		color: var(--color-muted);
-		font-size: var(--font-size-sm);
-	}
-	.confirm-edit {
-		padding-block: var(--space-2);
-	}
-	.confirm-address {
-		padding: var(--space-2) var(--space-3);
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-2);
-		color: var(--color-fg);
-		overflow-wrap: anywhere;
-	}
-	.save-first {
-		padding: var(--space-1) 0 var(--space-3);
-		color: var(--color-fg);
 		font-size: var(--font-size-sm);
 	}
 	.new-link {
