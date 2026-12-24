@@ -4,6 +4,7 @@
 	import { Editor, PhotoBar, type EditorState } from '@ez/editor';
 	import { findPhotoRefs } from '@ez/media';
 	import JourneyDayChip from './JourneyDayChip.svelte';
+	import JourneyEntryDetails from './JourneyEntryDetails.svelte';
 	import JourneyPlaceChip from './JourneyPlaceChip.svelte';
 	import JourneyTimeChip from './JourneyTimeChip.svelte';
 	import { addJourneyPhotos, resolveJourneyImage } from './journey/photos';
@@ -182,17 +183,6 @@
 			void animateClosed();
 		}
 	});
-
-	/** The chips say when the entry is about; the line next to them says when it was written. */
-	const writtenAt = $derived(new Date(entry?.writtenAt ?? entry?.createdAt ?? Date.now()));
-	const dateLabel = $derived(
-		new Intl.DateTimeFormat(undefined, { month: 'long', day: 'numeric', year: 'numeric' }).format(
-			writtenAt
-		)
-	);
-	const timeLabel = $derived(
-		new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(writtenAt)
-	);
 </script>
 
 <div
@@ -227,6 +217,7 @@
 					<Icon name="photo-plus" />
 				</Button>
 			</span>
+			{#if entry}<JourneyEntryDetails {entry} />{/if}
 			<Button
 				size="icon"
 				ariaLabel="Save journal entry"
@@ -246,11 +237,7 @@
 					<JourneyTimeChip {day} {time} onChange={onTimeChange} />
 					<JourneyPlaceChip {place} auto={placeAuto} {position} {city} onChange={onPlaceChange} />
 				</div>
-				{#if entry}
-					<time datetime={writtenAt.toISOString()}
-						>{entry.writtenAt ? 'Written ' : ''}{dateLabel} · {timeLabel}</time
-					>
-				{:else if day !== today}
+				{#if !entry && day !== today}
 					<span class="entry-note">Writing for an earlier day</span>
 				{/if}
 				<input

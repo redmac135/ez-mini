@@ -16,7 +16,8 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 | Database migration | `20261227000000_journey_entry_time_set`                   |
 | Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1, ez-distance 1 |
 
-- journey: an entry can have a time of its own. A **Time** chip sits beside the day and place chips, on new entries, saved ones and quick photos; it starts empty, and the x takes a time off again. The timeline puts the entry at that time on its day and the card shows it. When the entry was written stays as it was, and the open entry says so.
+- journey: an entry can have a time of its own. A **Time** chip sits beside the day and place chips, on new entries, saved ones and quick photos; it starts empty, and the x takes a time off again. The timeline puts the entry at that time on its day and the card shows it. When the entry was written stays as it was.
+- journey: a saved entry has an info icon in its top bar, on phones and computers, which shows when it was created and last modified. It replaces the grey date beside the chips. Saving without a change no longer counts as one ([#174](https://github.com/redmac135/ez-mini/pull/174)).
 - blank: reloading your own public page opens it from the device as your page, also offline. Blank used to take the address it shows in the tab for a link someone sent, so it said "This page is already in your workspace." and kept that address when another page opened ([#173](https://github.com/redmac135/ez-mini/pull/173)).
 - blank: in Share, public edit asks in a view of its own, an address that isn't saved yet makes **Save** stand out and says why the public levels wait, and **Copy address** is in General access once the page is public, instead of Copy link on the first view.
 - blank: notices take the top right corner while the top bar is hidden and glide below it when it shows. The update notice's Reload button sits at the right edge.
