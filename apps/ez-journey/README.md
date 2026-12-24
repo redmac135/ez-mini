@@ -8,6 +8,8 @@ A new entry or quick photo starts with the city you are in once location is allo
 
 When closing an edited saved entry, Journey asks whether to discard unsaved changes. Cancel keeps the draft open; confirming discard closes the editor without changing the saved entry.
 
+An open entry's info icon shows when it was created and last modified. Created is when it was really written, even for an entry about an earlier day, and only saving a change moves last modified; syncing never does.
+
 To load 120 development-only sample entries into an empty anonymous local Journey store, open `http://localhost:1353/?demo=journey`. This seeding is disabled in production builds and does not overwrite existing local entries.
 
 The API expects the Supabase `journey` schema to be exposed to PostgREST. Apply the SQL migration documented in [the API README](../api/README.md) before deploying Journey sync.

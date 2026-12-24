@@ -68,6 +68,7 @@
 		type StoredJourneyEntry
 	} from '../lib/journey';
 	import { JourneyStorage, type EntryCursor, type EntryPage } from '../lib/journey/storage';
+	import { photoMoments } from '../lib/journey/entry-details';
 	import { chosenTime, entryMoments } from '../lib/journey/entry-time';
 	import { seedJourneyDemoData } from '../lib/journey/demo-data';
 	import { syncJourneyEntries } from '../lib/journey/sync';
@@ -415,19 +416,15 @@
 		try {
 			const photo = await photoLibrary.add(file);
 			const current = new Date();
-			const createdAt = details.createdAt;
-			const backdated = journeyDateKey(createdAt) !== journeyDateKey(current);
 			const place = quickPlace;
 			const entry: StoredJourneyEntry = {
 				id: crypto.randomUUID(),
 				userId: accountState.user?.userId ?? 'anonymous',
 				text: photoMarkdown(photo.id, details.caption),
-				createdAt: createdAt.toISOString(),
-				updatedAt: current.toISOString(),
+				...photoMoments(details.createdAt, details.timeSet, current),
 				deletedAt: null,
 				place: place?.name ?? null,
 				placeId: place?.placeId ?? null,
-				writtenAt: backdated || details.timeSet ? current.toISOString() : null,
 				timeSet: details.timeSet,
 				lastSyncedAt: null,
 				lastRemoteChangeAt: null
@@ -501,11 +498,11 @@
 		);
 	}
 
-	function entryChanged() {
+	function entryChanged(text = entryEditorState.text) {
 		const original = entryBeingEdited;
-		if (!original) return entryEditorState.text.trim() !== '';
+		if (!original) return text.trim() !== '';
 		return (
-			entryEditorState.text !== original.text ||
+			text !== original.text ||
 			(entryPlace?.name ?? null) !== (original.place ?? null) ||
 			(entryPlace?.placeId ?? null) !== (original.placeId ?? null) ||
 			entryDay !== journeyEntryDateKey(original.createdAt) ||
@@ -539,6 +536,8 @@
 	async function saveCurrentEntry() {
 		const text = entryEditorState.text.trim();
 		if (!text || !screenOpen || entrySaving || entryEditorClosing) return;
+		// Nothing to save, so it wasn't modified.
+		if (!entryChanged(text)) return discardEntry();
 		entrySaving = true;
 		entrySaveError = '';
 		try {

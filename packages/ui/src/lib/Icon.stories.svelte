@@ -15,6 +15,7 @@
 		'ellipsis-horizontal',
 		'edit',
 		'delete',
+		'info',
 		'plus',
 		'search',
 		'x-mark'
