@@ -24,7 +24,7 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 - journey: the calendar shows how much you wrote for each day: one dot per 200 words, three at most. Picking a day now lands on it when photos load on the way, and on Photos it scrolls the photos.
 - journey: **Entry** is next to the Add button, below Photo, and Settings no longer explains its checkboxes.
 - blank: reloading your own public page opens it from the device as your page, also offline. Blank used to take the address it shows in the tab for a link someone sent, so it said "This page is already in your workspace." and kept that address when another page opened ([#173](https://github.com/redmac135/ez-mini/pull/173)).
-- blank: in Share, public edit asks in a view of its own, an address that isn't saved yet makes **Save** stand out and says why the public levels wait, and **Copy address** is in General access once the page is public, instead of Copy link on the first view.
+- blank: in Share, public edit applies at once, with no confirmation. An address that isn't saved yet makes **Save** stand out, and choosing a public level before saving shakes it. **Copy link** moved from the first view to General access, where it shows once the page is public.
 - blank: notices take the top right corner while the top bar is hidden and glide below it when it shows. The update notice's Reload button sits at the right edge.
 - blank: vim's line numbers hang in the margin, so lines wrap the same with vim on or off.
 

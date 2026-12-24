@@ -96,7 +96,10 @@
 	.modal-body {
 		min-height: 0;
 		overflow-y: auto;
-		margin-top: var(--space-2);
+		/* A body that scrolls also clips sideways; this keeps a little room beside the content, so
+		   a focus ring or a shaken button is not cut off and never brings up a scroll bar. */
+		margin: var(--space-2) calc(-1 * var(--space-2)) 0;
+		padding-inline: var(--space-2);
 		font-size: var(--font-size-md);
 		color: var(--color-muted);
 	}
