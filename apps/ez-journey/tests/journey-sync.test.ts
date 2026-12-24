@@ -194,6 +194,80 @@ test('sync preserves an edit made while the remote pull is pending', async () =>
 	assert.equal(result.items[0].text, 'Concurrent local edit');
 });
 
+test('a chosen time reaches the server and another device, and clearing it does too', async () => {
+	const api = new FakeApi();
+	const timed: StoredJourneyEntry = {
+		...entry('timed-entry', 'Lunch', 3),
+		createdAt: '2026-01-03T17:30:00.000Z',
+		writtenAt: timestamp(4),
+		timeSet: true
+	};
+	await JourneyStorage.saveEntries([timed]);
+	await syncJourneyEntries(api, 'user-a');
+	assert.equal(api.remote[0].time_set, true);
+	assert.equal(api.remote[0].created_at, timed.createdAt);
+
+	JourneyStorage.resetForTests();
+	await syncJourneyEntries(api, 'user-a');
+	const [elsewhere] = await JourneyStorage.loadEntries('user-a');
+	assert.equal(elsewhere.timeSet, true);
+	assert.equal(elsewhere.createdAt, timed.createdAt);
+	assert.equal(elsewhere.writtenAt, timed.writtenAt);
+
+	await JourneyStorage.saveEntries([
+		{
+			...elsewhere,
+			createdAt: timestamp(4),
+			writtenAt: null,
+			timeSet: false,
+			updatedAt: timestamp(5)
+		}
+	]);
+	await syncJourneyEntries(api, 'user-a');
+	assert.equal(api.remote[0].time_set, false);
+	assert.equal(api.remote[0].written_at, null);
+	assert.equal((await JourneyStorage.loadEntries('user-a'))[0].timeSet, false);
+});
+
+test('an entry an older version stored learns its chosen time from one full read', async () => {
+	// The older version synced the entry but dropped the field it didn't know.
+	const stored = entry('timed-entry', 'Lunch', 3, timestamp(3));
+	await JourneyStorage.saveEntries([stored]);
+	const api = new FakeApi([
+		{
+			id: stored.id,
+			user_id: 'user-a',
+			text: stored.text,
+			created_at: stored.createdAt,
+			updated_at: stored.updatedAt,
+			sync_updated_at: timestamp(3),
+			deleted_at: null,
+			time_set: true
+		}
+	]);
+	await syncJourneyEntries(api, 'user-a');
+	assert.equal(api.lastSince, null);
+	assert.equal((await JourneyStorage.loadEntries('user-a'))[0].timeSet, true);
+	await syncJourneyEntries(api, 'user-a');
+	assert.equal(api.lastSince, timestamp(3));
+});
+
+test('an edit from before that read leaves the chosen time to the server', async () => {
+	const pushed: RemoteJourneyEntry[] = [];
+	const api = new FakeApi();
+	const upsert = api.upsertEntry.bind(api);
+	api.upsertEntry = async (remote) => {
+		pushed.push(remote);
+		return upsert({ time_set: true, ...remote });
+	};
+	await JourneyStorage.saveEntries([
+		{ ...entry('timed-entry', 'Edited offline', 5), lastSyncedAt: timestamp(3) }
+	]);
+	await syncJourneyEntries(api, 'user-a');
+	assert.equal('time_set' in pushed[0], false);
+	assert.equal((await JourneyStorage.loadEntries('user-a'))[0].timeSet, true);
+});
+
 test('anonymous entries stay local until explicitly claimed for the account', async () => {
 	await JourneyStorage.saveEntries([
 		{

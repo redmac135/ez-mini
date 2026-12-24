@@ -1,14 +1,19 @@
 export type JourneyEntry = {
 	id: string;
 	text: string;
-	/** When the entry happened: now, or a time on the day it was written for. */
+	/** When the entry happened: now, or a time on the day it is for. Orders the timeline. */
 	createdAt: string;
 	/** Where it happened, as typed; null or missing when untagged. */
 	place?: string | null;
 	/** Google place id when the place was picked from search, so a map can find it later. */
 	placeId?: string | null;
-	/** When it was actually written, only for an entry written for an earlier day. */
+	/** When it was actually written, only for an entry given another day or its own time. */
 	writtenAt?: string | null;
+	/**
+	 * The time in `createdAt` was chosen, not just when it was written. Missing on entries stored
+	 * by a version that didn't know about it, until the next sync asks the server.
+	 */
+	timeSet?: boolean;
 };
 
 export type StoredJourneyEntry = JourneyEntry & {

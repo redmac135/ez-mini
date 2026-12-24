@@ -135,6 +135,8 @@ export interface RemoteJourneyEntry {
 	/** Google place id for `place`, kept so a map can find it again; null for a typed place. */
 	place_id?: string | null;
 	written_at?: string | null;
+	/** The time in `created_at` was chosen, not just when the entry was written. */
+	time_set?: boolean;
 }
 
 export interface RemoteDistancePage {

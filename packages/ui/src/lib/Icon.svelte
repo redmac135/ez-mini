@@ -6,6 +6,7 @@
 		| 'calendar-days'
 		| 'check'
 		| 'chevron-left'
+		| 'clock'
 		| 'chevron-right'
 		| 'arrow-left'
 		| 'copy'
@@ -52,6 +53,17 @@
 	<svg viewBox="0 0 24 24" aria-hidden="true">
 		<path
 			d="M7 3v4m10-4v4M4 9h16M5 5h14a1 1 0 011 1v13a1 1 0 01-1 1H5a1 1 0 01-1-1V6a1 1 0 011-1zm3 7h2m4 0h2m-8 4h2m4 0h2"
+			fill="none"
+			stroke="currentColor"
+			stroke-linecap="round"
+			stroke-linejoin="round"
+			stroke-width="1.7"
+		></path>
+	</svg>
+{:else if name === 'clock'}
+	<svg viewBox="0 0 24 24" aria-hidden="true">
+		<path
+			d="M12 20.5a8.5 8.5 0 100-17 8.5 8.5 0 000 17zM12 7.5V12l3 2"
 			fill="none"
 			stroke="currentColor"
 			stroke-linecap="round"

@@ -2,6 +2,7 @@
 	import { splitPhotoText } from '@ez/media';
 	import JourneyPhoto from './JourneyPhoto.svelte';
 	import type { JourneyEntry } from './journey';
+	import { journeyDateKey } from './journey/navigation';
 
 	let {
 		entry,
@@ -19,11 +20,14 @@
 
 	let source: HTMLButtonElement;
 	let createdAt = $derived(new Date(entry.createdAt));
+	let writtenAt = $derived(entry.writtenAt ? new Date(entry.writtenAt) : null);
+	/** Its time, unless that is only when it was written on some other day; then the day it was. */
 	let meta = $derived(
 		[
-			entry.writtenAt
-				? `written ${writtenFormat.format(new Date(entry.writtenAt))}`
-				: timeFormat.format(createdAt),
+			entry.timeSet || !writtenAt ? timeFormat.format(createdAt) : '',
+			writtenAt && !(entry.timeSet && journeyDateKey(writtenAt) === journeyDateKey(createdAt))
+				? `written ${writtenFormat.format(writtenAt)}`
+				: '',
 			entry.place ?? ''
 		]
 			.filter(Boolean)
