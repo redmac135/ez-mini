@@ -43,6 +43,7 @@
 	let query = $state('');
 	let results = $state<PlaceSuggestion[]>([]);
 	let cities = $state<Place[]>([]);
+	let nearby = $state<NearbyPlace[]>([]);
 	const typed = $derived(query.trim());
 	const mine = $derived(matchPlaces(common, typed));
 	/** The city you're in is already the first row. */
@@ -50,7 +51,6 @@
 	const specific = $derived(withoutCities(results, cities));
 	const showsCities = $derived(typed !== '' && cities.length > 0);
 	const showsGoogle = $derived(typed ? specific.length > 0 : nearby.length > 0);
-	let nearby = $state<NearbyPlace[]>([]);
 	let searchError = $state('');
 	let searching = $state(false);
 	let input = $state<HTMLInputElement>();
