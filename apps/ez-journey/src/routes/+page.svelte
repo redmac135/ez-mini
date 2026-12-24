@@ -862,12 +862,31 @@
 		toastController.dismiss(id);
 	}
 
+	/** Waiting for a calendar jump to end, to line its day up. */
+	let settlingJump: AbortController | null = null;
+
 	/** Scrolls the page showing now to a day, or to the nearest one before it. */
 	function scrollToDay(date: string) {
 		const page = view === 'photos' ? '.gallery' : '.timeline';
 		const days = [...document.querySelectorAll<HTMLElement>(`${page} [data-date]`)];
 		const target = days.find((day) => (day.dataset.date ?? '') <= date) ?? days.at(-1);
-		target?.scrollIntoView({ behavior: 'smooth' });
+		if (!target) return;
+		settlingJump?.abort();
+		const settling = (settlingJump = new AbortController());
+		const { signal } = settling;
+		const stop = () => settling.abort();
+		// Photos on the way load as they come near and push the day down, so once the scroll ends,
+		// go the rest of the way. Scrolling or tapping meanwhile leaves the page where you put it.
+		const lineUp = () => {
+			stop();
+			target.scrollIntoView({ behavior: 'instant' });
+		};
+		window.addEventListener('scrollend', lineUp, { signal });
+		for (const type of ['wheel', 'touchstart', 'pointerdown', 'keydown']) {
+			window.addEventListener(type, stop, { signal, passive: true });
+		}
+		setTimeout(stop, 3000);
+		target.scrollIntoView({ behavior: 'smooth' });
 	}
 
 	/** The calendar moves whichever page is open to a day. It never starts an entry; the day chip does. */

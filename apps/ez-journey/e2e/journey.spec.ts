@@ -661,7 +661,7 @@ async function photoDays(page: Page, count: number) {
 	await page.reload();
 	await waitForJourney(page);
 	// Their boxes settle once each photo is known to be missing.
-	await expect(page.locator('.timeline .photo.missing')).toHaveCount(count);
+	await expect(page.locator('.timeline .photo.missing')).toHaveCount(Math.min(count, 30));
 	return days;
 }
 
@@ -851,6 +851,27 @@ test('the drawer switches between Timeline and Photos, and each keeps its place'
 	await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(700);
 });
 
+test('a calendar jump lands on the day, though photos on the way push it down', async ({
+	page
+}) => {
+	await page.setViewportSize({ width: 390, height: 800 });
+	await page.clock.setFixedTime(new Date('2026-10-31T15:00:00'));
+	// The day is past the first page of entries, so its photos load while the timeline scrolls.
+	await photoDays(page, 58);
+	await page.getByRole('button', { name: 'Open calendar' }).click();
+	await page.getByRole('button', { name: 'Previous' }).click();
+	await page.getByRole('button', { name: '2026-09-20', exact: true }).click();
+	const day = page.locator('.timeline [data-date="2026-09-20"]');
+	const bar = (await page.locator('.navbar-shell').boundingBox())!.height;
+	await expect
+		.poll(async () => Math.abs(((await day.boundingBox())?.y ?? -9999) - bar))
+		.toBeLessThanOrEqual(1.5);
+	await expect(page.locator('.timeline .photo.missing')).toHaveCount(58);
+	await expect
+		.poll(async () => Math.abs((await day.boundingBox())!.y - bar))
+		.toBeLessThanOrEqual(1.5);
+});
+
 test('the calendar on Photos moves the photos to that day, or the nearest one before it', async ({
 	page
 }) => {
@@ -878,9 +899,7 @@ test('the calendar on Photos moves the photos to that day, or the nearest one be
 	await expect(page.getByRole('button', { name: 'Back to today' })).toHaveCount(0);
 });
 
-test('a calendar day has a dot per 100 words written for it, from one to five', async ({
-	page
-}) => {
+test('a calendar day has a dot per 200 words written for it, three at most', async ({ page }) => {
 	await page.clock.setFixedTime(new Date('2026-10-20T15:00:00'));
 	const words = (count: number) => Array.from({ length: count }, () => 'word').join(' ');
 	const at = (day: number, hour = 12) => new Date(2026, 9, day, hour).toISOString();
@@ -888,17 +907,17 @@ test('a calendar day has a dot per 100 words written for it, from one to five', 
 		{ id: 'short', text: 'Three words only', createdAt: at(5) },
 		{ id: 'photo', text: `![](photo:${'a'.repeat(20)})`, createdAt: at(6) },
 		{ id: 'two-a', text: words(150), createdAt: at(7, 9) },
-		{ id: 'two-b', text: words(60), createdAt: at(7, 20) },
-		{ id: 'five', text: words(1200), createdAt: at(8) }
+		{ id: 'two-b', text: words(100), createdAt: at(7, 20) },
+		{ id: 'three', text: words(1200), createdAt: at(8) }
 	]);
 	await page.reload();
 	await waitForJourney(page);
 	await page.getByRole('button', { name: 'Open calendar' }).click();
 	const dots = (day: string) =>
 		page.getByRole('button', { name: `2026-10-${day}`, exact: true }).locator('.dots i');
-	await expect(dots('08')).toHaveCount(5);
+	await expect(dots('08')).toHaveCount(3);
 	await expect(dots('07')).toHaveCount(2);
-	await expect(dots('06')).toHaveCount(1);
+	await expect(dots('06')).toHaveCount(0);
 	await expect(dots('05')).toHaveCount(1);
 	await expect(dots('04')).toHaveCount(0);
 });

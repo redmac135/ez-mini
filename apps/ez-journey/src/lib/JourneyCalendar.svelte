@@ -121,7 +121,8 @@
 	.backdrop {
 		position: fixed;
 		inset: 0;
-		z-index: 20;
+		/* Over the Add button (22), which would cover the last week on a phone. */
+		z-index: 23;
 	}
 	.picker {
 		position: absolute;

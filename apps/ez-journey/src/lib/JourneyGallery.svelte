@@ -72,7 +72,7 @@
 		display: flex;
 		align-items: baseline;
 		justify-content: space-between;
-		padding-bottom: var(--space-2);
+		padding: var(--space-2) 0;
 	}
 	.gallery-header h1 {
 		margin: 0;

@@ -34,6 +34,7 @@
 		position: fixed;
 		padding-bottom: var(--space-3);
 		background-color: var(--color-bg);
+		color: var(--color-fg);
 		transition:
 			opacity var(--duration-normal) var(--ease-standard),
 			var(--theme-transition);
