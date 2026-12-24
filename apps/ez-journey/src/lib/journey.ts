@@ -7,8 +7,10 @@ export type JourneyEntry = {
 	place?: string | null;
 	/** Google place id when the place was picked from search, so a map can find it later. */
 	placeId?: string | null;
-	/** When it was actually written, only for an entry written for an earlier day. */
+	/** When it was actually written, only when `createdAt` is some other time. */
 	writtenAt?: string | null;
+	/** When it was last saved with a change, or first saved. Syncing never moves it. */
+	updatedAt?: string;
 };
 
 export type StoredJourneyEntry = JourneyEntry & {

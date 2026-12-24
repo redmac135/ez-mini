@@ -12,7 +12,8 @@
 	const entry: JourneyEntry = {
 		id: 'walk',
 		text: 'Took a quiet walk after lunch and noticed the first leaves turning gold.\n\nI want to remember how calm that felt.',
-		createdAt: '2026-10-14T12:35:00.000Z'
+		createdAt: '2026-10-14T12:35:00.000Z',
+		updatedAt: '2026-10-15T01:20:00.000Z'
 	};
 	const sourceBounds = { top: 260, left: 300, width: 600, height: 170 };
 	const editorState = {

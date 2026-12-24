@@ -2,6 +2,7 @@
 	import { splitPhotoText } from '@ez/media';
 	import JourneyPhoto from './JourneyPhoto.svelte';
 	import type { JourneyEntry } from './journey';
+	import { journeyDateKey } from './journey/navigation';
 
 	let {
 		entry,
@@ -19,9 +20,14 @@
 
 	let source: HTMLButtonElement;
 	let createdAt = $derived(new Date(entry.createdAt));
+	/** For another day, its time is only when it was written there, so the card says which day. */
+	let writtenAnotherDay = $derived(
+		Boolean(entry.writtenAt) &&
+			journeyDateKey(new Date(entry.writtenAt ?? 0)) !== journeyDateKey(createdAt)
+	);
 	let meta = $derived(
 		[
-			entry.writtenAt
+			writtenAnotherDay && entry.writtenAt
 				? `written ${writtenFormat.format(new Date(entry.writtenAt))}`
 				: timeFormat.format(createdAt),
 			entry.place ?? ''

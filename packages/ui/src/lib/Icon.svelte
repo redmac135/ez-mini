@@ -12,6 +12,7 @@
 		| 'folder'
 		| 'folder-plus'
 		| 'globe'
+		| 'info'
 		| 'link'
 		| 'users'
 		| 'ellipsis-horizontal'
@@ -177,6 +178,17 @@
 			stroke-linecap="round"
 			stroke-linejoin="round"
 			stroke-width="1.6"
+		></path>
+	</svg>
+{:else if name === 'info'}
+	<svg viewBox="0 0 24 24" aria-hidden="true">
+		<path
+			d="M12 20.5a8.5 8.5 0 100-17 8.5 8.5 0 000 17zM12 11v5M12 7.9v.1"
+			fill="none"
+			stroke="currentColor"
+			stroke-linecap="round"
+			stroke-linejoin="round"
+			stroke-width="1.7"
 		></path>
 	</svg>
 {:else if name === 'link'}
