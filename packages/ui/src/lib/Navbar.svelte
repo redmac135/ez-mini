@@ -1,8 +1,10 @@
 <script lang="ts">
 	export let visible = true;
+	/** Keeps the bar in place, with its own background, while the page scrolls under it. */
+	export let pinned = false;
 </script>
 
-<div class:visible class="navbar-shell">
+<div class:visible class:pinned class="navbar-shell">
 	<div class="navbar">
 		<slot />
 	</div>
@@ -26,6 +28,16 @@
 	.navbar-shell.visible {
 		opacity: 1;
 		pointer-events: auto;
+	}
+
+	.navbar-shell.pinned {
+		position: fixed;
+		padding-bottom: var(--space-3);
+		background-color: var(--color-bg);
+		color: var(--color-fg);
+		transition:
+			opacity var(--duration-normal) var(--ease-standard),
+			var(--theme-transition);
 	}
 
 	.navbar {

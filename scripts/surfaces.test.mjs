@@ -15,9 +15,11 @@ test('the panel surface is opaque in every theme block, so menus and drawers nev
 
 test('journey uses the shared drawer and menu instead of its own', async () => {
 	const page = await read('apps/ez-journey/src/routes/+page.svelte');
+	const drawer = await read('apps/ez-journey/src/lib/JourneyDrawer.svelte');
 	const dayChip = await read('apps/ez-journey/src/lib/JourneyDayChip.svelte');
-	assert.match(page, /<Sidebar\b[^>]*\bopen=\{galleryOpen\}/);
-	assert.equal(page.includes('{#if galleryOpen}'), false);
+	assert.match(drawer, /<Sidebar\b[^>]*\{open\}/);
+	assert.match(page, /<JourneyDrawer\b[^>]*\bopen=\{drawerOpen\}/);
+	assert.equal(page.includes('{#if drawerOpen}'), false);
 	assert.match(dayChip, /<FloatingMenu\b/);
 	assert.equal(dayChip.includes('day-scrim'), false);
 });

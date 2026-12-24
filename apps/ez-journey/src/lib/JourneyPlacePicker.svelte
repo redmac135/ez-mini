@@ -48,6 +48,8 @@
 	/** The city you're in is already the first row. */
 	const often = $derived(common.filter(({ name }) => name !== city?.name));
 	const specific = $derived(withoutCities(results, cities));
+	const showsCities = $derived(typed !== '' && cities.length > 0);
+	const showsGoogle = $derived(typed ? specific.length > 0 : nearby.length > 0);
 	let nearby = $state<NearbyPlace[]>([]);
 	let searchError = $state('');
 	let searching = $state(false);
@@ -237,7 +239,6 @@
 				</button>
 				{#if searching}<p class="note">Searching…</p>{/if}
 				{#if searchError}<p class="note">{searchError}</p>{/if}
-				{#if specific.length}<p class="attribution">powered by Google</p>{/if}
 			{:else}
 				<button type="button" class="row" aria-busy={finding} onclick={() => void useMyLocation()}>
 					<Icon name="map-pin" />
@@ -259,7 +260,6 @@
 							>
 						</button>
 					{/each}
-					<p class="attribution">powered by Google</p>
 				{/if}
 				{#if often.length}
 					<h3>Often used</h3>
@@ -270,6 +270,13 @@
 			{/if}
 			{#if !search}<p class="note">Sign in for more specific locations.</p>{/if}
 		</div>
+		<!-- Below the scrolling rows, since Google's terms want the credit in view with its results. -->
+		{#if showsCities || showsGoogle}
+			<p class="sources">
+				{#if showsCities}<span>cities by GeoNames</span>{/if}
+				{#if showsGoogle}<span>locations by <span translate="no">Google Maps</span></span>{/if}
+			</p>
+		{/if}
 	</div>
 </div>
 
@@ -398,14 +405,24 @@
 		font-size: var(--font-size-xs);
 	}
 
-	.note,
-	.attribution {
+	.note {
 		margin: var(--space-2) 0 0;
 		color: var(--color-subtle);
 		font-size: var(--font-size-xs);
 	}
 
-	.attribution {
-		align-self: flex-end;
+	.sources {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: flex-end;
+		gap: 0 var(--space-4);
+		margin: 0;
+		/* Google asks for at least 12px and 4.5:1, a little more than the other notes have. */
+		color: var(--color-muted);
+		font-size: 0.75rem;
+	}
+
+	.sources span {
+		white-space: nowrap;
 	}
 </style>

@@ -31,6 +31,9 @@ export type TimelineItem =
 	| { kind: 'entry'; at: string; entry: JourneyEntry }
 	| { kind: 'log'; at: string; log: import('./journey/life-log').LifeLogItem };
 
+/** The pages the drawer switches between. */
+export type JourneyView = 'timeline' | 'photos';
+
 export const ANONYMOUS_USER_ID = 'anonymous';
 
 export type ElementBounds = {

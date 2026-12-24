@@ -75,7 +75,8 @@
 
 <style>
 	.entry-card {
-		scroll-margin-top: 3.25rem;
+		/* Clear of the top bar and the day's date, which both stay in place. */
+		scroll-margin-top: calc(var(--bar-height, 0px) + 3.25rem);
 		width: 100%;
 		display: flex;
 		flex-direction: column;
