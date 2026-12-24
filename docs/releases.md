@@ -6,6 +6,21 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 `pnpm release:check` fails when the newest section below does not match the code.
 
+## v0.2.21
+
+| Component          | Version                                                   |
+| ------------------ | --------------------------------------------------------- |
+| Apps               | 0.2.21                                                    |
+| API Worker         | 0.2.21                                                    |
+| Sync protocol      | 2 (oldest supported: 1)                                   |
+| Database migration | `20261227000000_journey_entry_time_set`                   |
+| Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1, ez-distance 1 |
+
+- journey: an entry can have a time of its own. A **Time** chip sits beside the day and place chips, on new entries, saved ones and quick photos; it starts empty, and the x takes a time off again. The timeline puts the entry at that time on its day and the card shows it. When the entry was written stays as it was.
+- journey: a saved entry has an info icon in its top bar, on phones and computers, which shows when it was created and last modified. It replaces the grey date beside the chips. Saving without a change no longer counts as one ([#174](https://github.com/redmac135/ez-mini/pull/174)).
+
+Deploy notes: the expand migration adds `time_set` to `journey.entries`, false for every existing entry, so the previous Worker keeps working. The first sync after the update reads each account's entries once in full.
+
 ## v0.2.20
 
 | Component          | Version                                                   |

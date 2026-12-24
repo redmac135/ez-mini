@@ -867,6 +867,158 @@ test('closing an entry while it is still opening turns it round', async ({ page 
 	await expect(cardPhoto).toBeVisible();
 });
 
+// Intent: an entry can have a time of its own, set from a chip that stays an outline until used.
+// It is apart from when the entry was written, and from its day and place.
+
+async function setTime(page: Page, time: string) {
+	await page.getByRole('button', { name: /^Time/ }).click();
+	const picker = page.getByRole('dialog', { name: 'Set the time' });
+	const field = picker.getByLabel('Time');
+	await expect(field).toBeFocused();
+	await field.fill(time);
+	await field.press('Enter');
+	await expect(picker).toHaveCount(0);
+}
+
+/** When the open entry says it was created, from its details. */
+async function createdLabel(page: Page) {
+	await page.getByRole('button', { name: 'Entry details' }).click();
+	const details = page.getByRole('dialog', { name: 'Entry details' });
+	const label = await details.locator('time').first().textContent();
+	await page.keyboard.press('Escape');
+	await expect(details).toHaveCount(0);
+	return label;
+}
+
+test('a time can be set, changed and taken off, keeping when the entry was written', async ({
+	page
+}) => {
+	const editor = await openNewEntry(page);
+	const empty = page.getByRole('button', { name: 'Time', exact: true });
+	const chip = page.getByRole('button', { name: /^Time: / });
+	await expect(empty).toBeVisible();
+
+	// Opening it and backing out sets nothing, and the keyboard goes back to the chip.
+	await empty.click();
+	await expect(page.getByRole('dialog', { name: 'Set the time' })).toBeVisible();
+	await page.keyboard.press('Escape');
+	await expect(page.getByRole('dialog', { name: 'Set the time' })).toHaveCount(0);
+	await expect(empty).toBeFocused();
+
+	await setTime(page, '04:07');
+	await expect(chip).toHaveAccessibleName(/^Time: 4:07\sAM\. Change it$/);
+	await expect(chip).toBeFocused();
+	await editor.click();
+	await editor.pressSequentially('Up before the birds');
+	await page.getByRole('button', { name: 'Save journal entry' }).click();
+	const card = page.getByRole('button', { name: /open journal entry/i });
+	await expect(card.locator('time')).toHaveText(/^4:07\sAM$/);
+
+	await card.click();
+	const screen = page.locator('.entry-editor');
+	const written = await createdLabel(page);
+	await setTime(page, '16:45');
+	await page.getByRole('button', { name: 'Save journal entry' }).click();
+	await expect(card.locator('time')).toHaveText(/^4:45\sPM$/);
+
+	await card.click();
+	expect(await createdLabel(page)).toBe(written);
+	await page.getByRole('button', { name: 'Remove time' }).click();
+	await expect(empty).toBeFocused();
+	// Taking it off is a change like any other.
+	await page.getByRole('button', { name: 'Close journal entry' }).click();
+	const confirmation = page.getByRole('dialog', { name: 'Discard changes?' });
+	await confirmation.getByRole('button', { name: 'Cancel' }).click();
+	await page.getByRole('button', { name: 'Save journal entry' }).click();
+	await expect(screen).toHaveCount(0);
+	await card.click();
+	await expect(empty).toBeVisible();
+	expect(await createdLabel(page)).toBe(written);
+});
+
+test('a time, a day and a place are set apart, and the timeline sorts by the time', async ({
+	page
+}) => {
+	const yesterday = await localDateAtOffset(page, -1);
+	const editor = await openNewEntry(page);
+	await setTime(page, '09:15');
+	await page.getByRole('button', { name: /^For Today/ }).click();
+	await page
+		.getByRole('dialog', { name: 'Pick the day' })
+		.getByRole('button', { name: 'Yesterday' })
+		.click();
+	await expect(page.getByRole('button', { name: /^Time: 9:15\sAM/ })).toBeVisible();
+	await page.getByRole('button', { name: 'Place', exact: true }).click();
+	await page.getByRole('textbox', { name: 'Search places' }).fill('Harbourfront');
+	await page.getByRole('textbox', { name: 'Search places' }).press('Enter');
+	await editor.click();
+	await editor.pressSequentially('Breakfast');
+	await page.getByRole('button', { name: 'Save journal entry' }).click();
+	await expect(page.locator('.entry-editor')).toHaveCount(0);
+
+	// Written second, but about an earlier hour of the same day.
+	const day = page.locator(`.day-group[data-date="${yesterday}"]`);
+	await openNewEntry(page);
+	await page.getByRole('button', { name: /^For Today/ }).click();
+	await page.getByRole('button', { name: 'Yesterday', exact: true }).click();
+	await setTime(page, '06:30');
+	await editor.click();
+	await editor.pressSequentially('Morning run');
+	await page.getByRole('button', { name: 'Save journal entry' }).click();
+	await expect(page.locator('.entry-editor')).toHaveCount(0);
+	const cards = day.locator('.entry-card');
+	await expect(cards).toHaveCount(2);
+	await expect(cards.nth(0)).toContainText('Breakfast');
+	await expect(cards.nth(0).locator('time')).toHaveText(
+		/^9:15\sAM · written \w+ \d+ · Harbourfront$/
+	);
+	await expect(cards.nth(1)).toContainText('Morning run');
+});
+
+test('a quick photo has the time chip, and Enter in it doesn’t save the photo', async ({
+	page
+}) => {
+	const chooserPromise = page.waitForEvent('filechooser');
+	await page.getByRole('button', { name: 'Add', exact: true }).click();
+	await page.getByRole('menuitem', { name: 'Photo' }).click();
+	const chooser = await chooserPromise;
+	await chooser.setFiles({
+		name: 'tall.png',
+		mimeType: 'image/png',
+		buffer: await tallPhoto(page)
+	});
+	const dialog = page.getByRole('dialog', { name: 'New photo' });
+	await setTime(page, '18:20');
+	await expect(dialog).toBeVisible();
+	await dialog.getByRole('button', { name: 'Save' }).click();
+	await expect(dialog).toHaveCount(0);
+	await expect(
+		page.getByRole('button', { name: /open journal entry/i }).locator('time')
+	).toHaveText(/^6:20\sPM$/);
+});
+
+for (const scheme of ['light', 'dark'] as const) {
+	test(`the time picker is the shared menu, with readable text, in ${scheme} mode on a phone`, async ({
+		page
+	}) => {
+		await page.setViewportSize({ width: 390, height: 844 });
+		await page.evaluate((value) => localStorage.setItem('ez-journey-theme', value), scheme);
+		await page.reload();
+		await waitForJourney(page);
+		await openNewEntry(page);
+		await expect(page.locator('.entry-editor')).not.toHaveClass(/waiting|moving/);
+		await page.getByRole('button', { name: 'Time', exact: true }).click();
+		const picker = page.getByRole('dialog', { name: 'Set the time' });
+		await expect(picker).toHaveClass(/floating-menu/);
+		await expect(picker).toBeInViewport({ ratio: 1 });
+		await expectReadableText(page, 'time picker');
+		await picker.getByLabel('Time').fill('15:30');
+		await picker.getByRole('button', { name: 'Done' }).click();
+		await expect(page.getByRole('button', { name: 'Remove time' })).toBeInViewport({ ratio: 1 });
+		await expectReadableText(page, 'set time');
+	});
+}
+
 test.describe('entry details', () => {
 	test.use({ locale: 'en-US', timezoneId: 'America/Toronto' });
 

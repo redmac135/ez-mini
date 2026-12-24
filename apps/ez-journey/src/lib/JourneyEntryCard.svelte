@@ -20,16 +20,14 @@
 
 	let source: HTMLButtonElement;
 	let createdAt = $derived(new Date(entry.createdAt));
-	/** For another day, its time is only when it was written there, so the card says which day. */
-	let writtenAnotherDay = $derived(
-		Boolean(entry.writtenAt) &&
-			journeyDateKey(new Date(entry.writtenAt ?? 0)) !== journeyDateKey(createdAt)
-	);
+	let writtenAt = $derived(entry.writtenAt ? new Date(entry.writtenAt) : null);
+	/** Its time, unless that is only when it was written on some other day; then the day it was. */
 	let meta = $derived(
 		[
-			writtenAnotherDay && entry.writtenAt
-				? `written ${writtenFormat.format(new Date(entry.writtenAt))}`
-				: timeFormat.format(createdAt),
+			entry.timeSet || !writtenAt ? timeFormat.format(createdAt) : '',
+			writtenAt && !(entry.timeSet && journeyDateKey(writtenAt) === journeyDateKey(createdAt))
+				? `written ${writtenFormat.format(writtenAt)}`
+				: '',
 			entry.place ?? ''
 		]
 			.filter(Boolean)

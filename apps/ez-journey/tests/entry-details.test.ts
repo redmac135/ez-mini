@@ -38,14 +38,20 @@ test('times that show as the same minute are not a change, and an unknown one is
 
 test('a photo taken earlier the same day keeps when its entry was written', () => {
 	const now = new Date(written);
-	const moments = photoMoments(new Date('2026-12-22T17:05:00.000Z'), now);
-	assert.equal(moments.createdAt, '2026-12-22T17:05:00.000Z');
+	const moments = photoMoments(new Date('2026-12-23T01:05:00.000Z'), true, now);
+	assert.equal(moments.createdAt, '2026-12-23T01:05:00.000Z');
+	assert.deepEqual(entryDetails(moments), { created: now, modified: null });
+});
+
+test('a photo entry for another day keeps when it was written, with no time chosen', () => {
+	const now = new Date(written);
+	const moments = photoMoments(new Date('2026-12-19T03:14:20.000Z'), false, now);
 	assert.deepEqual(entryDetails(moments), { created: now, modified: null });
 });
 
 test('a photo added now has one moment, however long saving it took', () => {
 	const at = new Date('2026-12-23T03:14:57.000Z');
-	const moments = photoMoments(at, new Date('2026-12-23T03:15:04.000Z'));
+	const moments = photoMoments(at, false, new Date('2026-12-23T03:15:04.000Z'));
 	assert.equal(moments.writtenAt, null);
 	assert.deepEqual(entryDetails(moments), { created: at, modified: null });
 });

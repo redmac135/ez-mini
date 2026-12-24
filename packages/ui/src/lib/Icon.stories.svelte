@@ -11,6 +11,7 @@
 		'check',
 		'chevron-left',
 		'chevron-right',
+		'clock',
 		'ellipsis-horizontal',
 		'edit',
 		'delete',
