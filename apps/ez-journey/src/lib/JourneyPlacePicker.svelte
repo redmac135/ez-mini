@@ -98,14 +98,14 @@
 		}
 		const controller = new AbortController();
 		let answered = false;
-		findCities(text).then(
+		findCities(text, position).then(
 			(found) => {
 				if (!answered && !controller.signal.aborted) cities = found;
 			},
 			() => {}
 		);
 		const wait = setTimeout(async () => {
-			const found = text.length < 2 ? null : await findMoreCities(text, controller.signal);
+			const found = text.length < 2 ? null : await findMoreCities(text, position, controller.signal);
 			if (!found || controller.signal.aborted) return;
 			answered = true;
 			cities = found;

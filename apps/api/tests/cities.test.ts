@@ -59,10 +59,25 @@ test('cities saved from the short list keep their labels', async () => {
 	assert.ok(body.places.length <= 3);
 });
 
+test('a position puts the London around it first, and the big one stays', async () => {
+	const labels = async (path: string) => {
+		const body = (await (await get(path)).json()) as { places: Array<{ label: string }> };
+		return body.places.map(({ label }) => label);
+	};
+	assert.equal((await labels('/places/cities?q=london'))[0], 'London, UK');
+	const near = await labels('/places/cities?q=london&limit=5&lat=43.7&lon=-79.4');
+	assert.deepEqual(near.slice(0, 2), ['London, Canada', 'London, UK']);
+	assert.deepEqual(await labels('/places/cities?q=london%2C%20uk&lat=43.7&lon=-79.4'), [
+		'London, UK'
+	]);
+});
+
 test('an empty search finds nothing, and a bad limit or position is refused', async () => {
 	const empty = (await (await get('/places/cities?q=%20')).json()) as { places: unknown[] };
 	assert.deepEqual(empty.places, []);
 	assert.equal((await get('/places/cities?q=to&limit=50')).status, 400);
+	assert.equal((await get('/places/cities?q=to&lat=43.6')).status, 400);
+	assert.equal((await get('/places/cities?q=to&lat=43.6&lon=200')).status, 400);
 	assert.equal((await get('/places/cities/nearest?lat=200&lon=0')).status, 400);
 	assert.equal((await get('/places/cities/nearest?lat=43.6')).status, 400);
 });
