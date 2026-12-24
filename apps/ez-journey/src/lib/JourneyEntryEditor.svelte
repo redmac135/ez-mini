@@ -15,7 +15,7 @@
 		type EntryMotion
 	} from './journey/entry-motion';
 	import { readBounds, type ElementBounds, type JourneyEntry } from './journey';
-	import type { EntryPlace, Position } from './journey/places';
+	import type { EntryPlace, LocateStatus, Position } from './journey/places';
 
 	/**
 	 * The one place an entry is written: a new one from the Add button, or one opened from the
@@ -35,6 +35,7 @@
 		placeAuto = false,
 		position = null,
 		city = null,
+		locateStatus = 'idle',
 		closing = false,
 		saving = false,
 		saveError = '',
@@ -44,6 +45,7 @@
 		onDayChange = () => {},
 		onTimeChange = () => {},
 		onPlaceChange = () => {},
+		onLocate = () => {},
 		onPhotosAdded = () => {},
 		onPhotoError = () => {},
 		onClosed = () => {}
@@ -65,6 +67,8 @@
 		placeAuto?: boolean;
 		position?: Position | null;
 		city?: EntryPlace | null;
+		/** How finding where you are is going, shown while there is no place. */
+		locateStatus?: LocateStatus;
 		closing?: boolean;
 		saving?: boolean;
 		saveError?: string;
@@ -74,6 +78,8 @@
 		onDayChange?: (day: string) => void;
 		onTimeChange?: (time: string | null) => void;
 		onPlaceChange?: (place: EntryPlace | null) => void;
+		/** Looks for where you are again. */
+		onLocate?: () => void;
 		/** Photo ids added here, so the page can bin any that don't make it into the saved text. */
 		onPhotosAdded?: (ids: string[]) => void;
 		onPhotoError?: (message: string) => void;
@@ -235,7 +241,15 @@
 				<div class="entry-chips">
 					<JourneyDayChip {day} {today} onChange={onDayChange} />
 					<JourneyTimeChip {day} {time} onChange={onTimeChange} />
-					<JourneyPlaceChip {place} auto={placeAuto} {position} {city} onChange={onPlaceChange} />
+					<JourneyPlaceChip
+						{place}
+						auto={placeAuto}
+						{position}
+						{city}
+						{locateStatus}
+						{onLocate}
+						onChange={onPlaceChange}
+					/>
 				</div>
 				{#if !entry && day !== today}
 					<span class="entry-note">Writing for an earlier day</span>

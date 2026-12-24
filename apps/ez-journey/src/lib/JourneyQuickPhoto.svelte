@@ -7,7 +7,7 @@
 	import JourneyTimeChip from './JourneyTimeChip.svelte';
 	import { atTime, timeOfDay, timeOnDay } from './journey/entry-time';
 	import { journeyDateKey } from './journey/navigation';
-	import type { EntryPlace, Position } from './journey/places';
+	import type { EntryPlace, LocateStatus, Position } from './journey/places';
 
 	/**
 	 * A photo with a caption, saved as its own entry. It goes on the day and time the camera
@@ -20,9 +20,11 @@
 		placeAuto = false,
 		position = null,
 		city = null,
+		locateStatus = 'idle',
 		busy = false,
 		error = '',
 		onPlaceChange = () => {},
+		onLocate = () => {},
 		onSave = () => {},
 		onCancel = () => {}
 	}: {
@@ -32,9 +34,13 @@
 		placeAuto?: boolean;
 		position?: Position | null;
 		city?: EntryPlace | null;
+		/** How finding where you are is going, shown while there is no place. */
+		locateStatus?: LocateStatus;
 		busy?: boolean;
 		error?: string;
 		onPlaceChange?: (place: EntryPlace | null) => void;
+		/** Looks for where you are again. */
+		onLocate?: () => void;
 		/** `createdAt` is when the photo was taken, or now, moved to the day and time picked. */
 		onSave?: (details: { caption: string; createdAt: Date; timeSet: boolean }) => void;
 		onCancel?: () => void;
@@ -108,7 +114,15 @@
 		<div class="quick-chips">
 			<JourneyDayChip {day} {today} onChange={(next) => (pickedDay = next)} />
 			<JourneyTimeChip {day} {time} onChange={(next) => (pickedTime = next)} />
-			<JourneyPlaceChip {place} auto={placeAuto} {position} {city} onChange={onPlaceChange} />
+			<JourneyPlaceChip
+				{place}
+				auto={placeAuto}
+				{position}
+				{city}
+				{locateStatus}
+				{onLocate}
+				onChange={onPlaceChange}
+			/>
 		</div>
 		{#if fromPhoto}<p class="quick-when">{fromPhoto}</p>{/if}
 		{#if error}<p class="quick-error" role="alert">{error}</p>{/if}

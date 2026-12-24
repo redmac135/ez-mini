@@ -55,6 +55,7 @@
 		currentPosition,
 		rememberPlace,
 		type EntryPlace,
+		type LocateStatus,
 		type Position
 	} from '../lib/journey/places';
 	import JourneyEntryEditor from '../lib/JourneyEntryEditor.svelte';
@@ -163,6 +164,8 @@
 	let city = $state<EntryPlace | null>(null);
 	/** Bumps each time a screen opens, so a slow location answer can't fill a later one. */
 	let placeRequest = 0;
+	/** How finding you is going, for the place chip. */
+	let locateStatus = $state<LocateStatus>('idle');
 	let discardEntryConfirmationOpen = $state(false);
 	let menuOpen = $state(false);
 	let calendarOpen = $state(false);
@@ -294,9 +297,19 @@
 	/** Fills in the city you're in, unless a place was picked or removed meanwhile. */
 	async function locate(apply: (place: EntryPlace) => void) {
 		const request = ++placeRequest;
-		position = await currentPosition();
-		city = await currentCity(position);
-		if (request === placeRequest && city) apply(city);
+		locateStatus = 'idle';
+		// Usually there in a moment; only a longer wait is worth showing.
+		const waiting = setTimeout(() => {
+			if (request === placeRequest) locateStatus = 'finding';
+		}, 400);
+		const found = await currentPosition();
+		const foundCity = await currentCity(found.position);
+		clearTimeout(waiting);
+		if (request !== placeRequest) return;
+		position = found.position;
+		city = foundCity;
+		locateStatus = found.problem ?? (foundCity ? 'idle' : 'no-city');
+		if (foundCity) apply(foundCity);
 	}
 
 	/**
@@ -333,6 +346,14 @@
 		galleryOpen = false;
 		calendarOpen = false;
 		searchOpen = false;
+		locateEntry();
+	}
+
+	let entryPlaceTouched = $state(false);
+
+	/** Starts a new entry at the city you're in. */
+	function locateEntry() {
+		entryPlaceTouched = false;
 		void locate((place) => {
 			if (screenOpen && !entryBeingEdited && entryPlace === null && !entryPlaceTouched) {
 				entryPlace = place;
@@ -340,8 +361,6 @@
 			}
 		});
 	}
-
-	let entryPlaceTouched = false;
 
 	function changeEntryPlace(next: EntryPlace | null) {
 		entryPlaceTouched = true;
@@ -372,6 +391,15 @@
 		quickPlace = null;
 		quickPlaceAuto = false;
 		quickPhotoFile = file;
+		locateQuickPhoto();
+	}
+
+	let quickPlaceTouched = $state(false);
+
+	/** Starts a quick photo at the city you're in. */
+	function locateQuickPhoto() {
+		const file = quickPhotoFile;
+		quickPlaceTouched = false;
 		void locate((place) => {
 			if (quickPhotoFile === file && quickPlace === null && !quickPlaceTouched) {
 				quickPlace = place;
@@ -379,8 +407,6 @@
 			}
 		});
 	}
-
-	let quickPlaceTouched = false;
 
 	async function saveQuickPhoto(details: { caption: string; createdAt: Date; timeSet: boolean }) {
 		const file = quickPhotoFile;
@@ -1129,6 +1155,8 @@
 				placeAuto={quickPlaceAuto}
 				{position}
 				{city}
+				locateStatus={quickPlaceTouched ? 'idle' : locateStatus}
+				onLocate={locateQuickPhoto}
 				busy={quickPhotoBusy}
 				error={quickPhotoError}
 				onPlaceChange={(next) => {
@@ -1166,6 +1194,8 @@
 			placeAuto={entryPlaceAuto}
 			{position}
 			{city}
+			locateStatus={entryBeingEdited || entryPlaceTouched ? 'idle' : locateStatus}
+			onLocate={locateEntry}
 			closing={entryEditorClosing}
 			saving={entrySaving}
 			saveError={entrySaveError}
