@@ -131,7 +131,11 @@ for (const size of ['phone', 'desktop'] as const) {
 				test.setTimeout(120_000);
 				const shot = async (name: string) => {
 					await page.waitForTimeout(600);
-					await page.screenshot({ path: `test-results/review/${name}-${size}-${scheme}.png` });
+					await page.screenshot({
+						path: `test-results/review/${name}-${size}-${scheme}.jpg`,
+						type: 'jpeg',
+						quality: 82
+					});
 				};
 				await page.goto('/');
 				await waitForJourney(page);
