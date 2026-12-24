@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { NATIVE_PREVIEW, NATIVE_PREVIEW_NOTICE } from '$lib/native-preview';
 	import { browser } from '$app/environment';
 	import { getSearchPreview, splitSearchMatch } from '$lib/search-preview';
 	import { replaceState } from '$app/navigation';
@@ -305,9 +306,11 @@
 	// Accounts
 
 	const account = createAccountDataController<LoadedScope>({
-		authClient: auth,
+		authClient: NATIVE_PREVIEW ? null : auth,
+		isOnline: isBrowserOnline,
 		appName: 'blank',
-		offlineStore: browser ? createOfflineAuthStore(window.localStorage) : undefined,
+		offlineStore:
+			browser && !NATIVE_PREVIEW ? createOfflineAuthStore(window.localStorage) : undefined,
 		adapter: {
 			beforeSignOut: confirmSignOut,
 			loadAnonymous: () => loadScope(null),
@@ -1213,6 +1216,10 @@
 	// Signing in and out
 
 	async function openLoginOrAccountList() {
+		if (NATIVE_PREVIEW) {
+			showStatusNotice(NATIVE_PREVIEW_NOTICE);
+			return;
+		}
 		await account.openLoginOrAccountList();
 	}
 
@@ -1504,6 +1511,10 @@
 	}
 
 	function openShare() {
+		if (NATIVE_PREVIEW) {
+			showStatusNotice(NATIVE_PREVIEW_NOTICE);
+			return;
+		}
 		settingsMenuOpen = false;
 		countMenuOpen = false;
 		revealChrome(true);
@@ -1704,7 +1715,7 @@
 	function scheduleRemovalFlush(delayMs = 15_000) {
 		clearTimeout(removalTimer);
 		removalTimer = setTimeout(() => {
-			if (!navigator.onLine) return;
+			if (!isBrowserOnline()) return;
 			void photoLibrary
 				.flushRemovals((id) => {
 					const used = new Set(
@@ -2012,6 +2023,7 @@
 	}
 
 	function handleWindowOnline() {
+		if (NATIVE_PREVIEW) return;
 		networkOnline = true;
 		void account.connectionReturned();
 		void workspace?.refresh();
@@ -2138,12 +2150,13 @@
 			invitedPageId = invite.toLowerCase();
 		}
 		showQueuedAppUpdatedNotice();
-		const stopListeningForUpdate = navigator.serviceWorker
-			? listenForUpdate(navigator.serviceWorker, {
-					readyToReload,
-					updateReady: markUpdateAvailable
-				})
-			: () => {};
+		const stopListeningForUpdate =
+			!NATIVE_PREVIEW && navigator.serviceWorker
+				? listenForUpdate(navigator.serviceWorker, {
+						readyToReload,
+						updateReady: markUpdateAvailable
+					})
+				: () => {};
 		setupTabCursors();
 		setTimeout(() => void account.initialize({ initialUser: cachedAuthSession }), 0);
 		window.addEventListener(APP_UPDATED_NOTICE_EVENT, handleAppUpdatedNotice);
@@ -2179,7 +2192,7 @@
 	}
 
 	function isBrowserOnline() {
-		return !browser || navigator.onLine;
+		return !NATIVE_PREVIEW && (!browser || navigator.onLine);
 	}
 
 	function showQueuedAppUpdatedNotice() {
@@ -2193,15 +2206,18 @@
 	}
 
 	function readCachedAuthSession(): AuthSessionSummary | null {
-		return browser ? readCachedAuthSessionFromStorage(window.localStorage) : null;
+		return browser && !NATIVE_PREVIEW
+			? readCachedAuthSessionFromStorage(window.localStorage)
+			: null;
 	}
 
 	function writeCachedAuthSession(nextUser: AuthSessionSummary | null) {
-		if (browser) writeCachedAuthSessionToStorage(window.localStorage, nextUser);
+		if (browser && !NATIVE_PREVIEW) writeCachedAuthSessionToStorage(window.localStorage, nextUser);
 	}
 
 	function clearCachedAuthSessionForUser(userId: string) {
-		if (browser) clearCachedAuthSessionForUserInStorage(window.localStorage, userId);
+		if (browser && !NATIVE_PREVIEW)
+			clearCachedAuthSessionForUserInStorage(window.localStorage, userId);
 	}
 
 	function handleAppUpdatedNotice() {
@@ -3035,6 +3051,7 @@
 		</section>
 	{/if}
 	<div class="sync-corner">
+		{#if NATIVE_PREVIEW}<span title={NATIVE_PREVIEW_NOTICE}>Native preview · local only</span>{/if}
 		{#if vimStatus}
 			<span class="vim-mode" aria-live="polite">{vimStatus}</span>
 		{/if}

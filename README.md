@@ -54,3 +54,5 @@ CI runs all of them on every pull request into `dev`; [docs/ci.md](docs/ci.md) e
 - [AGENTS.md](AGENTS.md): the rules every change keeps (startup never waits on the network, offline stays usable)
 
 Storybook (`pnpm storybook`) shows the design tokens (`@ez/design`), the shared components (`@ez/ui`) and each app's own components. Component-specific sizes belong in the component's CSS, not in the tokens.
+
+Native experimental branch: [Blank native preview and roadmap](docs/blank-native.md).

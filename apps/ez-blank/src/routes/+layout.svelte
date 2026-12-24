@@ -1,12 +1,13 @@
 <script lang="ts">
 	import '@ez/design/tokens.css';
+	import { NATIVE_PREVIEW } from '$lib/native-preview';
 	import { onMount } from 'svelte';
 	import { APP_UPDATED_NOTICE_EVENT, queueAppUpdatedNotice } from '$lib/pwa-update-notice';
 
 	let { children } = $props();
 
 	onMount(() => {
-		if (!navigator.serviceWorker?.controller) {
+		if (NATIVE_PREVIEW || !navigator.serviceWorker?.controller) {
 			return;
 		}
 

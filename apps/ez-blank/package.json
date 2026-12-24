@@ -11,7 +11,12 @@
 		"prepare": "svelte-kit sync || echo ''",
 		"test": "node scripts/run-parser-tests.mjs",
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
-		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch"
+		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
+		"dev:native": "node scripts/native-vite.mjs dev",
+		"build:native": "node scripts/native-vite.mjs build && node scripts/native-shell-check.mjs",
+		"tauri": "node scripts/tauri.mjs",
+		"test:native": "node scripts/native-smoke.mjs",
+		"test:native:browser": "node scripts/native-browser-smoke.mjs"
 	},
 	"dependencies": {
 		"@ez/account": "workspace:*",

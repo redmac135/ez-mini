@@ -1,3 +1,4 @@
+import { NATIVE_PREVIEW } from '$lib/native-preview';
 import { PUBLIC_EZ_API_URL } from '$env/static/public';
 import { configureAuth, createApiError } from '@ez/auth';
 import { createApiPhotoTransport, createPhotoLibrary } from '@ez/media';
@@ -282,6 +283,7 @@ async function readJson<T>(response: Response): Promise<T> {
 }
 
 async function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit = {}) {
+	if (NATIVE_PREVIEW) throw new Error('Network access is disabled in the native preview.');
 	const timeoutSignal = AbortSignal.timeout(API_FETCH_TIMEOUT_MS);
 	const signal = init.signal ? AbortSignal.any([init.signal, timeoutSignal]) : timeoutSignal;
 	return fetch(input, { ...init, signal });
@@ -291,7 +293,7 @@ async function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit = {}
 export const photoLibrary = createPhotoLibrary({
 	dbName: 'ez-blank-photos',
 	transport: () =>
-		typeof navigator !== 'undefined' && navigator.onLine
+		!NATIVE_PREVIEW && typeof navigator !== 'undefined' && navigator.onLine
 			? createApiPhotoTransport(auth.authFetch, () => sessionHeaders(activeSessionId))
 			: null
 });
