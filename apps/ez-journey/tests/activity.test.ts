@@ -42,9 +42,11 @@ test('entries for one day add up, and a day with none has no dots', () => {
 });
 
 test('words count for the day the entry is for, not the day it was written', () => {
-	const found = dotsByDay([
-		{ ...entry('2026-12-01T12:00:00', words(200)), writtenAt: '2026-12-21T09:00:00' }
-	]);
+	const backdated = {
+		...entry('2026-12-01T12:00:00', words(200)),
+		writtenAt: '2026-12-21T09:00:00'
+	};
+	const found = dotsByDay([backdated]);
 	assert.deepEqual([...found], [['2026-12-01', 2]]);
 });
 
