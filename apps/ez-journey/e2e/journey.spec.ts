@@ -446,7 +446,7 @@ async function openPickerSignedIn(page: Page) {
 }
 
 for (const scheme of ['light', 'dark'] as const) {
-	test(`results name their sources, readably and with no link, in ${scheme} mode`, async ({
+	test(`Google's results name their source, readably and with no link, in ${scheme} mode`, async ({
 		page
 	}) => {
 		await page.evaluate((scheme) => localStorage.setItem('ez-journey-theme', scheme), scheme);
@@ -458,14 +458,14 @@ for (const scheme of ['light', 'dark'] as const) {
 		await expect(
 			picker.getByRole('button', { name: /^Toronto\s+(Canada|ON, Canada)$/ })
 		).toHaveCount(1);
-		await expect(picker.getByText('cities by GeoNames')).toBeVisible();
+		await expect(picker).not.toContainText('GeoNames');
 		const google = picker.getByText('locations by Google Maps');
 		await expect(google).toBeVisible();
 		await expect(picker.getByRole('link')).toHaveCount(0);
 		const size = await google.evaluate((element) => parseFloat(getComputedStyle(element).fontSize));
 		expect(size).toBeGreaterThanOrEqual(12);
 		const faint = await findLowContrastText(page, 4.5);
-		expect(faint.filter(({ text }) => /GeoNames|Google Maps|locations by/.test(text))).toEqual([]);
+		expect(faint.filter(({ text }) => /Google Maps|locations by/.test(text))).toEqual([]);
 	});
 }
 
