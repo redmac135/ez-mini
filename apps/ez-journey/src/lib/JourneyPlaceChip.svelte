@@ -1,17 +1,21 @@
 <script lang="ts">
 	import { Icon } from '@ez/ui';
 	import JourneyPlacePicker from './JourneyPlacePicker.svelte';
-	import type { EntryPlace, Position } from './journey/places';
+	import type { EntryPlace, FindMyCity, Position } from './journey/places';
 
 	/**
 	 * An entry's place. Tapping it opens the picker; the x takes it off. A place filled in from
-	 * where you are says so, so it is never mistaken for one you chose.
+	 * where you are says so, so it is never mistaken for one you chose. While it
+	 * looks for you it says so, and it goes back to plain when it can't find you.
 	 */
 	let {
 		place,
 		auto = false,
 		position = null,
 		city = null,
+		common = [],
+		locating = false,
+		onLocate = async () => null,
 		onChange
 	}: {
 		place: EntryPlace | null;
@@ -20,6 +24,12 @@
 		position?: Position | null;
 		/** The city you're in, offered first in the picker. */
 		city?: EntryPlace | null;
+		/** The places you write about most, offered in the picker. */
+		common?: EntryPlace[];
+		/** Looking for where you are, to fill the place in. */
+		locating?: boolean;
+		/** "Use my location" in the picker. */
+		onLocate?: FindMyCity;
 		onChange: (place: EntryPlace | null) => void;
 	} = $props();
 
@@ -47,7 +57,7 @@
 	</span>
 {:else}
 	<button type="button" class="chip empty" onclick={() => (picking = true)}>
-		<Icon name="map-pin" />Place
+		<Icon name="map-pin" />{locating ? 'Finding you…' : 'Place'}
 	</button>
 {/if}
 
@@ -55,6 +65,8 @@
 	<JourneyPlacePicker
 		{position}
 		{city}
+		{common}
+		{onLocate}
 		onPick={(next) => {
 			picking = false;
 			onChange(next);

@@ -5,6 +5,7 @@ import {
 	accountB,
 	batchAnswer,
 	pageUpdate,
+	readStored,
 	rememberSignIn
 } from './support/fake-server';
 import { openPages } from './support/helpers';
@@ -173,6 +174,30 @@ async function mockOwner(
 					updates: serverLog
 						.map((update, index) => ({ seq: String(index + 1), update: b64(update) }))
 						.slice(since)
+				}
+			});
+		}
+		if (path === '/v1/links/resolve') {
+			const params = new URL(request.url()).searchParams;
+			if (
+				!remote ||
+				publicLevel === 'private' ||
+				params.get('username') !== usernameSlug ||
+				params.get('page') !== pageSlug
+			) {
+				return route.fulfill({ status: 404, json: { error: 'Page link not found.' } });
+			}
+			return route.fulfill({
+				json: {
+					page_id: remote.id,
+					role: publicLevel,
+					title: note.title,
+					content: note.content,
+					revision: 1,
+					updated_at: remote.updated_at,
+					crdt_enabled: true,
+					username_slug: usernameSlug,
+					page_slug: pageSlug
 				}
 			});
 		}
@@ -514,20 +539,17 @@ test('owners save canonical page URLs, set the public level and manage revocable
 	await expect(dialog.getByText('Address saved')).toHaveCount(0);
 	await pageUrl.fill('trip-plans');
 
-	// Public view applies at once; public edit asks first and can be cancelled.
+	// Every level applies at once, public edit too: nothing asks first.
 	const level = (name: string) => dialog.getByRole('radio', { name, exact: true });
 	await expect(level('Private')).toBeChecked();
 	await level('Public view').check();
 	await expect(level('Public view')).toBeChecked();
-	await level('Public edit').click();
-	await expect(dialog.getByRole('alertdialog')).toHaveText(
-		/Anyone who knows this page's URL will be able to edit/
-	);
-	await dialog.getByRole('button', { name: 'Cancel' }).click();
-	await expect(level('Public view')).toBeChecked();
-	await level('Public edit').click();
-	await dialog.getByRole('button', { name: 'Allow public edit' }).click();
+	const applied = page.waitForRequest((request) => request.url().endsWith('/links/public'));
+	await level('Public edit').check();
+	expect((await applied).postDataJSON()).toEqual({ level: 'edit' });
 	await expect(level('Public edit')).toBeChecked();
+	await expect(dialog.getByRole('heading', { name: 'General access', exact: true })).toBeVisible();
+	await expect(page.getByRole('alertdialog')).toHaveCount(0);
 	await level('Private').check();
 	await expect(level('Private')).toBeChecked();
 
@@ -585,6 +607,255 @@ test('owners save canonical page URLs, set the public level and manage revocable
 	await expect
 		.poll(() => page.evaluate(() => navigator.clipboard.readText()))
 		.toMatch(/\/share#fake-secret-key-number-1-/);
+});
+
+/** Notes every shake of Save from here on, by its keyframes. */
+async function watchShakes(page: Page) {
+	await page.addInitScript(() => {
+		const seen: string[] = [];
+		(window as unknown as { shakes: string[] }).shakes = seen;
+		const animate = Element.prototype.animate;
+		Element.prototype.animate = function (...args) {
+			if (this.matches('.save')) seen.push(Object.keys(args[0] ?? {}).join());
+			return animate.apply(this, args);
+		};
+	});
+}
+const shakes = (page: Page) =>
+	page.evaluate(() => (window as unknown as { shakes: string[] }).shakes);
+
+test('an unsaved address makes Save stand out, and a public level shakes it instead of applying', async ({
+	page
+}) => {
+	await watchShakes(page);
+	await seedAccount(page, true);
+	const { requests } = await mockOwner(page);
+	await page.goto('/');
+	await expect(page.getByRole('textbox', { name: 'Markdown editor' })).toHaveText(note.content, {
+		timeout: 20000
+	});
+	for (const theme of ['light', 'dark']) {
+		await page.evaluate((next) => (document.body.dataset.theme = next), theme);
+		const dialog = await openShare(page);
+		await shareView(dialog, 'General access');
+		const address = dialog.locator('#page-link-slug');
+		const save = dialog.getByRole('button', { name: 'Save', exact: true });
+		// The link settings have been read once the field holds an address.
+		await expect(address).toHaveValue(/-plans$/);
+		await address.fill(`${theme}-plans`);
+		// Save is filled with the text colour: white-ish on dark, black on light.
+		await expect(save).toBeEnabled();
+		await expect
+			.poll(() =>
+				save.evaluate((button) => {
+					const colours = getComputedStyle(button);
+					const probe = document.createElement('span');
+					probe.style.color = 'var(--color-fg)';
+					button.append(probe);
+					const ink = getComputedStyle(probe).color;
+					probe.remove();
+					return colours.backgroundColor === ink && colours.opacity === '1';
+				})
+			)
+			.toBe(true);
+		// The words that used to explain it are gone; the greyed options point at Save.
+		const level = (name: string) => dialog.getByRole('radio', { name, exact: true });
+		await expect(dialog.getByText('Who can open this page')).toHaveCount(0);
+		await expect(level('Public view')).toHaveAttribute('aria-disabled', 'true');
+		await expect(level('Public view')).toHaveAccessibleDescription(/Save the address first/);
+		const before = (await shakes(page)).length;
+		// On the words, on the circle, and from the keyboard.
+		await dialog.getByText('Public view', { exact: true }).click({ force: true });
+		await level('Public edit').click({ force: true });
+		await level('Private').focus();
+		await page.keyboard.press('ArrowDown');
+		expect((await shakes(page)).slice(before)).toEqual(['transform', 'transform', 'transform']);
+		await expect(level('Private')).toBeChecked();
+		expect(requests).not.toContain(`PUT /v1/pages/${note.id}/links/public`);
+		// At its widest the shake neither scrolls the window nor leaves it.
+		const roomy = await dialog.evaluate((element) => {
+			const save = element.querySelector('.save')!;
+			(element.querySelector('input[value="view"]') as HTMLInputElement).click();
+			const body = element.querySelector('.modal-body')!;
+			const [shake] = save.getAnimations();
+			shake!.pause();
+			return [0.2, 0.4, 0.6, 0.8].every((part) => {
+				shake!.currentTime = part * 320;
+				return body.scrollWidth <= body.clientWidth;
+			});
+		});
+		expect(roomy).toBe(true);
+
+		await save.click();
+		await expect(dialog.getByText('Address saved')).toBeVisible();
+		await expect(level('Public view')).toHaveAttribute('aria-disabled', 'false');
+		await expect(save).toBeDisabled();
+		await dialog.getByRole('button', { name: 'Done' }).click();
+	}
+});
+
+test('with reduced motion, Save blinks instead of shaking', async ({ page }) => {
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	await watchShakes(page);
+	await seedAccount(page, true);
+	await mockOwner(page);
+	await page.goto('/');
+	await expect(page.getByRole('textbox', { name: 'Markdown editor' })).toHaveText(note.content, {
+		timeout: 20000
+	});
+	const dialog = await openShare(page);
+	await shareView(dialog, 'General access');
+	await expect(dialog.locator('#page-link-slug')).toHaveValue('trip-plans');
+	await dialog.getByText('Public edit', { exact: true }).click({ force: true });
+	expect(await shakes(page)).toEqual(['opacity']);
+});
+
+test('only General access copies the page address, and only once the page is public', async ({
+	page
+}) => {
+	await seedAccount(page, true);
+	await mockOwner(page);
+	await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+	await page.goto('/');
+	await expect(page.getByRole('textbox', { name: 'Markdown editor' })).toHaveText(note.content, {
+		timeout: 20000
+	});
+	const dialog = await openShare(page);
+	const anyCopy = dialog.getByRole('button', { name: /^Copy/ });
+	await expect(anyCopy).toHaveCount(0);
+	await shareView(dialog, 'General access');
+	await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect(dialog.getByText('Address saved')).toBeVisible();
+	// A private page opens for nobody by its address, so there is nothing to hand out yet.
+	await expect(anyCopy).toHaveCount(0);
+	await dialog.getByRole('radio', { name: 'Public view', exact: true }).check();
+	await dialog.getByRole('button', { name: 'Copy link', exact: true }).click();
+	await expect(dialog.getByRole('button', { name: 'Copied' })).toBeVisible();
+	await expect
+		.poll(() => page.evaluate(() => navigator.clipboard.readText()))
+		.toMatch(/\/account\/trip-plans$/);
+	// While another address is being typed, there is no telling which one would be copied.
+	await dialog.locator('#page-link-slug').fill('other-plans');
+	await expect(dialog.getByRole('button', { name: /^(Copy|Copied)/ })).toHaveCount(0);
+	await backToShare(dialog);
+	await expect(anyCopy).toHaveCount(0);
+});
+
+/** Makes the open page public at /account/trip-plans, as its owner. */
+async function publishNote(page: Page) {
+	await page.goto('/');
+	await expect(page.getByRole('textbox', { name: 'Markdown editor' })).toHaveText(note.content, {
+		timeout: 20000
+	});
+	const dialog = await openShare(page);
+	await shareView(dialog, 'General access');
+	await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+	await dialog.getByRole('radio', { name: 'Public view', exact: true }).check();
+	await expect(dialog.getByRole('radio', { name: 'Public view', exact: true })).toBeChecked();
+	await dialog.getByRole('button', { name: 'Done' }).click();
+	await expect(page).toHaveURL(/\/account\/trip-plans$/);
+}
+
+/** Fails as soon as the page says anything about a shared page, even for a moment. */
+async function watchForLinkNotices(page: Page) {
+	await page.addInitScript(() => {
+		const seen: string[] = [];
+		(window as unknown as { linkNotices: string[] }).linkNotices = seen;
+		new MutationObserver(() => {
+			const text = document.querySelector('.page-link-status')?.textContent?.trim();
+			if (text && seen.at(-1) !== text) seen.push(text);
+		}).observe(document, { childList: true, subtree: true, characterData: true });
+	});
+}
+const linkNotices = (page: Page) =>
+	page.evaluate(() => (window as unknown as { linkNotices: string[] }).linkNotices);
+
+const ownPages = async (page: Page) =>
+	(await readStored(page)).map(({ id, scope, access, text }) => ({ id, scope, access, text }));
+
+// The tab shows a public page's address, so a reload starts at that address. The app took it
+// for a link someone sent, looked it up and said "This page is already in your workspace."
+test('reloading your own public page opens it as your page, with no notice and no copy', async ({
+	page
+}) => {
+	await seedAccount(page, true);
+	const { requests } = await mockOwner(page);
+	await publishNote(page);
+	const before = await ownPages(page);
+	expect(before).toEqual([
+		{ id: note.id, scope: account.userId, access: 'owner', text: note.content }
+	]);
+
+	await watchForLinkNotices(page);
+	requests.length = 0;
+	await page.reload();
+	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
+	await expect(editor).toHaveText(note.content, { timeout: 20000 });
+	await expect(editor).toHaveAttribute('aria-readonly', 'false');
+	// Its address has been read again by now, which is the last step of opening it.
+	await expect.poll(() => requests).toContain(`GET /v1/pages/${note.id}/slug`);
+	await expect(page).toHaveURL(/\/account\/trip-plans$/);
+	expect(await linkNotices(page)).toEqual([]);
+	expect(requests).not.toContain('GET /v1/links/resolve');
+	expect(await ownPages(page)).toEqual(before);
+
+	// The address belongs to that page alone: another page drops it, and a reload stays there.
+	// (This fake server knows one page and refuses others, so the new page isn't sent to it.)
+	await page.route(
+		(url) => /\/v1\/pages\/[^/]+\/doc$/.test(url.pathname) && !url.pathname.includes(note.id),
+		(route) => route.abort('internetdisconnected')
+	);
+	await openPages(page);
+	await page.getByRole('button', { name: 'New page' }).click();
+	await expect(page).toHaveURL(/\/$/);
+	await editor.click();
+	await page.keyboard.type('Another page');
+	await expect.poll(async () => (await ownPages(page)).length).toBe(2);
+	await page.reload();
+	await expect(editor).toHaveText('Another page', { timeout: 20000 });
+	expect(await linkNotices(page)).toEqual([]);
+});
+
+test('your own public page reloads from the device while offline', async ({ page }) => {
+	await seedAccount(page, true);
+	const { requests } = await mockOwner(page);
+	await publishNote(page);
+	await watchForLinkNotices(page);
+	await page.addInitScript(() => {
+		Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+	});
+	requests.length = 0;
+	await page.reload();
+	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
+	await expect(editor).toHaveText(note.content, { timeout: 20000 });
+	await expect(editor).toHaveAttribute('aria-readonly', 'false');
+	await page.waitForTimeout(500);
+	expect(await linkNotices(page)).toEqual([]);
+	expect(requests).not.toContain('GET /v1/links/resolve');
+	await expect(page).toHaveURL(/\/account\/trip-plans$/);
+});
+
+test('an address this browser has not shown yet still opens your own page quietly', async ({
+	page
+}) => {
+	await seedAccount(page, true);
+	const { requests } = await mockOwner(page);
+	await publishNote(page);
+	await page.evaluate(() => localStorage.removeItem('blank:page-addresses:share-account'));
+	await watchForLinkNotices(page);
+	requests.length = 0;
+	await page.goto('/account/trip-plans');
+	await expect(page.getByRole('textbox', { name: 'Markdown editor' })).toHaveText(note.content, {
+		timeout: 20000
+	});
+	await expect.poll(() => requests).toContain(`GET /v1/pages/${note.id}/slug`);
+	expect(requests).toContain('GET /v1/links/resolve');
+	expect(await linkNotices(page)).not.toContain('This page is already in your workspace.');
+	await expect(page.locator('.page-link-status')).toHaveCount(0);
+	await expect(page).toHaveURL(/\/account\/trip-plans$/);
+	expect(await ownPages(page)).toEqual([
+		{ id: note.id, scope: account.userId, access: 'owner', text: note.content }
+	]);
 });
 
 test('typing checks only the committed address and a limited lookup can be retried', async ({

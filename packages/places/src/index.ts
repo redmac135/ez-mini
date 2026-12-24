@@ -58,24 +58,82 @@ export function fold(value: string) {
 /**
  * Cities whose name starts with the query ("lis" finds Lisbon), then cities with a word that
  * does ("paulo" finds São Paulo). Biggest first within each, since the list is in that order.
+ * With `near`, places close to it and then in its country come first; see `nearFirst`.
  */
-export function searchPlaces(list: Place[], query: string, limit = 6): Place[] {
+export function searchPlaces(
+	list: Place[],
+	query: string,
+	limit = 6,
+	near: LatLon | null = null
+): Place[] {
 	const needle = fold(query).replace(/\s*,\s*/g, ', ');
 	if (!needle) return [];
 	const labels = foldedLabels(list);
 	const starts: Place[] = [];
 	const words: Place[] = [];
+	const enough = near ? Infinity : limit;
 	for (const [index, place] of list.entries()) {
 		const label = labels[index]!;
 		if (label.startsWith(needle)) starts.push(place);
 		else if (
-			words.length < limit &&
+			words.length < enough &&
 			label.split(/[\s,()-]+/).some((word) => word.startsWith(needle))
 		)
 			words.push(place);
-		if (starts.length >= limit) break;
+		if (starts.length >= enough) break;
 	}
+	if (near) return nearFirst(list, starts, words, needle, limit, near);
 	return [...starts, ...words].slice(0, limit);
+}
+
+/** Close enough to be a day trip: Toronto to London, Ontario is 170 km. */
+export const NEAR_KM = 300;
+
+/**
+ * Orders matches for someone at `near`: "London" in Toronto is London, Canada, then London, UK.
+ *
+ * Cities with exactly the name typed come before longer names. Within each, places in reach come
+ * first, then the same country, then the rest, biggest first. The biggest match anywhere is always
+ * kept in the list, so a short query still finds it, and a typed country ("London, UK") decides.
+ */
+function nearFirst(
+	list: Place[],
+	starts: Place[],
+	words: Place[],
+	needle: string,
+	limit: number,
+	near: LatLon
+): Place[] {
+	const country = (place: Place) => fold(place.label).split(', ').at(-1);
+	const home = nearestPlace(list, near, Infinity);
+	const homeCountry = home && country(home);
+	const reach = (place: Place) => {
+		if (distanceKm(near, place) <= NEAR_KM) return 0;
+		return country(place) === homeCountry ? 1 : 2;
+	};
+	const seen = new Set<string>();
+	const ranked = [
+		...starts.map((place) => {
+			const exact = fold(shortPlaceName(place)) === needle;
+			return { place, rank: (exact ? 0 : 10) + reach(place) };
+		}),
+		...words.map((place) => ({ place, rank: 20 + reach(place) }))
+	]
+		.sort((a, b) => a.rank - b.rank)
+		// Two towns can share a label; the nearer or bigger one is kept.
+		.filter(({ place }) => !seen.has(place.label) && seen.add(place.label))
+		.map(({ place }) => place);
+	const top = ranked.slice(0, limit);
+	const biggest = starts[0] ?? words[0];
+	if (biggest && !top.some(({ label }) => label === biggest.label)) {
+		top.splice(limit - 1, 1, biggest);
+	}
+	return top;
+}
+
+/** The biggest city in a time zone, as a rough idea of where someone is without their position. */
+export function zonePlace(list: Place[], zone: string): Place | null {
+	return list.find((place) => place.zone === zone) ?? null;
 }
 
 const folded = new WeakMap<Place[], string[]>();
@@ -115,6 +173,35 @@ export function readPlace(value: unknown): Place | null {
 	if (typeof lon !== 'number' || !Number.isFinite(lon) || Math.abs(lon) > 180) return null;
 	if (zone !== null && typeof zone !== 'string') return null;
 	return { label: label.slice(0, 120), lat, lon, zone };
+}
+
+/** Searches the API's fuller city list, places around `near` first. It fails offline. */
+export type CitySearch = (
+	query: string,
+	signal?: AbortSignal,
+	near?: LatLon | null
+) => Promise<Place[]>;
+
+/**
+ * City search through the API, for the towns the list on the device lacks. It needs no account.
+ * `getJson` is a plain GET with no extra headers, so the browser needs no preflight for it.
+ */
+export function createCitySearch(
+	apiUrl: string,
+	getJson: (url: string, signal?: AbortSignal) => Promise<unknown>,
+	limit = 6
+): CitySearch {
+	return async (query, signal, near) => {
+		const params = new URLSearchParams({ q: query, limit: String(limit) });
+		if (near) {
+			// About 10 km is plenty to rank cities, and gives away no more than that.
+			params.set('lat', near.lat.toFixed(1));
+			params.set('lon', near.lon.toFixed(1));
+		}
+		const body = await getJson(`${apiUrl.replace(/\/$/, '')}/places/cities?${params}`, signal);
+		const { places } = (body ?? {}) as { places?: unknown };
+		return Array.isArray(places) ? places.flatMap((value) => readPlace(value) ?? []) : [];
+	};
 }
 
 /**

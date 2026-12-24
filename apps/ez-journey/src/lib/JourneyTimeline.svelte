@@ -3,7 +3,7 @@
 	import JourneyDayGroup from './JourneyDayGroup.svelte';
 	import type { JourneyEntry, TimelineItem } from './journey';
 	import type { LifeLogItem } from './journey/life-log';
-	import { journeyDateKey } from './journey/navigation';
+	import { journeyDateKey, journeyDayLabel } from './journey/navigation';
 
 	let {
 		entries = [],
@@ -21,13 +21,6 @@
 		onWriteFor?: (day: string) => void;
 	} = $props();
 
-	const dateFormat = new Intl.DateTimeFormat(undefined, {
-		weekday: 'short',
-		month: 'long',
-		day: 'numeric',
-		year: 'numeric'
-	});
-
 	const groups = $derived.by(() => {
 		const items: TimelineItem[] = [
 			...entries.map((entry) => ({ kind: 'entry' as const, at: entry.createdAt, entry })),
@@ -38,7 +31,7 @@
 			const key = item.kind === 'log' ? item.log.date : journeyDateKey(new Date(item.at));
 			const group = grouped.get(key) ?? {
 				key,
-				label: dateFormat.format(new Date(`${key}T12:00:00`)),
+				label: journeyDayLabel(key),
 				items: []
 			};
 			group.items.push(item);
@@ -47,7 +40,7 @@
 		if (emptyDay && !grouped.has(emptyDay)) {
 			grouped.set(emptyDay, {
 				key: emptyDay,
-				label: dateFormat.format(new Date(`${emptyDay}T12:00:00`)),
+				label: journeyDayLabel(emptyDay),
 				items: []
 			});
 		}

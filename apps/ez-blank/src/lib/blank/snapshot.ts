@@ -82,11 +82,56 @@ export function writeActivePage(scope: string, pageId: string) {
 	}
 }
 
+/**
+ * The addresses of an account's own public pages that this browser has shown, so a reload at
+ * one opens the page straight from the device, also offline, as any other page of the account.
+ */
+const MAX_PAGE_ADDRESSES = 50;
+const addressesKey = (scope: string) => `blank:page-addresses:${scope}`;
+
+function readPageAddresses(scope: string): Array<[path: string, pageId: string]> {
+	try {
+		const value: unknown = JSON.parse(
+			storage('localStorage')?.getItem(addressesKey(scope)) ?? 'null'
+		);
+		if (!Array.isArray(value)) return [];
+		return value.filter(
+			(entry): entry is [string, string] =>
+				Array.isArray(entry) && typeof entry[0] === 'string' && typeof entry[1] === 'string'
+		);
+	} catch {
+		return [];
+	}
+}
+
+function writePageAddresses(scope: string, addresses: Array<[path: string, pageId: string]>) {
+	try {
+		storage('localStorage')?.setItem(
+			addressesKey(scope),
+			JSON.stringify(addresses.slice(0, MAX_PAGE_ADDRESSES))
+		);
+	} catch {
+		// Without the memory the address is looked up on the server, as any public address is.
+	}
+}
+
+/** The account's own page last known at a public address, or null. */
+export function readPageAddress(scope: string, path: string): string | null {
+	return readPageAddresses(scope).find(([known]) => known === path)?.[1] ?? null;
+}
+
+/** Notes the one address of a page, or with null that it has none. */
+export function writePageAddress(scope: string, pageId: string, path: string | null) {
+	const others = readPageAddresses(scope).filter(([known, id]) => known !== path && id !== pageId);
+	writePageAddresses(scope, path ? [[path, pageId], ...others] : others);
+}
+
 export function forgetScope(scope: string) {
 	for (const kind of ['sessionStorage', 'localStorage'] as const) {
 		try {
 			storage(kind)?.removeItem(activeKey(scope));
 			storage(kind)?.removeItem(snapshotKey(scope));
+			storage(kind)?.removeItem(addressesKey(scope));
 		} catch {
 			// Nothing to forget.
 		}

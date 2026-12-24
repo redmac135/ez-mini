@@ -4,7 +4,9 @@
 	import { Editor, PhotoBar, type EditorState } from '@ez/editor';
 	import { findPhotoRefs } from '@ez/media';
 	import JourneyDayChip from './JourneyDayChip.svelte';
+	import JourneyEntryDetails from './JourneyEntryDetails.svelte';
 	import JourneyPlaceChip from './JourneyPlaceChip.svelte';
+	import JourneyTimeChip from './JourneyTimeChip.svelte';
 	import { addJourneyPhotos, resolveJourneyImage } from './journey/photos';
 	import {
 		photosReady,
@@ -13,7 +15,7 @@
 		type EntryMotion
 	} from './journey/entry-motion';
 	import { readBounds, type ElementBounds, type JourneyEntry } from './journey';
-	import type { EntryPlace, Position } from './journey/places';
+	import type { EntryPlace, FindMyCity, Position } from './journey/places';
 
 	/**
 	 * The one place an entry is written: a new one from the Add button, or one opened from the
@@ -28,10 +30,13 @@
 		editorState,
 		day,
 		today,
+		time = null,
 		place = null,
 		placeAuto = false,
 		position = null,
 		city = null,
+		common = [],
+		locating = false,
 		closing = false,
 		saving = false,
 		saveError = '',
@@ -39,7 +44,9 @@
 		onRequestClose = () => {},
 		onChange = () => {},
 		onDayChange = () => {},
+		onTimeChange = () => {},
 		onPlaceChange = () => {},
+		onLocate = async () => null,
 		onPhotosAdded = () => {},
 		onPhotoError = () => {},
 		onClosed = () => {}
@@ -54,11 +61,17 @@
 		/** `YYYY-MM-DD` the entry is for. */
 		day: string;
 		today: string;
+		/** `HH:MM` chosen for the entry, or null when none is. */
+		time?: string | null;
 		place?: EntryPlace | null;
 		/** The place came from where you are, not from you. */
 		placeAuto?: boolean;
 		position?: Position | null;
 		city?: EntryPlace | null;
+		/** The places you write about most, offered in the picker. */
+		common?: EntryPlace[];
+		/** Looking for where you are, to fill the place in. */
+		locating?: boolean;
 		closing?: boolean;
 		saving?: boolean;
 		saveError?: string;
@@ -66,7 +79,10 @@
 		onRequestClose?: () => void;
 		onChange?: (state: EditorState) => void;
 		onDayChange?: (day: string) => void;
+		onTimeChange?: (time: string | null) => void;
 		onPlaceChange?: (place: EntryPlace | null) => void;
+		/** "Use my location" in the place picker. */
+		onLocate?: FindMyCity;
 		/** Photo ids added here, so the page can bin any that don't make it into the saved text. */
 		onPhotosAdded?: (ids: string[]) => void;
 		onPhotoError?: (message: string) => void;
@@ -176,16 +192,6 @@
 			void animateClosed();
 		}
 	});
-
-	const createdAt = $derived(new Date(entry?.createdAt ?? Date.now()));
-	const dateLabel = $derived(
-		new Intl.DateTimeFormat(undefined, { month: 'long', day: 'numeric', year: 'numeric' }).format(
-			createdAt
-		)
-	);
-	const timeLabel = $derived(
-		new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(createdAt)
-	);
 </script>
 
 <div
@@ -220,6 +226,7 @@
 					<Icon name="photo-plus" />
 				</Button>
 			</span>
+			{#if entry}<JourneyEntryDetails {entry} />{/if}
 			<Button
 				size="icon"
 				ariaLabel="Save journal entry"
@@ -236,11 +243,19 @@
 			<header class="entry-meta">
 				<div class="entry-chips">
 					<JourneyDayChip {day} {today} onChange={onDayChange} />
-					<JourneyPlaceChip {place} auto={placeAuto} {position} {city} onChange={onPlaceChange} />
+					<JourneyTimeChip {day} {time} onChange={onTimeChange} />
+					<JourneyPlaceChip
+						{place}
+						auto={placeAuto}
+						{position}
+						{city}
+						{common}
+						{locating}
+						{onLocate}
+						onChange={onPlaceChange}
+					/>
 				</div>
-				{#if entry}
-					<time datetime={entry.createdAt}>{dateLabel} · {timeLabel}</time>
-				{:else if day !== today}
+				{#if !entry && day !== today}
 					<span class="entry-note">Writing for an earlier day</span>
 				{/if}
 				<input

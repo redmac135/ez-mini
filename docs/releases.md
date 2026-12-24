@@ -6,6 +6,32 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 `pnpm release:check` fails when the newest section below does not match the code.
 
+## v0.2.21
+
+| Component          | Version                                                   |
+| ------------------ | --------------------------------------------------------- |
+| Apps               | 0.2.21                                                    |
+| API Worker         | 0.2.21                                                    |
+| Sync protocol      | 2 (oldest supported: 1)                                   |
+| Database migration | `20261227000000_journey_entry_time_set`                   |
+| Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1, ez-distance 1 |
+
+- journey: an entry can have a time of its own. A **Time** chip sits beside the day and place chips, on new entries, saved ones and quick photos; it starts empty, and the x takes a time off again. The timeline puts the entry at that time on its day and the card shows it. When the entry was written stays as it was.
+- journey: a saved entry has an info icon in its top bar, on phones and computers, which shows when it was created and last modified. It replaces the grey date beside the chips. Saving without a change no longer counts as one ([#174](https://github.com/redmac135/ez-mini/pull/174)).
+- journey: once you allow location, a new entry or quick photo fills in your city even when the first answer fails. It looks for up to 10 seconds. One failure turns off the new **Automatically set location** switch in Settings, kept on each device, and says so, instead of trying on every entry ([#171](https://github.com/redmac135/ez-mini/pull/171), [#175](https://github.com/redmac135/ez-mini/pull/175)).
+- journey: the place picker has **Use my location**, finds cities without an account and offline, and offers the places your account's entries use most in place of the ones last picked on the device. Signing in adds Google's more specific places. Google's places name their source in plain text, and the city data credit moved from connect's side panel to the README ([#175](https://github.com/redmac135/ez-mini/pull/175), [#180](https://github.com/redmac135/ez-mini/pull/180)).
+- journey: the place search lists places near you first, with or without your location, so "London" in Toronto is London, Ontario, and "London, UK" still finds the other ([#180](https://github.com/redmac135/ez-mini/pull/180)).
+- journey: the menu button opens a drawer with two pages, **Timeline** and **Photos**. Photos is a page of its own that scrolls like the timeline, grouped by day, instead of a side column. Each page keeps its place, and Back returns to the timeline ([#177](https://github.com/redmac135/ez-mini/pull/177)).
+- journey: the top bar stays in place while you scroll, with the date you are looking at stuck below it, so search, the calendar and Settings are always in reach.
+- journey: the calendar shows how much you wrote for each day: one dot per 200 words, three at most. Picking a day now lands on it when photos load on the way, and on Photos it scrolls the photos.
+- journey: **Entry** is next to the Add button, below Photo, and Settings no longer explains its checkboxes.
+- blank: reloading your own public page opens it from the device as your page, also offline. Blank used to take the address it shows in the tab for a link someone sent, so it said "This page is already in your workspace." and kept that address when another page opened ([#173](https://github.com/redmac135/ez-mini/pull/173)).
+- blank: in Share, public edit applies at once, with no confirmation. An address that isn't saved yet makes **Save** stand out, and choosing a public level before saving shakes it. **Copy link** moved from the first view to General access, where it shows once the page is public.
+- blank: notices take the top right corner while the top bar is hidden and glide below it when it shows. The update notice's Reload button sits at the right edge.
+- blank: vim's line numbers hang in the margin, so lines wrap the same with vim on or off.
+
+Deploy notes: the expand migration adds `time_set` to `journey.entries`, false for every existing entry, so the previous Worker keeps working. The first sync after the update reads each account's entries once in full.
+
 ## v0.2.20
 
 | Component          | Version                                                   |

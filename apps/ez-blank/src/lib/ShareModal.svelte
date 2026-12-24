@@ -62,6 +62,7 @@
 	let pageLinkTimer: ReturnType<typeof setTimeout> | undefined;
 	const SLUG_CHECK_DELAY_MS = 300;
 	const COPIED_MS = 1500;
+	const SHAKE_MS = 320;
 	type Check = 'checking' | 'found' | 'missing' | 'failed' | 'limited';
 	let root: HTMLDivElement;
 	let online = $state(typeof navigator === 'undefined' || navigator.onLine);
@@ -92,8 +93,6 @@
 	);
 	let publicLevel = $state<PublicLevel>('private');
 	let levelSaving = $state(false);
-	/** The level the owner picked that needs a confirmation before it is applied. */
-	let confirmingPublicEdit = $state(false);
 	let links = $state<PageLinkKeyRecord[]>([]);
 	let newLinkRole = $state<PageShareRole>('view');
 	let newLinkLabel = $state('');
@@ -113,12 +112,21 @@
 	let usernameSlug = $state<string | null>(null);
 	let slugStatus = $state<'idle' | 'checking' | 'available' | 'taken' | 'failed'>('idle');
 	let slugSaving = $state(false);
+	let saveButton = $state<HTMLSpanElement>();
 	let slugJustSaved = $state(false);
 	let slugError = $state('');
 	let slugRequest: AbortController | null = null;
 	let fruitCopyBusy = $state(false);
 	let checking = $derived(values.some((email) => checks.get(email) === 'checking'));
 	let publicUrlReady = $derived(!!usernameSlug && !!savedSlug && slugDraft === savedSlug);
+	/** An address in the field that isn't the page's yet. Public access waits for its Save. */
+	let addressUnsaved = $derived(
+		online &&
+			!linksLoading &&
+			!!slugDraft.trim() &&
+			slugDraft !== savedSlug &&
+			(!!usernameSlug || !linksLoaded)
+	);
 
 	onMount(() => {
 		const initialFocus =
@@ -159,7 +167,6 @@
 		const previous = view;
 		closeMenu();
 		closeLinkMenu();
-		confirmingPublicEdit = false;
 		view = 'overview';
 		await tick();
 		root.querySelector<HTMLElement>(`.view-card[data-view="${previous}"]`)?.focus();
@@ -176,7 +183,7 @@
 
 	let accessOpen = $derived(publicLevel !== 'private');
 	let peopleCount = $derived(`${shares.length} ${shares.length === 1 ? 'person' : 'people'}`);
-	/** The page's own address, once it has one. Private pages open only for invited people. */
+	/** The page's own address, once it has one. It opens only while the page is public. */
 	let pageAddress = $derived(
 		usernameSlug && savedSlug ? `${window.location.origin}/${usernameSlug}/${savedSlug}` : ''
 	);
@@ -284,13 +291,24 @@
 		}
 	}
 
-	/** Public edit asks first; the radio snaps back until the owner confirms. */
-	function askPublicEdit(event: MouseEvent) {
-		if (publicLevel === 'edit') return;
+	/** The public levels wait for a saved address: choosing one points at Save instead. */
+	function chooseLevel(event: MouseEvent, level: PublicLevel) {
+		if (level === 'private' || publicUrlReady) return;
 		event.preventDefault();
-		linkNotice = '';
-		linkError = '';
-		confirmingPublicEdit = true;
+		shakeSave();
+	}
+
+	function shakeSave() {
+		// Without a username there is nothing to save yet, and the line under the address says so.
+		if (!saveButton || (knownPublished() && !usernameSlug)) return;
+		const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+		for (const running of saveButton.getAnimations()) running.cancel();
+		saveButton.animate(
+			still
+				? { opacity: [1, 0.35, 1] }
+				: { transform: [0, -6, 5, -4, 3, 0].map((x) => `translateX(${x}px)`) },
+			{ duration: still ? 400 : SHAKE_MS, easing: 'ease' }
+		);
 	}
 
 	async function applyLevel(level: PublicLevel) {
@@ -309,7 +327,6 @@
 			const result = await linkApi.setPublicLevel(pageId, level, signal);
 			if (!stillCurrent(signal)) return;
 			publicLevel = result.public;
-			confirmingPublicEdit = false;
 		} catch (error) {
 			if (stillCurrent(signal))
 				linkError = message(error, 'Could not change who can open this page. Try again.');
@@ -458,7 +475,7 @@
 			!canRequest() ||
 			slugSaving ||
 			!slugDraft.trim() ||
-			(published && slugStatus !== 'available')
+			(published && (slugStatus === 'taken' || slugDraft === savedSlug))
 		)
 			return;
 		const { signal } = network;
@@ -793,6 +810,7 @@
 						<div class="inline-message">
 							<input
 								id="page-link-slug"
+								class:unsaved={addressUnsaved}
 								value={slugDraft}
 								maxlength="96"
 								placeholder="my-page"
@@ -803,16 +821,19 @@
 									scheduleSlugCheck(slugDraft);
 								}}
 							/>
-							<Button
-								size="sm"
-								disabled={!online ||
-									slugSaving ||
-									!slugDraft.trim() ||
-									(knownPublished() && (slugStatus !== 'available' || slugDraft === savedSlug))}
-								onclick={() => void saveSlug()}
-							>
-								{slugSaving ? 'Saving…' : 'Save'}
-							</Button>
+							<span class="save" bind:this={saveButton}>
+								<Button
+									size="sm"
+									variant={addressUnsaved ? 'primary' : 'ghost'}
+									disabled={!online ||
+										slugSaving ||
+										!slugDraft.trim() ||
+										(knownPublished() && (slugStatus === 'taken' || slugDraft === savedSlug))}
+									onclick={() => void saveSlug()}
+								>
+									{slugSaving ? 'Saving…' : 'Save'}
+								</Button>
+							</span>
 						</div>
 						{#if knownPublished() && !usernameSlug && !linksLoading}<p class="status">
 								Set a username in Profile first.
@@ -828,18 +849,32 @@
 						{:else if slugStatus === 'checking'}<p class="status" role="status">Checking…</p>
 						{:else if slugStatus === 'available'}<p class="status" role="status">Available</p>{/if}
 					</div>
-					<fieldset class="level-field" disabled={!online || levelSaving || linksLoading}>
-						<legend class="group-label">Who can open this page</legend>
+					<fieldset
+						class="level-field"
+						aria-label="Who can open this page"
+						disabled={!online || levelSaving || linksLoading}
+					>
+						{#if addressUnsaved}
+							<!-- What the shake shows, for a screen reader. -->
+							<span class="visually-hidden" id="save-address-first">Save the address first</span>
+						{/if}
 						{#each levels as option (option.value)}
-							<label class="level-option" class:selected={publicLevel === option.value}>
+							{@const waiting = option.value !== 'private' && !publicUrlReady}
+							<label
+								class="level-option"
+								class:selected={publicLevel === option.value}
+								class:waiting
+							>
 								<input
 									type="radio"
 									name="public-level"
 									value={option.value}
 									checked={publicLevel === option.value}
-									disabled={option.value !== 'private' && !publicUrlReady}
-									aria-describedby={`level-${option.value}-note`}
-									onclick={option.value === 'edit' ? askPublicEdit : undefined}
+									aria-disabled={waiting}
+									aria-describedby={waiting && addressUnsaved
+										? `level-${option.value}-note save-address-first`
+										: `level-${option.value}-note`}
+									onclick={(event) => chooseLevel(event, option.value)}
 									onchange={() => void applyLevel(option.value)}
 								/>
 								<span class="level-text">
@@ -851,22 +886,6 @@
 							</label>
 						{/each}
 					</fieldset>
-					{#if confirmingPublicEdit}
-						<div class="confirm" role="alertdialog" aria-labelledby="confirm-public-edit">
-							<p id="confirm-public-edit">Anyone who knows this page's URL will be able to edit</p>
-							<div class="confirm-actions">
-								<Button size="sm" variant="danger" onclick={() => void applyLevel('edit')}>
-									Allow public edit
-								</Button>
-								<Button
-									size="sm"
-									onclick={() => {
-										confirmingPublicEdit = false;
-									}}>Cancel</Button
-								>
-							</div>
-						</div>
-					{/if}
 				</section>
 				{@render linkMessages()}
 			</div>
@@ -1096,9 +1115,10 @@
 			{:else if mode === 'recipient'}
 				<span data-initial-focus><Button onclick={onClose}>Done</Button></span>
 			{:else if view !== 'people'}
-				{#if view !== 'links'}
+				{#if view === 'access' && accessOpen && publicUrlReady}
+					<!-- Copies the address in the field above. A private page has nobody to give it to. -->
 					<span class="copy-page-link">
-						<Button disabled={!pageAddress} onclick={() => void copyPageLink()}
+						<Button onclick={() => void copyPageLink()}
 							><Icon name="copy" />{pageLinkCopied ? 'Copied' : 'Copy link'}</Button
 						>
 					</span>
@@ -1233,6 +1253,14 @@
 		color: var(--color-fg);
 		font: inherit;
 	}
+	/* An address still to be saved stands out, with its Save, from what waits for it. */
+	.slug-field input.unsaved {
+		border-color: var(--color-fg);
+	}
+	.save {
+		display: inline-flex;
+		flex: none;
+	}
 	.url-prefix {
 		color: var(--color-muted);
 		font-size: var(--font-size-sm);
@@ -1311,13 +1339,9 @@
 		transform: translateY(-50%);
 	}
 	.level-field {
-		margin: var(--space-2) 0;
+		margin: var(--space-4) 0 var(--space-2);
 		padding: 0;
 		border: 0;
-	}
-	.level-field legend {
-		margin-bottom: var(--space-1);
-		font-size: var(--font-size-sm);
 	}
 	.level-option {
 		display: flex;
@@ -1333,7 +1357,8 @@
 		border-color: var(--color-fg);
 		box-shadow: inset 0 0 0 1px var(--color-fg);
 	}
-	.level-option:has(input:disabled) {
+	.level-option:has(input:disabled),
+	.level-option.waiting {
 		cursor: default;
 		opacity: 0.6;
 	}
@@ -1347,16 +1372,6 @@
 	.level-note {
 		color: var(--color-muted);
 		font-size: var(--font-size-sm);
-	}
-	.confirm {
-		margin: var(--space-2) 0;
-		padding: var(--space-2);
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-2);
-	}
-	.confirm-actions {
-		display: flex;
-		gap: var(--space-2);
 	}
 	.new-link {
 		display: grid;

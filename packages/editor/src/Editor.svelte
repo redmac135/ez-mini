@@ -889,7 +889,6 @@
 		class="editable"
 		class:empty={!readOnly && text.length === 0}
 		class:vim-normal={vimNormal}
-		class:vim-numbers={showVim}
 		data-placeholder={placeholder}
 		contenteditable={!readOnly}
 		spellcheck={!readOnly && spellcheckEnabled}
@@ -1180,14 +1179,13 @@
 		caret-shape: block;
 	}
 
-	.editable.vim-numbers {
-		padding-left: calc(var(--space-5) + 2rem);
-	}
-
+	/* The numbers hang in the margin left of the text, out of the flow, so the text keeps its
+	   width and its lines wrap the same with Vim on or off. A number wider than the editor's own
+	   padding reaches into the margin around the editor. */
 	.line-numbers {
 		position: absolute;
 		inset: 0 auto 0 0;
-		width: calc(var(--space-5) + 1.25rem);
+		width: calc(var(--space-5) - var(--space-2));
 		pointer-events: none;
 		user-select: none;
 	}
@@ -1199,6 +1197,7 @@
 		font-family: var(--font-family-mono);
 		font-size: 12px;
 		font-variant-numeric: tabular-nums;
+		white-space: nowrap;
 	}
 
 	.line-numbers .current {

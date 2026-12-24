@@ -6,13 +6,18 @@
 		sources,
 		habits = [],
 		signedIn = false,
+		autoLocation = true,
 		onChange = () => {},
+		onAutoLocation = () => {},
 		onClose = () => {}
 	}: {
 		sources: TimelineSources;
 		habits?: { id: string; title: string }[];
 		signedIn?: boolean;
+		/** New entries and photos start with the city you're in. Kept on this device. */
+		autoLocation?: boolean;
 		onChange?: (sources: TimelineSources) => void;
+		onAutoLocation?: (on: boolean) => void;
 		onClose?: () => void;
 	} = $props();
 
@@ -36,7 +41,15 @@
 </script>
 
 <Modal title="Settings" {onClose}>
-	<p class="sources-note">Pick what shows on your timeline.</p>
+	<label class="sources-row location-row">
+		<span>Automatically set location</span>
+		<input
+			type="checkbox"
+			role="switch"
+			checked={autoLocation}
+			onchange={(event) => onAutoLocation(event.currentTarget.checked)}
+		/>
+	</label>
 	{#if !signedIn}
 		<p class="sources-note">Sign in to see what you log in connect and repeat here.</p>
 	{/if}
@@ -66,7 +79,6 @@
 	{:else}
 		<p class="sources-note">No habits yet.</p>
 	{/each}
-	<p class="sources-note">Turning one off only hides it here. It stays in connect or repeat.</p>
 	<svelte:fragment slot="actions">
 		<Button variant="primary" onclick={onClose}>Done</Button>
 	</svelte:fragment>
@@ -87,6 +99,9 @@
 		min-height: 2.75rem;
 		border-top: 1px solid color-mix(in srgb, var(--color-fg) 8%, transparent);
 		cursor: pointer;
+	}
+	.location-row {
+		border-top: 0;
 	}
 	.sources-row input {
 		width: 1.1rem;

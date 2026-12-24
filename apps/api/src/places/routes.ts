@@ -1,12 +1,13 @@
 import { requireActiveSession } from '../auth/session-store.ts';
+import { NEAR_KM } from '@ez/places';
 import { ApiError } from '../http/errors.ts';
 import type { Env, RequestContext } from '../types.ts';
 
 /**
  * Place search for tagging entries, through Google Places (New) so the key stays on the server.
  *
- * - `GET /places/autocomplete?q=&lat=&lng=` suggests places as you type, near you when the device
- *   sent a position.
+ * - `GET /places/autocomplete?q=&lat=&lng=` suggests places as you type, those near you first:
+ *   near the position the device sent, or else roughly where the request came from.
  * - `GET /places/nearby?lat=&lng=` lists a few places around you.
  *
  * Only signed-in accounts can search, so nobody else spends the quota. Google's terms let an app
@@ -18,6 +19,8 @@ const NEARBY_URL = 'https://places.googleapis.com/v1/places:searchNearby';
 const MAX_QUERY_LENGTH = 120;
 /** Suggestions lean toward places within this distance of you, without hiding farther ones. */
 const BIAS_RADIUS_METERS = 30_000;
+/** Suggestions this close are listed first. */
+const NEAR_METERS = NEAR_KM * 1000;
 const NEARBY_RADIUS_METERS = 400;
 const NEARBY_COUNT = 8;
 
@@ -46,36 +49,40 @@ export async function handlePlaces(
 		if (!query) return { suggestions: [] };
 		if (query.length > MAX_QUERY_LENGTH) throw new ApiError(400, 'Search is too long.');
 		const body: Record<string, unknown> = { input: query, includeQueryPredictions: false };
-		if (position) {
+		// With no bias Google uses the caller's IP address, which is this Worker's and not yours.
+		const around = position ?? requestPosition(request);
+		if (around) {
+			const center = { latitude: around.lat, longitude: around.lng };
+			body.origin = center;
 			body.locationBias = {
-				circle: {
-					center: { latitude: position.lat, longitude: position.lng },
-					radius: BIAS_RADIUS_METERS
-				}
+				circle: { center, radius: BIAS_RADIUS_METERS }
 			};
 		}
 		const result = await googlePlaces<{
 			suggestions?: Array<{
 				placePrediction?: {
 					placeId?: string;
+					distanceMeters?: number;
 					text?: { text?: string };
 					structuredFormat?: { mainText?: { text?: string }; secondaryText?: { text?: string } };
 				};
 			}>;
 		}>(AUTOCOMPLETE_URL, key, body);
-		const suggestions: PlaceSuggestion[] = [];
+		const near: PlaceSuggestion[] = [];
+		const others: PlaceSuggestion[] = [];
 		for (const item of result.suggestions ?? []) {
 			const prediction = item.placePrediction;
 			const placeId = prediction?.placeId;
 			const name = prediction?.structuredFormat?.mainText?.text ?? prediction?.text?.text;
 			if (!placeId || !name) continue;
-			suggestions.push({
+			const close = (prediction.distanceMeters ?? Infinity) <= NEAR_METERS;
+			(close ? near : others).push({
 				placeId,
 				name,
-				detail: prediction?.structuredFormat?.secondaryText?.text ?? ''
+				detail: prediction.structuredFormat?.secondaryText?.text ?? ''
 			});
 		}
-		return { suggestions };
+		return { suggestions: [...near, ...others] };
 	}
 
 	if (!position) throw new ApiError(400, 'Nearby places need lat and lng.');
@@ -131,6 +138,14 @@ function readPosition(params: URLSearchParams) {
 		throw new ApiError(400, 'Invalid position.');
 	}
 	return { lat, lng };
+}
+
+/** Roughly where the request came from, as Cloudflare places its IP address. */
+function requestPosition(request: Request) {
+	const { latitude, longitude } = (request.cf ?? {}) as { latitude?: string; longitude?: string };
+	const lat = Number(latitude || NaN);
+	const lng = Number(longitude || NaN);
+	return Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null;
 }
 
 async function googlePlaces<T>(

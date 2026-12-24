@@ -2,9 +2,11 @@ import { env } from '$env/dynamic/public';
 import { createApiError, createAuthClient, type AuthClient } from '@ez/auth';
 import { createApiPhotoTransport } from '@ez/media';
 import { photoLibrary, setPhotoTransport } from '$lib/journey/photos';
-import { readPlace } from '@ez/places';
+import { createCitySearch, readPlace } from '@ez/places';
 import {
 	setCityLookup,
+	CITIES_SHOWN,
+	setCitySearch,
 	setPlaceSearch,
 	type NearbyPlace,
 	type PlaceSuggestion,
@@ -112,6 +114,16 @@ setCityLookup(
 				);
 				return readPlace(body.place);
 			}
+		: null
+);
+
+setCitySearch(
+	apiUrl
+		? createCitySearch(
+				apiUrl,
+				async (url, signal) => readJson<unknown>(await fetchWithTimeout(url, { signal })),
+				CITIES_SHOWN
+			)
 		: null
 );
 
