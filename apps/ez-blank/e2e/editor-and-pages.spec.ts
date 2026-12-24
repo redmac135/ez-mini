@@ -1,4 +1,5 @@
 import { expect, test, type Page } from 'playwright/test';
+import { openSettings } from './support/helpers';
 import { waitForLocalPages } from './support/local-ready';
 
 async function openPages(page: Page) {
@@ -558,6 +559,57 @@ test('Vim shows relative line numbers and plays macros', async ({ page }) => {
 	await expect(page.locator('.vim-mode')).toHaveText('NORMAL');
 });
 
+/** Where every line of the page wraps: each line's box, and each row of text inside it. */
+const lineLayout = (page: Page) =>
+	page.getByRole('textbox', { name: 'Markdown editor' }).evaluate((editor) =>
+		[...editor.querySelectorAll('.line')].map((line) => {
+			const box = line.getBoundingClientRect();
+			const range = document.createRange();
+			range.selectNodeContents(line);
+			const rows = [...range.getClientRects()].map((row) => Math.round(row.width));
+			return [Math.round(box.left), Math.round(box.width), Math.round(box.height), ...rows];
+		})
+	);
+
+test('turning Vim on keeps the text width, so every line wraps as before', async ({ page }) => {
+	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
+	const paragraph =
+		'A long sentence that runs across the whole width of the page and wraps more than once.';
+	await editor.fill(
+		['# A heading that is long enough to wrap on a phone', `- ${paragraph}`]
+			.concat(Array.from({ length: 118 }, () => paragraph))
+			.join('\n')
+	);
+	for (const width of [1280, 390, 320]) {
+		await page.setViewportSize({ width, height: 800 });
+		const before = await lineLayout(page);
+		const toggleVim = async (now: string) => {
+			await openSettings(page);
+			const menu = page.getByRole('menu', { name: 'Editor settings' });
+			await menu.getByRole('button', { name: now }).click();
+			await page.keyboard.press('Escape');
+			await expect(menu).toHaveCount(0);
+		};
+		await toggleVim('Vim mode off');
+		const numbers = page.locator('.line-numbers span');
+		await expect(numbers.first()).toBeVisible();
+		expect(await lineLayout(page)).toEqual(before);
+
+		// The numbers, three digits here, stay on screen and clear of the text beside them.
+		await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+		await expect(numbers.filter({ hasText: /^\d{3}$/ }).first()).toBeVisible();
+		const text = Math.min(...(await lineLayout(page)).map(([left]) => left!));
+		for (const box of await numbers.evaluateAll((spans) =>
+			spans.map((span) => span.getBoundingClientRect().toJSON())
+		)) {
+			expect(box.left).toBeGreaterThanOrEqual(0);
+			expect(box.right).toBeLessThanOrEqual(text);
+		}
+		await page.evaluate(() => window.scrollTo(0, 0));
+		await toggleVim('Vim mode on');
+	}
+});
+
 // Shortcuts are fixed: the settings menu has no page for changing them.
 test('shortcuts are fixed, with no page to change them', async ({ page }) => {
 	await page.mouse.move(400, 20);
@@ -655,6 +707,91 @@ test('notices move clear of the open settings menu', async ({ page }, testInfo) 
 		await page.locator('.toast').first().click();
 		await expect(page.locator('.toast')).toHaveCount(0);
 	}
+});
+
+// Notices sit in the top right corner while the top bar is hidden, and make room for it.
+test('notices follow the top bar: in the corner while it is hidden, below it while it shows', async ({
+	page
+}) => {
+	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
+	const bar = page.locator('.navbar-shell');
+	const toasts = page.locator('.toast');
+	const box = async () => (await toasts.first().boundingBox())!;
+	for (const width of [1280, 390]) {
+		await page.setViewportSize({ width, height: 800 });
+		await page.mouse.move(width / 2, 500);
+		await editor.fill('');
+		await editor.fill(`Typing hides the bar at ${width}`);
+		await expect(bar).not.toHaveClass(/visible/);
+		// Two at once, so the whole stack has to move together.
+		await page.keyboard.press('Control+s');
+		await expect(toasts.first()).toBeVisible();
+		await expect.poll(async () => Math.round((await box()).y)).toBe(12);
+		expect(Math.round(width - (await box()).x - (await box()).width)).toBeLessThanOrEqual(17);
+
+		await page.keyboard.press('Control+s');
+		await expect(async () => {
+			// The bar hides again by itself a moment after the pointer stops.
+			await page.mouse.move(width / 4, 20);
+			await page.mouse.move(width / 4, 10);
+			await expect(bar).toHaveClass(/visible/);
+			await page.waitForTimeout(300);
+			const settings = page.getByRole('button', { name: 'Open editor settings' });
+			const actions = (await settings.boundingBox())!;
+			expect((await box()).y).toBeGreaterThanOrEqual(actions.y + actions.height);
+		}).toPass();
+
+		await page.mouse.move(width / 2, 500);
+		await page.keyboard.press('Control+s');
+		await editor.press('End');
+		await page.keyboard.type('!');
+		await expect(bar).not.toHaveClass(/visible/);
+		await expect.poll(async () => Math.round((await box()).y)).toBe(12);
+		const stack = await toasts.evaluateAll((items) =>
+			items.map((item) => item.getBoundingClientRect().toJSON())
+		);
+		for (let index = 1; index < stack.length; index += 1) {
+			expect(stack[index]!.top).toBeGreaterThanOrEqual(stack[index - 1]!.bottom);
+		}
+
+		// The pointer on a notice in the corner leaves the bar away, and a click closes it.
+		await toasts.first().hover();
+		await expect(bar).not.toHaveClass(/visible/);
+		const count = await toasts.count();
+		await toasts.first().click();
+		await expect.poll(() => toasts.count()).toBeLessThan(count);
+		await expect(toasts).toHaveCount(0, { timeout: 10_000 });
+	}
+});
+
+test('a word count pinned in the corner keeps notices below it', async ({ page }) => {
+	await page.getByRole('textbox', { name: 'Markdown editor' }).fill('Two words');
+	await openSettings(page);
+	const cycle = page.getByRole('button', { name: /^Cycle word count visibility/ });
+	await cycle.click();
+	await cycle.click();
+	await expect(cycle).toHaveText('Count pinned');
+	await page.keyboard.press('Escape');
+	await page.mouse.move(600, 500);
+	await page.getByRole('textbox', { name: 'Markdown editor' }).press('End');
+	await page.keyboard.type(' more');
+	await expect(page.locator('.count-shell')).toHaveClass(/docked-right/);
+	await page.keyboard.press('Control+s');
+	const count = (await page.locator('.count-toggle').boundingBox())!;
+	await expect
+		.poll(async () => (await page.locator('.toast').first().boundingBox())?.y ?? 0)
+		.toBeGreaterThanOrEqual(count.y + count.height);
+});
+
+test('with reduced motion, notices change place without gliding', async ({ page }) => {
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	await page.keyboard.press('Control+s');
+	await expect(page.locator('.toast').first()).toBeVisible();
+	expect(
+		await page
+			.locator('.toast-stack')
+			.evaluate((stack) => getComputedStyle(stack).transitionDuration)
+	).toBe('0s');
 });
 
 // Ethan's notes on v0.2.15: on a wide screen the count leaves with the top bar when the pages
