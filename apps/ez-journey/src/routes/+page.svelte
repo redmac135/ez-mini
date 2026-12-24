@@ -875,10 +875,12 @@
 		const settling = (settlingJump = new AbortController());
 		const { signal } = settling;
 		const stop = () => settling.abort();
+		const heading = window.scrollY + target.getBoundingClientRect().top;
 		// Photos on the way load as they come near and push the day down, so once the scroll ends,
-		// go the rest of the way. Scrolling or tapping meanwhile leaves the page where you put it.
+		// go the rest of the way. Scrolling elsewhere or tapping meanwhile leaves the page there.
 		const lineUp = () => {
 			stop();
+			if (Math.abs(window.scrollY - heading) > window.innerHeight) return;
 			target.scrollIntoView({ behavior: 'instant' });
 		};
 		window.addEventListener('scrollend', lineUp, { signal });
