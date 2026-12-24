@@ -729,7 +729,7 @@ test('only General access copies the page address, and only once the page is pub
 	// A private page opens for nobody by its address, so there is nothing to hand out yet.
 	await expect(anyCopy).toHaveCount(0);
 	await dialog.getByRole('radio', { name: 'Public view', exact: true }).check();
-	await dialog.getByRole('button', { name: 'Copy address', exact: true }).click();
+	await dialog.getByRole('button', { name: 'Copy link', exact: true }).click();
 	await expect(dialog.getByRole('button', { name: 'Copied' })).toBeVisible();
 	await expect
 		.poll(() => page.evaluate(() => navigator.clipboard.readText()))

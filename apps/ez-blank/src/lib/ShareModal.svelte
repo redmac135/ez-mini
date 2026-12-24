@@ -196,7 +196,7 @@
 			clearTimeout(pageLinkTimer);
 			pageLinkTimer = setTimeout(() => (pageLinkCopied = false), COPIED_MS);
 		} catch {
-			linkError = 'Could not copy the address. Try again.';
+			linkError = 'Could not copy the link. Try again.';
 		}
 	}
 
@@ -1119,7 +1119,7 @@
 					<!-- Copies the address in the field above. A private page has nobody to give it to. -->
 					<span class="copy-page-link">
 						<Button onclick={() => void copyPageLink()}
-							><Icon name="copy" />{pageLinkCopied ? 'Copied' : 'Copy address'}</Button
+							><Icon name="copy" />{pageLinkCopied ? 'Copied' : 'Copy link'}</Button
 						>
 					</span>
 				{/if}
