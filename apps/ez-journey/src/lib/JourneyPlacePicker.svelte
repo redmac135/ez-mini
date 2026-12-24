@@ -6,6 +6,7 @@
 		placeSearch,
 		readRecentPlaces,
 		type EntryPlace,
+		type LocateStatus,
 		type NearbyPlace,
 		type PlaceSuggestion,
 		type Position
@@ -18,11 +19,13 @@
 	let {
 		position = null,
 		city = null,
+		locateStatus = 'idle',
 		onPick,
 		onClose
 	}: {
 		position?: Position | null;
 		city?: EntryPlace | null;
+		locateStatus?: LocateStatus;
 		onPick: (place: EntryPlace) => void;
 		onClose: () => void;
 	} = $props();
@@ -38,16 +41,21 @@
 	const search = placeSearch();
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let request = 0;
+	let askedNearby = false;
 
 	onMount(() => {
 		requestAnimationFrame(() => input?.focus());
-		if (search && position) {
-			search
-				.nearby(position)
-				.then((places) => (nearby = places))
-				.catch(() => {});
-		}
 		return () => clearTimeout(timer);
+	});
+
+	// Your position can arrive while this is open.
+	$effect(() => {
+		if (!search || !position || askedNearby) return;
+		askedNearby = true;
+		search
+			.nearby(position)
+			.then((places) => (nearby = places))
+			.catch(() => {});
 	});
 
 	function onInput() {
@@ -175,6 +183,16 @@
 							<Icon name="map-pin" /><span class="row-text"><span>{place.name}</span></span>
 						</button>
 					{/each}
+				{/if}
+				{#if locateStatus === 'blocked' || locateStatus === 'refused'}
+					<p class="note">
+						To start entries where you are, allow location for journey in your browser, and turn
+						location on in your device’s settings.
+					</p>
+				{:else if locateStatus === 'unavailable'}
+					<p class="note">
+						Your device didn’t give a location. Check that location is on in its settings.
+					</p>
 				{/if}
 				{#if !search}
 					<p class="note">Sign in to search for places. You can still type one.</p>

@@ -272,6 +272,7 @@ test('allowing location with the entry already open fills in the city', async ({
 	const editor = await openNewEntry(page);
 	await editor.click();
 	await editor.pressSequentially('Typed before answering');
+	await expect(page.getByRole('button', { name: 'Finding you…' })).toBeVisible();
 	await answerPrompt(page, true);
 	await expect(
 		page.getByRole('button', { name: /^Place: Toronto, where you are now/ })

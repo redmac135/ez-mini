@@ -70,27 +70,93 @@ let lastPosition: { at: number; position: Position } | null = null;
 const POSITION_MAX_AGE_MS = 10 * 60 * 1000;
 
 /**
- * Where this device is, from the browser. The browser asks the person the first time; a refusal,
- * a missing sensor or a slow answer simply means no position.
+ * Why there is no position. `blocked`: location was already refused for journey before it asked,
+ * so there is nothing new to say. `refused`: it asked, and the browser or the device said no.
+ * `unavailable`: allowed, but no position came.
  */
-export function currentPosition(timeoutMs = 8000): Promise<Position | null> {
+export type PositionProblem = 'blocked' | 'refused' | 'unavailable';
+type FoundPosition = { position: Position; problem: null };
+type NoPosition = { position: null; problem: PositionProblem };
+export type PositionResult = FoundPosition | NoPosition;
+
+/** What the place chip can say while there is no place. */
+export type LocateStatus = 'idle' | 'finding' | PositionProblem | 'no-city';
+
+export type PositionOptions = {
+	geolocation?: Pick<Geolocation, 'getCurrentPosition'> | null;
+	/** The site's own location permission, or null where the browser can't say. */
+	permission?: () => Promise<PermissionState | null>;
+	/** The browser's limit for one request. */
+	timeoutMs?: number;
+	/** No new request starts after this long. */
+	keepTryingMs?: number;
+	pauseMs?: number;
+};
+
+const PERMISSION_DENIED = 1;
+let pendingPosition: Promise<PositionResult> | null = null;
+
+/**
+ * Where this device is, from the browser, which asks the person the first time.
+ *
+ * Saying yes to the browser is often not the end of it: Windows then asks for itself while the
+ * browser's timeout is already running, and a computer without GPS can take longer than that for
+ * its first position. So an allowed request that fails is made again for a while before giving up.
+ */
+export function currentPosition(options: PositionOptions = {}): Promise<PositionResult> {
 	if (lastPosition && Date.now() - lastPosition.at < POSITION_MAX_AGE_MS) {
-		return Promise.resolve(lastPosition.position);
+		return Promise.resolve({ position: lastPosition.position, problem: null });
 	}
-	if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
-		return Promise.resolve(null);
+	pendingPosition ??= findPosition(options).finally(() => (pendingPosition = null));
+	return pendingPosition;
+}
+
+async function findPosition({
+	geolocation = typeof navigator === 'undefined' ? null : navigator.geolocation,
+	permission = locationPermission,
+	timeoutMs = 15_000,
+	keepTryingMs = 20_000,
+	pauseMs = 2000
+}: PositionOptions): Promise<PositionResult> {
+	if (!geolocation) return { position: null, problem: 'unavailable' };
+	const before = permission();
+	const startedAt = Date.now();
+	while (true) {
+		const answer = await askOnce(geolocation, timeoutMs);
+		if (typeof answer !== 'number') {
+			lastPosition = { at: Date.now(), position: answer };
+			return { position: answer, problem: null };
+		}
+		const refused = answer === PERMISSION_DENIED;
+		// Refused although this site is allowed: the device's own location switch is off, or its
+		// prompt is still open.
+		if (refused && (await permission()) !== 'granted') {
+			return { position: null, problem: (await before) === 'denied' ? 'blocked' : 'refused' };
+		}
+		if (Date.now() + pauseMs - startedAt > keepTryingMs) {
+			return { position: null, problem: refused ? 'refused' : 'unavailable' };
+		}
+		await new Promise((resolve) => setTimeout(resolve, pauseMs));
 	}
-	return new Promise((resolve) => {
-		navigator.geolocation.getCurrentPosition(
-			(result) => {
-				const position = { lat: result.coords.latitude, lng: result.coords.longitude };
-				lastPosition = { at: Date.now(), position };
-				resolve(position);
-			},
-			() => resolve(null),
+}
+
+/** One request: a position, or the browser's error code. */
+function askOnce(geolocation: Pick<Geolocation, 'getCurrentPosition'>, timeoutMs: number) {
+	return new Promise<Position | number>((resolve) => {
+		geolocation.getCurrentPosition(
+			(result) => resolve({ lat: result.coords.latitude, lng: result.coords.longitude }),
+			(error) => resolve(error.code),
 			{ timeout: timeoutMs, maximumAge: POSITION_MAX_AGE_MS }
 		);
 	});
+}
+
+async function locationPermission(): Promise<PermissionState | null> {
+	try {
+		return (await navigator.permissions.query({ name: 'geolocation' })).state;
+	} catch {
+		return null;
+	}
 }
 
 /** Names the city at a position from the API's fuller list. Needs no account. */

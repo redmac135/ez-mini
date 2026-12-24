@@ -4,6 +4,8 @@ Journey is local-first. Entries are written to IndexedDB and remain available of
 
 Use Search to find saved entries across the full journal. The calendar marks dates with entries; browse months and years without changing the selected journal date, then select a day to jump to it and open its entry or an empty editor. The timeline loads nearby 30-entry pages as you scroll, and date jumps load the selected date with surrounding entries so scrolling can continue in either direction.
 
+A new entry or quick photo starts with the city you are in once location is allowed. The first position can take a while (Windows asks for itself after the browser does), so journey keeps asking for about 20 seconds, shows that it is looking, and says so when none comes. A place you picked or removed is never replaced by a late answer.
+
 When closing an edited saved entry, Journey asks whether to discard unsaved changes. Cancel keeps the draft open; confirming discard closes the editor without changing the saved entry.
 
 To load 120 development-only sample entries into an empty anonymous local Journey store, open `http://localhost:1353/?demo=journey`. This seeding is disabled in production builds and does not overwrite existing local entries.
