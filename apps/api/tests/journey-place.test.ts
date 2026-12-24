@@ -31,6 +31,7 @@ test('a payload without the fields leaves them out, so a PATCH keeps them', () =
 	const entry = normalizeJourneyEntryPayload(base, 'user-a');
 	assert.ok(!('place' in entry));
 	assert.ok(!('written_at' in entry));
+	assert.ok(!('time_set' in entry));
 });
 
 test('bad values are refused', () => {
@@ -57,4 +58,17 @@ test('a place can carry its Google place id', () => {
 	);
 	const cleared = normalizeJourneyEntryPayload({ ...base, place: '', place_id: 'abc' }, 'user-a');
 	assert.equal(cleared.place_id, null);
+});
+
+test('a chosen time passes through as true or false, and nothing else', () => {
+	for (const chosen of [true, false]) {
+		const entry = normalizeJourneyEntryPayload({ ...base, time_set: chosen }, 'user-a');
+		assert.equal(entry.time_set, chosen);
+	}
+	for (const bad of [null, 'yes', 1]) {
+		assert.throws(
+			() => normalizeJourneyEntryPayload({ ...base, time_set: bad }, 'user-a'),
+			ApiError
+		);
+	}
 });

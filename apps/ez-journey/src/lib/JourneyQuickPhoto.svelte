@@ -1,16 +1,17 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { SvelteDate } from 'svelte/reactivity';
 	import { readExifTakenAt } from '@ez/media';
 	import { Button, Modal } from '@ez/ui';
 	import JourneyDayChip from './JourneyDayChip.svelte';
 	import JourneyPlaceChip from './JourneyPlaceChip.svelte';
+	import JourneyTimeChip from './JourneyTimeChip.svelte';
+	import { atTime, timeOfDay, timeOnDay } from './journey/entry-time';
 	import { journeyDateKey } from './journey/navigation';
 	import type { EntryPlace, LocateStatus, Position } from './journey/places';
 
 	/**
-	 * A photo with a caption, saved as its own entry. It goes on the day the camera recorded;
-	 * the place starts as where you are, and the x takes it off.
+	 * A photo with a caption, saved as its own entry. It goes on the day and time the camera
+	 * recorded; the place starts as where you are, and the x takes it off.
 	 */
 	let {
 		file,
@@ -40,8 +41,8 @@
 		onPlaceChange?: (place: EntryPlace | null) => void;
 		/** Looks for where you are again. */
 		onLocate?: () => void;
-		/** `createdAt` is when the photo was taken, or now, moved to the day picked. */
-		onSave?: (details: { caption: string; createdAt: Date }) => void;
+		/** `createdAt` is when the photo was taken, or now, moved to the day and time picked. */
+		onSave?: (details: { caption: string; createdAt: Date; timeSet: boolean }) => void;
 		onCancel?: () => void;
 	} = $props();
 
@@ -49,8 +50,9 @@
 	let caption = $state('');
 	let takenAt = $state<Date | null>(null);
 	let pickedDay = $state<string | null>(null);
+	/** Undefined until the time is changed; null once it is taken off. */
+	let pickedTime = $state<string | null | undefined>(undefined);
 	let captionInput = $state<HTMLInputElement>();
-	const timeFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 
 	onMount(() => {
 		preview = URL.createObjectURL(file);
@@ -74,14 +76,20 @@
 	});
 
 	const day = $derived(pickedDay ?? (takenAt ? journeyDateKey(takenAt) : today));
-	const fromPhoto = $derived(Boolean(takenAt) && pickedDay === null);
+	const photoTime = $derived(takenAt ? timeOfDay(takenAt) : null);
+	const time = $derived(pickedTime === undefined ? photoTime : pickedTime);
+	const fromPhoto = $derived.by(() => {
+		const parts = [pickedDay === null && 'day', pickedTime === undefined && 'time'].filter(Boolean);
+		if (!takenAt || parts.length === 0) return '';
+		return parts.length === 2
+			? 'Day and time come from the photo.'
+			: `The ${parts[0]} comes from the photo.`;
+	});
 
 	function when() {
-		const base = takenAt ?? new Date();
-		if (journeyDateKey(base) === day) return base;
-		const moved = new SvelteDate(`${day}T12:00:00`);
-		moved.setHours(base.getHours(), base.getMinutes(), base.getSeconds(), 0);
-		return moved;
+		if (time === null) return timeOnDay(day, new Date());
+		// The photo's own time keeps its seconds, so photos from the same minute stay in order.
+		return takenAt && time === photoTime ? timeOnDay(day, takenAt) : atTime(day, time);
 	}
 </script>
 
@@ -90,7 +98,7 @@
 		class="quick-photo"
 		onsubmit={(event) => {
 			event.preventDefault();
-			onSave({ caption, createdAt: when() });
+			onSave({ caption, createdAt: when(), timeSet: time !== null });
 		}}
 	>
 		{#if preview}<img class="quick-preview" src={preview} alt="Preview of what you picked" />{/if}
@@ -104,12 +112,8 @@
 			/>
 		</label>
 		<div class="quick-chips">
-			<JourneyDayChip
-				{day}
-				{today}
-				suffix={takenAt && fromPhoto ? `, ${timeFormat.format(takenAt)}` : ''}
-				onChange={(next) => (pickedDay = next)}
-			/>
+			<JourneyDayChip {day} {today} onChange={(next) => (pickedDay = next)} />
+			<JourneyTimeChip {day} {time} onChange={(next) => (pickedTime = next)} />
 			<JourneyPlaceChip
 				{place}
 				auto={placeAuto}
@@ -120,7 +124,7 @@
 				onChange={onPlaceChange}
 			/>
 		</div>
-		{#if fromPhoto}<p class="quick-when">Day and time come from the photo.</p>{/if}
+		{#if fromPhoto}<p class="quick-when">{fromPhoto}</p>{/if}
 		{#if error}<p class="quick-error" role="alert">{error}</p>{/if}
 		<div class="quick-actions">
 			<Button type="button" onclick={onCancel} disabled={busy}>Cancel</Button>

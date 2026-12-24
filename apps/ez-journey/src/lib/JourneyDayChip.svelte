@@ -9,15 +9,12 @@
 	let {
 		day,
 		today,
-		suffix = '',
 		onChange
 	}: {
 		/** `YYYY-MM-DD`. */
 		day: string;
 		/** Today's `YYYY-MM-DD`, from the page's clock. */
 		today: string;
-		/** Added to the label, such as a photo's time. */
-		suffix?: string;
 		onChange: (day: string) => void;
 	} = $props();
 
@@ -52,10 +49,10 @@
 		class:past={day !== today}
 		aria-haspopup="dialog"
 		aria-expanded={open}
-		aria-label={`For ${label}${suffix}. Change the day`}
+		aria-label={`For ${label}. Change the day`}
 		onclick={() => (open = !open)}
 	>
-		<Icon name="calendar-days" />{label}{suffix}
+		<Icon name="calendar-days" />{label}
 	</button>
 	{#if open}
 		<!-- The shared menu: same surface, ink, shadow and rows as every other menu. -->

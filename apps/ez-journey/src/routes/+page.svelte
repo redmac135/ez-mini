@@ -12,7 +12,7 @@
 	} from '@ez/sync';
 	import { onMount } from 'svelte';
 	import { fade } from 'svelte/transition';
-	import { SvelteDate, SvelteMap } from 'svelte/reactivity';
+	import { SvelteMap } from 'svelte/reactivity';
 	import type { EditorState } from '@ez/editor';
 	import {
 		AccountDialogs,
@@ -68,6 +68,7 @@
 		type StoredJourneyEntry
 	} from '../lib/journey';
 	import { JourneyStorage, type EntryCursor, type EntryPage } from '../lib/journey/storage';
+	import { chosenTime, entryMoments } from '../lib/journey/entry-time';
 	import { seedJourneyDemoData } from '../lib/journey/demo-data';
 	import { syncJourneyEntries } from '../lib/journey/sync';
 	import {
@@ -152,6 +153,8 @@
 	let entryEditorState = $state<EditorState>(EMPTY_STATE);
 	let entryEditorClosing = $state(false);
 	let entryDay = $state(journeyDateKey(new Date()));
+	/** `HH:MM` chosen for the entry, or null when it only has the time it is written. */
+	let entryTime = $state<string | null>(null);
 	let entryPlace = $state<EntryPlace | null>(null);
 	let entryPlaceAuto = $state(false);
 	/** Photo ids added on the entry screen, so any left out of the saved text can be binned. */
@@ -332,6 +335,7 @@
 		entryEditorClosing = false;
 		entrySaveError = '';
 		entryDay = day > todayKey ? todayKey : day;
+		entryTime = null;
 		entryPlace = null;
 		entryPlaceAuto = false;
 		screenPhotos = [];
@@ -377,13 +381,6 @@
 		if (dropped.length) void photoLibrary.remove(dropped).catch(() => {});
 	}
 
-	/** A time on `day`: now's time of day, so entries for a past day still sort by when written. */
-	function timeOnDay(day: string, from = new Date()) {
-		const date = new SvelteDate(`${day}T12:00:00`);
-		date.setHours(from.getHours(), from.getMinutes(), from.getSeconds(), from.getMilliseconds());
-		return date;
-	}
-
 	function openPhotoPicker() {
 		photoPickInput?.click();
 	}
@@ -410,7 +407,7 @@
 		});
 	}
 
-	async function saveQuickPhoto(details: { caption: string; createdAt: Date }) {
+	async function saveQuickPhoto(details: { caption: string; createdAt: Date; timeSet: boolean }) {
 		const file = quickPhotoFile;
 		if (!file || quickPhotoBusy) return;
 		quickPhotoBusy = true;
@@ -430,7 +427,8 @@
 				deletedAt: null,
 				place: place?.name ?? null,
 				placeId: place?.placeId ?? null,
-				writtenAt: backdated ? current.toISOString() : null,
+				writtenAt: backdated || details.timeSet ? current.toISOString() : null,
+				timeSet: details.timeSet,
 				lastSyncedAt: null,
 				lastRemoteChangeAt: null
 			};
@@ -481,6 +479,7 @@
 		entryEditorClosing = false;
 		entrySaveError = '';
 		entryDay = journeyEntryDateKey(entry.createdAt);
+		entryTime = chosenTime(entry);
 		entryPlace = entry.place ? { name: entry.place, placeId: entry.placeId ?? null } : null;
 		entryPlaceAuto = false;
 		entryPlaceTouched = false;
@@ -509,7 +508,8 @@
 			entryEditorState.text !== original.text ||
 			(entryPlace?.name ?? null) !== (original.place ?? null) ||
 			(entryPlace?.placeId ?? null) !== (original.placeId ?? null) ||
-			entryDay !== journeyEntryDateKey(original.createdAt)
+			entryDay !== journeyEntryDateKey(original.createdAt) ||
+			entryTime !== chosenTime(original)
 		);
 	}
 
@@ -553,31 +553,24 @@
 				if (!existing)
 					throw new Error('This entry could not be found. Your changes are still here.');
 				before = existing.text;
-				const movedDay = entryDay !== journeyEntryDateKey(existing.createdAt);
 				saved = {
 					...existing,
 					text,
 					place: place?.name ?? null,
 					placeId: place?.placeId ?? null,
-					createdAt: movedDay
-						? timeOnDay(entryDay, new Date(existing.createdAt)).toISOString()
-						: existing.createdAt,
-					writtenAt: movedDay ? (existing.writtenAt ?? existing.createdAt) : existing.writtenAt,
+					...entryMoments(entryDay, entryTime, current, existing),
 					updatedAt: current.toISOString()
 				};
 			} else {
-				const backdated = entryDay !== journeyDateKey(current);
-				const createdAt = timeOnDay(entryDay, current).toISOString();
 				saved = {
 					id: crypto.randomUUID(),
 					userId,
 					text,
-					createdAt,
-					updatedAt: backdated ? current.toISOString() : createdAt,
+					...entryMoments(entryDay, entryTime, current),
+					updatedAt: current.toISOString(),
 					deletedAt: null,
 					place: place?.name ?? null,
 					placeId: place?.placeId ?? null,
-					writtenAt: backdated ? current.toISOString() : null,
 					lastSyncedAt: null,
 					lastRemoteChangeAt: null
 				};
@@ -1197,6 +1190,7 @@
 			editorState={entryEditorState}
 			day={entryDay}
 			today={todayKey}
+			time={entryTime}
 			place={entryPlace}
 			placeAuto={entryPlaceAuto}
 			{position}
@@ -1210,6 +1204,7 @@
 			onRequestClose={requestCloseEntry}
 			onChange={(state) => (entryEditorState = state)}
 			onDayChange={(day) => (entryDay = day)}
+			onTimeChange={(time) => (entryTime = time)}
 			onPlaceChange={changeEntryPlace}
 			onPhotosAdded={(ids) => (screenPhotos = [...screenPhotos, ...ids])}
 			onPhotoError={showStatusNotice}
