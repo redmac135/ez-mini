@@ -40,7 +40,8 @@ jobs:
           workspaces: apps/ez-blank/src-tauri
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @ez/apps-blank check
-      - run: pnpm --filter @ez/apps-blank tauri build --debug --no-bundle -- --locked
+      - id: native-build
+        run: pnpm --filter @ez/apps-blank tauri build --debug --no-bundle -- --locked
       - if: runner.os == 'Linux'
         run: |
           pnpm exec playwright install --with-deps chromium
@@ -50,10 +51,12 @@ jobs:
         if: runner.os == 'Linux'
         run: WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 TAURI_WEBVIEW_AUTOMATION=true xvfb-run -a dbus-run-session -- pnpm --filter @ez/apps-blank test:native
       - name: Normal native process restart smoke
-        if: runner.os == 'Linux'
+        # Independently test normal storage even if the automation session fails.
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.native-build.outcome == 'success' }}
         working-directory: apps/ez-blank
         run: WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 xvfb-run -a dbus-run-session -- python3 scripts/native-persistence.py
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.native-build.outcome == 'success' }}
         with:
           name: blank-preview-${{ runner.os }}-${{ runner.arch }}
           path: |
