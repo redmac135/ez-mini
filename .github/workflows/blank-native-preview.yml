@@ -34,7 +34,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev webkit2gtk-driver xvfb dbus-x11
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev webkit2gtk-driver xvfb dbus-x11 xdotool xclip
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/ez-blank/src-tauri
@@ -46,7 +46,13 @@ jobs:
           pnpm exec playwright install --with-deps chromium
           pnpm --filter @ez/apps-blank test:native:browser
           cargo install tauri-driver --version 2.2.0 --locked
-          WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 TAURI_WEBVIEW_AUTOMATION=true dbus-run-session -- xvfb-run -a pnpm --filter @ez/apps-blank test:native
+      - name: Native WebDriver reload smoke
+        if: runner.os == 'Linux'
+        run: WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 TAURI_WEBVIEW_AUTOMATION=true xvfb-run -a dbus-run-session -- pnpm --filter @ez/apps-blank test:native
+      - name: Normal native process restart smoke
+        if: runner.os == 'Linux'
+        working-directory: apps/ez-blank
+        run: WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 xvfb-run -a dbus-run-session -- python3 scripts/native-persistence.py
       - uses: actions/upload-artifact@v4
         with:
           name: blank-preview-${{ runner.os }}-${{ runner.arch }}
