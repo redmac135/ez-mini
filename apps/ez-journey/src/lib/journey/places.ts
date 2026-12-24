@@ -1,4 +1,13 @@
-import { loadPlaces, nearestPlace, shortPlaceName, type Place } from '@ez/places';
+import {
+	fold,
+	loadPlaces,
+	mergePlaces,
+	nearestPlace,
+	searchPlaces,
+	shortPlaceName,
+	type CitySearch,
+	type Place
+} from '@ez/places';
 
 /**
  * Where an entry happened. `placeId` is Google's id when the place came from search, so a map
@@ -26,65 +35,124 @@ export function placeSearch() {
 	return search;
 }
 
-const RECENT_KEY = 'ez-journey-recent-places';
-const RECENT_LIMIT = 6;
+const COMMON_LIMIT = 6;
+/** Only the latest entries count, so a home you moved away from makes room for the new one. */
+const COMMON_FROM = 100;
 
-export function readRecentPlaces(storage: Pick<Storage, 'getItem'> = localStorage): EntryPlace[] {
+/**
+ * The places you write about most, from the entries themselves: the account's, on every device it
+ * syncs to. Most used first, then the latest.
+ */
+export function commonPlaces(
+	entries: { createdAt: string; place?: string | null; placeId?: string | null }[]
+): EntryPlace[] {
+	const placed = entries
+		.filter((entry) => entry.place?.trim())
+		.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+		.slice(0, COMMON_FROM);
+	const counts = new Map<string, { place: EntryPlace; count: number }>();
+	for (const entry of placed) {
+		const place = { name: entry.place!.trim(), placeId: entry.placeId ?? null };
+		const used = counts.get(fold(place.name));
+		if (!used) {
+			counts.set(fold(place.name), { place, count: 1 });
+			continue;
+		}
+		used.count += 1;
+		used.place.placeId ??= place.placeId;
+	}
+	// Sorting keeps the order of equals, which is the latest first.
+	return [...counts.values()]
+		.sort((a, b) => b.count - a.count)
+		.slice(0, COMMON_LIMIT)
+		.map(({ place }) => place);
+}
+
+/** Your own places with a word that starts like what you typed: "ho" finds Home. */
+export function matchPlaces(places: EntryPlace[], query: string): EntryPlace[] {
+	const needle = fold(query);
+	if (!needle) return [];
+	return places.filter(({ name }) => {
+		const folded = fold(name);
+		return folded.startsWith(needle) || folded.split(/\s+/).some((word) => word.startsWith(needle));
+	});
+}
+
+let citySearch: CitySearch | null = null;
+
+/** `api.ts` plugs in the API's fuller city list. It needs no account. */
+export function setCitySearch(next: CitySearch | null) {
+	citySearch = next;
+}
+
+const CITIES_SHOWN = 5;
+
+/** Cities on this device's list, so an answer is there at once and offline too. */
+export async function findCities(query: string): Promise<Place[]> {
+	return searchPlaces(await loadPlaces(), query, CITIES_SHOWN);
+}
+
+/** The same with the API's towns added, or null when it can't be reached. */
+export async function findMoreCities(
+	query: string,
+	signal?: AbortSignal,
+	search: CitySearch | null = citySearch
+): Promise<Place[] | null> {
+	if (!search || (typeof navigator !== 'undefined' && navigator.onLine === false)) return null;
 	try {
-		const value = JSON.parse(storage.getItem(RECENT_KEY) ?? '[]');
-		if (!Array.isArray(value)) return [];
-		return value
-			.filter(
-				(item): item is EntryPlace =>
-					typeof item?.name === 'string' &&
-					item.name.trim() !== '' &&
-					(item.placeId === null || typeof item.placeId === 'string')
-			)
-			.slice(0, RECENT_LIMIT);
+		const [local, remote] = await Promise.all([
+			findCities(query).catch(() => []),
+			search(query, signal)
+		]);
+		return mergePlaces(local, remote, CITIES_SHOWN);
 	} catch {
-		return [];
+		return null;
 	}
 }
 
-/** Puts a place at the front of the recent list, once. */
-export function rememberPlace(
-	place: EntryPlace,
-	storage: Pick<Storage, 'getItem' | 'setItem'> = localStorage
-) {
-	const name = place.name.trim();
-	if (!name) return;
-	const rest = readRecentPlaces(storage).filter(
-		(item) => item.name.toLowerCase() !== name.toLowerCase()
+/** A city as an entry's place, named the way "Use my location" names it. */
+export function cityPlace(city: Place): EntryPlace {
+	return { name: shortPlaceName(city), placeId: null };
+}
+
+/** Google's suggestions without the cities already listed: "Toronto" in "ON, Canada". */
+export function withoutCities(suggestions: PlaceSuggestion[], cities: Place[]) {
+	const listed = new Set(
+		cities.flatMap((city) => {
+			const parts = fold(city.label).split(', ');
+			// A name with its region spelled out has namesakes, and Google's may be another one.
+			return parts.length === 2 ? [`${parts[0]}|${parts[1]}`] : [];
+		})
 	);
+	return suggestions.filter(
+		({ name, detail }) => !listed.has(`${fold(name)}|${fold(detail).split(', ').at(-1)}`)
+	);
+}
+
+const AUTO_LOCATION_KEY = 'ez-journey-auto-location';
+
+/** "Automatically set location", per device: on until it fails once or you turn it off. */
+export function readAutoLocation() {
 	try {
-		storage.setItem(
-			RECENT_KEY,
-			JSON.stringify([{ name, placeId: place.placeId }, ...rest].slice(0, RECENT_LIMIT))
-		);
+		return localStorage.getItem(AUTO_LOCATION_KEY) !== 'off';
 	} catch {
-		// A full or blocked storage only loses the shortcut list.
+		return true;
+	}
+}
+
+export function writeAutoLocation(on: boolean) {
+	try {
+		localStorage.setItem(AUTO_LOCATION_KEY, on ? 'on' : 'off');
+	} catch {
+		// Kept for this visit only.
 	}
 }
 
 let lastPosition: { at: number; position: Position } | null = null;
 const POSITION_MAX_AGE_MS = 10 * 60 * 1000;
 
-/** Why there is no position: the browser or the device said no, or it was allowed and none came. */
-export type PositionProblem = 'refused' | 'unavailable';
-type FoundPosition = { position: Position; problem: null };
-type NoPosition = { position: null; problem: PositionProblem };
-export type PositionResult = FoundPosition | NoPosition;
-
-export type PickerBounds = { left: number; right: number; bottom: number };
-
-/**
- * Looks for your city when you ask in the place picker. `wanted` turns false once the answer has
- * nowhere to go; `bounds` is where the picker is, so a notice can keep clear of it.
- */
-export type FindMyCity = (picker: {
-	wanted: () => boolean;
-	bounds: () => PickerBounds | null;
-}) => Promise<EntryPlace | null>;
+/** Looks for your city when you ask. `wanted` turns false once the answer has nowhere to go. */
+export type FindMyCity = (wanted: () => boolean) => Promise<EntryPlace | null>;
 
 /** The site's own location permission; its state stays current. */
 type SitePermission = { state: PermissionState; onchange: PermissionStatus['onchange'] };
@@ -100,18 +168,19 @@ export type PositionOptions = {
 
 export const LOCATE_LIMIT_MS = 10_000;
 const PERMISSION_DENIED = 1;
-let pendingPosition: Promise<PositionResult> | null = null;
+let pendingPosition: Promise<Position | null> | null = null;
 
 /**
- * Where this device is, from the browser, which asks the person the first time.
+ * Where this device is, from the browser, which asks the person the first time. Null when the
+ * browser or the device says no, or no position comes in time.
  *
  * Saying yes to the browser is often not the end of it: Windows then asks for itself, and until
  * that is answered the browser can say no. So an allowed request that fails is made again while
  * there is time left.
  */
-export function currentPosition(options: PositionOptions = {}): Promise<PositionResult> {
+export function currentPosition(options: PositionOptions = {}): Promise<Position | null> {
 	if (lastPosition && Date.now() - lastPosition.at < POSITION_MAX_AGE_MS) {
-		return Promise.resolve({ position: lastPosition.position, problem: null });
+		return Promise.resolve(lastPosition.position);
 	}
 	pendingPosition ??= findPosition(options).finally(() => (pendingPosition = null));
 	return pendingPosition;
@@ -122,8 +191,8 @@ async function findPosition({
 	permission = locationPermission,
 	limitMs = LOCATE_LIMIT_MS,
 	pauseMs = 1000
-}: PositionOptions): Promise<PositionResult> {
-	if (!geolocation) return { position: null, problem: 'unavailable' };
+}: PositionOptions): Promise<Position | null> {
+	if (!geolocation) return null;
 	let startedAt = Date.now();
 	const asking = permission().then((site) => {
 		// The browser's own timeout starts once the site is allowed, and so does this one.
@@ -135,16 +204,13 @@ async function findPosition({
 		const answer = await askOnce(geolocation, timeLeft);
 		if (typeof answer !== 'number') {
 			lastPosition = { at: Date.now(), position: answer };
-			return { position: answer, problem: null };
+			return answer;
 		}
-		const refused = answer === PERMISSION_DENIED;
 		// Refused although this site is allowed: the device's own location switch is off, or its
 		// prompt is still open.
-		const allowed = !refused || (await asking)?.state === 'granted';
+		const allowed = answer !== PERMISSION_DENIED || (await asking)?.state === 'granted';
 		timeLeft = limitMs - (Date.now() - startedAt) - pauseMs;
-		if (!allowed || timeLeft <= 0) {
-			return { position: null, problem: refused ? 'refused' : 'unavailable' };
-		}
+		if (!allowed || timeLeft <= 0) return null;
 		await new Promise((resolve) => setTimeout(resolve, pauseMs));
 	}
 }

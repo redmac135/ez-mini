@@ -51,15 +51,15 @@
 	} from '../lib/journey/life-log-store';
 	import { onThisDay } from '../lib/journey/memories';
 	import {
+		commonPlaces,
 		currentCity,
 		currentPosition,
 		LOCATE_LIMIT_MS,
-		rememberPlace,
+		readAutoLocation,
+		writeAutoLocation,
 		type EntryPlace,
 		type FindMyCity,
-		type PickerBounds,
-		type Position,
-		type PositionProblem
+		type Position
 	} from '../lib/journey/places';
 	import JourneyEntryEditor from '../lib/JourneyEntryEditor.svelte';
 	import JourneyTimeline from '../lib/JourneyTimeline.svelte';
@@ -169,6 +169,7 @@
 	let placeRequest = 0;
 	/** Looking for where you are, long enough for the place chip to show it. */
 	let locating = $state(false);
+	let autoLocation = $state(readAutoLocation());
 	let discardEntryConfirmationOpen = $state(false);
 	let menuOpen = $state(false);
 	let calendarOpen = $state(false);
@@ -225,6 +226,7 @@
 			now
 		)
 	);
+	let usedPlaces = $derived(commonPlaces(savedEntries.filter((entry) => !entry.deletedAt)));
 	let todayHabits = $derived.by(() => {
 		if (!lifeLog) return [];
 		const counts = new Map(
@@ -297,59 +299,54 @@
 		window.localStorage.setItem('ez-journey-theme', theme);
 	}
 
-	/** The city you're in, or why there is none. */
+	/** The city you're in, or null when it can't be found. */
 	async function findCity() {
 		const found = await currentPosition();
-		const foundCity = await currentCity(found.position);
-		position = found.position;
+		const foundCity = await currentCity(found);
+		position = found;
 		city = foundCity;
-		return { city: foundCity, problem: found.problem };
+		return foundCity;
 	}
 
 	/**
 	 * Fills in the city you're in, unless a place was picked or removed meanwhile. Nobody asked for
-	 * it, so when it can't, it just stops.
+	 * it, so it says nothing when it can't, and it doesn't try by itself again on this device.
 	 */
 	async function locate(apply: (place: EntryPlace) => void) {
 		const request = ++placeRequest;
+		locating = false;
+		if (!autoLocation) return;
 		const show = (looking: boolean) => {
 			if (request === placeRequest) locating = looking;
 		};
-		show(false);
-		// Usually there in a moment; only a longer wait is worth showing, and not for ever while
-		// the browser's prompt goes unanswered.
+		// Usually there in a moment; only a longer wait is worth showing.
 		const started = setTimeout(() => show(true), 400);
-		const stopped = setTimeout(() => show(false), LOCATE_LIMIT_MS);
+		// The browser's prompt can go unanswered for ever. That counts as a failure, until a late
+		// yes shows it works after all.
+		let late = false;
+		const stopped = setTimeout(() => {
+			late = true;
+			show(false);
+			setAutoLocation(false);
+		}, LOCATE_LIMIT_MS);
 		const found = await findCity();
 		clearTimeout(started);
 		clearTimeout(stopped);
 		show(false);
-		if (request === placeRequest && found.city) apply(found.city);
+		if (found ? late : !late) setAutoLocation(Boolean(found));
+		if (request === placeRequest && found) apply(found);
 	}
 
-	const LOCATE_PROBLEMS: Record<PositionProblem, string> = {
-		refused: 'Location is off. Allow it in your browser and device settings.',
-		unavailable: 'Couldn’t find your location.'
-	};
-
-	/** The notice that "Use my location" failed, and the picker it keeps clear of. */
-	let locationNotice = $state<{ id: number; avoid: PickerBounds | null } | null>(null);
-
-	let noticesAvoid = $derived(
-		toastNotices.some(({ id }) => id === locationNotice?.id) ? locationNotice!.avoid : null
-	);
+	function setAutoLocation(on: boolean) {
+		autoLocation = on;
+		writeAutoLocation(on);
+	}
 
 	/** "Use my location" in the place picker: the same look-up, but asked for, so it says when it fails. */
-	const useMyLocation: FindMyCity = async ({ wanted, bounds }) => {
-		if (locationNotice) toastController.dismiss(locationNotice.id);
+	const useMyLocation: FindMyCity = async (wanted) => {
 		const found = await findCity();
-		if (!found.city && wanted()) {
-			showStatusNotice(
-				found.problem ? LOCATE_PROBLEMS[found.problem] : 'Couldn’t find a city near you.'
-			);
-			locationNotice = { id: toastNotices[0]!.id, avoid: bounds() };
-		}
-		return found.city;
+		if (!found && wanted()) showStatusNotice('Failed to get location.');
+		return found;
 	};
 
 	/**
@@ -457,7 +454,6 @@
 				lastRemoteChangeAt: null
 			};
 			await JourneyStorage.saveEntries([entry]);
-			if (place && !quickPlaceAuto) rememberPlace(place);
 			submittedEntries = [entry, ...submittedEntries].sort(
 				(a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)
 			);
@@ -603,7 +599,6 @@
 			}
 			await JourneyStorage.saveEntries([saved]);
 			binDroppedPhotos(before, text);
-			if (place && !entryPlaceAuto) rememberPlace(place);
 			submittedEntries = [saved, ...submittedEntries.filter((entry) => entry.id !== saved.id)].sort(
 				(a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)
 			);
@@ -1182,6 +1177,7 @@
 				placeAuto={quickPlaceAuto}
 				{position}
 				{city}
+				common={usedPlaces}
 				locating={locating && !quickPlaceTouched}
 				onLocate={useMyLocation}
 				busy={quickPhotoBusy}
@@ -1203,7 +1199,9 @@
 				sources={timelineSources}
 				habits={lifeLog ? habitChoices(lifeLog.habits) : []}
 				signedIn={Boolean(accountState.user)}
+				{autoLocation}
 				onChange={updateTimelineSources}
+				onAutoLocation={setAutoLocation}
 				onClose={() => (sourcesOpen = false)}
 			/>
 		{/if}
@@ -1221,6 +1219,7 @@
 			placeAuto={entryPlaceAuto}
 			{position}
 			{city}
+			common={usedPlaces}
 			locating={locating && !entryBeingEdited && !entryPlaceTouched}
 			onLocate={useMyLocation}
 			closing={entryEditorClosing}
@@ -1239,7 +1238,7 @@
 	{/if}
 
 	<AccountDialogs controller={account} {syncBusy} />
-	<ToastStack notices={toastNotices} onDismiss={dismissToast} avoid={noticesAvoid} />
+	<ToastStack notices={toastNotices} onDismiss={dismissToast} />
 	{#if discardEntryConfirmationOpen}
 		<ConfirmModal
 			title={entryBeingEdited ? 'Discard changes?' : 'Discard this entry?'}

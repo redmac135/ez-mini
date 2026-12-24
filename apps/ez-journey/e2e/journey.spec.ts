@@ -102,6 +102,12 @@ async function openNewEntry(page: Page) {
 	return screen.getByRole('textbox', { name: 'Markdown editor' });
 }
 
+async function openSettings(page: Page) {
+	await page.getByRole('button', { name: 'Open app menu' }).click();
+	await page.getByRole('menuitem', { name: 'Settings' }).click();
+	await expect(page.getByRole('dialog', { name: 'Settings' })).toBeVisible();
+}
+
 async function writeEntry(page: Page, text: string) {
 	const editor = await openNewEntry(page);
 	await editor.click();
@@ -181,7 +187,7 @@ test('a typed place can be picked, removed and saved', async ({ page }) => {
 		'Harbourfront'
 	);
 
-	// The place is now a recent one, offered first next time.
+	// The place is now one you use, offered next time and found by typing.
 	await openNewEntry(page);
 	await page.getByRole('button', { name: 'Place', exact: true }).click();
 	await expect(
@@ -310,35 +316,75 @@ test('a late location never replaces a place you picked or removed', async ({ pa
 	await expect(page.getByRole('button', { name: 'Place', exact: true })).toBeVisible();
 });
 
-test('without a location the place just stays empty; Use my location says so', async ({ page }) => {
-	// Narrow enough that a notice in its own place would cover the picker.
-	await page.setViewportSize({ width: 700, height: 700 });
+test('one failure stops the automatic location, silently, until it is turned back on', async ({
+	page
+}) => {
 	await holdLocationPrompt(page);
 	await openNewEntry(page);
 	await expect(page.getByRole('button', { name: 'Finding you…' })).toBeVisible();
 	await answerPrompt(page, false);
 	const chip = page.getByRole('button', { name: 'Place', exact: true });
+	const notice = page.getByRole('button', { name: 'Failed to get location.' });
 	await expect(chip).toBeVisible();
-	const notice = page.getByRole('button', { name: /^Location is off/ });
 	await expect(notice).toHaveCount(0);
 
-	// Asked for, a failure is said, and the picker stays open.
-	await chip.click();
+	// Also after a reload, a new entry doesn't look again: here the prompt is open once more, so
+	// looking would show.
+	await page.reload();
+	await waitForJourney(page);
+	await openNewEntry(page);
+	await page.waitForTimeout(700);
+	await expect(chip).toBeVisible();
+	await page.getByRole('button', { name: 'Close new entry' }).click();
+	await expect(page.locator('.entry-editor')).toHaveCount(0);
+
+	const setting = page.getByRole('switch', { name: 'Automatically set location' });
+	await openSettings(page);
+	await expect(setting).not.toBeChecked();
+	await setting.check();
+	await page.getByRole('button', { name: 'Done' }).click();
+	await openNewEntry(page);
+	await answerPrompt(page, true);
+	await expect(page.getByRole('button', { name: /^Place: Toronto/ })).toBeVisible();
+});
+
+test('Use my location says when it fails, and picks the city when it works', async ({ page }) => {
+	await page.evaluate(() => localStorage.setItem('ez-journey-auto-location', 'off'));
+	await holdLocationPrompt(page);
+	await openNewEntry(page);
+	await page.getByRole('button', { name: 'Place', exact: true }).click();
 	const picker = page.getByRole('dialog', { name: 'Where was this?' });
 	const mine = picker.getByRole('button', { name: 'Use my location' });
 	await mine.click();
-	await expect(notice).toBeVisible();
+	await expect(picker.getByRole('button', { name: 'Finding you…' })).toBeVisible();
+	await answerPrompt(page, false);
+	await expect(page.getByRole('button', { name: 'Failed to get location.' })).toBeVisible();
 	await expect(mine).toBeVisible();
-	const bottom = await picker.evaluate((element) => element.getBoundingClientRect().bottom);
-	await expect
-		.poll(() => notice.evaluate((element) => element.getBoundingClientRect().top))
-		.toBeGreaterThan(bottom);
 
 	await answerPrompt(page, true);
 	await mine.click();
 	await expect(picker).toHaveCount(0);
-	await expect(notice).toHaveCount(0);
 	await expect(page.getByRole('button', { name: /^Place: Toronto/ })).toBeVisible();
+});
+
+test('signed out, the picker finds cities on the device and more from the API', async ({
+	page
+}) => {
+	const town = { label: 'Mississauga, Canada', lat: 43.58, lon: -79.65, zone: 'America/Toronto' };
+	await page.route('**/places/cities?**', (route) => {
+		const query = new URL(route.request().url()).searchParams.get('q') ?? '';
+		return query.startsWith('Missi') ? route.fulfill({ json: { places: [town] } }) : route.abort();
+	});
+	await openNewEntry(page);
+	await page.getByRole('button', { name: 'Place', exact: true }).click();
+	const picker = page.getByRole('dialog', { name: 'Where was this?' });
+	await expect(picker).toContainText('Sign in for more specific locations.');
+	const search = picker.getByRole('textbox', { name: 'Search places' });
+	await search.fill('Lisb');
+	await expect(picker.getByRole('button', { name: /^Lisbon\s+Portugal$/ })).toBeVisible();
+	await search.fill('Missi');
+	await picker.getByRole('button', { name: /^Mississauga\s+Canada$/ }).click();
+	await expect(page.getByRole('button', { name: /^Place: Mississauga/ })).toBeVisible();
 });
 
 test('typing a place calls off Use my location', async ({ page }) => {

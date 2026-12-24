@@ -35,6 +35,7 @@
 		placeAuto = false,
 		position = null,
 		city = null,
+		common = [],
 		locating = false,
 		closing = false,
 		saving = false,
@@ -67,6 +68,8 @@
 		placeAuto?: boolean;
 		position?: Position | null;
 		city?: EntryPlace | null;
+		/** The places you write about most, offered in the picker. */
+		common?: EntryPlace[];
 		/** Looking for where you are, to fill the place in. */
 		locating?: boolean;
 		closing?: boolean;
@@ -246,6 +249,7 @@
 						auto={placeAuto}
 						{position}
 						{city}
+						{common}
 						{locating}
 						{onLocate}
 						onChange={onPlaceChange}

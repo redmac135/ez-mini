@@ -3,7 +3,7 @@ import test, { afterEach, beforeEach } from 'node:test';
 import { currentPosition, type PositionOptions } from '../src/lib/journey/places.ts';
 
 // Intent: allowing location gives a position even when the first request fails, because the
-// device asks for itself or takes long. When there really is none, the reason comes back.
+// device asks for itself. When there really is none, it stops in time.
 
 const REFUSED = 1;
 const UNAVAILABLE = 2;
@@ -57,7 +57,7 @@ function browser(answers: Array<number | typeof TORONTO>, state: PermissionState
 
 test('a first request that fails is made again, in the time that is left', async () => {
 	const { asked, options } = browser([UNAVAILABLE, TORONTO], 'granted');
-	assert.deepEqual(await currentPosition(options), { position: TORONTO, problem: null });
+	assert.deepEqual(await currentPosition(options), TORONTO);
 	assert.equal(asked.count, 2);
 	assert.equal(asked.timeouts[0], 200);
 	assert.ok(asked.timeouts[1]! <= 190);
@@ -65,25 +65,22 @@ test('a first request that fails is made again, in the time that is left', async
 
 test('allowed in the browser while the device still asks: it waits for the device', async () => {
 	const { options } = browser([REFUSED, REFUSED, UNAVAILABLE, TORONTO], 'granted');
-	assert.deepEqual(await currentPosition(options), { position: TORONTO, problem: null });
+	assert.deepEqual(await currentPosition(options), TORONTO);
 });
 
-test('it stops at the limit and gives the reason', async () => {
-	const off = browser([REFUSED], 'granted');
-	const startedAt = realNow();
-	assert.deepEqual(await currentPosition(off.options), { position: null, problem: 'refused' });
-	assert.ok(off.asked.count > 1);
-	assert.ok(realNow() - startedAt < 1000);
-	const none = browser([UNAVAILABLE], 'granted');
-	assert.deepEqual(await currentPosition(none.options), {
-		position: null,
-		problem: 'unavailable'
-	});
+test('it stops at the limit', async () => {
+	for (const answer of [REFUSED, UNAVAILABLE]) {
+		const { asked, options } = browser([answer], 'granted');
+		const startedAt = realNow();
+		assert.equal(await currentPosition(options), null);
+		assert.ok(asked.count > 1);
+		assert.ok(realNow() - startedAt < 1000);
+	}
 });
 
 test('saying no is final', async () => {
 	const { asked, options } = browser([REFUSED], 'denied');
-	assert.deepEqual(await currentPosition(options), { position: null, problem: 'refused' });
+	assert.equal(await currentPosition(options), null);
 	assert.equal(asked.count, 1);
 });
 
@@ -95,7 +92,7 @@ test('time spent on the browser prompt does not use up the limit', async () => {
 		site.state = 'granted';
 		site.onchange?.call(site as unknown as PermissionStatus, new Event('change'));
 	};
-	assert.deepEqual(await currentPosition(options), { position: TORONTO, problem: null });
+	assert.deepEqual(await currentPosition(options), TORONTO);
 });
 
 test('two entries opened in a row share one request', async () => {

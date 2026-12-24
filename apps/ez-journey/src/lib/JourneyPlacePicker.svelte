@@ -1,10 +1,15 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { Icon } from '@ez/ui';
+	import { fold, type Place } from '@ez/places';
 	import {
+		cityPlace,
+		findCities,
+		findMoreCities,
 		formatMeters,
+		matchPlaces,
 		placeSearch,
-		readRecentPlaces,
+		withoutCities,
 		type EntryPlace,
 		type FindMyCity,
 		type NearbyPlace,
@@ -13,18 +18,22 @@
 	} from './journey/places';
 
 	/**
-	 * Where was this? Type to search places (Google, through the API), or use the city you're in, a
-	 * place near you or a recent one. Whatever you type can also be used as it is.
+	 * Where was this? Type to search the places you use, cities and, signed in, Google's places; or
+	 * use the city you're in, a place near you or one you use a lot. Whatever you type can also be
+	 * used as it is.
 	 */
 	let {
 		position = null,
 		city = null,
+		common = [],
 		onLocate = async () => null,
 		onPick,
 		onClose
 	}: {
 		position?: Position | null;
 		city?: EntryPlace | null;
+		/** The places you write about most. */
+		common?: EntryPlace[];
 		onLocate?: FindMyCity;
 		onPick: (place: EntryPlace) => void;
 		onClose: () => void;
@@ -33,12 +42,16 @@
 	const SEARCH_DELAY_MS = 300;
 	let query = $state('');
 	let results = $state<PlaceSuggestion[]>([]);
+	let cities = $state<Place[]>([]);
+	const typed = $derived(query.trim());
+	const mine = $derived(matchPlaces(common, typed));
+	/** The city you're in is already the first row. */
+	const often = $derived(common.filter(({ name }) => name !== city?.name));
+	const specific = $derived(withoutCities(results, cities));
 	let nearby = $state<NearbyPlace[]>([]);
 	let searchError = $state('');
 	let searching = $state(false);
 	let input = $state<HTMLInputElement>();
-	let panel = $state<HTMLElement>();
-	const recent = readRecentPlaces();
 	const search = placeSearch();
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let request = 0;
@@ -59,13 +72,8 @@
 	async function useMyLocation() {
 		if (finding) return;
 		finding = true;
-		// Puts a phone's keyboard away, so a notice below this window can be seen.
-		input?.blur();
 		const wanted = () => !closed && query.trim() === '';
-		const found = await onLocate({
-			wanted,
-			bounds: () => panel?.getBoundingClientRect() ?? null
-		});
+		const found = await onLocate(wanted);
 		finding = false;
 		if (found && wanted()) onPick(found);
 	}
@@ -79,6 +87,45 @@
 			.then((places) => (nearby = places))
 			.catch(() => {});
 	});
+
+	// The device's cities answer at once, offline too; the API's towns join when they come.
+	$effect(() => {
+		const text = typed;
+		if (!text) {
+			cities = [];
+			return;
+		}
+		const controller = new AbortController();
+		let answered = false;
+		findCities(text).then(
+			(found) => {
+				if (!answered && !controller.signal.aborted) cities = found;
+			},
+			() => {}
+		);
+		const wait = setTimeout(async () => {
+			const found = text.length < 2 ? null : await findMoreCities(text, controller.signal);
+			if (!found || controller.signal.aborted) return;
+			answered = true;
+			cities = found;
+		}, 200);
+		return () => {
+			clearTimeout(wait);
+			controller.abort();
+		};
+	});
+
+	/** Enter takes a place or city named just that, then Google's first, then what you typed. */
+	function pickTyped() {
+		const same = (name: string) => fold(name) === fold(typed);
+		const own = mine.find(({ name }) => same(name));
+		const named = cities.find((place) => same(cityPlace(place).name) || same(place.label));
+		const first = results[0];
+		if (own) onPick(own);
+		else if (named) onPick(cityPlace(named));
+		else if (first) onPick({ name: first.name, placeId: first.placeId });
+		else useTyped();
+	}
 
 	function onInput() {
 		clearTimeout(timer);
@@ -116,6 +163,12 @@
 	}
 </script>
 
+{#snippet ownPlace(place: EntryPlace)}
+	<button type="button" class="row" onclick={() => onPick(place)}>
+		<Icon name="map-pin" /><span class="row-text"><span>{place.name}</span></span>
+	</button>
+{/snippet}
+
 <svelte:window
 	onkeydown={(event) => {
 		if (event.key === 'Escape') onClose();
@@ -129,13 +182,7 @@
 		if (event.target === event.currentTarget) onClose();
 	}}
 >
-	<div
-		bind:this={panel}
-		class="picker"
-		role="dialog"
-		aria-modal="true"
-		aria-label="Where was this?"
-	>
+	<div class="picker" role="dialog" aria-modal="true" aria-label="Where was this?">
 		<header>
 			<h2>Where was this?</h2>
 			<button type="button" class="close" aria-label="Close" onclick={onClose}>
@@ -145,9 +192,7 @@
 		<form
 			onsubmit={(event) => {
 				event.preventDefault();
-				const first = results[0];
-				if (first) onPick({ name: first.name, placeId: first.placeId });
-				else useTyped();
+				pickTyped();
 			}}
 		>
 			<input
@@ -155,15 +200,27 @@
 				bind:value={query}
 				oninput={onInput}
 				maxlength="200"
-				placeholder={search ? 'Search places' : 'Type a place'}
+				placeholder={search ? 'Search places' : 'Search cities'}
 				aria-label="Search places"
 				autocomplete="off"
 			/>
 		</form>
 
 		<div class="rows">
-			{#if query.trim()}
-				{#each results as result (result.placeId)}
+			{#if typed}
+				{#each mine as place (place.name)}
+					{@render ownPlace(place)}
+				{/each}
+				{#each cities as place (place.label)}
+					<button type="button" class="row" onclick={() => onPick(cityPlace(place))}>
+						<Icon name="map-pin" />
+						<span class="row-text">
+							<span>{cityPlace(place).name}</span>
+							<small>{place.label.split(', ').slice(1).join(', ')}</small>
+						</span>
+					</button>
+				{/each}
+				{#each specific as result (result.placeId)}
 					<button
 						type="button"
 						class="row"
@@ -176,11 +233,18 @@
 					</button>
 				{/each}
 				<button type="button" class="row quiet" onclick={useTyped}>
-					<Icon name="plus" /><span class="row-text">Use “{query.trim()}”</span>
+					<Icon name="plus" /><span class="row-text">Use “{typed}”</span>
 				</button>
 				{#if searching}<p class="note">Searching…</p>{/if}
 				{#if searchError}<p class="note">{searchError}</p>{/if}
-				{#if results.length}<p class="attribution">powered by Google</p>{/if}
+				{#if specific.length}<p class="attribution">powered by Google</p>{/if}
+				{#if cities.length}
+					<p class="attribution">
+						cities by <a href="https://www.geonames.org/" target="_blank" rel="noopener external"
+							>GeoNames</a
+						>
+					</p>
+				{/if}
 			{:else}
 				<button type="button" class="row" aria-busy={finding} onclick={() => void useMyLocation()}>
 					<Icon name="map-pin" />
@@ -204,18 +268,14 @@
 					{/each}
 					<p class="attribution">powered by Google</p>
 				{/if}
-				{#if recent.length}
-					<h3>Recent</h3>
-					{#each recent as place (place.name)}
-						<button type="button" class="row" onclick={() => onPick(place)}>
-							<Icon name="map-pin" /><span class="row-text"><span>{place.name}</span></span>
-						</button>
+				{#if often.length}
+					<h3>Often used</h3>
+					{#each often as place (place.name)}
+						{@render ownPlace(place)}
 					{/each}
 				{/if}
-				{#if !search}
-					<p class="note">Sign in to search for places. You can still type one.</p>
-				{/if}
 			{/if}
+			{#if !search}<p class="note">Sign in for more specific locations.</p>{/if}
 		</div>
 	</div>
 </div>
@@ -354,5 +414,9 @@
 
 	.attribution {
 		align-self: flex-end;
+	}
+
+	.attribution a {
+		color: inherit;
 	}
 </style>

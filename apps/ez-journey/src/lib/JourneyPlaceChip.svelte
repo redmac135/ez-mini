@@ -13,6 +13,7 @@
 		auto = false,
 		position = null,
 		city = null,
+		common = [],
 		locating = false,
 		onLocate = async () => null,
 		onChange
@@ -23,6 +24,8 @@
 		position?: Position | null;
 		/** The city you're in, offered first in the picker. */
 		city?: EntryPlace | null;
+		/** The places you write about most, offered in the picker. */
+		common?: EntryPlace[];
 		/** Looking for where you are, to fill the place in. */
 		locating?: boolean;
 		/** "Use my location" in the picker. */
@@ -62,6 +65,7 @@
 	<JourneyPlacePicker
 		{position}
 		{city}
+		{common}
 		{onLocate}
 		onPick={(next) => {
 			picking = false;
