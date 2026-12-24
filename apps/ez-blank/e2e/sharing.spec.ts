@@ -663,7 +663,16 @@ test('an unsaved address makes Save stand out and says why the public levels wai
 		await expect(publicView).toHaveAccessibleDescription(
 			/Save the address to make this page public/
 		);
-		await expect(dialog.getByText('Save the address to make this page public.')).toBeVisible();
+		const reason = dialog.getByText('Save the address to make this page public.');
+		await expect(reason).toBeVisible();
+		// The words keep their distance from the options under them.
+		const words = await reason.evaluate((element) => {
+			const range = document.createRange();
+			range.selectNodeContents(element);
+			return range.getBoundingClientRect().bottom;
+		});
+		const options = (await dialog.locator('.level-option').first().boundingBox())!;
+		expect(options.y - words).toBeGreaterThanOrEqual(8);
 
 		await save.click();
 		await expect(dialog.getByText('Address saved')).toBeVisible();

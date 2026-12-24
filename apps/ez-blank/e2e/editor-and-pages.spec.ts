@@ -764,6 +764,25 @@ test('notices follow the top bar: in the corner while it is hidden, below it whi
 	}
 });
 
+test('a word count pinned in the corner keeps notices below it', async ({ page }) => {
+	await page.getByRole('textbox', { name: 'Markdown editor' }).fill('Two words');
+	await openSettings(page);
+	const cycle = page.getByRole('button', { name: /^Cycle word count visibility/ });
+	await cycle.click();
+	await cycle.click();
+	await expect(cycle).toHaveText('Count pinned');
+	await page.keyboard.press('Escape');
+	await page.mouse.move(600, 500);
+	await page.getByRole('textbox', { name: 'Markdown editor' }).press('End');
+	await page.keyboard.type(' more');
+	await expect(page.locator('.count-shell')).toHaveClass(/docked-right/);
+	await page.keyboard.press('Control+s');
+	const count = (await page.locator('.count-toggle').boundingBox())!;
+	await expect
+		.poll(async () => (await page.locator('.toast').first().boundingBox())?.y ?? 0)
+		.toBeGreaterThanOrEqual(count.y + count.height);
+});
+
 test('with reduced motion, notices change place without gliding', async ({ page }) => {
 	await page.emulateMedia({ reducedMotion: 'reduce' });
 	await page.keyboard.press('Control+s');

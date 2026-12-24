@@ -2434,10 +2434,10 @@
 							.map((entry) => `${entry.label} (${describeUnsynced(entry.pages)})`)
 							.join(', ')}
 						{inactiveUnsynced.length === 1 ? 'has' : 'have'} changes that are not saved to
-						{inactiveUnsynced.length === 1 ? 'that account' : 'those accounts'} yet. They are kept on this
-						device and nothing is being sent while
-						{networkOnline ? 'the server cannot be reached' : "you're offline"}; they sync as soon as
-						that changes.
+						{inactiveUnsynced.length === 1 ? 'that account' : 'those accounts'} yet. They are kept on
+						this device and nothing is being sent while
+						{networkOnline ? 'the server cannot be reached' : "you're offline"}; they sync as soon
+						as that changes.
 					</span>
 					{#if networkOnline}
 						<Button size="sm" onclick={retryInactiveSync}>Try now</Button>

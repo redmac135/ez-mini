@@ -869,7 +869,9 @@
 									aria-describedby={addressUnsaved && option.value !== 'private'
 										? `level-${option.value}-note save-address-first`
 										: `level-${option.value}-note`}
-									onclick={option.value === 'edit' ? (event) => void askPublicEdit(event) : undefined}
+									onclick={option.value === 'edit'
+										? (event) => void askPublicEdit(event)
+										: undefined}
 									onchange={() => void applyLevel(option.value)}
 								/>
 								<span class="level-text">
@@ -1351,7 +1353,7 @@
 		transform: translateY(-50%);
 	}
 	.level-field {
-		margin: var(--space-2) 0;
+		margin: var(--space-4) 0 var(--space-2);
 		padding: 0;
 		border: 0;
 	}
@@ -1399,7 +1401,7 @@
 		overflow-wrap: anywhere;
 	}
 	.save-first {
-		margin: 0 0 var(--space-2);
+		padding: var(--space-1) 0 var(--space-3);
 		color: var(--color-fg);
 		font-size: var(--font-size-sm);
 	}

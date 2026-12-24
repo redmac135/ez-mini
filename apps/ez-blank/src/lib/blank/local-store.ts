@@ -460,7 +460,8 @@ async function openIndexedDbStore(indexedDb: IDBFactory): Promise<LocalStore> {
 		async getSetting<T>(scope: string, key: string) {
 			const t = tx([SETTINGS], 'readonly');
 			const row = (await request(t.objectStore(SETTINGS).get([scope, key]))) as
-				{ value: T } | undefined;
+				| { value: T }
+				| undefined;
 			return row?.value;
 		},
 
