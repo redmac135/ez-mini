@@ -5,6 +5,7 @@ import { photoLibrary, setPhotoTransport } from '$lib/journey/photos';
 import { createCitySearch, readPlace } from '@ez/places';
 import {
 	setCityLookup,
+	CITIES_SHOWN,
 	setCitySearch,
 	setPlaceSearch,
 	type NearbyPlace,
@@ -118,8 +119,10 @@ setCityLookup(
 
 setCitySearch(
 	apiUrl
-		? createCitySearch(apiUrl, async (url, signal) =>
-				readJson<unknown>(await fetchWithTimeout(url, { signal }))
+		? createCitySearch(
+				apiUrl,
+				async (url, signal) => readJson<unknown>(await fetchWithTimeout(url, { signal })),
+				CITIES_SHOWN
 			)
 		: null
 );

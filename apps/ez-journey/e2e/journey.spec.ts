@@ -403,6 +403,46 @@ test('signed out, the picker finds cities on the device and more from the API', 
 	await expect(page.getByRole('button', { name: /^Place: Mississauga/ })).toBeVisible();
 });
 
+test.describe('near you first', () => {
+	test.use({ timezoneId: 'America/Toronto' });
+
+	/** Types in the place search, with only the device's own cities to answer. */
+	async function searchPlace(page: Page, text: string) {
+		await page.route('**/places/cities?**', (route) => route.abort());
+		await openNewEntry(page);
+		await page.getByRole('button', { name: /^Place/ }).click();
+		const picker = page.getByRole('dialog', { name: 'Where was this?' });
+		await picker.getByRole('textbox', { name: 'Search places' }).fill(text);
+		return picker.getByRole('button', { name: /^London\s/ });
+	}
+
+	test('without a position, London is the one in your country', async ({ page }) => {
+		const found = await searchPlace(page, 'London');
+		await expect(found.first()).toHaveText(/^\s*London\s+Canada\s*$/);
+		await expect(found.nth(1)).toHaveText(/^\s*London\s+UK\s*$/);
+		await page.keyboard.press('Enter');
+		await expect(page.getByRole('button', { name: /^Place: London/ })).toBeVisible();
+	});
+
+	test('typing the country finds the far one', async ({ page }) => {
+		const found = await searchPlace(page, 'London, UK');
+		await expect(found).toHaveCount(1);
+		await expect(found).toHaveText(/^\s*London\s+UK\s*$/);
+	});
+
+	test('your position counts for more than your time zone', async ({ page, context }) => {
+		await context.grantPermissions(['geolocation']);
+		await context.setGeolocation({ latitude: 51.5074, longitude: -0.1278 });
+		await openNewEntry(page);
+		await page.getByRole('button', { name: /^Place: London, where you are now/ }).click();
+		const picker = page.getByRole('dialog', { name: 'Where was this?' });
+		await picker.getByRole('textbox', { name: 'Search places' }).fill('London');
+		await expect(picker.getByRole('button', { name: /^London\s/ }).first()).toHaveText(
+			/^\s*London\s+UK\s*$/
+		);
+	});
+});
+
 /** Opens the place picker signed in, where Google's places join the cities. */
 async function openPickerSignedIn(page: Page) {
 	const user = {
@@ -446,7 +486,7 @@ async function openPickerSignedIn(page: Page) {
 }
 
 for (const scheme of ['light', 'dark'] as const) {
-	test(`results name their sources, readably and with no link, in ${scheme} mode`, async ({
+	test(`Google's results name their source, readably and with no link, in ${scheme} mode`, async ({
 		page
 	}) => {
 		await page.evaluate((scheme) => localStorage.setItem('ez-journey-theme', scheme), scheme);
@@ -458,14 +498,14 @@ for (const scheme of ['light', 'dark'] as const) {
 		await expect(
 			picker.getByRole('button', { name: /^Toronto\s+(Canada|ON, Canada)$/ })
 		).toHaveCount(1);
-		await expect(picker.getByText('cities by GeoNames')).toBeVisible();
+		await expect(picker).not.toContainText('GeoNames');
 		const google = picker.getByText('locations by Google Maps');
 		await expect(google).toBeVisible();
 		await expect(picker.getByRole('link')).toHaveCount(0);
 		const size = await google.evaluate((element) => parseFloat(getComputedStyle(element).fontSize));
 		expect(size).toBeGreaterThanOrEqual(12);
 		const faint = await findLowContrastText(page, 4.5);
-		expect(faint.filter(({ text }) => /GeoNames|Google Maps|locations by/.test(text))).toEqual([]);
+		expect(faint.filter(({ text }) => /Google Maps|locations by/.test(text))).toEqual([]);
 	});
 }
 

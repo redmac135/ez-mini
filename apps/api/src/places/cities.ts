@@ -6,7 +6,8 @@ import { ApiError } from '../http/errors.ts';
  * The fuller city list, so the apps can keep a short one on the device and still find towns
  * like Mississauga when they are online.
  *
- * - `GET /places/cities?q=&limit=` finds cities by name, biggest first.
+ * - `GET /places/cities?q=&limit=&lat=&lon=` finds cities by name, biggest first; with a
+ *   position, those around it and in its country come first.
  * - `GET /places/cities/nearest?lat=&lon=` names the city at a position, if one is near.
  *
  * The list is GeoNames' (CC BY 4.0), kept in the Worker, so no account or outside service is
@@ -33,19 +34,9 @@ export function handleCities(request: Request, path: string): unknown {
 	const params = new URL(request.url).searchParams;
 
 	if (path === '/places/cities/nearest') {
-		const lat = Number(params.get('lat'));
-		const lon = Number(params.get('lon'));
-		if (
-			!params.has('lat') ||
-			!params.has('lon') ||
-			!Number.isFinite(lat) ||
-			!Number.isFinite(lon) ||
-			Math.abs(lat) > 90 ||
-			Math.abs(lon) > 180
-		) {
-			throw new ApiError(400, 'Invalid position.');
-		}
-		return { place: nearestPlace(cityList(), { lat, lon }) };
+		const position = readPosition(params);
+		if (!position) throw new ApiError(400, 'Invalid position.');
+		return { place: nearestPlace(cityList(), position) };
 	}
 
 	const query = (params.get('q') ?? '').trim();
@@ -56,5 +47,23 @@ export function handleCities(request: Request, path: string): unknown {
 		throw new ApiError(400, 'Invalid limit.');
 	}
 	if (!query) return { places: [] };
-	return { places: searchPlaces(cityList(), query, limit) };
+	return { places: searchPlaces(cityList(), query, limit, readPosition(params)) };
+}
+
+/** `lat` and `lon`, or null when neither is given. */
+function readPosition(params: URLSearchParams) {
+	if (!params.has('lat') && !params.has('lon')) return null;
+	const lat = Number(params.get('lat'));
+	const lon = Number(params.get('lon'));
+	if (
+		!params.get('lat') ||
+		!params.get('lon') ||
+		!Number.isFinite(lat) ||
+		!Number.isFinite(lon) ||
+		Math.abs(lat) > 90 ||
+		Math.abs(lon) > 180
+	) {
+		throw new ApiError(400, 'Invalid position.');
+	}
+	return { lat, lon };
 }

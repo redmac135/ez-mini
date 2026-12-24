@@ -5,7 +5,9 @@ import {
 	nearestPlace,
 	searchPlaces,
 	shortPlaceName,
+	zonePlace,
 	type CitySearch,
+	type LatLon,
 	type Place
 } from '@ez/places';
 
@@ -85,24 +87,31 @@ export function setCitySearch(next: CitySearch | null) {
 	citySearch = next;
 }
 
-const CITIES_SHOWN = 5;
+export const CITIES_SHOWN = 5;
 
-/** Cities on this device's list, so an answer is there at once and offline too. */
-export async function findCities(query: string): Promise<Place[]> {
-	return searchPlaces(await loadPlaces(), query, CITIES_SHOWN);
+/** Where to look first: your position, or else the biggest city in the device's time zone. */
+async function searchFrom(position: Position | null): Promise<LatLon | null> {
+	if (position) return { lat: position.lat, lon: position.lng };
+	return zonePlace(await loadPlaces(), new Intl.DateTimeFormat().resolvedOptions().timeZone);
+}
+
+/** Cities on this device's list, near ones first, so an answer is there at once and offline too. */
+export async function findCities(query: string, position: Position | null): Promise<Place[]> {
+	return searchPlaces(await loadPlaces(), query, CITIES_SHOWN, await searchFrom(position));
 }
 
 /** The same with the API's towns added, or null when it can't be reached. */
 export async function findMoreCities(
 	query: string,
+	position: Position | null,
 	signal?: AbortSignal,
 	search: CitySearch | null = citySearch
 ): Promise<Place[] | null> {
 	if (!search || (typeof navigator !== 'undefined' && navigator.onLine === false)) return null;
 	try {
 		const [local, remote] = await Promise.all([
-			findCities(query).catch(() => []),
-			search(query, signal)
+			findCities(query, position).catch(() => []),
+			search(query, signal, await searchFrom(position).catch(() => null))
 		]);
 		return mergePlaces(local, remote, CITIES_SHOWN);
 	} catch {
