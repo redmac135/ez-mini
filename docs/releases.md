@@ -17,6 +17,10 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 | Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1, ez-distance 1 |
 
 - journey: an entry can have a time of its own. A **Time** chip sits beside the day and place chips, on new entries, saved ones and quick photos; it starts empty, and the x takes a time off again. The timeline puts the entry at that time on its day and the card shows it. When the entry was written stays as it was, and the open entry says so.
+- blank: reloading your own public page opens it from the device as your page, also offline. Blank used to take the address it shows in the tab for a link someone sent, so it said "This page is already in your workspace." and kept that address when another page opened ([#173](https://github.com/redmac135/ez-mini/pull/173)).
+- blank: in Share, public edit asks in a view of its own, an address that isn't saved yet makes **Save** stand out and says why the public levels wait, and **Copy address** is in General access once the page is public, instead of Copy link on the first view.
+- blank: notices take the top right corner while the top bar is hidden and glide below it when it shows. The update notice's Reload button sits at the right edge.
+- blank: vim's line numbers hang in the margin, so lines wrap the same with vim on or off.
 
 Deploy notes: the expand migration adds `time_set` to `journey.entries`, false for every existing entry, so the previous Worker keeps working. The first sync after the update reads each account's entries once in full.
 
