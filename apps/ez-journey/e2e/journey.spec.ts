@@ -316,7 +316,7 @@ test('a late location never replaces a place you picked or removed', async ({ pa
 	await expect(page.getByRole('button', { name: 'Place', exact: true })).toBeVisible();
 });
 
-test('one failure stops the automatic location, silently, until it is turned back on', async ({
+test('one failure turns the automatic location off until the switch turns it on', async ({
 	page
 }) => {
 	await holdLocationPrompt(page);
@@ -324,9 +324,9 @@ test('one failure stops the automatic location, silently, until it is turned bac
 	await expect(page.getByRole('button', { name: 'Finding you…' })).toBeVisible();
 	await answerPrompt(page, false);
 	const chip = page.getByRole('button', { name: 'Place', exact: true });
-	const notice = page.getByRole('button', { name: 'Failed to get location.' });
 	await expect(chip).toBeVisible();
-	await expect(notice).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Automatic location off' })).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Failed to get location.' })).toHaveCount(0);
 
 	// Also after a reload, a new entry doesn't look again: here the prompt is open once more, so
 	// looking would show.
@@ -365,6 +365,9 @@ test('Use my location says when it fails, and picks the city when it works', asy
 	await mine.click();
 	await expect(picker).toHaveCount(0);
 	await expect(page.getByRole('button', { name: /^Place: Toronto/ })).toBeVisible();
+
+	// It works, and still leaves the automatic location off.
+	expect(await page.evaluate(() => localStorage.getItem('ez-journey-auto-location'))).toBe('off');
 });
 
 test('signed out, the picker finds cities on the device and more from the API', async ({

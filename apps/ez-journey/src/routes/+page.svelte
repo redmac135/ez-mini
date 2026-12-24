@@ -309,8 +309,8 @@
 	}
 
 	/**
-	 * Fills in the city you're in, unless a place was picked or removed meanwhile. Nobody asked for
-	 * it, so it says nothing when it can't, and it doesn't try by itself again on this device.
+	 * Fills in the city you're in, unless a place was picked or removed meanwhile. One failure and
+	 * it doesn't try by itself again on this device; only the switch in Settings turns it back on.
 	 */
 	async function locate(apply: (place: EntryPlace) => void) {
 		const request = ++placeRequest;
@@ -319,21 +319,18 @@
 		const show = (looking: boolean) => {
 			if (request === placeRequest) locating = looking;
 		};
-		// Usually there in a moment; only a longer wait is worth showing.
+		// Usually there in a moment; only a longer wait is worth showing, and not for ever while
+		// the browser's prompt goes unanswered. That is no failure yet.
 		const started = setTimeout(() => show(true), 400);
-		// The browser's prompt can go unanswered for ever. That counts as a failure, until a late
-		// yes shows it works after all.
-		let late = false;
-		const stopped = setTimeout(() => {
-			late = true;
-			show(false);
-			setAutoLocation(false);
-		}, LOCATE_LIMIT_MS);
+		const stopped = setTimeout(() => show(false), LOCATE_LIMIT_MS);
 		const found = await findCity();
 		clearTimeout(started);
 		clearTimeout(stopped);
 		show(false);
-		if (found ? late : !late) setAutoLocation(Boolean(found));
+		if (!found && autoLocation) {
+			setAutoLocation(false);
+			showStatusNotice('Automatic location off');
+		}
 		if (request === placeRequest && found) apply(found);
 	}
 

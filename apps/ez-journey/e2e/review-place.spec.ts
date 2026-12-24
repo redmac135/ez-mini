@@ -29,14 +29,6 @@ async function openSettings(page: Page) {
 	await expect(page.getByRole('dialog', { name: 'Settings' })).toBeVisible();
 }
 
-async function writeEntry(page: Page, text: string) {
-	const editor = await openNewEntry(page);
-	await editor.click();
-	await editor.pressSequentially(text);
-	await page.getByRole('button', { name: 'Save journal entry' }).click();
-	await expect(page.locator('.entry-editor')).toHaveCount(0);
-}
-
 type PromptWindow = Window & {
 	answerPrompt: (allow: boolean) => void;
 	nextRequests: Array<'position' | 'unavailable' | 'wait'>;
@@ -131,7 +123,13 @@ for (const [name, width, height] of [
 			await page.getByRole('button', { name: 'Save journal entry' }).click();
 			await expect(page.locator('.entry-editor')).toHaveCount(0);
 		}
+		await openNewEntry(page);
 		await answerPrompt(page, false);
+		await expect(page.getByRole('button', { name: 'Automatic location off' })).toBeVisible();
+		await page.waitForTimeout(300);
+		await print(page, `place-${name}-0-off`);
+		await page.getByRole('button', { name: 'Close new entry' }).click();
+		await expect(page.locator('.entry-editor')).toHaveCount(0);
 		await openSettings(page);
 		await expect(
 			page.getByRole('switch', { name: 'Automatically set location' })
