@@ -104,6 +104,12 @@ export interface LocalStore {
 	): Promise<RemoteWrite>;
 	/** Creates or replaces a page record, keeping its stored updates. */
 	putMeta(meta: PageMeta): Promise<void>;
+	/**
+	 * Creates or replaces the record of a page opened through a link, keeping its log position.
+	 * Returns false, storing nothing, when the scope holds the page as its own or shared with it:
+	 * a link never takes the place of that.
+	 */
+	putLinkMeta(meta: PageMeta): Promise<boolean>;
 	/** Changes an existing page record. Returns null when the page is gone. */
 	updateMeta(scope: string, id: string, patch: Partial<PageMeta>): Promise<PageMeta | null>;
 	/** Removes a page and everything stored for it. */
@@ -325,6 +331,16 @@ async function openIndexedDbStore(indexedDb: IDBFactory): Promise<LocalStore> {
 			const t = tx([PAGES], 'readwrite');
 			t.objectStore(PAGES).put(meta);
 			await finished(t);
+		},
+
+		async putLinkMeta(meta) {
+			return write([PAGES], async (t) => {
+				const pages = t.objectStore(PAGES);
+				const existing = (await request(pages.get([meta.scope, meta.id]))) as PageMeta | undefined;
+				if (existing && !existing.link) return false;
+				pages.put({ ...meta, serverSeq: existing?.serverSeq ?? meta.serverSeq });
+				return true;
+			});
 		},
 
 		async updateMeta(scope, id, patch) {
@@ -553,6 +569,17 @@ export function createMemoryStore(options: { durable?: boolean } = {}): LocalSto
 			metas.set(pageKey(meta.scope, meta.id), copy(meta));
 		},
 
+		async putLinkMeta(meta) {
+			await later();
+			const existing = metas.get(pageKey(meta.scope, meta.id));
+			if (existing && !existing.link) return false;
+			metas.set(
+				pageKey(meta.scope, meta.id),
+				copy({ ...meta, serverSeq: existing?.serverSeq ?? meta.serverSeq })
+			);
+			return true;
+		},
+
 		async updateMeta(scope, id, patch) {
 			await later();
 			const meta = metas.get(pageKey(scope, id));
@@ -693,6 +720,7 @@ export function deferredStore(
 		addLocalUpdate: call('addLocalUpdate'),
 		addRemoteUpdates: call('addRemoteUpdates'),
 		putMeta: call('putMeta'),
+		putLinkMeta: call('putLinkMeta'),
 		updateMeta: call('updateMeta'),
 		removePage: call('removePage'),
 		resetPage: call('resetPage'),
