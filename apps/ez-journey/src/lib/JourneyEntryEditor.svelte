@@ -5,6 +5,7 @@
 	import { findPhotoRefs } from '@ez/media';
 	import JourneyDayChip from './JourneyDayChip.svelte';
 	import JourneyPlaceChip from './JourneyPlaceChip.svelte';
+	import JourneyTimeChip from './JourneyTimeChip.svelte';
 	import { addJourneyPhotos, resolveJourneyImage } from './journey/photos';
 	import {
 		photosReady,
@@ -28,6 +29,7 @@
 		editorState,
 		day,
 		today,
+		time = null,
 		place = null,
 		placeAuto = false,
 		position = null,
@@ -39,6 +41,7 @@
 		onRequestClose = () => {},
 		onChange = () => {},
 		onDayChange = () => {},
+		onTimeChange = () => {},
 		onPlaceChange = () => {},
 		onPhotosAdded = () => {},
 		onPhotoError = () => {},
@@ -54,6 +57,8 @@
 		/** `YYYY-MM-DD` the entry is for. */
 		day: string;
 		today: string;
+		/** `HH:MM` chosen for the entry, or null when none is. */
+		time?: string | null;
 		place?: EntryPlace | null;
 		/** The place came from where you are, not from you. */
 		placeAuto?: boolean;
@@ -66,6 +71,7 @@
 		onRequestClose?: () => void;
 		onChange?: (state: EditorState) => void;
 		onDayChange?: (day: string) => void;
+		onTimeChange?: (time: string | null) => void;
 		onPlaceChange?: (place: EntryPlace | null) => void;
 		/** Photo ids added here, so the page can bin any that don't make it into the saved text. */
 		onPhotosAdded?: (ids: string[]) => void;
@@ -177,14 +183,15 @@
 		}
 	});
 
-	const createdAt = $derived(new Date(entry?.createdAt ?? Date.now()));
+	/** The chips say when the entry is about; the line next to them says when it was written. */
+	const writtenAt = $derived(new Date(entry?.writtenAt ?? entry?.createdAt ?? Date.now()));
 	const dateLabel = $derived(
 		new Intl.DateTimeFormat(undefined, { month: 'long', day: 'numeric', year: 'numeric' }).format(
-			createdAt
+			writtenAt
 		)
 	);
 	const timeLabel = $derived(
-		new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(createdAt)
+		new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(writtenAt)
 	);
 </script>
 
@@ -236,10 +243,13 @@
 			<header class="entry-meta">
 				<div class="entry-chips">
 					<JourneyDayChip {day} {today} onChange={onDayChange} />
+					<JourneyTimeChip {day} {time} onChange={onTimeChange} />
 					<JourneyPlaceChip {place} auto={placeAuto} {position} {city} onChange={onPlaceChange} />
 				</div>
 				{#if entry}
-					<time datetime={entry.createdAt}>{dateLabel} · {timeLabel}</time>
+					<time datetime={writtenAt.toISOString()}
+						>{entry.writtenAt ? 'Written ' : ''}{dateLabel} · {timeLabel}</time
+					>
 				{:else if day !== today}
 					<span class="entry-note">Writing for an earlier day</span>
 				{/if}

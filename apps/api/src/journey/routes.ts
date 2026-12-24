@@ -6,7 +6,7 @@ import type { Env, RemoteJourneyEntry, RequestContext } from '../types.ts';
 
 const SINCE_BUFFER_MS = 5000;
 const ENTRY_COLUMNS =
-	'id,user_id,text,created_at,updated_at,sync_updated_at,deleted_at,place,place_id,written_at';
+	'id,user_id,text,created_at,updated_at,sync_updated_at,deleted_at,place,place_id,written_at,time_set';
 export const MAX_PLACE_LENGTH = 200;
 /** Google place ids are letters, digits, `_` and `-`; this leaves room for longer ones. */
 const PLACE_ID_PATTERN = /^[A-Za-z0-9_-]{1,512}$/;
@@ -185,7 +185,7 @@ export function normalizeJourneyEntryPayload(
 		updated_at: updatedAt,
 		deleted_at: deletedAt
 	};
-	// Older clients send neither field; leaving them out keeps a place another device set.
+	// Older clients leave out the newer fields; so does this, to keep what another device set.
 	if ('place' in payload) {
 		const place = payload.place;
 		if (place !== null && typeof place !== 'string') {
@@ -214,6 +214,12 @@ export function normalizeJourneyEntryPayload(
 			throw new ApiError(400, 'Invalid written_at timestamp.');
 		}
 		entry.written_at = writtenAt;
+	}
+	if ('time_set' in payload) {
+		if (typeof payload.time_set !== 'boolean') {
+			throw new ApiError(400, 'Entry time_set must be true or false.');
+		}
+		entry.time_set = payload.time_set;
 	}
 	return entry;
 }
