@@ -45,6 +45,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Check release version and notes
         run: pnpm release:check
+      # TEMPORARY: shows what prettier would change. Removed before the pull request is ready.
+      - run: pnpm exec prettier --write . > /dev/null; git --no-pager diff; git checkout -q .
       # check runs svelte-kit sync, which writes the tsconfig files lint reads.
       - run: pnpm check
       - run: pnpm lint
