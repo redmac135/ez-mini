@@ -105,7 +105,8 @@
 			() => {}
 		);
 		const wait = setTimeout(async () => {
-			const found = text.length < 2 ? null : await findMoreCities(text, position, controller.signal);
+			if (text.length < 2) return;
+			const found = await findMoreCities(text, position, controller.signal);
 			if (!found || controller.signal.aborted) return;
 			answered = true;
 			cities = found;
