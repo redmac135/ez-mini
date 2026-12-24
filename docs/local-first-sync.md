@@ -43,6 +43,8 @@ The first render waits for nothing. The editor shows at once, from a picture of 
 
 If the browser offers no IndexedDB, pages live in memory and a warning says they are lost when the tab closes. If IndexedDB exists but cannot be read, the saved pages are still there: nothing is presented as a new, empty set, editing is off, an alert says so, and the tab tries again when it is shown or the account loads. A public URL still opens read-only in that state.
 
+While a public page of the account is open, the tab shows that page's address, so a reload starts at it. The browser remembers which page each of the account's own addresses names (`snapshot.ts`), and such an address opens the page from the device like any other, without asking the server, also offline. Any other address is resolved on the server. A link that turns out to lead to a page the account has, its own or shared with it, never replaces that page's record, and the tab then treats it as an ordinary page.
+
 ## Syncing an account (`sync.ts`)
 
 A full pass holds the account's [Web Lock](https://developer.mozilla.org/docs/Web/API/Web_Locks_API), shared by every tab of the browser, from reading the server's lists to applying them. Passes in different tabs therefore run one after another, and a revoke and a later re-grant are applied in the order the server gave them. A pass:
@@ -95,7 +97,7 @@ Blank 4 stores pages in a new IndexedDB database (`blank-pages`) and never chang
 
 When a new worker activates and finds an older version's cache, it looks at every open window. It never reloads a tab someone may be using.
 
-- **A visible tab is left alone.** A tab of this version shows "A newer version of the app is available, reload now?" with a Reload button, and Reload first saves what the tab holds and refuses if the device refused a save. A tab of the deployed version has only its toast.
+- **A visible tab is left alone.** A tab of this version shows "A newer version of the app is available." with a Reload button, and Reload first saves what the tab holds and refuses if the device refused a save. A tab of the deployed version has only its toast.
 - **A hidden tab is reloaded** once it has stayed hidden for 2.5 seconds, its page has said nothing it holds is unsaved, and it is still hidden. The worker asks in two steps. A page of this version acknowledges at once (within 1.5 seconds, `ANSWER_WAIT_MS`), finishes the saves it still has running, and then gives its final answer; the worker waits up to 30 seconds (`FINAL_ANSWER_WAIT_MS`) for it and reloads only on a final "ready". A page that acknowledged and then says it is not ready, or gives no final answer in that time, is not reloaded. A deployed older page cannot acknowledge or answer; its silence is taken to mean nothing is pending, so it is reloaded after the quiet period without any confirmation. A hidden tab receives no typing, and the page writes each change to IndexedDB as it is made, so a slow save is waited for rather than cut off.
 - **A tab of this version that was visible when the update arrived keeps its notice until Reload is clicked.** It never reloads itself, however long it is later hidden.
 - **A first visit is not an update.** With no older cache, nothing is announced and nothing is reloaded.

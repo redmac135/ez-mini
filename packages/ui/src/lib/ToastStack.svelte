@@ -13,6 +13,11 @@
 	 * there, otherwise below it. They glide back to their own place once it closes.
 	 */
 	export let avoid: { left: number; bottom: number } | null = null;
+	/**
+	 * For an app whose top bar hides: true while it is hidden. Notices then sit in the corner the
+	 * bar left, and glide down below it when it shows again.
+	 */
+	export let raised = false;
 
 	const GAP = 12;
 	let stack: HTMLDivElement | null = null;
@@ -44,6 +49,7 @@
 	<div
 		bind:this={stack}
 		class="toast-stack"
+		class:raised
 		style:transform={shift || null}
 		aria-live="polite"
 		aria-atomic="false"
@@ -58,11 +64,15 @@
 
 <style>
 	.toast-stack {
-		position: fixed;
-		top: max(
+		/* Below the top bar, and in its place: the bar's own distance from the top edge. */
+		--below-bar: max(
 			calc(var(--space-8) + var(--space-1)),
 			calc(env(safe-area-inset-top) + var(--space-7))
 		);
+		--in-corner: max(var(--space-3), env(safe-area-inset-top));
+
+		position: fixed;
+		top: var(--below-bar);
 		right: max(var(--space-4), env(safe-area-inset-right));
 		/* Above full-screen dialogs such as Search (1000), so a notice raised under one is seen. */
 		z-index: 1100;
@@ -72,6 +82,16 @@
 		gap: var(--space-3);
 		pointer-events: none;
 		transition: transform var(--duration-slow) var(--ease-standard);
+	}
+
+	.toast-stack.raised {
+		transform: translateY(calc(var(--in-corner) - var(--below-bar)));
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.toast-stack {
+			transition: none;
+		}
 	}
 
 	.toast {

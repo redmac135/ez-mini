@@ -226,21 +226,23 @@ export class BlankDevice {
 		this.syncs.get(scope)?.sync.requestSync(0);
 	}
 
-	/** Keeps a page opened through a public URL and loads it from the server. */
+	/**
+	 * Keeps a page opened through a link and loads it from the server. A page the account has
+	 * already, its own or shared with it, stays exactly as it is.
+	 */
 	async addLinkPage(meta: Omit<PageMeta, 'scope' | 'deletedAt' | 'remote' | 'serverSeq'>) {
 		while (true) {
 			const workspace = this.workspace;
 			const scope = workspace.scope;
 			try {
-				const existing = await this.options.store.getMeta(scope, meta.id);
-				if (!existing || existing.link) {
-					await this.options.store.putMeta({
-						...meta,
-						scope,
-						deletedAt: null,
-						remote: true,
-						serverSeq: existing?.serverSeq ?? '0'
-					});
+				const linked = await this.options.store.putLinkMeta({
+					...meta,
+					scope,
+					deletedAt: null,
+					remote: true,
+					serverSeq: '0'
+				});
+				if (linked) {
 					this.options.bus.post({ type: 'page', scope, pageId: meta.id, from: this.options.tabId });
 					workspace.receive({
 						type: 'page',

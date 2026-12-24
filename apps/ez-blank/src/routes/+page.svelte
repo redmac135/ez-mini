@@ -113,8 +113,10 @@
 	import {
 		forgetScope,
 		readActivePage,
+		readPageAddress,
 		readSnapshot,
 		writeActivePage,
+		writePageAddress,
 		writeSnapshot,
 		type PageSnapshot
 	} from '$lib/blank/snapshot';
@@ -215,6 +217,8 @@
 	type PublicLinkRoute = { usernameSlug?: string; pageSlug?: string; key?: string };
 	let pendingPublicLink: PublicLinkRoute | null = null;
 	let linkState: 'idle' | 'loading' | 'offline' | 'error' | 'ready' = 'idle';
+	/** The page the open link led to. */
+	let linkPageId: string | null = null;
 	let linkLoadError = '';
 	let linkAuthorName = '';
 	let shareContext: ShareContext | null = null;
@@ -419,6 +423,7 @@
 		updateSyncStatus();
 		rememberSnapshot();
 		checkInvite();
+		settleOwnPageLink();
 		openPendingLink();
 	}
 
@@ -526,6 +531,11 @@
 	$: countVisible =
 		countVisibleInChrome && !drawerOpen && (countPinnedVisible || chromeVisible || countMenuOpen);
 	$: countDockedRight = countPinnedVisible && !chromeVisible && !settingsMenuOpen;
+	// Notices take the top right corner while nothing else is there: the top bar is hidden, no
+	// pinned count is docked in it, and the sidebar's close button isn't either, as it is on a
+	// narrow screen, where the open sidebar covers the page.
+	$: toastsRaised =
+		(!chromeVisible || (drawerOpen && !isMobileViewport)) && !(countDockedRight && countVisible);
 	$: pageTheme = preferences.themeMode;
 	$: deletePage = deletePageId ? (pages.find((page) => page.id === deletePageId) ?? null) : null;
 	// The corner indicator. Background passes and unsent typing are normal and brief, so they
@@ -931,7 +941,8 @@
 	}
 
 	let pageAddressRequest: AbortController | null = null;
-	let managedPageAddress = '';
+	/** The address this app put in the tab for a public page of the account, while it is shown. */
+	let managedPageAddress: { path: string; pageId: string; scope: string } | null = null;
 	let addressContext = '';
 	$: {
 		const nextAddressContext = JSON.stringify([
@@ -950,14 +961,11 @@
 
 	async function updatePageAddress(pageId: string) {
 		pageAddressRequest?.abort();
-		if (browser && managedPageAddress && window.location.pathname === managedPageAddress) {
-			const url = new URL(
-				`/${window.location.search}${window.location.hash}`,
-				window.location.href
-			);
-			replaceState(resolve(appRouteFor(url)), appPage.state);
+		// The address leaves with its page. While the page stays, so does its address, until the
+		// server says it changed.
+		if (managedPageAddress?.pageId !== pageId || managedPageAddress.scope !== currentScope()) {
+			clearPageAddress();
 		}
-		managedPageAddress = '';
 		if (!browser || !workspace || !authUser || !hydrated || !isBrowserOnline()) return;
 		if (device?.scope !== authUser.userId || window.location.search || window.location.hash) return;
 		const page = workspace.page(pageId);
@@ -979,10 +987,27 @@
 		)
 			return;
 		if (settings.status !== 'fulfilled' || address.status !== 'fulfilled') return;
-		if (settings.value.public === 'private' || !address.value.username_slug || !address.value.slug)
+		if (
+			settings.value.public === 'private' ||
+			!address.value.username_slug ||
+			!address.value.slug
+		) {
+			writePageAddress(accountId, pageId, null);
+			clearPageAddress();
 			return;
-		managedPageAddress = `/${address.value.username_slug}/${address.value.slug}`;
-		replaceState(resolve(managedPageAddress as `/${string}`), appPage.state);
+		}
+		const path: `/${string}` = `/${address.value.username_slug}/${address.value.slug}`;
+		writePageAddress(accountId, pageId, path);
+		managedPageAddress = { path, pageId, scope: accountId };
+		if (window.location.pathname !== path) replaceState(resolve(path), appPage.state);
+	}
+
+	/** Takes the shown page's own address out of the tab. */
+	function clearPageAddress() {
+		const address = managedPageAddress;
+		managedPageAddress = null;
+		if (!browser || !address || window.location.pathname !== address.path) return;
+		replaceState(resolve(appRouteFor(new URL(window.location.href))), appPage.state);
 	}
 
 	function selectPage(pageId: string, options: { quiet?: boolean } = {}) {
@@ -1394,7 +1419,9 @@
 				await current.refresh();
 				if (workspace !== current) continue;
 				selectPage(resolved.page_id);
+				linkPageId = resolved.page_id;
 				linkState = 'ready';
+				settleOwnPageLink();
 				break;
 			}
 		} catch (error) {
@@ -1413,9 +1440,46 @@
 
 	/** Opens the public URL this tab was loaded with, once the device has been read. */
 	function openPendingLink() {
-		if ((hydrated || loadFailed) && pendingPublicLink && linkState === 'idle') {
-			void openPageLink(pendingPublicLink);
+		if (!(hydrated || loadFailed) || !pendingPublicLink || linkState !== 'idle') return;
+		// Reloading a public page of one's own lands here, because the tab shows its address. The
+		// device has that page, so it opens from there without asking the server, also offline.
+		const ownPageId = hydrated
+			? readPageAddress(currentScope(), publicLinkPath(pendingPublicLink))
+			: null;
+		const own = ownPageId ? workspace?.page(ownPageId) : null;
+		if (own && own.access === 'owner' && !own.link) {
+			if (activePageId !== own.id) selectPage(own.id, { quiet: true });
+			linkPageId = own.id;
+			linkState = 'ready';
+			settleOwnPageLink();
+			return;
 		}
+		void openPageLink(pendingPublicLink);
+	}
+
+	/**
+	 * A link that led to a page the account has already, its own or shared with it, is done: the
+	 * page is an ordinary page here. The tab stops following the link, and from now on its
+	 * address follows the page shown. The account's first sync on a device can be what tells.
+	 */
+	function settleOwnPageLink() {
+		if (!pendingPublicLink || linkState !== 'ready' || !linkPageId) return;
+		const page = workspace?.page(linkPageId);
+		if (!page || page.link) return;
+		const { key } = pendingPublicLink;
+		managedPageAddress = {
+			path: publicLinkPath(pendingPublicLink),
+			pageId: linkPageId,
+			scope: currentScope()
+		};
+		pendingPublicLink = null;
+		linkPageId = null;
+		linkState = 'idle';
+		if (key) {
+			// An unlisted link's key has no place in the address of an ordinary page.
+			managedPageAddress = null;
+			replaceState(resolve(`/${window.location.search}` as `/${string}`), appPage.state);
+		} else if (activePageId !== page.id) clearPageAddress();
 	}
 
 	// ---------------------------------------------------------------------------------------
@@ -1668,8 +1732,13 @@
 		});
 	}
 
+	/** A pointer on a notice in the corner is there for the notice, so the top bar stays away. */
+	function isOverToast(event: Event) {
+		return event.target instanceof Element && event.target.closest('.toast') !== null;
+	}
+
 	function handleMouseMove(event: MouseEvent) {
-		if (event.clientY <= TOP_REVEAL_HEIGHT) {
+		if (event.clientY <= TOP_REVEAL_HEIGHT && !isOverToast(event)) {
 			revealChrome();
 		}
 	}
@@ -1704,7 +1773,7 @@
 	function handleTouchStart(event: TouchEvent) {
 		// A touch near the top shows the top bar again, as the pointer does on a computer.
 		const first = event.touches[0];
-		if (first && first.clientY <= TOP_REVEAL_HEIGHT) revealChrome();
+		if (first && first.clientY <= TOP_REVEAL_HEIGHT && !isOverToast(event)) revealChrome();
 
 		if (!isMobileViewport || drawerOpen || event.touches.length !== 1) {
 			sidebarSwipeStart = null;
@@ -2334,8 +2403,10 @@
 		<div class="save-warnings">
 			{#if localSaveFailed}
 				<div class="save-warning" role="alert">
-					This device could not save your latest changes, so they exist only in this tab. Keep it
-					open and copy anything important.
+					<span
+						>This device could not save your latest changes, so they exist only in this tab. Keep it
+						open and copy anything important.</span
+					>
 					<Button size="sm" onclick={retryLocalSave}>Retry saving</Button>
 				</div>
 			{:else if savingBlocked}
@@ -2352,20 +2423,22 @@
 			{#if updateAvailable}
 				<!-- A status, not an alert: nothing is wrong, and nothing is lost by waiting. -->
 				<div class="save-warning" role="status">
-					A newer version of the app is available, reload now?
+					<span>A newer version of the app is available.</span>
 					<Button size="sm" onclick={() => void reloadToUpdate()}>Reload</Button>
 				</div>
 			{/if}
 			{#if inactiveUnsynced.length > 0}
 				<div class="save-warning" role="alert">
-					{inactiveUnsynced
-						.map((entry) => `${entry.label} (${describeUnsynced(entry.pages)})`)
-						.join(', ')}
-					{inactiveUnsynced.length === 1 ? 'has' : 'have'} changes that are not saved to
-					{inactiveUnsynced.length === 1 ? 'that account' : 'those accounts'} yet. They are kept on this
-					device and nothing is being sent while
-					{networkOnline ? 'the server cannot be reached' : "you're offline"}; they sync as soon as
-					that changes.
+					<span>
+						{inactiveUnsynced
+							.map((entry) => `${entry.label} (${describeUnsynced(entry.pages)})`)
+							.join(', ')}
+						{inactiveUnsynced.length === 1 ? 'has' : 'have'} changes that are not saved to
+						{inactiveUnsynced.length === 1 ? 'that account' : 'those accounts'} yet. They are kept on this
+						device and nothing is being sent while
+						{networkOnline ? 'the server cannot be reached' : "you're offline"}; they sync as soon as
+						that changes.
+					</span>
 					{#if networkOnline}
 						<Button size="sm" onclick={retryInactiveSync}>Try now</Button>
 					{/if}
@@ -2387,7 +2460,7 @@
 		/>
 	{/if}
 
-	{#if pendingPublicLink && (linkState === 'loading' || linkState === 'offline' || linkState === 'error' || linkState === 'ready')}
+	{#if pendingPublicLink && (linkState === 'loading' || linkState === 'offline' || linkState === 'error' || (linkState === 'ready' && shownPage.link))}
 		<div
 			class="page-link-status"
 			role={linkState === 'error' || linkState === 'offline' ? 'alert' : 'status'}
@@ -2399,13 +2472,13 @@
 			{:else if linkState === 'error'}{linkLoadError}<Button size="sm" onclick={retryPageLink}
 					>Retry</Button
 				>
-			{:else if shownPage.link}
+			{:else}
 				{shownPage.access === 'edit' ? `Editing as ${linkAuthorLabel()}` : 'Viewing shared page'}
 				{#if authMessage && networkOnline}<span role="alert">{authMessage}</span><Button
 						size="sm"
 						onclick={() => device?.requestSync(currentScope(), 0)}>Retry sync</Button
 					>{/if}
-			{:else}This page is already in your workspace.{/if}
+			{/if}
 		</div>
 	{/if}
 
@@ -2972,7 +3045,12 @@
 			onclick={() => requestImmediateSync({ showSuccessNotice: true })}
 		/>
 	</div>
-	<ToastStack notices={toastNotices} onDismiss={dismissToast} avoid={settingsMenuBounds} />
+	<ToastStack
+		notices={toastNotices}
+		onDismiss={dismissToast}
+		avoid={settingsMenuBounds}
+		raised={toastsRaised}
+	/>
 </AppShell>
 
 <style>
@@ -3018,7 +3096,12 @@
 		}
 	}
 
+	/* The message fills the row, so its button sits at the right edge at every width. */
 	.save-warning {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-3);
 		padding: var(--space-2) var(--space-3);
 		border: 1px solid var(--color-border);
 		border-radius: var(--radius-2);
@@ -3041,7 +3124,9 @@
 		box-shadow: var(--shadow-2);
 		font-size: var(--font-size-sm);
 	}
-	.save-warning :global(button),
+	.save-warning :global(button) {
+		flex: none;
+	}
 	.page-link-status :global(button) {
 		margin-inline-start: var(--space-2);
 	}
