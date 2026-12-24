@@ -539,33 +539,17 @@ test('owners save canonical page URLs, set the public level and manage revocable
 	await expect(dialog.getByText('Address saved')).toHaveCount(0);
 	await pageUrl.fill('trip-plans');
 
-	// Public view applies at once; public edit asks first and can be cancelled.
+	// Every level applies at once, public edit too: nothing asks first.
 	const level = (name: string) => dialog.getByRole('radio', { name, exact: true });
 	await expect(level('Private')).toBeChecked();
 	await level('Public view').check();
 	await expect(level('Public view')).toBeChecked();
-	await level('Public edit').click();
-	// The question has a view of its own that says what visitors could do, and where.
-	const asking = dialog.getByRole('heading', { name: 'Allow public edit?', exact: true });
-	await expect(asking).toBeVisible();
-	await expect(dialog).toContainText('Anyone with this address can change or erase');
-	await expect(dialog).toContainText(/\/account\/trip-plans/);
-	await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
-	await dialog.getByRole('button', { name: 'Cancel' }).click();
-	await expect(level('Public view')).toBeChecked();
-	await expect(level('Public view')).toBeFocused();
-	// Escape and the back arrow leave the question too, without closing the window.
-	await level('Public edit').click();
-	await expect(asking).toBeVisible();
-	await page.keyboard.press('Escape');
-	await expect(level('Public view')).toBeChecked();
-	await level('Public edit').click();
-	await dialog.getByRole('button', { name: 'Back to General access' }).click();
-	await expect(level('Public view')).toBeChecked();
-	await level('Public edit').click();
-	await dialog.getByRole('button', { name: 'Allow public edit', exact: true }).click();
+	const applied = page.waitForRequest((request) => request.url().endsWith('/links/public'));
+	await level('Public edit').check();
+	expect((await applied).postDataJSON()).toEqual({ level: 'edit' });
 	await expect(level('Public edit')).toBeChecked();
-	await expect(asking).toHaveCount(0);
+	await expect(dialog.getByRole('heading', { name: 'General access', exact: true })).toBeVisible();
+	await expect(page.getByRole('alertdialog')).toHaveCount(0);
 	await level('Private').check();
 	await expect(level('Private')).toBeChecked();
 
@@ -625,11 +609,27 @@ test('owners save canonical page URLs, set the public level and manage revocable
 		.toMatch(/\/share#fake-secret-key-number-1-/);
 });
 
-test('an unsaved address makes Save stand out and says why the public levels wait', async ({
+/** Notes every shake of Save from here on, by its keyframes. */
+async function watchShakes(page: Page) {
+	await page.addInitScript(() => {
+		const seen: string[] = [];
+		(window as unknown as { shakes: string[] }).shakes = seen;
+		const animate = Element.prototype.animate;
+		Element.prototype.animate = function (...args) {
+			if (this.matches('.save')) seen.push(Object.keys(args[0] ?? {}).join());
+			return animate.apply(this, args);
+		};
+	});
+}
+const shakes = (page: Page) =>
+	page.evaluate(() => (window as unknown as { shakes: string[] }).shakes);
+
+test('an unsaved address makes Save stand out, and a public level shakes it instead of applying', async ({
 	page
 }) => {
+	await watchShakes(page);
 	await seedAccount(page, true);
-	await mockOwner(page);
+	const { requests } = await mockOwner(page);
 	await page.goto('/');
 	await expect(page.getByRole('textbox', { name: 'Markdown editor' })).toHaveText(note.content, {
 		timeout: 20000
@@ -658,29 +658,56 @@ test('an unsaved address makes Save stand out and says why the public levels wai
 				})
 			)
 			.toBe(true);
-		const publicView = dialog.getByRole('radio', { name: 'Public view', exact: true });
-		await expect(publicView).toBeDisabled();
-		await expect(publicView).toHaveAccessibleDescription(
-			/Save the address to make this page public/
-		);
-		const reason = dialog.getByText('Save the address to make this page public.');
-		await expect(reason).toBeVisible();
-		// The words keep their distance from the options under them.
-		const words = await reason.evaluate((element) => {
-			const range = document.createRange();
-			range.selectNodeContents(element);
-			return range.getBoundingClientRect().bottom;
+		// The words that used to explain it are gone; the greyed options point at Save.
+		const level = (name: string) => dialog.getByRole('radio', { name, exact: true });
+		await expect(dialog.getByText('Who can open this page')).toHaveCount(0);
+		await expect(level('Public view')).toHaveAttribute('aria-disabled', 'true');
+		await expect(level('Public view')).toHaveAccessibleDescription(/Save the address first/);
+		const before = (await shakes(page)).length;
+		// On the words, on the circle, and from the keyboard.
+		await dialog.getByText('Public view', { exact: true }).click({ force: true });
+		await level('Public edit').click({ force: true });
+		await level('Private').focus();
+		await page.keyboard.press('ArrowDown');
+		expect((await shakes(page)).slice(before)).toEqual(['transform', 'transform', 'transform']);
+		await expect(level('Private')).toBeChecked();
+		expect(requests).not.toContain(`PUT /v1/pages/${note.id}/links/public`);
+		// At its widest the shake neither scrolls the window nor leaves it.
+		const roomy = await dialog.evaluate((element) => {
+			const save = element.querySelector('.save')!;
+			(element.querySelector('input[value="view"]') as HTMLInputElement).click();
+			const body = element.querySelector('.modal-body')!;
+			const [shake] = save.getAnimations();
+			shake!.pause();
+			return [0.2, 0.4, 0.6, 0.8].every((part) => {
+				shake!.currentTime = part * 320;
+				return body.scrollWidth <= body.clientWidth;
+			});
 		});
-		const options = (await dialog.locator('.level-option').first().boundingBox())!;
-		expect(options.y - words).toBeGreaterThanOrEqual(8);
+		expect(roomy).toBe(true);
 
 		await save.click();
 		await expect(dialog.getByText('Address saved')).toBeVisible();
-		await expect(publicView).toBeEnabled();
-		await expect(dialog.getByText('Save the address to make this page public.')).toHaveCount(0);
+		await expect(level('Public view')).toHaveAttribute('aria-disabled', 'false');
 		await expect(save).toBeDisabled();
 		await dialog.getByRole('button', { name: 'Done' }).click();
 	}
+});
+
+test('with reduced motion, Save blinks instead of shaking', async ({ page }) => {
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	await watchShakes(page);
+	await seedAccount(page, true);
+	await mockOwner(page);
+	await page.goto('/');
+	await expect(page.getByRole('textbox', { name: 'Markdown editor' })).toHaveText(note.content, {
+		timeout: 20000
+	});
+	const dialog = await openShare(page);
+	await shareView(dialog, 'General access');
+	await expect(dialog.locator('#page-link-slug')).toHaveValue('trip-plans');
+	await dialog.getByText('Public edit', { exact: true }).click({ force: true });
+	expect(await shakes(page)).toEqual(['opacity']);
 });
 
 test('only General access copies the page address, and only once the page is public', async ({
@@ -702,14 +729,13 @@ test('only General access copies the page address, and only once the page is pub
 	// A private page opens for nobody by its address, so there is nothing to hand out yet.
 	await expect(anyCopy).toHaveCount(0);
 	await dialog.getByRole('radio', { name: 'Public view', exact: true }).check();
-	await dialog.getByRole('button', { name: 'Copy address', exact: true }).click();
+	await dialog.getByRole('button', { name: 'Copy link', exact: true }).click();
 	await expect(dialog.getByRole('button', { name: 'Copied' })).toBeVisible();
 	await expect
 		.poll(() => page.evaluate(() => navigator.clipboard.readText()))
 		.toMatch(/\/account\/trip-plans$/);
 	// While another address is being typed, there is no telling which one would be copied.
 	await dialog.locator('#page-link-slug').fill('other-plans');
-	await expect(dialog.getByText('Save the new address to change this.')).toBeVisible();
 	await expect(dialog.getByRole('button', { name: /^(Copy|Copied)/ })).toHaveCount(0);
 	await backToShare(dialog);
 	await expect(anyCopy).toHaveCount(0);
