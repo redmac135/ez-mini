@@ -14,6 +14,8 @@ export type JourneyEntry = {
 	 * by a version that didn't know about it, until the next sync asks the server.
 	 */
 	timeSet?: boolean;
+	/** When it was last saved with a change, or first saved. Syncing never moves it. */
+	updatedAt?: string;
 };
 
 export type StoredJourneyEntry = JourneyEntry & {

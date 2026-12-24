@@ -880,6 +880,16 @@ async function setTime(page: Page, time: string) {
 	await expect(picker).toHaveCount(0);
 }
 
+/** When the open entry says it was created, from its details. */
+async function createdLabel(page: Page) {
+	await page.getByRole('button', { name: 'Entry details' }).click();
+	const details = page.getByRole('dialog', { name: 'Entry details' });
+	const label = await details.locator('time').first().textContent();
+	await page.keyboard.press('Escape');
+	await expect(details).toHaveCount(0);
+	return label;
+}
+
 test('a time can be set, changed and taken off, keeping when the entry was written', async ({
 	page
 }) => {
@@ -906,14 +916,13 @@ test('a time can be set, changed and taken off, keeping when the entry was writt
 
 	await card.click();
 	const screen = page.locator('.entry-editor');
-	await expect(screen.locator('time')).toContainText('Written');
-	const written = await screen.locator('time').textContent();
+	const written = await createdLabel(page);
 	await setTime(page, '16:45');
 	await page.getByRole('button', { name: 'Save journal entry' }).click();
 	await expect(card.locator('time')).toHaveText(/^4:45\sPM$/);
 
 	await card.click();
-	await expect(screen.locator('time')).toHaveText(written!);
+	expect(await createdLabel(page)).toBe(written);
 	await page.getByRole('button', { name: 'Remove time' }).click();
 	await expect(empty).toBeFocused();
 	// Taking it off is a change like any other.
@@ -924,7 +933,7 @@ test('a time can be set, changed and taken off, keeping when the entry was writt
 	await expect(screen).toHaveCount(0);
 	await card.click();
 	await expect(empty).toBeVisible();
-	await expect(screen.locator('time')).toHaveText(written!.replace(/^Written /, ''));
+	expect(await createdLabel(page)).toBe(written);
 });
 
 test('a time, a day and a place are set apart, and the timeline sorts by the time', async ({
@@ -1009,3 +1018,156 @@ for (const scheme of ['light', 'dark'] as const) {
 		await expectReadableText(page, 'set time');
 	});
 }
+
+test.describe('entry details', () => {
+	test.use({ locale: 'en-US', timezoneId: 'America/Toronto' });
+
+	// Intent: when an entry was written and last changed is behind the info icon at every width,
+	// and is about the writing, never the day the entry is for.
+
+	const id = '00000000-0000-4000-8000-0000000000aa';
+
+	async function storedEntry(page: Page) {
+		return page.evaluate(async (id) => {
+			const db = await new Promise<IDBDatabase>((resolve, reject) => {
+				const request = indexedDB.open('journey', 3);
+				request.onsuccess = () => resolve(request.result);
+				request.onerror = () => reject(request.error);
+			});
+			const request = db.transaction('entries').objectStore('entries').get(id);
+			const entry = await new Promise<{ text: string; updatedAt: string }>((resolve, reject) => {
+				request.onsuccess = () => resolve(request.result);
+				request.onerror = () => reject(request.error);
+			});
+			db.close();
+			return entry;
+		}, id);
+	}
+
+	/** Stores one entry and opens it. */
+	async function openStoredEntry(
+		page: Page,
+		moments: { createdAt: string; updatedAt: string; writtenAt?: string }
+	) {
+		await page.evaluate(
+			async (entry) => {
+				const db = await new Promise<IDBDatabase>((resolve, reject) => {
+					const request = indexedDB.open('journey', 3);
+					request.onsuccess = () => resolve(request.result);
+					request.onerror = () => reject(request.error);
+				});
+				const tx = db.transaction('entries', 'readwrite');
+				tx.objectStore('entries').put(entry);
+				await new Promise<void>((resolve, reject) => {
+					tx.oncomplete = () => resolve();
+					tx.onerror = () => reject(tx.error);
+				});
+				db.close();
+			},
+			{
+				id,
+				userId: 'anonymous',
+				text: 'Dinner at the market',
+				deletedAt: null,
+				lastSyncedAt: null,
+				lastRemoteChangeAt: null,
+				...moments
+			}
+		);
+		await page.reload();
+		await waitForJourney(page);
+		await page.locator(`[data-entry-id="${id}"]`).click();
+		await expect(page.locator('.entry-editor')).not.toHaveClass(/waiting|moving/);
+	}
+
+	for (const width of [1440, 390]) {
+		test(`the info icon opens created and last modified at ${width}px`, async ({ page }) => {
+			await page.setViewportSize({ width, height: 844 });
+			await openStoredEntry(page, {
+				createdAt: '2026-10-14T16:35:00.000Z',
+				updatedAt: '2026-10-16T01:20:00.000Z'
+			});
+			const screen = page.locator('.entry-editor');
+			await expect(screen.locator('time')).toHaveCount(0);
+			const icon = screen.getByRole('button', { name: 'Entry details' });
+			await icon.click();
+			const details = page.getByRole('dialog', { name: 'Entry details' });
+			await expect(details.locator('dt')).toHaveText(['Created', 'Last modified']);
+			await expect(details.locator('time')).toHaveText([
+				'Oct 14, 2026, 12:35 PM',
+				'Oct 15, 2026, 9:20 PM'
+			]);
+			const box = (await details.boundingBox())!;
+			expect(box.x).toBeGreaterThanOrEqual(0);
+			expect(box.x + box.width).toBeLessThanOrEqual(width);
+
+			// Escape and a tap elsewhere close the details, never the entry.
+			await page.keyboard.press('Escape');
+			await expect(details).toHaveCount(0);
+			await expect(icon).toBeFocused();
+			await icon.click();
+			await expect(details).toBeVisible();
+			await screen.getByRole('textbox', { name: 'Markdown editor' }).click();
+			await expect(details).toHaveCount(0);
+			await expect(screen).toBeVisible();
+		});
+	}
+
+	test('an entry for an earlier day shows when it was written, and a dash when never modified', async ({
+		page
+	}) => {
+		await openStoredEntry(page, {
+			createdAt: '2026-10-10T22:30:00.000Z',
+			writtenAt: '2026-10-14T01:14:00.000Z',
+			updatedAt: '2026-10-14T01:14:00.000Z'
+		});
+		await page.getByRole('button', { name: 'Entry details' }).click();
+		const details = page.getByRole('dialog', { name: 'Entry details' });
+		await expect(details.locator('time')).toHaveText(['Oct 13, 2026, 9:14 PM']);
+		await expect(details.locator('dd').last()).toContainText('Never');
+	});
+
+	test('saving without a change is not a modification, and a change is', async ({ page }) => {
+		const updatedAt = '2026-10-14T16:35:00.000Z';
+		await openStoredEntry(page, { createdAt: updatedAt, updatedAt });
+		const save = page.getByRole('button', { name: 'Save journal entry' });
+		await save.click();
+		await expect(page.locator('.entry-editor')).toHaveCount(0);
+		expect((await storedEntry(page)).updatedAt).toBe(updatedAt);
+
+		await page.locator(`[data-entry-id="${id}"]`).click();
+		await page
+			.getByRole('textbox', { name: 'Markdown editor' })
+			.pressSequentially(', then a walk home');
+		await save.click();
+		await expect(page.locator('.entry-editor')).toHaveCount(0);
+		const saved = await storedEntry(page);
+		expect(saved.text).toBe('Dinner at the market, then a walk home');
+		expect(saved.updatedAt > updatedAt).toBe(true);
+		await page.locator(`[data-entry-id="${id}"]`).click();
+		await page.getByRole('button', { name: 'Entry details' }).click();
+		await expect(page.getByRole('dialog', { name: 'Entry details' }).locator('time')).toHaveCount(
+			2
+		);
+	});
+
+	test('a new entry has no details until it is saved', async ({ page }) => {
+		await openNewEntry(page);
+		await expect(page.getByRole('button', { name: 'Save journal entry' })).toBeVisible();
+		await expect(page.getByRole('button', { name: 'Entry details' })).toHaveCount(0);
+	});
+
+	for (const scheme of ['light', 'dark'] as const) {
+		test(`the details are readable in ${scheme} mode`, async ({ page }) => {
+			await page.evaluate((value) => localStorage.setItem('ez-journey-theme', value), scheme);
+			await openStoredEntry(page, {
+				createdAt: '2026-10-14T16:35:00.000Z',
+				updatedAt: '2026-10-16T01:20:00.000Z'
+			});
+			await expect(page.locator('body')).toHaveAttribute('data-theme', scheme);
+			await page.getByRole('button', { name: 'Entry details' }).click();
+			await expect(page.getByRole('dialog', { name: 'Entry details' })).toBeVisible();
+			await expectReadableText(page, 'entry details');
+		});
+	}
+});
