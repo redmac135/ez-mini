@@ -9,13 +9,16 @@
 
 	let url = $state<string | null>(null);
 	let missing = $state(false);
+	// Saving an entry redraws its card with the same ids; only a different one loads again, so the
+	// photo doesn't blink.
+	const wanted = $derived(id);
 
 	$effect(() => {
-		const current = id;
+		const current = wanted;
 		url = null;
 		missing = false;
 		void photoLibrary.url(current).then((next) => {
-			if (current !== id) return;
+			if (current !== wanted) return;
 			url = next;
 			missing = !next;
 		});
@@ -26,6 +29,7 @@
 	class="photo"
 	class:square
 	class:missing
+	data-photo-id={id}
 	aria-label={missing ? 'Photo not on this device yet' : undefined}
 >
 	{#if url}<img src={url} alt={caption} loading="lazy" draggable="false" />{/if}

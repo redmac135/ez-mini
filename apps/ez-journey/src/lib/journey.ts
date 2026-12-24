@@ -37,28 +37,3 @@ export function readBounds(element: Element): ElementBounds {
 	const { top, left, width, height } = element.getBoundingClientRect();
 	return { top, left, width, height };
 }
-
-// Reveal the final layout through the source rectangle. Animating layout bounds would
-// resize the editor and its scroll area on every frame (including during close).
-export function entryClipPath(source: ElementBounds, viewport: ElementBounds): string {
-	const clamp = (value: number, max: number) => Math.min(max, Math.max(0, value));
-	const top = clamp(source.top - viewport.top, viewport.height);
-	const left = clamp(source.left - viewport.left, viewport.width);
-	const bottom = clamp(source.top + source.height - viewport.top, viewport.height);
-	const right = clamp(source.left + source.width - viewport.left, viewport.width);
-	return `inset(${top}px ${viewport.width - right}px ${viewport.height - bottom}px ${left}px)`;
-}
-
-export function animateEntryReveal(
-	element: HTMLElement,
-	from: string,
-	to: string,
-	closing = false
-): Animation | undefined {
-	if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return undefined;
-	return element.animate([{ clipPath: from }, { clipPath: to }], {
-		duration: 360,
-		easing: 'cubic-bezier(0.2, 0, 0, 1)',
-		fill: closing ? 'forwards' : 'none'
-	});
-}
