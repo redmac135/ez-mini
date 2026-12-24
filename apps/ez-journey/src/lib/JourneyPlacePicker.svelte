@@ -6,26 +6,26 @@
 		placeSearch,
 		readRecentPlaces,
 		type EntryPlace,
-		type LocateStatus,
+		type FindMyCity,
 		type NearbyPlace,
 		type PlaceSuggestion,
 		type Position
 	} from './journey/places';
 
 	/**
-	 * Where was this? Type to search places (Google, through the API), or pick your city, a place
-	 * near you or a recent one. Whatever you type can also be used as it is.
+	 * Where was this? Type to search places (Google, through the API), or use the city you're in, a
+	 * place near you or a recent one. Whatever you type can also be used as it is.
 	 */
 	let {
 		position = null,
 		city = null,
-		locateStatus = 'idle',
+		onLocate = async () => null,
 		onPick,
 		onClose
 	}: {
 		position?: Position | null;
 		city?: EntryPlace | null;
-		locateStatus?: LocateStatus;
+		onLocate?: FindMyCity;
 		onPick: (place: EntryPlace) => void;
 		onClose: () => void;
 	} = $props();
@@ -45,8 +45,24 @@
 
 	onMount(() => {
 		requestAnimationFrame(() => input?.focus());
-		return () => clearTimeout(timer);
+		return () => {
+			closed = true;
+			clearTimeout(timer);
+		};
 	});
+
+	let closed = false;
+	let finding = $state(false);
+
+	/** Picks the city you're in, unless you close the picker or start typing meanwhile. */
+	async function useMyLocation() {
+		if (finding) return;
+		finding = true;
+		const wanted = () => !closed && query.trim() === '';
+		const found = await onLocate(wanted);
+		finding = false;
+		if (found && wanted()) onPick(found);
+	}
 
 	// Your position can arrive while this is open.
 	$effect(() => {
@@ -154,13 +170,13 @@
 				{#if searchError}<p class="note">{searchError}</p>{/if}
 				{#if results.length}<p class="attribution">powered by Google</p>{/if}
 			{:else}
-				{#if city}
-					<button type="button" class="row" onclick={() => onPick(city)}>
-						<Icon name="map-pin" /><span class="row-text"
-							><span>{city.name}</span><small>your city right now</small></span
-						>
-					</button>
-				{/if}
+				<button type="button" class="row" aria-busy={finding} onclick={() => void useMyLocation()}>
+					<Icon name="map-pin" />
+					<span class="row-text">
+						<span>{finding ? 'Finding you…' : 'Use my location'}</span>
+						{#if city}<small>{city.name}</small>{/if}
+					</span>
+				</button>
 				{#if nearby.length}
 					<h3>Near you</h3>
 					{#each nearby as place (place.placeId)}
@@ -183,16 +199,6 @@
 							<Icon name="map-pin" /><span class="row-text"><span>{place.name}</span></span>
 						</button>
 					{/each}
-				{/if}
-				{#if locateStatus === 'blocked' || locateStatus === 'refused'}
-					<p class="note">
-						To start entries where you are, allow location for journey in your browser, and turn
-						location on in your device’s settings.
-					</p>
-				{:else if locateStatus === 'unavailable'}
-					<p class="note">
-						Your device didn’t give a location. Check that location is on in its settings.
-					</p>
 				{/if}
 				{#if !search}
 					<p class="note">Sign in to search for places. You can still type one.</p>

@@ -15,7 +15,7 @@
 		type EntryMotion
 	} from './journey/entry-motion';
 	import { readBounds, type ElementBounds, type JourneyEntry } from './journey';
-	import type { EntryPlace, LocateStatus, Position } from './journey/places';
+	import type { EntryPlace, FindMyCity, Position } from './journey/places';
 
 	/**
 	 * The one place an entry is written: a new one from the Add button, or one opened from the
@@ -35,7 +35,7 @@
 		placeAuto = false,
 		position = null,
 		city = null,
-		locateStatus = 'idle',
+		locating = false,
 		closing = false,
 		saving = false,
 		saveError = '',
@@ -45,7 +45,7 @@
 		onDayChange = () => {},
 		onTimeChange = () => {},
 		onPlaceChange = () => {},
-		onLocate = () => {},
+		onLocate = async () => null,
 		onPhotosAdded = () => {},
 		onPhotoError = () => {},
 		onClosed = () => {}
@@ -67,8 +67,8 @@
 		placeAuto?: boolean;
 		position?: Position | null;
 		city?: EntryPlace | null;
-		/** How finding where you are is going, shown while there is no place. */
-		locateStatus?: LocateStatus;
+		/** Looking for where you are, to fill the place in. */
+		locating?: boolean;
 		closing?: boolean;
 		saving?: boolean;
 		saveError?: string;
@@ -78,8 +78,8 @@
 		onDayChange?: (day: string) => void;
 		onTimeChange?: (time: string | null) => void;
 		onPlaceChange?: (place: EntryPlace | null) => void;
-		/** Looks for where you are again. */
-		onLocate?: () => void;
+		/** "Use my location" in the place picker. */
+		onLocate?: FindMyCity;
 		/** Photo ids added here, so the page can bin any that don't make it into the saved text. */
 		onPhotosAdded?: (ids: string[]) => void;
 		onPhotoError?: (message: string) => void;
@@ -246,7 +246,7 @@
 						auto={placeAuto}
 						{position}
 						{city}
-						{locateStatus}
+						{locating}
 						{onLocate}
 						onChange={onPlaceChange}
 					/>

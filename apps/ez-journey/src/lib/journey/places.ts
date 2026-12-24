@@ -69,39 +69,37 @@ export function rememberPlace(
 let lastPosition: { at: number; position: Position } | null = null;
 const POSITION_MAX_AGE_MS = 10 * 60 * 1000;
 
-/**
- * Why there is no position. `blocked`: location was already refused for journey before it asked,
- * so there is nothing new to say. `refused`: it asked, and the browser or the device said no.
- * `unavailable`: allowed, but no position came.
- */
-export type PositionProblem = 'blocked' | 'refused' | 'unavailable';
+/** Why there is no position: the browser or the device said no, or it was allowed and none came. */
+export type PositionProblem = 'refused' | 'unavailable';
 type FoundPosition = { position: Position; problem: null };
 type NoPosition = { position: null; problem: PositionProblem };
 export type PositionResult = FoundPosition | NoPosition;
 
-/** What the place chip can say while there is no place. */
-export type LocateStatus = 'idle' | 'finding' | PositionProblem | 'no-city';
+/** Looks for your city when you ask. `wanted` turns false once the answer has nowhere to go. */
+export type FindMyCity = (wanted: () => boolean) => Promise<EntryPlace | null>;
+
+/** The site's own location permission; its state stays current. */
+type SitePermission = { state: PermissionState; onchange: PermissionStatus['onchange'] };
 
 export type PositionOptions = {
 	geolocation?: Pick<Geolocation, 'getCurrentPosition'> | null;
-	/** The site's own location permission, or null where the browser can't say. */
-	permission?: () => Promise<PermissionState | null>;
-	/** The browser's limit for one request. */
-	timeoutMs?: number;
-	/** No new request starts after this long. */
-	keepTryingMs?: number;
+	/** Null where the browser can't say. */
+	permission?: () => Promise<SitePermission | null>;
+	/** How long to look, all requests together. Time spent on the browser's prompt is not counted. */
+	limitMs?: number;
 	pauseMs?: number;
 };
 
+export const LOCATE_LIMIT_MS = 10_000;
 const PERMISSION_DENIED = 1;
 let pendingPosition: Promise<PositionResult> | null = null;
 
 /**
  * Where this device is, from the browser, which asks the person the first time.
  *
- * Saying yes to the browser is often not the end of it: Windows then asks for itself while the
- * browser's timeout is already running, and a computer without GPS can take longer than that for
- * its first position. So an allowed request that fails is made again for a while before giving up.
+ * Saying yes to the browser is often not the end of it: Windows then asks for itself, and until
+ * that is answered the browser can say no. So an allowed request that fails is made again while
+ * there is time left.
  */
 export function currentPosition(options: PositionOptions = {}): Promise<PositionResult> {
 	if (lastPosition && Date.now() - lastPosition.at < POSITION_MAX_AGE_MS) {
@@ -114,15 +112,19 @@ export function currentPosition(options: PositionOptions = {}): Promise<Position
 async function findPosition({
 	geolocation = typeof navigator === 'undefined' ? null : navigator.geolocation,
 	permission = locationPermission,
-	timeoutMs = 15_000,
-	keepTryingMs = 20_000,
-	pauseMs = 2000
+	limitMs = LOCATE_LIMIT_MS,
+	pauseMs = 1000
 }: PositionOptions): Promise<PositionResult> {
 	if (!geolocation) return { position: null, problem: 'unavailable' };
-	const before = permission();
-	const startedAt = Date.now();
+	let startedAt = Date.now();
+	const asking = permission().then((site) => {
+		// The browser's own timeout starts once the site is allowed, and so does this one.
+		if (site) site.onchange = () => (startedAt = Date.now());
+		return site;
+	});
+	let timeLeft = limitMs;
 	while (true) {
-		const answer = await askOnce(geolocation, timeoutMs);
+		const answer = await askOnce(geolocation, timeLeft);
 		if (typeof answer !== 'number') {
 			lastPosition = { at: Date.now(), position: answer };
 			return { position: answer, problem: null };
@@ -130,10 +132,9 @@ async function findPosition({
 		const refused = answer === PERMISSION_DENIED;
 		// Refused although this site is allowed: the device's own location switch is off, or its
 		// prompt is still open.
-		if (refused && (await permission()) !== 'granted') {
-			return { position: null, problem: (await before) === 'denied' ? 'blocked' : 'refused' };
-		}
-		if (Date.now() + pauseMs - startedAt > keepTryingMs) {
+		const allowed = !refused || (await asking)?.state === 'granted';
+		timeLeft = limitMs - (Date.now() - startedAt) - pauseMs;
+		if (!allowed || timeLeft <= 0) {
 			return { position: null, problem: refused ? 'refused' : 'unavailable' };
 		}
 		await new Promise((resolve) => setTimeout(resolve, pauseMs));
@@ -151,9 +152,9 @@ function askOnce(geolocation: Pick<Geolocation, 'getCurrentPosition'>, timeoutMs
 	});
 }
 
-async function locationPermission(): Promise<PermissionState | null> {
+async function locationPermission(): Promise<SitePermission | null> {
 	try {
-		return (await navigator.permissions.query({ name: 'geolocation' })).state;
+		return await navigator.permissions.query({ name: 'geolocation' });
 	} catch {
 		return null;
 	}

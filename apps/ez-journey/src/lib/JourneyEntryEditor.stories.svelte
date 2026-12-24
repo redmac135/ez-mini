@@ -49,13 +49,13 @@
 />
 
 <Story
-	name="A new entry, your location not found"
+	name="A new entry, finding where you are"
 	args={{
 		entry: null,
 		sourceBounds,
 		editorState: { text: '', selectionStart: 0, selectionEnd: 0 },
 		day: '2026-10-15',
 		today: '2026-10-15',
-		locateStatus: 'unavailable'
+		locating: true
 	}}
 />

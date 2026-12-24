@@ -1,20 +1,20 @@
 <script lang="ts">
 	import { Icon } from '@ez/ui';
 	import JourneyPlacePicker from './JourneyPlacePicker.svelte';
-	import type { EntryPlace, LocateStatus, Position } from './journey/places';
+	import type { EntryPlace, FindMyCity, Position } from './journey/places';
 
 	/**
 	 * An entry's place. Tapping it opens the picker; the x takes it off. A place filled in from
-	 * where you are says so, so it is never mistaken for one you chose. While there is none, it says
-	 * when it is still looking for you and when it couldn't.
+	 * where you are says so, so it is never mistaken for one you chose. While it
+	 * looks for you it says so, and it goes back to plain when it can't find you.
 	 */
 	let {
 		place,
 		auto = false,
 		position = null,
 		city = null,
-		locateStatus = 'idle',
-		onLocate = () => {},
+		locating = false,
+		onLocate = async () => null,
 		onChange
 	}: {
 		place: EntryPlace | null;
@@ -23,21 +23,14 @@
 		position?: Position | null;
 		/** The city you're in, offered first in the picker. */
 		city?: EntryPlace | null;
-		locateStatus?: LocateStatus;
-		/** Looks for where you are again. */
-		onLocate?: () => void;
+		/** Looking for where you are, to fill the place in. */
+		locating?: boolean;
+		/** "Use my location" in the picker. */
+		onLocate?: FindMyCity;
 		onChange: (place: EntryPlace | null) => void;
 	} = $props();
 
 	let picking = $state(false);
-
-	/** Said beside the chip. A standing refusal is only explained in the picker. */
-	const problems: Partial<Record<LocateStatus, string>> = {
-		refused: 'Your location is off for this browser.',
-		unavailable: 'Couldn’t find your location.',
-		'no-city': 'No city found near you.'
-	};
-	let problem = $derived(problems[locateStatus]);
 </script>
 
 {#if place}
@@ -61,21 +54,15 @@
 	</span>
 {:else}
 	<button type="button" class="chip empty" onclick={() => (picking = true)}>
-		<Icon name="map-pin" />{locateStatus === 'finding' ? 'Finding you…' : 'Place'}
+		<Icon name="map-pin" />{locating ? 'Finding you…' : 'Place'}
 	</button>
-	{#if problem}
-		<span class="place-problem">
-			<span role="status">{problem}</span>
-			<button type="button" onclick={onLocate}>Try again</button>
-		</span>
-	{/if}
 {/if}
 
 {#if picking}
 	<JourneyPlacePicker
 		{position}
 		{city}
-		{locateStatus}
+		{onLocate}
 		onPick={(next) => {
 			picking = false;
 			onChange(next);
@@ -151,21 +138,6 @@
 
 	.chip-clear:hover {
 		background: var(--color-hover);
-	}
-
-	.place-problem {
-		color: var(--color-subtle);
-		font-size: var(--font-size-xs);
-	}
-
-	.place-problem button {
-		border: 0;
-		padding: 0;
-		background: transparent;
-		color: var(--color-fg);
-		font: inherit;
-		text-decoration: underline;
-		cursor: pointer;
 	}
 
 	.chip-clear :global(svg) {
