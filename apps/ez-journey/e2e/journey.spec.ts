@@ -842,7 +842,8 @@ test('the app menu opens Settings, where the timeline sources live', async ({ pa
 	await page.getByRole('menuitem', { name: 'Settings' }).click();
 	const settings = page.getByRole('dialog', { name: 'Settings' });
 	await expect(settings).toBeVisible();
-	await expect(settings).toContainText('Pick what shows on your timeline.');
+	await expect(settings).not.toContainText('Pick what shows on your timeline');
+	await expect(settings).not.toContainText('Turning one off only hides it here');
 });
 
 for (const scheme of ['light', 'dark'] as const) {

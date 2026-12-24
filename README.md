@@ -54,3 +54,7 @@ CI runs all of them on every pull request into `dev`; [docs/ci.md](docs/ci.md) e
 - [AGENTS.md](AGENTS.md): the rules every change keeps (startup never waits on the network, offline stays usable)
 
 Storybook (`pnpm storybook`) shows the design tokens (`@ez/design`), the shared components (`@ez/ui`) and each app's own components. Component-specific sizes belong in the component's CSS, not in the tokens.
+
+## Data credits
+
+City data © [GeoNames](https://www.geonames.org/), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The list was changed: neighbourhoods of bigger cities were left out, and the populated places of [Natural Earth](https://www.naturalearthdata.com/) (public domain) were added. [packages/places](packages/places/README.md) says how it is built.

@@ -238,13 +238,6 @@
 				{#if searching}<p class="note">Searching…</p>{/if}
 				{#if searchError}<p class="note">{searchError}</p>{/if}
 				{#if specific.length}<p class="attribution">powered by Google</p>{/if}
-				{#if cities.length}
-					<p class="attribution">
-						cities by <a href="https://www.geonames.org/" target="_blank" rel="noopener external"
-							>GeoNames</a
-						>
-					</p>
-				{/if}
 			{:else}
 				<button type="button" class="row" aria-busy={finding} onclick={() => void useMyLocation()}>
 					<Icon name="map-pin" />
@@ -414,9 +407,5 @@
 
 	.attribution {
 		align-self: flex-end;
-	}
-
-	.attribution a {
-		color: inherit;
 	}
 </style>
