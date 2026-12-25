@@ -1,24 +1,17 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
 	import { LiveDocument, diffText, type DocLine, type TextEdit } from './basic/live-document';
-	import {
-		extractText,
-		getTextOffset,
-		lineHolding,
-		rangeOffsets,
-		restoreTextOffset
-	} from './basic/selection';
-	import { KEYBOARD_MIN, keyboardCover, revealCaret } from './basic/caret-view';
+	import { extractText, getTextOffset, restoreTextOffset, scrollToOffset } from './basic/selection';
 	import { cutSelection, pasteText, writeSelectionToClipboard } from './basic/clipboard';
 	import {
 		applyDeleteBackward,
 		applyDeleteForward,
 		applyEnterKey,
-		applyTabKey,
-		renumberAfterDelete
+		applyTabKey
 	} from './basic/commands';
+	import { normalizeOrderedListNumbers } from './basic/lists';
 	import { EditorHistory, type EditorState } from './basic/history';
-	import { replaceRange, type TextChange } from './basic/text';
+	import { replaceRange } from './basic/text';
 	import { shouldApplyExternalState } from './basic/state-sync';
 	import { rebaseText } from './basic/rebase';
 	import { findLinkQuery, insertPageLink, type LinkSuggestion } from './basic/wiki-links';
@@ -112,10 +105,9 @@
 	/** A native edit the editor could not follow line by line: the next draw redraws every line. */
 	let redrawAll = false;
 	/**
-	 * The browser's own changes to the text, read after a native edit. The observer hands them over
-	 * by itself when another listener for the same event ran first, as a browser's autofill or an
-	 * extension has; they wait in `mutationRecords`, or the edit would be drawn over with the old
-	 * text.
+	 * The browser's own changes to the text, read after a native edit. Those the observer was
+	 * already handed wait in `mutationRecords`: that happens when another listener for the same
+	 * event ran first, such as a browser's autofill or an extension.
 	 */
 	let mutations: MutationObserver | null = null;
 	let mutationRecords: MutationRecord[] = [];
@@ -166,24 +158,6 @@
 		'deleteCompositionText'
 	];
 
-	/**
-	 * Typing, autocorrect and dictation inside one line are the browser's own edits, which the
-	 * editor reads back (see `onInput`). Cancelling them and typing the text itself would break
-	 * what a device does with the words it entered: correcting one after a space, revising a
-	 * dictated phrase. Edits across lines, and Enter, follow Markdown's rules, so the editor makes
-	 * those. `onBeforeInput` tells them apart.
-	 *
-	 * iOS's keyboard also loses its place (capitals after Enter, the next correction) when a key
-	 * is cancelled. There the browser makes the edit first, and the editor puts its own in its
-	 * place: this is that edit, waiting for the browser's.
-	 */
-	let pendingEdit: TextChange | null = null;
-	const keepsKeyboardInStep =
-		typeof navigator !== 'undefined' &&
-		(/iP(hone|ad|od)/.test(navigator.userAgent) ||
-			// An iPad says it is a Mac, but no Mac has a touch screen.
-			(/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1));
-
 	/** Notes the span an edit replaced, to report with the next change. */
 	function noteEdit(edit: TextEdit | null) {
 		if (!edit) return;
@@ -222,6 +196,14 @@
 		selectionStart = start;
 		selectionEnd = end;
 		if (restoreSelection) restoreTextOffset(editor, doc, start, end);
+	}
+
+	/** A browser scrolls to the caret after its own edits; the editor does after the ones it makes. */
+	function followCaret() {
+		if (!editor.contains(document.activeElement)) return;
+		scrollToOffset(editor, doc, selectionEnd);
+		restoreTextOffset(editor, doc, selectionStart, selectionEnd);
+		forgetMutations();
 	}
 
 	function applyState(state: EditorState, forceRerender = false, restoreSelection = true) {
@@ -473,35 +455,14 @@
 		unreported = undefined;
 	}
 
-	/** Lets the last lines scroll above the on-screen keyboard while it is open. */
-	function makeRoomForKeyboard() {
-		const focused = !readOnly && editor.contains(document.activeElement);
-		const cover = focused ? keyboardCover(editor) : 0;
-		container.style.setProperty('--editor-keyboard-cover', `${cover}px`);
-	}
-
 	function onFocusIn() {
-		makeRoomForKeyboard();
 		onFocusChange(true);
 	}
 
 	function onFocusOut() {
 		reportSelection();
 		linkMenu = null;
-		requestAnimationFrame(() => container && makeRoomForKeyboard());
 		onFocusChange(false);
-	}
-
-	/**
-	 * Scrolls to the caret after an edit or a move made by this editor's person. Just before the
-	 * next paint, so the page is laid out once for both, which counts on a long page.
-	 */
-	let followFrame = 0;
-	function followCaret() {
-		followFrame ||= requestAnimationFrame(() => {
-			followFrame = 0;
-			if (editor?.contains(document.activeElement)) revealCaret(editor);
-		});
 	}
 
 	function onCopy(event: ClipboardEvent) {
@@ -548,7 +509,6 @@
 		for (const { line, start } of ordered) {
 			const next = line.element?.textContent ?? '';
 			if (next.includes('\n')) return false;
-			// Only what changed inside the line, so someone else's edit beside it is kept.
 			const change = diffText(line.text, next);
 			if (!change) continue;
 			const edit = { from: start + change.from, to: start + change.to, insert: change.insert };
@@ -559,9 +519,9 @@
 	}
 
 	/**
-	 * Draws the lines a native edit changed where the browser left them unlike our drawing, and
-	 * otherwise leaves the text and the selection alone. An edit that could not be followed line
-	 * by line redraws the page.
+	 * Draws the lines a native edit left unlike our drawing. Most typing leaves nothing to draw,
+	 * and then the text and the caret stay as the device has them. An edit that could not be
+	 * followed line by line redraws the page.
 	 */
 	function renderNativeEdit(state: EditorState) {
 		const focused = editor.contains(document.activeElement);
@@ -571,17 +531,14 @@
 			const redrawn = doc.redrawStale();
 			hydrateImages(doc.created);
 			forgetMutations();
+			onDocumentChange(doc);
 			if (state.text !== doc.text) {
 				commitText(state.text, state.selectionStart, state.selectionEnd, focused);
-			} else {
-				if (redrawn && focused) {
-					restoreTextOffset(editor, doc, state.selectionStart, state.selectionEnd);
-				}
-				onDocumentChange(doc);
+			} else if (redrawn && focused) {
+				restoreTextOffset(editor, doc, state.selectionStart, state.selectionEnd);
 			}
 		}
 		emitState(state.selectionStart, state.selectionEnd);
-		followCaret();
 	}
 
 	function beginComposition() {
@@ -720,66 +677,34 @@
 		followCaret();
 	}
 
-	/** Makes an edit in place of the browser's own for this event. */
-	function makeEdit(event: InputEvent, change: TextChange) {
-		if (!keepsKeyboardInStep || !event.isTrusted) {
-			event.preventDefault();
-			applyControlledEdit(change.text, change.selectionStart, change.selectionEnd);
-			return;
-		}
-		pendingEdit = change;
-		// The browser may find nothing to edit, and then sends no input event.
-		setTimeout(finishPendingEdit);
-	}
-
-	function finishPendingEdit() {
-		if (!pendingEdit) return;
-		const change = pendingEdit;
-		pendingEdit = null;
-		if (!editor) return;
-		doc.discardNativeEdit(takeMutations());
-		hydrateImages(doc.created);
-		applyControlledEdit(change.text, change.selectionStart, change.selectionEnd);
-	}
-
-	/** What an event replaces: the selection, or the words a correction or dictation is about. */
-	function editedRange(event: InputEvent): AbstractRange | null {
-		const target = event.getTargetRanges?.()[0];
-		if (target && editor.contains(target.startContainer) && editor.contains(target.endContainer)) {
-			return target;
-		}
-		const selection = window.getSelection();
-		return selection?.rangeCount ? selection.getRangeAt(0) : null;
-	}
-
+	/**
+	 * Edits inside one line are the browser's: it types, corrects and dictates there, and `onInput`
+	 * reads the result. Cancelling them breaks what a device does with words it entered, such as
+	 * correcting one after a space. Only edits that make, join or span lines are the editor's,
+	 * because those follow Markdown's rules.
+	 */
 	function onBeforeInput(event: InputEvent) {
 		// Outside insert mode, Vim's keys never type.
 		if (readOnly || vimNormal) {
 			event.preventDefault();
 			return;
 		}
-		finishPendingEdit();
 		if (event.isComposing || COMPOSITION_INPUT_TYPES.includes(event.inputType)) {
 			beginComposition();
 			return;
 		}
 		finishComposition();
-		const { inputType } = event;
-		// A phone's own undo, or the browser's menu: the browser knows only its part of the edits.
-		if (inputType === 'historyUndo' || inputType === 'historyRedo') {
+		// A phone's gesture or a browser's menu: the browser knows only its part of the edits.
+		if (event.inputType === 'historyUndo' || event.inputType === 'historyRedo') {
 			event.preventDefault();
-			if (inputType === 'historyUndo') editorHistory.undo();
+			if (event.inputType === 'historyUndo') editorHistory.undo();
 			else editorHistory.redo();
 			return;
 		}
 		const now = Date.now();
-		const inserted =
-			inputType === 'insertText' || inputType === 'insertReplacementText'
-				? (event.data ?? event.dataTransfer?.getData('text/plain') ?? '')
-				: '';
-		const isTyping = inputType === 'insertText' && !inserted.includes('\n');
+		const isTyping = event.inputType === 'insertText' && !event.data?.includes('\n');
 		const isDeleting =
-			inputType === 'deleteContentBackward' || inputType === 'deleteContentForward';
+			event.inputType === 'deleteContentBackward' || event.inputType === 'deleteContentForward';
 		const currentEditType: EditType = isTyping ? 'typing' : isDeleting ? 'deleting' : 'command';
 
 		const { start, end } = getTextOffset(editor, doc);
@@ -797,40 +722,46 @@
 		lastEditType = currentEditType;
 		lastEditTime = now;
 
-		const range = editedRange(event);
+		const line = doc.at(start);
+		const lineEnd = line.start + line.line.text.length;
 		// An event from a script has no edit of the browser's behind it.
-		const line = range && event.isTrusted ? lineHolding(doc, range) : null;
+		const inOneLine = event.isTrusted && end <= lineEnd;
 
-		if (inserted) {
-			if (line && !inserted.includes('\n')) return;
-			const replaced = range ? rangeOffsets(editor, doc, range) : { start, end };
-			makeEdit(event, replaceRange(text, replaced, inserted));
+		if (event.inputType === 'insertText' && event.data) {
+			if (inOneLine && !event.data.includes('\n')) return;
+			event.preventDefault();
+			const change = replaceRange(text, { start, end }, event.data);
+			applyControlledEdit(change.text, change.selectionStart, change.selectionEnd);
 			return;
 		}
 
-		if (isDeleting) {
-			const backward = inputType === 'deleteContentBackward';
-			const lineStart = line ? doc.startOf(line) : 0;
-			// At the edge of a line it is the line break that goes.
-			const atEdge = backward ? start === lineStart : line && end === lineStart + line.text.length;
-			if (line && (hasSelection || !atEdge)) return;
-			const remove = backward ? applyDeleteBackward : applyDeleteForward;
-			makeEdit(event, remove(text, { start, end }, listContext));
+		if (event.inputType === 'deleteContentBackward') {
+			if (inOneLine && (hasSelection || start > line.start)) return;
+			event.preventDefault();
+			const change = applyDeleteBackward(text, { start, end }, listContext);
+			applyControlledEdit(change.text, change.selectionStart, change.selectionEnd);
 			return;
 		}
 
-		if (inputType === 'insertParagraph' || inputType === 'insertLineBreak') {
-			makeEdit(event, applyEnterKey(text, { start, end }, listContext));
+		if (event.inputType === 'deleteContentForward') {
+			if (inOneLine && (hasSelection || end < lineEnd)) return;
+			event.preventDefault();
+			const change = applyDeleteForward(text, { start, end }, listContext);
+			applyControlledEdit(change.text, change.selectionStart, change.selectionEnd);
+			return;
+		}
+
+		// Virtual keyboards and dictation can break a line without pressing Enter.
+		if (event.inputType === 'insertParagraph' || event.inputType === 'insertLineBreak') {
+			event.preventDefault();
+			const change = applyEnterKey(text, { start, end }, listContext);
+			applyControlledEdit(change.text, change.selectionStart, change.selectionEnd);
 		}
 	}
 
 	// Reconciles at once: a later keystroke or revision must see this edit in the model.
 	function onInput(event: Event) {
 		if (readOnly || isApplyingControlledEdit) return;
-		if (pendingEdit) {
-			finishPendingEdit();
-			return;
-		}
 
 		const { inputType, isComposing } = event as InputEvent;
 		const state = readNativeEdit();
@@ -839,7 +770,6 @@
 		if (composition || isComposing || dragging) {
 			onDocumentChange(doc);
 			emitState(state.selectionStart, state.selectionEnd);
-			if (!dragging) followCaret();
 			// The text may have been dragged out of the editor, with no insert to follow.
 			if (dragging) {
 				setTimeout(() => {
@@ -848,9 +778,11 @@
 			}
 			return;
 		}
-		// Deleting in one item can join two lists or part them.
-		if (inputType?.startsWith('delete') && state.selectionStart === state.selectionEnd) {
-			renderNativeEdit(renumberAfterDelete(state.text, state.selectionStart, listContext));
+		if (inputType?.startsWith('delete')) {
+			// Deleting part of an item's number can start, join or end a list.
+			const caret = { start: state.selectionStart, end: state.selectionEnd };
+			const near = { start: caret.start, end: Math.min(caret.start + 1, text.length) };
+			renderNativeEdit(normalizeOrderedListNumbers(text, near, caret, listContext));
 			return;
 		}
 		renderNativeEdit(state);
@@ -858,7 +790,6 @@
 
 	function onKeydown(event: KeyboardEvent) {
 		if (readOnly) return;
-		finishPendingEdit();
 		// Keys such as Enter to accept a candidate belong to the input method (229).
 		if (event.isComposing || event.keyCode === 229) return;
 		finishComposition();
@@ -874,15 +805,6 @@
 			event.preventDefault();
 			editorHistory.push({ text, selectionStart: start, selectionEnd: end });
 			const change = applyTabKey(text, { start, end }, event.shiftKey, listContext);
-			applyControlledEdit(change.text, change.selectionStart, change.selectionEnd);
-			return;
-		}
-
-		// Enter alone reaches `onBeforeInput`, after the device has corrected the word before it.
-		if (event.key === 'Enter' && (event.ctrlKey || event.metaKey || event.altKey)) {
-			event.preventDefault();
-			editorHistory.push({ text, selectionStart: start, selectionEnd: end });
-			const change = applyEnterKey(text, { start, end }, listContext);
 			applyControlledEdit(change.text, change.selectionStart, change.selectionEnd);
 			return;
 		}
@@ -944,33 +866,10 @@
 			});
 		};
 		document.addEventListener('scroll', onScroll, { capture: true, passive: true });
-		// The keyboard opening shortens what shows, over the caret more often than not.
-		const viewport = window.visualViewport;
-		let tallest = viewport?.height ?? 0;
-		let opening = 0;
-		const fitKeyboard = () => {
-			if (!editor) return;
-			makeRoomForKeyboard();
-			if (opening && performance.now() - opening < 600) followCaret();
-		};
-		const onViewportResize = () => {
-			const { height } = viewport!;
-			// Less than a keyboard is a browser's toolbar, which moves while the person scrolls to
-			// read. A keyboard can slide in over several of these events.
-			if (tallest - height >= KEYBOARD_MIN) {
-				tallest = height;
-				opening = performance.now();
-			}
-			tallest = Math.max(tallest, height);
-			// After the app's own listeners, which may resize its screen to what shows.
-			requestAnimationFrame(fitKeyboard);
-		};
-		viewport?.addEventListener('resize', onViewportResize);
 		return () => {
 			observer?.disconnect();
 			mutations?.disconnect();
 			document.removeEventListener('scroll', onScroll, { capture: true });
-			viewport?.removeEventListener('resize', onViewportResize);
 			if (scrollFrame) cancelAnimationFrame(scrollFrame);
 		};
 	});
@@ -1138,7 +1037,6 @@
 
 		position: relative;
 		width: 100%;
-		padding-bottom: var(--editor-keyboard-cover, 0);
 		font-family: var(--font-family-mono);
 		font-size: var(--editor-font-size);
 		line-height: var(--editor-line-height);
@@ -1237,6 +1135,17 @@
 		min-height: 1.7em;
 		margin: 0;
 		padding: 0;
+	}
+
+	/* Where the editor scrolls to: the caret with a row to spare, clear of a phone's Photo bar. */
+	:global(.editable .caret-marker) {
+		scroll-margin-block: 1.7em;
+	}
+
+	@media (hover: none) and (pointer: coarse) {
+		:global(.editable .caret-marker) {
+			scroll-margin-bottom: 5rem;
+		}
 	}
 
 	:global(.editable .line.list) {

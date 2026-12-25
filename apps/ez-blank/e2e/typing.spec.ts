@@ -1,4 +1,4 @@
-import { devices, expect, test, type Page } from 'playwright/test';
+import { expect, test, type Page } from 'playwright/test';
 import { waitForLocalPages } from './support/local-ready';
 
 // Devices correct what is typed: they swap a word after a space, capitalise a sentence, revise a
@@ -169,94 +169,49 @@ for (const viewport of [
 }
 
 test.describe('on a phone', () => {
-	// The user agent makes the editor treat the keyboard as iOS's; the engine is still Chromium.
-	test.use({
-		userAgent: devices['iPhone 15'].userAgent,
-		hasTouch: true,
-		isMobile: true,
-		viewport: { width: 390, height: 760 }
-	});
+	test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 500 } });
 
-	/** The on-screen keyboard: it covers the page, and only the visual viewport gets shorter. */
-	const fakeKeyboard = (page: Page) =>
-		page.addInitScript(() => {
-			const viewport = Object.assign(new EventTarget(), {
-				height: window.innerHeight,
-				width: window.innerWidth,
-				offsetTop: 0,
-				offsetLeft: 0,
-				pageTop: 0,
-				pageLeft: 0,
-				scale: 1
-			});
-			Object.defineProperty(window, 'visualViewport', { value: viewport });
-			Object.assign(window, {
-				openKeyboard(height: number) {
-					viewport.height = window.innerHeight - height;
-					viewport.dispatchEvent(new Event('resize'));
-				}
-			});
-		});
-	const openKeyboard = (page: Page, height: number) =>
-		page.evaluate(
-			(height) =>
-				(window as unknown as { openKeyboard(height: number): void }).openKeyboard(height),
-			height
-		);
-
-	test('the caret stays above the keyboard and the bar over it', async ({ page }) => {
-		await fakeKeyboard(page);
+	test('the caret stays above the Photo bar', async ({ page }) => {
 		await openEditor(page);
-		for (let line = 0; line < 14; line += 1) {
+		await expect(page.getByRole('toolbar', { name: 'Writing tools' })).toBeVisible();
+		for (let line = 0; line < 20; line += 1) {
 			await page.keyboard.type(`line ${line}`);
 			await page.keyboard.press('Enter');
-		}
-		await openKeyboard(page, 380);
-		await expectCaretInView(page);
-		for (let line = 0; line < 8; line += 1) {
-			await page.keyboard.type('a few words that wrap on a phone, then a new line');
-			await expectCaretInView(page);
-			await page.keyboard.press('Enter');
 			await expectCaretInView(page);
 		}
 	});
+});
 
-	test('Enter and joining lines follow Markdown without cancelling the key', async ({ page }) => {
-		await openEditor(page);
-		await page.evaluate(() => {
-			const cancelled: string[] = [];
-			Object.assign(window, { cancelled });
-			document.addEventListener('beforeinput', (event) => {
-				if (event.defaultPrevented) cancelled.push(event.inputType);
-			});
-		});
-		await page.keyboard.type('1. one');
-		await page.keyboard.press('Enter');
-		await page.keyboard.type('two');
-		await page.keyboard.press('Enter');
-		await page.keyboard.press('Enter');
-		await page.keyboard.type('after the *list* here');
-		expect(await text(page)).toBe('1. one\n2. two\nafter the *list* here');
+test('Enter, joining lines and typing over lines follow Markdown', async ({ page }) => {
+	await openEditor(page);
+	await page.keyboard.type('1. one');
+	await page.keyboard.press('Enter');
+	await page.keyboard.type('two');
+	await page.keyboard.press('Enter');
+	await page.keyboard.press('Enter');
+	await page.keyboard.type('after the *list* here');
+	expect(await text(page)).toBe('1. one\n2. two\nafter the *list* here');
 
-		// Break the line in its emphasis, then join it again.
-		for (let step = 0; step < 8; step += 1) await page.keyboard.press('ArrowLeft');
-		await page.keyboard.press('Enter');
-		expect(await text(page)).toBe('1. one\n2. two\nafter the *li\nst* here');
-		await page.keyboard.press('Backspace');
-		expect(await text(page)).toBe('1. one\n2. two\nafter the *list* here');
-		await expect(editorOf(page).locator('em')).toHaveText('list');
+	// Break the line in its emphasis, then join it again.
+	for (let step = 0; step < 8; step += 1) await page.keyboard.press('ArrowLeft');
+	await page.keyboard.press('Enter');
+	expect(await text(page)).toBe('1. one\n2. two\nafter the *li\nst* here');
+	await page.keyboard.press('Backspace');
+	expect(await text(page)).toBe('1. one\n2. two\nafter the *list* here');
+	await expect(editorOf(page).locator('em')).toHaveText('list');
 
-		// Type over a selection that crosses lines.
-		await page.keyboard.press('Control+Home');
-		for (let step = 0; step < 4; step += 1) await page.keyboard.press('ArrowRight');
-		await page.keyboard.press('Shift+ArrowDown');
-		await page.keyboard.type('X');
-		expect(await text(page)).toBe('1. oXwo\nafter the *list* here');
-		await page.keyboard.press('Control+z');
-		expect(await text(page)).toBe('1. one\n2. two\nafter the *list* here');
-		expect(await editorOf(page).evaluate((editor) => editor.childNodes.length)).toBe(3);
-		expect(
-			await page.evaluate(() => (window as unknown as { cancelled: string[] }).cancelled)
-		).toEqual([]);
-	});
+	// Type over a selection that crosses lines, and over everything.
+	await page.keyboard.press('Control+Home');
+	for (let step = 0; step < 4; step += 1) await page.keyboard.press('ArrowRight');
+	await page.keyboard.press('Shift+ArrowDown');
+	await page.keyboard.type('X');
+	expect(await text(page)).toBe('1. oXwo\nafter the *list* here');
+	await page.keyboard.press('Control+z');
+	expect(await text(page)).toBe('1. one\n2. two\nafter the *list* here');
+	await page.keyboard.press('Control+a');
+	await page.keyboard.type('New');
+	await page.keyboard.press('Control+a');
+	await page.keyboard.type('Newer');
+	expect(await text(page)).toBe('Newer');
+	expect(await editorOf(page).evaluate((editor) => editor.childNodes.length)).toBe(1);
 });

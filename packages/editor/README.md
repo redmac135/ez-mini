@@ -19,7 +19,7 @@ Shared Markdown editing surface for ez-blank and ez-journey.
 The editor keeps the page as a tree of lines (`src/basic/line-tree.ts`) with one element per line, so its work for an edit is proportional to the lines the edit touches, not to the page:
 
 - **Parsing:** a line is drawn from its own text and whether a code fence above it is open (`src/basic/line-model.ts`). An edit re-reads its own lines, plus the lines below for as long as a fence it opened or closed changes them.
-- **Drawing:** only the edited lines are drawn, and a line the browser typed in only where its drawing differs; the rest stay as they are.
+- **Drawing:** only the edited lines are drawn, and a line the browser typed in only when its drawing differs; the rest stay as they are.
 - **Caret and selection:** each lookup finds its line in the tree (about log(lines) steps) and walks that line's DOM.
 - **Native edits** (typing, corrections, dictation, input methods, drag and drop) are read back from a `MutationObserver`, line by line. Only a change the editor cannot place on one line re-reads the page.
 - **Lists:** renumbering after Enter, Backspace or Tab parses only the list around the edit.
@@ -30,7 +30,6 @@ What still goes over the whole page: drawing it when it opens, JavaScript copyin
 
 ## Typing, autocorrect and dictation
 
-Inside one line, the browser makes the edit and the editor reads it back. Don't cancel those events or redraw the line's text for them: devices find the word to correct, and the phrase to revise, by the text they entered. iOS sends dictation as plain `insertText` events, with no composition around them, and names the words it replaces in `getTargetRanges()`.
+Inside one line, the browser makes the edit and the editor reads it back. Don't cancel those events or redraw the line's text for them: devices find the word to correct, and the phrase to revise, by the text they entered. iOS sends dictation as plain `insertText` events, with no composition around them.
 
-- **The editor's own edits:** Enter, joining lines, typing over several lines, Tab, paste and cut follow Markdown's rules, so the editor makes them. On iOS it lets the browser go first and then puts its own edit in place, because the keyboard loses its state (capitals after Enter) when a key is cancelled.
-- **Scrolling:** a browser scrolls to the caret only for its own edits. After every edit the editor scrolls to it (`src/basic/caret-view.ts`), clear of the on-screen keyboard and of bars in `bottomBars`. A scroller's `scroll-padding` keeps the caret clear of a bar at its top.
+Edits that make, join or span lines follow Markdown's rules, so the editor cancels the browser's and makes its own. A browser scrolls to the caret only after its own edits, so after these the editor calls `scrollIntoView` at the caret. An app keeps the caret clear of a bar over its text with `scroll-padding`.

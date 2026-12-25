@@ -110,20 +110,6 @@ export function applyDeleteForward(
 	);
 }
 
-/** Renumbers the list around the caret after the browser deleted text there itself. */
-export function renumberAfterDelete(
-	text: string,
-	caret: number,
-	context?: ListContext
-): TextChange {
-	return normalizeListEdit(
-		text,
-		{ start: caret, end: Math.min(text.length, caret + 1) },
-		{ start: caret, end: caret },
-		context
-	);
-}
-
 function applyTabToSelection(
 	text: string,
 	selection: SelectionRange,

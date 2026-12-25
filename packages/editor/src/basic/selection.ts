@@ -1,4 +1,4 @@
-import type { DocLine, LiveDocument } from './live-document.ts';
+import type { LiveDocument } from './live-document.ts';
 
 /**
  * Converts between text offsets and places in the editor's DOM. Each lookup finds its line
@@ -15,27 +15,11 @@ export function getTextOffset(
 		return { start: 0, end: 0 };
 	}
 
-	return rangeOffsets(editor, doc, selection.getRangeAt(0));
-}
-
-/** The text offsets of a range in the editor. */
-export function rangeOffsets(
-	editor: HTMLDivElement,
-	doc: LiveDocument,
-	range: AbstractRange
-): { start: number; end: number } {
+	const range = selection.getRangeAt(0);
 	return {
 		start: countOffset(editor, doc, range.startContainer, range.startOffset),
 		end: countOffset(editor, doc, range.endContainer, range.endOffset)
 	};
-}
-
-/** The one line that holds a whole range, or null when it reaches across lines or outside them. */
-export function lineHolding(doc: LiveDocument, range: AbstractRange): DocLine | null {
-	const element = getLineElement(range.startContainer);
-	if (!element || getLineElement(range.endContainer) !== element) return null;
-	const line = doc.lineOf(element);
-	return line?.element === element ? line : null;
 }
 
 export function restoreTextOffset(
@@ -56,6 +40,22 @@ export function restoreTextOffset(
 	range.setEnd(endPosition.node, endPosition.offset);
 	selection.removeAllRanges();
 	selection.addRange(range);
+}
+
+/**
+ * Scrolls a text offset into view as the browser would, through a marker put there for a moment.
+ * The caret has no element of its own, and its line can be taller than the screen. Loses the
+ * selection.
+ */
+export function scrollToOffset(editor: HTMLDivElement, doc: LiveDocument, offset: number) {
+	const range = createTextRange(editor, doc, offset, offset);
+	if (!range) return;
+	const marker = document.createElement('span');
+	marker.className = 'caret-marker';
+	range.insertNode(marker);
+	marker.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+	marker.remove();
+	doc.at(offset).line.element?.normalize();
 }
 
 /** A DOM range over text offsets in the editor, or null when the text is not rendered. */
@@ -85,15 +85,9 @@ export function getLineElementAt(doc: LiveDocument, offset: number): HTMLElement
 
 /** The text the browser shows, line by line. For re-reading the page after a native edit. */
 export function extractText(editor: HTMLDivElement): string {
-	const lines: string[] = [];
-	for (const child of editor.childNodes) {
-		if (child.nodeName === 'BR') continue;
-		const nested = child instanceof Element ? child.querySelectorAll('.line') : [];
-		// A browser can leave text or a plain element of its own between the lines.
-		if (nested.length > 0) for (const line of nested) lines.push(line.textContent ?? '');
-		else lines.push(child.textContent ?? '');
-	}
-	return lines.join('\n');
+	// A browser can leave text of its own between the lines.
+	const lines = Array.from(editor.childNodes).filter((node) => node.nodeName !== 'BR');
+	return lines.map((line) => line.textContent ?? '').join('\n');
 }
 
 function countOffset(

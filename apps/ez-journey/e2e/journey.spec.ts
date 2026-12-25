@@ -605,44 +605,6 @@ for (const viewport of [
 test.describe('on a phone', () => {
 	test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
 
-	test('the caret stays above the on-screen keyboard while writing', async ({ page }) => {
-		// A phone's keyboard covers the page; only the visual viewport gets shorter.
-		await page.addInitScript(() => {
-			const viewport = Object.assign(new EventTarget(), {
-				height: window.innerHeight,
-				width: window.innerWidth,
-				offsetTop: 0,
-				offsetLeft: 0,
-				pageTop: 0,
-				pageLeft: 0,
-				scale: 1
-			});
-			Object.defineProperty(window, 'visualViewport', { value: viewport });
-		});
-		await page.reload();
-		await waitForJourney(page);
-		const editor = await openNewEntry(page);
-		await editor.tap();
-		await page.evaluate(() => {
-			Object.assign(window.visualViewport!, { height: window.innerHeight - 380 });
-			window.visualViewport!.dispatchEvent(new Event('resize'));
-		});
-		const spareRoom = () =>
-			page.evaluate(() => {
-				const { focusNode } = getSelection()!;
-				const line = (focusNode instanceof Element ? focusNode : focusNode!.parentElement!).closest(
-					'.line'
-				)!;
-				return window.visualViewport!.height - line.getBoundingClientRect().bottom;
-			});
-		for (let line = 0; line < 14; line += 1) {
-			await page.keyboard.type('a few words that wrap, then a new line');
-			await expect.poll(spareRoom, { timeout: 2000 }).toBeGreaterThanOrEqual(0);
-			await page.keyboard.press('Enter');
-			await expect.poll(spareRoom, { timeout: 2000 }).toBeGreaterThanOrEqual(0);
-		}
-	});
-
 	test('the Photo bar shows above the keyboard instead of the top bar button', async ({ page }) => {
 		const editor = await openNewEntry(page);
 		await editor.tap();
