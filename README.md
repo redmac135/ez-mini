@@ -43,7 +43,7 @@ CI runs all of them on every pull request into `dev`; [docs/ci.md](docs/ci.md) e
 
 ## Releasing
 
-`dev` is the default branch and `prod` only ever holds what is live. A release is one run of **Actions > Release** from `dev`: it cuts `release/v<version>`, runs the checks, waits for your approval in **Review deployments**, then deploys the Worker and the apps, merges into `prod` and tags the release. See [docs/versioning.md](docs/versioning.md).
+`dev` is the default branch and `prod` only ever holds what is live. A release is one run of **Actions > Release** from `dev`: it cuts `release/v<version>`, runs the checks and builds Blank's Windows installer, waits for your approval in **Review deployments**, then deploys the Worker and the apps, merges into `prod`, and tags and publishes the release. See [docs/versioning.md](docs/versioning.md).
 
 ## Docs
 

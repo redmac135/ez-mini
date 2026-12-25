@@ -29,7 +29,7 @@ On a pull request that changes `supabase/migrations/`, the `migration-rehearsal`
 
 ## Release
 
-`release.yml` runs `checks.yml` again on the release commit before anything deploys, then waits for approval in **Review deployments**. The full flow is in [versioning.md](versioning.md).
+`release.yml` runs `checks.yml` again on the release commit and builds and tests the Windows installer from it. Only when all of that passes does it ask for approval in **Review deployments**, and only then does anything deploy. The full flow is in [versioning.md](versioning.md).
 
 ## Branch rules
 
