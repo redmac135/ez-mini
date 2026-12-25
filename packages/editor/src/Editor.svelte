@@ -509,6 +509,7 @@
 		for (const { line, start } of ordered) {
 			const next = line.element?.textContent ?? '';
 			if (next.includes('\n')) return false;
+			// Only what changed, so someone else's edit on the same line is kept.
 			const change = diffText(line.text, next);
 			if (!change) continue;
 			const edit = { from: start + change.from, to: start + change.to, insert: change.insert };
@@ -1135,17 +1136,6 @@
 		min-height: 1.7em;
 		margin: 0;
 		padding: 0;
-	}
-
-	/* Where the editor scrolls to: the caret with a row to spare, clear of a phone's Photo bar. */
-	:global(.editable .caret-marker) {
-		scroll-margin-block: 1.7em;
-	}
-
-	@media (hover: none) and (pointer: coarse) {
-		:global(.editable .caret-marker) {
-			scroll-margin-bottom: 5rem;
-		}
 	}
 
 	:global(.editable .line.list) {

@@ -51,7 +51,6 @@ export function scrollToOffset(editor: HTMLDivElement, doc: LiveDocument, offset
 	const range = createTextRange(editor, doc, offset, offset);
 	if (!range) return;
 	const marker = document.createElement('span');
-	marker.className = 'caret-marker';
 	range.insertNode(marker);
 	marker.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
 	marker.remove();
