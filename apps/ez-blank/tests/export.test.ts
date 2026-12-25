@@ -16,6 +16,13 @@ test('formatted export renders Markdown structure and escapes user content', () 
 	assert.match(html, /<pre><code>&lt;&amp;<\/code><\/pre>/);
 });
 
+test('formatted export renders quotes, and quotes inside them', () => {
+	assert.equal(
+		renderExportContent(buildDocument('> a *b*\n>> c\n> d\nafter'), 'formatted'),
+		'<blockquote><p>a <em>b</em></p><blockquote><p>c</p></blockquote><p>d</p></blockquote><p>after</p>'
+	);
+});
+
 test('source export preserves literal Markdown markers as escaped monospaced text', () => {
 	const source = '# **bold**\n<script>alert(1)</script>';
 	const html = renderExportContent(buildDocument(source), 'source');

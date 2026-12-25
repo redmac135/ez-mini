@@ -86,4 +86,21 @@ export interface ListBlock {
 	items: ListItemBlock[];
 }
 
-export type BlockNode = ParagraphBlock | HeadingBlock | CodeBlock | ListBlock;
+export interface QuoteLine {
+	type: 'quote_line';
+	range: SourceRange;
+	raw: string;
+	/** The quote marks and the space after them, `> `, as written. */
+	prefix: string;
+	inline: InlineNode[];
+}
+
+/** Quote lines in a row. Lines with more marks than `level` are a quote inside this one. */
+export interface QuoteBlock {
+	type: 'quote';
+	range: SourceRange;
+	level: number;
+	children: Array<QuoteLine | QuoteBlock>;
+}
+
+export type BlockNode = ParagraphBlock | HeadingBlock | CodeBlock | ListBlock | QuoteBlock;

@@ -142,6 +142,54 @@ test('Markdown is still drawn as it is typed', async ({ page }) => {
 	await expect.poll(() => text(page)).toBe('a **bold** word and `code`!\n- one\n- two\n## Title');
 });
 
+test('Enter carries a quote on, and leaves it from an empty line', async ({ page }) => {
+	await openEditor(page);
+	await page.keyboard.type('> one');
+	await page.keyboard.press('Enter');
+	await page.keyboard.type('two **words**');
+	await expect(editorOf(page).locator('.line.quote')).toHaveText(['> one', '> two **words**']);
+	await expect(editorOf(page).locator('.quote-marker')).toHaveText(['>', '>']);
+
+	await page.keyboard.press('Enter');
+	expect(await text(page)).toBe('> one\n> two **words**\n> ');
+	await page.keyboard.press('Enter');
+	await page.keyboard.type('after');
+	expect(await text(page)).toBe('> one\n> two **words**\nafter');
+	await expect(editorOf(page).locator('.line.quote')).toHaveCount(2);
+
+	// One step back for the word, one for leaving, one for the line.
+	for (let step = 0; step < 3; step += 1) await page.keyboard.press('Control+z');
+	expect(await text(page)).toBe('> one\n> two **words**');
+	await page.waitForTimeout(500);
+	await page.reload();
+	await expect.poll(() => text(page)).toBe('> one\n> two **words**');
+});
+
+test('typing in a new quote line leaves the text the device is working on in place', async ({
+	page
+}) => {
+	await openEditor(page);
+	await page.keyboard.type('> one');
+	await page.keyboard.press('Enter');
+	await page.evaluate(() => {
+		const line = document.querySelectorAll('.editable .line')[1]!;
+		Object.assign(window, { typed: { line, node: line.lastChild } });
+	});
+	await page.keyboard.type('hes');
+	expect(
+		await page.evaluate(() => {
+			const { typed } = window as unknown as { typed: { line: Element; node: Node } };
+			const line = document.querySelectorAll('.editable .line')[1]!;
+			return line === typed.line && line.lastChild === typed.node;
+		})
+	).toBe(true);
+	const device = await page.context().newCDPSession(page);
+	await selectBefore(page, 3);
+	await device.send('Input.insertText', { text: 'He’s' });
+	await page.keyboard.type(' here');
+	expect(await text(page)).toBe('> one\n> He’s here');
+});
+
 for (const viewport of [
 	{ width: 1280, height: 720 },
 	{ width: 390, height: 700 }

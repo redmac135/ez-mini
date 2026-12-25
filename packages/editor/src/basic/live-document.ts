@@ -3,6 +3,7 @@ import {
 	classifyLine,
 	countWords,
 	isBlankLine,
+	isOutsideLists,
 	sameCodeState,
 	sameDrawing,
 	toEditorLine,
@@ -263,7 +264,7 @@ export class LiveDocument {
 
 	/**
 	 * The smallest run of whole lines around `start`–`end` that parses the same on its own as in
-	 * the page: it starts after a paragraph or heading line (which no list or code block crosses)
+	 * the page: it starts after a paragraph, heading or quote line (which no list or code block crosses)
 	 * and ends before one past `end`. Lists are numbered within such a run.
 	 */
 	region(start: number, end: number) {
@@ -286,6 +287,11 @@ export class LiveDocument {
 		return this.tree.startOf(first);
 	}
 
+	/** Whether the line holding `offset` is part of a code block, where Markdown's marks are text. */
+	inCode(offset: number) {
+		return this.tree.at(offset).line.info.kind.startsWith('code_');
+	}
+
 	/**
 	 * Takes the browser's own line elements as this page's, after a native edit the editor
 	 * re-read whole. Returns false when they do not match the lines one to one.
@@ -304,9 +310,9 @@ export class LiveDocument {
 	}
 }
 
-/** A line no list or code block reaches across: plain text or a heading, outside code. */
+/** A line no list or code block reaches across: plain text, a heading or a quote, outside code. */
 function isBoundary(line: DocLine) {
-	return line.info.kind === 'paragraph' || line.info.kind === 'heading';
+	return isOutsideLists(line.info.kind);
 }
 
 function makeLine(text: string, before: CodeState): DocLine {
