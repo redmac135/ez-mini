@@ -49,6 +49,7 @@
 		writeLifeLogSnapshot,
 		writeTimelineSources
 	} from '../lib/journey/life-log-store';
+	import { createLifeLogRefresher } from '../lib/journey/life-log-refresh';
 	import { onThisDay } from '../lib/journey/memories';
 	import {
 		commonPlaces,
@@ -126,7 +127,7 @@
 				if (user && !data.initialSyncCompleted) queueMicrotask(requestImmediateSync);
 				setPhotoUploadsAllowed(Boolean(user));
 				lifeLog = user ? readLifeLogSnapshot(user.userId) : null;
-				if (user) queueMicrotask(() => void refreshLifeLog());
+				if (user) queueMicrotask(() => void lifeLogRefresher.refresh());
 				queueMicrotask(() => void refreshSavedEntries());
 			}
 		},
@@ -221,7 +222,15 @@
 	let lifeLog = $state<LifeLogSnapshot | null>(null);
 	let timelineSources = $state<TimelineSources>(readTimelineSources());
 	let photoPickInput = $state<HTMLInputElement>();
-	let lifeLogRequest = 0;
+	const lifeLogRefresher = createLifeLogRefresher({
+		read: fetchLifeLog,
+		getUserId: () => (navigator.onLine ? (accountState.user?.userId ?? null) : null),
+		getShown: () => lifeLog,
+		show(snapshot, userId) {
+			lifeLog = snapshot;
+			writeLifeLogSnapshot(userId, snapshot);
+		}
+	});
 
 	let lifeLogItems = $derived(lifeLog ? buildLifeLog(lifeLog, timelineSources) : []);
 	/** Rows from repeat and connect, kept to the stretch of days the loaded entries cover. */
@@ -293,12 +302,14 @@
 		// Before SvelteKit's own handler, which scrolls for the page being returned to.
 		window.addEventListener('popstate', rememberScroll, true);
 		const clock = window.setInterval(() => (now = new Date()), 60_000);
+		const stopLifeLog = lifeLogRefresher.watch();
 
 		return () => {
 			window.removeEventListener('online', handleOnline);
 			window.removeEventListener('offline', handleOffline);
 			window.removeEventListener('popstate', rememberScroll, true);
 			window.clearInterval(clock);
+			stopLifeLog();
 			pageObserver.disconnect();
 			unsubscribeAccount();
 			account.destroy();
@@ -502,20 +513,6 @@
 		}
 	}
 
-	async function refreshLifeLog() {
-		const userId = accountState.user?.userId;
-		if (!userId || !navigator.onLine) return;
-		const request = ++lifeLogRequest;
-		try {
-			const snapshot = await fetchLifeLog();
-			if (!snapshot || request !== lifeLogRequest || accountState.user?.userId !== userId) return;
-			lifeLog = snapshot;
-			writeLifeLogSnapshot(userId, snapshot);
-		} catch {
-			// Keep the last rows; they refresh on the next sync.
-		}
-	}
-
 	function updateTimelineSources(next: TimelineSources) {
 		timelineSources = next;
 		writeTimelineSources(next);
@@ -710,7 +707,7 @@
 					: null;
 			syncStatus = navigator.onLine ? 'synced' : 'offline';
 			savedEntries = result.items;
-			void refreshLifeLog();
+			void lifeLogRefresher.refresh();
 			// Only now does the server hold the texts that dropped these photos.
 			void photoLibrary
 				.flushRemovals((id) =>
