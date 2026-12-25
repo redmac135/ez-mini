@@ -1,5 +1,5 @@
 import type { InlineNode } from './ast.ts';
-import { parseInlineText, type EditorLine, type LineKind } from './parser.ts';
+import { QUOTE, parseInlineText, type EditorLine, type LineKind } from './parser.ts';
 
 /**
  * How one line of the page is drawn depends only on its own text and on whether a code fence
@@ -86,6 +86,10 @@ export function classifyLine(
 		info.headingLevel = heading[1]!.length;
 		return { info, after: OUTSIDE_CODE };
 	}
+	const quote = QUOTE.exec(text);
+	if (quote) {
+		return { info: textLine(text, 'quote', quote[0], 0, 0, withInline), after: OUTSIDE_CODE };
+	}
 	return { info: textLine(text, 'paragraph', '', 0, 0, withInline), after: OUTSIDE_CODE };
 }
 
@@ -136,6 +140,11 @@ export function sameDrawing(left: LineInfo, right: LineInfo) {
 		left.headingLevel === right.headingLevel &&
 		left.codeBlockLanguage === right.codeBlockLanguage
 	);
+}
+
+/** Whether a line can neither continue a list or code block nor hold one: no such block crosses it. */
+export function isOutsideLists(kind: LineKind) {
+	return kind === 'paragraph' || kind === 'heading' || kind === 'quote';
 }
 
 /** An `EditorLine` for drawing one line, which needs no position in the page. */
