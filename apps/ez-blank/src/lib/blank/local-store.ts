@@ -63,6 +63,8 @@ export interface StoredUpdate {
 export interface StoredPage {
 	meta: PageMeta;
 	updates: StoredUpdate[];
+	/** The device holds edits of the page the server does not have, among `updates` or not. */
+	pending: boolean;
 }
 
 export interface PendingUpdates {
@@ -75,11 +77,17 @@ export type RemoteWrite = 'stored' | 'gone' | 'skipped';
 export interface LocalStore {
 	/** False when this browser keeps nothing after the tab closes. */
 	readonly durable: boolean;
-	loadScope(scope: string): Promise<StoredPage[]>;
+	/**
+	 * Every page of a scope. With `afterKey`, each comes with only the updates stored after that
+	 * one: what a tab that has read the scope before is missing.
+	 */
+	loadScope(scope: string, afterKey?: number): Promise<StoredPage[]>;
 	loadPage(scope: string, id: string): Promise<StoredPage | null>;
 	/** Page records without their updates. */
 	listPages(scope: string): Promise<PageMeta[]>;
 	getMeta(scope: string, id: string): Promise<PageMeta | null>;
+	/** A page's record, and whether the device holds edits the server does not have, without its text. */
+	getStatus(scope: string, id: string): Promise<Omit<StoredPage, 'updates'> | null>;
 	/**
 	 * Stores a local edit. `create` is the record of a page this tab is saving for the first
 	 * time. Returns false, storing nothing, when the page is gone.
@@ -171,7 +179,7 @@ interface UpdateRow {
 }
 
 const maxSeq = (left: string, right: string) => (BigInt(left) >= BigInt(right) ? left : right);
-const laterTime = (left: string, right: string) => (left >= right ? left : right);
+export const laterTime = (left: string, right: string) => (left >= right ? left : right);
 
 /**
  * Opens the device store. A browser without IndexedDB keeps pages in memory only, with
@@ -238,22 +246,40 @@ async function openIndexedDbStore(indexedDb: IDBFactory): Promise<LocalStore> {
 		return (await request(store.index('page').getAll([scope, id]))) as UpdateRow[];
 	}
 
+	/** The scope's edits the server does not have, usually none or a few. */
+	async function pendingRows(t: IDBTransaction, scope: string) {
+		const index = t.objectStore(UPDATES).index('pending');
+		return (await request(index.getAll([scope, 1]))) as UpdateRow[];
+	}
+
 	return {
 		durable: true,
 
-		async loadScope(scope) {
+		async loadScope(scope, afterKey) {
 			const t = tx([PAGES, UPDATES], 'readonly');
-			const [metas, rows] = await Promise.all([
+			const updates = t.objectStore(UPDATES);
+			const [metas, rows, unsent] = await Promise.all([
 				request(t.objectStore(PAGES).index('scope').getAll(scope)) as Promise<PageMeta[]>,
-				request(t.objectStore(UPDATES).index('scope').getAll(scope)) as Promise<UpdateRow[]>
+				request(
+					afterKey === undefined
+						? updates.index('scope').getAll(scope)
+						: updates.getAll(IDBKeyRange.lowerBound(afterKey, true))
+				) as Promise<UpdateRow[]>,
+				pendingRows(t, scope)
 			]);
+			const pending = new Set(unsent.map((row) => row.pageId));
 			const byPage = new Map<string, StoredUpdate[]>();
 			for (const row of rows) {
+				if (row.scope !== scope) continue;
 				const list = byPage.get(row.pageId) ?? [];
 				list.push({ key: row.key!, update: row.update, pending: row.pending === 1 });
 				byPage.set(row.pageId, list);
 			}
-			return metas.map((meta) => ({ meta, updates: byPage.get(meta.id) ?? [] }));
+			return metas.map((meta) => ({
+				meta,
+				updates: byPage.get(meta.id) ?? [],
+				pending: pending.has(meta.id)
+			}));
 		},
 
 		async loadPage(scope, id) {
@@ -269,8 +295,18 @@ async function openIndexedDbStore(indexedDb: IDBFactory): Promise<LocalStore> {
 					key: row.key!,
 					update: row.update,
 					pending: row.pending === 1
-				}))
+				})),
+				pending: rows.some((row) => row.pending === 1)
 			};
+		},
+
+		async getStatus(scope, id) {
+			const t = tx([PAGES, UPDATES], 'readonly');
+			const [meta, unsent] = await Promise.all([
+				request(t.objectStore(PAGES).get([scope, id])) as Promise<PageMeta | undefined>,
+				pendingRows(t, scope)
+			]);
+			return meta ? { meta, pending: unsent.some((row) => row.pageId === id) } : null;
 		},
 
 		async listPages(scope) {
@@ -376,16 +412,13 @@ async function openIndexedDbStore(indexedDb: IDBFactory): Promise<LocalStore> {
 		},
 
 		async pendingPageIds(scope) {
-			const t = tx([UPDATES], 'readonly');
-			const rows = (await request(
-				t.objectStore(UPDATES).index('pending').getAll([scope, 1])
-			)) as UpdateRow[];
+			const rows = await pendingRows(tx([UPDATES], 'readonly'), scope);
 			return [...new Set(rows.map((row) => row.pageId))];
 		},
 
 		async readPending(scope, id) {
-			const t = tx([UPDATES], 'readonly');
-			const rows = (await pageRows(t.objectStore(UPDATES), scope, id)).filter((row) => row.pending);
+			const unsent = await pendingRows(tx([UPDATES], 'readonly'), scope);
+			const rows = unsent.filter((row) => row.pageId === id);
 			return { keys: rows.map((row) => row.key!), updates: rows.map((row) => row.update) };
 		},
 
@@ -496,18 +529,20 @@ export function createMemoryStore(options: { durable?: boolean } = {}): LocalSto
 	return {
 		durable: options.durable ?? true,
 
-		async loadScope(scope) {
+		async loadScope(scope, afterKey = 0) {
 			await later();
 			return [...metas.values()]
 				.filter((meta) => meta.scope === scope)
-				.map((meta) => ({
-					meta: copy(meta),
-					updates: pageRows(scope, meta.id).map((row) => ({
-						key: row.key!,
-						update: row.update,
-						pending: row.pending === 1
-					}))
-				}));
+				.map((meta) => {
+					const all = pageRows(scope, meta.id);
+					return {
+						meta: copy(meta),
+						updates: all
+							.filter((row) => row.key! > afterKey)
+							.map((row) => ({ key: row.key!, update: row.update, pending: row.pending === 1 })),
+						pending: all.some((row) => row.pending === 1)
+					};
+				});
 		},
 
 		async loadPage(scope, id) {
@@ -520,8 +555,16 @@ export function createMemoryStore(options: { durable?: boolean } = {}): LocalSto
 					key: row.key!,
 					update: row.update,
 					pending: row.pending === 1
-				}))
+				})),
+				pending: pageRows(scope, id).some((row) => row.pending === 1)
 			};
+		},
+
+		async getStatus(scope, id) {
+			await later();
+			const meta = metas.get(pageKey(scope, id));
+			if (!meta) return null;
+			return { meta: copy(meta), pending: pageRows(scope, id).some((row) => row.pending === 1) };
 		},
 
 		async listPages(scope) {
@@ -717,6 +760,7 @@ export function deferredStore(
 		loadPage: call('loadPage'),
 		listPages: call('listPages'),
 		getMeta: call('getMeta'),
+		getStatus: call('getStatus'),
 		addLocalUpdate: call('addLocalUpdate'),
 		addRemoteUpdates: call('addRemoteUpdates'),
 		putMeta: call('putMeta'),

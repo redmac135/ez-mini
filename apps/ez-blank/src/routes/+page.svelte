@@ -26,7 +26,6 @@
 		APP_UPDATED_NOTICE_EVENT,
 		consumeQueuedAppUpdatedNotice
 	} from '$lib/pwa-update-notice';
-	import { downloadPdf } from '$lib/editor/pdf-download';
 	import { GLOBAL_SHORTCUTS, appShortcutFor } from '$lib/editor/shortcuts';
 	import {
 		clearCachedAuthSessionForUser as clearCachedAuthSessionForUserInStorage,
@@ -230,7 +229,7 @@
 	let exportDialog: HTMLDivElement | null = null;
 	let editorDocument: LiveDocument | null = null;
 	/** The editor's counts for the page on screen, kept as it edits; none before it opens. */
-	let editorStats: (DocumentStats & { text: string }) | null = null;
+	let editorStats: DocumentStats | null = null;
 	let editorDocumentPageId = '';
 	let hideChromeTimeout: ReturnType<typeof setTimeout> | null = null;
 	let preferences: EditorPreferences = DEFAULT_PREFERENCES;
@@ -484,13 +483,26 @@
 	$: if (openFolder && openFolder !== SHARED_FOLDER && !isLiveFolder(folders, openFolder)) {
 		openFolder = null;
 	}
+	/**
+	 * The pages the sidebar lists. Typing changes `pages` with every key; a closed sidebar follows
+	 * once typing pauses, so its rows are not redrawn behind the page.
+	 */
+	let sidebarPages: PageView[] = [];
+	let sidebarTimer: ReturnType<typeof setTimeout> | null = null;
+	$: listSidebarPages(pages, drawerOpen);
+	function listSidebarPages(next: PageView[], open: boolean) {
+		if (sidebarTimer) clearTimeout(sidebarTimer);
+		sidebarTimer = null;
+		if (open || sidebarPages.length === 0) sidebarPages = next;
+		else sidebarTimer = setTimeout(() => (sidebarPages = pages), 300);
+	}
 	$: folderRows = folderList(folders).map((folder) => ({
 		folder,
-		count: pagesInFolder(folders, pages, folder.id).length
+		count: pagesInFolder(folders, sidebarPages, folder.id).length
 	}));
-	$: sharedPages = pagesInFolder(folders, pages, SHARED_FOLDER, editedAt);
+	$: sharedPages = pagesInFolder(folders, sidebarPages, SHARED_FOLDER, editedAt);
 	$: if (openFolder === SHARED_FOLDER && sharedPages.length === 0) openFolder = null;
-	$: listedPages = pagesInFolder(folders, pages, openFolder ?? ROOT_FOLDER, editedAt);
+	$: listedPages = pagesInFolder(folders, sidebarPages, openFolder ?? ROOT_FOLDER, editedAt);
 	$: drawerHeading =
 		openFolder === null
 			? 'Pages'
@@ -520,7 +532,7 @@
 	$: hasDocumentContent = activeText.length > 0;
 	// The editor keeps the counts as it edits, so a long page is not split up on every key.
 	$: countOptions =
-		editorStats && editorDocumentPageId === shownPage.id && editorStats.text === activeText
+		editorStats && editorDocumentPageId === shownPage.id
 			? countOptionsFrom(editorStats)
 			: buildCountOptions(activeText);
 	$: currentCountLabel =
@@ -595,10 +607,14 @@
 	let snapshotTimer: ReturnType<typeof setTimeout> | null = null;
 	function rememberSnapshot() {
 		if (!hydrated || snapshotTimer) return;
-		snapshotTimer = setTimeout(() => {
-			snapshotTimer = null;
-			writeShownSnapshot();
-		}, 400);
+		snapshotTimer = setTimeout(
+			() => {
+				snapshotTimer = null;
+				writeShownSnapshot();
+				// Copying a long page takes a moment, so it is copied less often while it changes.
+			},
+			(activePage?.content.length ?? 0) > 100_000 ? 5000 : 400
+		);
 	}
 
 	/** Keeps a picture of the page on screen for the next start-up to show at once. */
@@ -1592,6 +1608,8 @@
 		exportBusy = true;
 		exportError = '';
 		try {
+			// Its table of which font has which character is large, and only an export needs it.
+			const { downloadPdf } = await import('$lib/editor/pdf-download');
 			await downloadPdf(editorDocument.document(), shownPage.title, exportFormat === 'Formatted');
 		} catch (error) {
 			exportError =
@@ -1979,6 +1997,7 @@
 			device?.requestSync(currentScope(), 300);
 		} else {
 			void workspace?.flush();
+			writeShownSnapshot();
 		}
 		publishCursor();
 	}
@@ -2159,6 +2178,7 @@
 		if (syncIndicatorTimer) clearTimeout(syncIndicatorTimer);
 		clearAllToasts();
 		if (snapshotTimer) clearTimeout(snapshotTimer);
+		if (sidebarTimer) clearTimeout(sidebarTimer);
 		if (cursorTimer) clearTimeout(cursorTimer);
 		if (browser) {
 			document.removeEventListener('visibilitychange', handleDocumentVisibilityChange);
@@ -2176,6 +2196,12 @@
 	function applyTheme(themeMode: ThemeMode) {
 		if (!browser) return;
 		document.body.dataset.theme = themeMode;
+		try {
+			// app.html reads this at the next start, before IndexedDB can answer.
+			localStorage.setItem('blank:theme', themeMode);
+		} catch {
+			// The next start opens in the light theme until the setting is read.
+		}
 	}
 
 	function isBrowserOnline() {
@@ -2906,6 +2932,10 @@
 					try again.
 				</p>
 			{/if}
+			{#if !workspace}
+				<!-- app.html fills this with the last page's text for the first paint. -->
+				<div id="last-page" class="last-page" aria-hidden="true"></div>
+			{/if}
 			<!-- Keep a departing editor's blur/selection events tied to its own page ID. -->
 			{#each workspace ? [shownPage] : [] as page (page.id)}
 				{#if page.loading}
@@ -2940,7 +2970,7 @@
 					onDocumentChange={(document) => {
 						editorDocument = document;
 						editorDocumentPageId = page.id;
-						editorStats = { ...document.stats(), text: document.text };
+						editorStats = document.stats();
 					}}
 				/>
 			{/each}
@@ -3054,6 +3084,20 @@
 </AppShell>
 
 <style>
+	/* Set like the editor's text, which replaces it where it stands. */
+	.last-page {
+		padding: var(--space-8) var(--space-5);
+		font-family: var(--font-family-mono);
+		font-size: 18px;
+		line-height: 1.7;
+		white-space: pre-wrap;
+		word-break: break-word;
+	}
+
+	.last-page > :global(div) {
+		min-height: 1.7em;
+	}
+
 	.sync-corner {
 		position: fixed;
 		z-index: 28;

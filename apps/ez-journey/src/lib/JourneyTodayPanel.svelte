@@ -50,7 +50,7 @@
 		<div class="today-block">
 			<h3>On this day</h3>
 			{#each memories.slice(0, 3) as entry (entry.id)}
-				<JourneyMemory {entry} {today} {onOpen} />
+				<JourneyMemory {entry} {today} titled {onOpen} />
 			{/each}
 		</div>
 	{/if}

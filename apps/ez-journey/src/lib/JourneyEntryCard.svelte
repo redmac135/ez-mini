@@ -2,7 +2,6 @@
 	import { splitPhotoText } from '@ez/media';
 	import JourneyPhoto from './JourneyPhoto.svelte';
 	import type { JourneyEntry } from './journey';
-	import { journeyDateKey } from './journey/navigation';
 
 	let {
 		entry,
@@ -16,24 +15,12 @@
 		hour: 'numeric',
 		minute: '2-digit'
 	});
-	const writtenFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
 
 	let source: HTMLButtonElement;
 	let createdAt = $derived(new Date(entry.createdAt));
-	let writtenAt = $derived(entry.writtenAt ? new Date(entry.writtenAt) : null);
 	/** Empty when it has no time: it was taken off, or it is for a day it wasn't written on. */
-	let time = $derived(entry.timeSet || !writtenAt ? timeFormat.format(createdAt) : '');
-	let meta = $derived(
-		[
-			time,
-			writtenAt && journeyDateKey(writtenAt) !== journeyDateKey(createdAt)
-				? `written ${writtenFormat.format(writtenAt)}`
-				: '',
-			entry.place ?? ''
-		]
-			.filter(Boolean)
-			.join(' · ')
-	);
+	let time = $derived(entry.timeSet || !entry.writtenAt ? timeFormat.format(createdAt) : '');
+	let meta = $derived([time, entry.place ?? ''].filter(Boolean).join(' · '));
 	/** Text runs, with photos that sit next to each other gathered into one grid. */
 	let blocks = $derived.by(() => {
 		const result: Array<

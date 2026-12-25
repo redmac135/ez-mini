@@ -50,35 +50,36 @@
 			onchange={(event) => onAutoLocation(event.currentTarget.checked)}
 		/>
 	</label>
-	{#if !signedIn}
-		<p class="sources-note">Sign in to see what you log in connect and repeat here.</p>
-	{/if}
-	<h3 class="sources-heading">From connect</h3>
-	{#each KINDS as kind (kind.key)}
-		<label class="sources-row">
-			<span>{kind.label}</span>
-			<input
-				type="checkbox"
-				role="switch"
-				checked={sources[kind.key]}
-				onchange={() => toggleKind(kind.key)}
-			/>
-		</label>
-	{/each}
-	<h3 class="sources-heading">From repeat</h3>
-	{#each habits as habit (habit.id)}
-		<label class="sources-row">
-			<span>{habit.title}</span>
-			<input
-				type="checkbox"
-				role="switch"
-				checked={!sources.hiddenHabits.includes(habit.id)}
-				onchange={() => toggleHabit(habit.id)}
-			/>
-		</label>
+	{#if signedIn}
+		<h3 class="sources-heading">From connect</h3>
+		{#each KINDS as kind (kind.key)}
+			<label class="sources-row">
+				<span>{kind.label}</span>
+				<input
+					type="checkbox"
+					role="switch"
+					checked={sources[kind.key]}
+					onchange={() => toggleKind(kind.key)}
+				/>
+			</label>
+		{/each}
+		<h3 class="sources-heading">From repeat</h3>
+		{#each habits as habit (habit.id)}
+			<label class="sources-row">
+				<span>{habit.title}</span>
+				<input
+					type="checkbox"
+					role="switch"
+					checked={!sources.hiddenHabits.includes(habit.id)}
+					onchange={() => toggleHabit(habit.id)}
+				/>
+			</label>
+		{:else}
+			<p class="sources-note">No habits yet.</p>
+		{/each}
 	{:else}
-		<p class="sources-note">No habits yet.</p>
-	{/each}
+		<p class="sources-note">Sign in for connect and repeat integration</p>
+	{/if}
 	<svelte:fragment slot="actions">
 		<Button variant="primary" onclick={onClose}>Done</Button>
 	</svelte:fragment>
