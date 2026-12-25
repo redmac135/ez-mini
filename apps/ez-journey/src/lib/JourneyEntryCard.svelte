@@ -59,11 +59,12 @@
 	onMount(() => {
 		const observer = new ResizeObserver(() => {
 			const { top, height } = whole.getBoundingClientRect();
-			const photos = [...whole.querySelectorAll('[data-photo-id]')].map((photo) => {
-				const box = photo.getBoundingClientRect();
-				return { top: box.top - top, bottom: box.bottom - top };
-			});
-			shownHeight = cutHeight(height, photos);
+			const boxes = (selector: string) =>
+				[...whole.querySelectorAll(selector)].map((element) => {
+					const box = element.getBoundingClientRect();
+					return { top: box.top - top, bottom: box.bottom - top };
+				});
+			shownHeight = cutHeight(height, boxes('[data-photo-id]'), boxes('[data-line]:not(.blank)'));
 		});
 		observer.observe(whole);
 		return () => observer.disconnect();

@@ -5,7 +5,8 @@ import { parseImageLine } from './parser.ts';
  * What the rendered view draws: the page's Markdown as blocks, with its marks taken out. Lines are
  * told apart by the same rules as in the editor (`classifyLine`), so a line is a heading, a list
  * item, a quote or code in both views. Web links, struck text, tables and dividers are read only
- * here; the source view shows them as they were typed.
+ * here; the source view shows them as they were typed. An empty line is a block too, so the space
+ * between blocks is the space that was typed.
  *
  * Every block and row carries the number of its source line, so switching views can keep the place.
  */
@@ -30,7 +31,8 @@ export type RenderedBlock =
 	| { type: 'quote'; line: number; blocks: RenderedBlock[] }
 	| { type: 'image'; line: number; alt: string; src: string }
 	| { type: 'table'; line: number; head: RenderedInline[][]; rows: TableRow[] }
-	| { type: 'divider'; line: number };
+	| { type: 'divider'; line: number }
+	| { type: 'blank'; line: number };
 
 type TableRow = { line: number; cells: RenderedInline[][] };
 
@@ -50,8 +52,6 @@ export function parseRendered(text: string, firstLine = 0): RenderedBlock[] {
 		const { info, after } = classifyLine(raw, state, false);
 		state = after;
 		const last = blocks.at(-1);
-		/** The block the line above ended in, if this line can carry it on. */
-		const above = index > 0 && lines[index - 1]!.trim() !== '' ? last : undefined;
 
 		if (info.kind === 'code_fence') {
 			if (after.inCode) blocks.push({ type: 'code', line, language: after.language, rows: [] });
@@ -67,7 +67,7 @@ export function parseRendered(text: string, firstLine = 0): RenderedBlock[] {
 				level: info.listLevel - 1,
 				children: parseRenderedInline(raw.slice(info.prefix.length))
 			};
-			if (above?.type === 'list') above.rows.push(row);
+			if (last?.type === 'list') last.rows.push(row);
 			else blocks.push({ type: 'list', line, rows: [row] });
 		} else if (info.kind === 'quote') {
 			// The whole quote is a page of its own, one `>` further in.
@@ -79,7 +79,9 @@ export function parseRendered(text: string, firstLine = 0): RenderedBlock[] {
 			}
 			blocks.push({ type: 'quote', line, blocks: parseRendered(inside.join('\n'), line) });
 			index = end - 1;
-		} else if (raw.trim() !== '') {
+		} else if (raw.trim() === '') {
+			blocks.push({ type: 'blank', line });
+		} else {
 			const image = parseImageLine(raw);
 			if (image) {
 				blocks.push({ type: 'image', line, ...image });
@@ -97,7 +99,7 @@ export function parseRendered(text: string, firstLine = 0): RenderedBlock[] {
 			} else {
 				// Line breaks stay where they were typed.
 				const row = { line, children: parseRenderedInline(raw) };
-				if (above?.type === 'paragraph') above.rows.push(row);
+				if (last?.type === 'paragraph') last.rows.push(row);
 				else blocks.push({ type: 'paragraph', line, rows: [row] });
 			}
 		}

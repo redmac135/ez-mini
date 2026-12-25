@@ -75,10 +75,33 @@ test('blocks', () => {
 		kinds(
 			'# a\n\nb\nc\n\n- d\n    - e\n1. f\n\n```js\n# g\n```\n> h\n---\n![i](photo:abc)\n| j | k |\n| - | - |\n| l | m |'
 		),
-		['heading', 'paragraph', 'list', 'code', 'quote', 'divider', 'image', 'table']
+		'heading blank paragraph blank list blank code quote divider image table'.split(' ')
 	);
-	assert.deepEqual(kinds(''), []);
+	assert.deepEqual(kinds(''), ['blank']);
 	assert.deepEqual(kinds('#tag\n>5'), ['paragraph']);
+});
+
+test('every empty line is kept, inside a quote too', () => {
+	assert.deepEqual(
+		parseRendered('# a\n\nb\n\n  \n\nc\nd\n').map((block) => [block.type, block.line]),
+		[
+			['heading', 0],
+			['blank', 1],
+			['paragraph', 2],
+			['blank', 3],
+			['blank', 4],
+			['blank', 5],
+			['paragraph', 6],
+			['blank', 8]
+		]
+	);
+	assert.deepEqual(kinds('- a\n\n- b'), ['list', 'blank', 'list']);
+	const [quote] = parseRendered('> a\n>\n> b');
+	assert.ok(quote!.type === 'quote');
+	assert.deepEqual(
+		quote!.blocks.map((block) => block.type),
+		['paragraph', 'blank', 'paragraph']
+	);
 });
 
 test('a code block holds everything to its closing fence, or to the end', () => {
@@ -97,7 +120,7 @@ test('a code block holds everything to its closing fence, or to the end', () => 
 });
 
 test('a quote is read like a page, quotes inside it included', () => {
-	const [quote, after] = parseRendered('> a\n> - b\n> > c\n\nd');
+	const [quote, , after] = parseRendered('> a\n> - b\n> > c\n\nd');
 	assert.equal(quote!.type, 'quote');
 	assert.deepEqual(
 		quote!.type === 'quote' && quote!.blocks.map((block) => [block.type, block.line]),

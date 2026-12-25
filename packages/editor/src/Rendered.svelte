@@ -104,8 +104,10 @@
 					</tbody>
 				</table>
 			</div>
-		{:else}
+		{:else if block.type === 'divider'}
 			<hr data-line={block.line} />
+		{:else}
+			<div class="blank" data-line={block.line}></div>
 		{/if}
 	{/each}
 {/snippet}
@@ -118,25 +120,24 @@
 		overflow-wrap: anywhere;
 	}
 
-	/* Every block brings the gap above it, except the first. */
-	.rendered :where(p, pre, blockquote, figure, .list, .table) {
-		margin: 0.85em 0 0;
+	/* The space between blocks is the empty lines that were typed, each a row tall as in the editor. */
+	.blank {
+		height: 1.7em;
+	}
+
+	.rendered :where(p, blockquote) {
+		margin: 0;
+	}
+
+	.rendered :where(pre, figure, .table) {
+		margin: var(--space-1) 0;
 	}
 
 	.rendered :where(h1, h2, h3, h4, h5, h6) {
-		margin: 1.5em 0 0;
+		margin: 0;
 		font-size: 1em;
 		font-weight: var(--font-weight-bold);
 		line-height: 1.35;
-	}
-
-	.rendered :where(h1, h2, h3, h4, h5, h6) + :global(*) {
-		margin-top: 0.45em;
-	}
-
-	.rendered > :global(:first-child),
-	.rendered blockquote > :global(:first-child) {
-		margin-top: 0;
 	}
 
 	.rendered h1 {
@@ -226,7 +227,7 @@
 
 	hr {
 		height: 1px;
-		margin: 1.7em 0;
+		margin: 0.85em 0;
 		border: 0;
 		background: var(--color-border);
 	}

@@ -42,7 +42,10 @@ export function findPhotoRefs(text: string): PhotoRef[] {
 	return refs;
 }
 
-/** Splits text into runs of plain text and photos, for read-only views such as a timeline card. */
+/**
+ * Splits text into runs of plain text and photos, for read-only views such as a timeline card. Text
+ * keeps its empty lines beside a photo; empty lines alone between two photos are left out.
+ */
 export function splitPhotoText(
 	text: string
 ): Array<{ type: 'text'; text: string } | { type: 'photo'; id: string; caption: string }> {
@@ -51,8 +54,8 @@ export function splitPhotoText(
 	> = [];
 	let buffer: string[] = [];
 	const flush = () => {
-		const joined = buffer.join('\n').replace(/^\n+|\n+$/g, '');
-		if (joined) parts.push({ type: 'text', text: joined });
+		const joined = buffer.join('\n');
+		if (joined.trim()) parts.push({ type: 'text', text: joined });
 		buffer = [];
 	};
 	for (const line of text.split('\n')) {

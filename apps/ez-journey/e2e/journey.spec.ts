@@ -1879,6 +1879,17 @@ test.describe('rendered entries', () => {
 		await expect(card.locator('.entry-body')).not.toHaveClass(/\bcut\b/);
 	});
 
+	test('a cut that falls in empty lines still ends on words', async ({ page }) => {
+		const card = await openWith(page, `${'line\n'.repeat(10)}last${'\n'.repeat(8)}more\n\nend`);
+		await expect(card.locator('.entry-body')).toHaveClass(/\bcut\b/);
+		const bottoms = await card.evaluate((element) => {
+			const last = [...element.querySelectorAll('.row')].find((row) => row.textContent === 'last')!;
+			const body = element.querySelector('.entry-body')!;
+			return [last, body].map((part) => part.getBoundingClientRect().bottom);
+		});
+		expect(bottoms[0]).toBeCloseTo(bottoms[1], 0);
+	});
+
 	test('an open entry switches views with its button and Ctrl+E', async ({ page }) => {
 		const card = await openWith(page, '## Morning\n\nearly');
 		await card.click();

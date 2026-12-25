@@ -16,7 +16,7 @@ Shared Markdown editing surface for ez-blank and ez-journey.
 
 ## Two views
 
-`EditorViews` holds an `Editor` and shows either it (`view="source"`) or its text with the marks hidden (`view="rendered"`), keeping the line at the top of the window in place. `Rendered` is the reading view on its own; journey's minimized entries use it. Both views tell lines apart with the same rules (`classifyLine`). Web links, struck text, tables and dividers are drawn only when rendered.
+`EditorViews` holds an `Editor` and shows either it (`view="source"`) or its text with the marks hidden (`view="rendered"`), keeping the line at the top of the window in place. `Rendered` is the reading view on its own; journey's minimized entries use it. Both views tell lines apart with the same rules (`classifyLine`). Web links, struck text, tables and dividers are drawn only when rendered. An empty line is a row tall in both views, so the space between blocks is the space that was typed.
 
 ## Long pages and large pastes
 

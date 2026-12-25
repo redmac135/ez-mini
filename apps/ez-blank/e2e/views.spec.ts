@@ -105,6 +105,23 @@ test('switching keeps the line at the top of the window', async ({ page }) => {
 	await expect.poll(topLine).toBe('line 43');
 });
 
+test('empty lines keep their room, so three look bigger than one', async ({ page }) => {
+	await editorOf(page).fill('## Roof\n\nafter one\n\n\n\nafter three\nafter none');
+	await page.keyboard.press('Control+e');
+	const box = async (text: string) =>
+		(await rendered(page).locator('[data-line]').filter({ hasText: text }).boundingBox())!;
+	const [heading, one, three, none] = [
+		await box('Roof'),
+		await box('after one'),
+		await box('after three'),
+		await box('after none')
+	];
+	const row = none.height;
+	expect(one.y - (heading.y + heading.height)).toBeCloseTo(row, 0);
+	expect(three.y - (one.y + row)).toBeCloseTo(3 * row, 0);
+	expect(none.y - (three.y + row)).toBeCloseTo(0, 0);
+});
+
 test('pages open in the view last used, and a new page opens for writing', async ({ page }) => {
 	await editorOf(page).fill('# Kept');
 	await page.keyboard.press('Control+e');

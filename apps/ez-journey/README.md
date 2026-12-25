@@ -4,7 +4,7 @@ Journey is local-first. Entries are written to IndexedDB and remain available of
 
 The drawer switches between two pages, Timeline and Photos; Back returns to the one before, and each keeps its scroll position. The top bar stays in place on both, with the date of the day you are looking at stuck below it.
 
-An entry on the timeline is drawn with its marks hidden, as in blank's rendered view. One longer than about 14 lines is cut there and fades out at the end; a photo is never cut through. Opened, an entry has blank's two views, switched with the book and pencil button in its top bar or Ctrl+E / Cmd+E.
+An entry on the timeline is drawn with its marks hidden, as in blank's rendered view. One longer than about 14 lines is cut there and fades out at the end; empty lines count like any other, and a photo is never cut through. Opened, an entry has blank's two views, switched with the book and pencil button in its top bar or Ctrl+E / Cmd+E.
 
 Use Search to find saved entries across the full journal. The calendar puts one dot under a date for every 200 words in all its entries together, counted for the day an entry is for rather than the day it was written: one dot up to 200 words, two up to 400, three beyond that. Photo captions count as words; a day with only photos has no dot. Browse months and years without changing the selected journal date, then select a day to scroll the page you are on to it. The timeline loads nearby 30-entry pages as you scroll, and date jumps load the selected date with surrounding entries so scrolling can continue in either direction.
 
