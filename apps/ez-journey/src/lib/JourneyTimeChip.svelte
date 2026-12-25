@@ -203,8 +203,8 @@
 	/* Its word ends where the field does, so its own padding reaches past the field. */
 	.time-picker .done {
 		align-self: flex-end;
-		min-height: 2.25rem;
-		margin-right: calc(-1 * var(--space-2));
+		min-height: 2rem;
+		margin: var(--space-1) calc(-1 * var(--space-2)) 0 0;
 		padding: 0 var(--space-2);
 	}
 
