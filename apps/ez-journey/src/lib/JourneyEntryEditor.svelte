@@ -359,6 +359,8 @@
 		overflow-y: auto;
 		overscroll-behavior: contain;
 		scrollbar-gutter: stable both-edges;
+		/* The caret has a row to spare below it. */
+		scroll-padding-bottom: var(--space-6);
 	}
 
 	.entry-content {

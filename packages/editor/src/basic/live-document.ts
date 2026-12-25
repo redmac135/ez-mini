@@ -206,12 +206,19 @@ export class LiveDocument {
 	 */
 	readonly stale = new Set<DocLine>();
 
-	/** Draws the lines a native edit left as the browser made them. */
-	redrawStale() {
+	/**
+	 * Draws the lines a native edit left unlike our drawing. Returns whether there were any: the
+	 * caret is lost with a line's old element, and so is the word a device may still correct.
+	 */
+	redrawStale(): boolean {
 		const lines = [...this.stale];
 		this.stale.clear();
 		this.created = [];
-		for (const line of lines) if (line.leaf) this.redraw(line);
+		for (const line of lines) {
+			line.element?.normalize();
+			if (line.leaf && !line.element?.isEqualNode(parseLine(line))) this.redraw(line);
+		}
+		return this.created.length > 0;
 	}
 
 	/** Draws a line again in place, as after its text or its code state changed. */
@@ -328,10 +335,14 @@ function lineHtml(line: DocLine) {
 	return renderEditorLine(toEditorLine(`line-${line.id}`, line.text, line.info));
 }
 
-function drawLine(line: DocLine): HTMLElement {
+function parseLine(line: DocLine): HTMLElement {
 	const template = document.createElement('template');
 	template.innerHTML = lineHtml(line);
-	const element = template.content.firstElementChild as HTMLElement;
+	return template.content.firstElementChild as HTMLElement;
+}
+
+function drawLine(line: DocLine): HTMLElement {
+	const element = parseLine(line);
 	lineOfElement.set(element, line);
 	return element;
 }

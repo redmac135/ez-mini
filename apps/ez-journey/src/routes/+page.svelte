@@ -1299,8 +1299,8 @@
 		/>
 	{/if}
 	{#if anonymousImportOpen}
-		<Modal title="Add local entries to this account?" dismissible={false}>
-			<p>There are entries saved on this device. Would you like to add them to this account?</p>
+		<Modal title="Add local entries?" dismissible={false}>
+			<p>These were written on this device.</p>
 			{#if anonymousImportError}<p role="alert">{anonymousImportError}</p>{/if}
 			<svelte:fragment slot="actions">
 				<Button disabled={anonymousImportBusy} onclick={() => void resolveAnonymousImport(false)}>
@@ -1311,7 +1311,7 @@
 					disabled={anonymousImportBusy}
 					onclick={() => void resolveAnonymousImport(true)}
 				>
-					Yes, add entries
+					Add
 				</Button>
 			</svelte:fragment>
 		</Modal>
