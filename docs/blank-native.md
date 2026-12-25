@@ -16,10 +16,10 @@ Everything else is the same code. `NATIVE` (`src/lib/native/index.ts`) is a buil
 
 1. Rust opens the SQLite file, reads the theme and where the window was, and opens the window there in the theme's background colour. Nothing flashes white or jumps.
 2. The web view loads the page from inside the program, font included. Nothing is fetched from the network.
-3. The first render shows the last page from a picture in `localStorage`, as on the website. Typing works at once.
+3. The first paint shows the last page from a picture in `localStorage`, as on the website (`src/app.html`). Typing works as soon as the code runs.
 4. The pages arrive from SQLite. The account check and sync start after that and nothing waits for them.
 
-Closing hides the window at once, and the page saves what is still on its way out of sight. Starting Blank while it is running brings its window forward. There is one window, so coming back to it reads nothing again.
+Closing hides the window at once, and the page saves what is still on its way out of sight. Starting Blank while it is running brings its window forward. Coming back to it reads only what was stored since.
 
 ## Storage
 
