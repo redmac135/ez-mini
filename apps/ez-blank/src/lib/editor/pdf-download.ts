@@ -1,4 +1,4 @@
-import type { BlockNode, EditorDocument, InlineNode } from '@ez/editor';
+import type { BlockNode, EditorDocument, InlineNode, QuoteBlock } from '@ez/editor';
 import coverage from './pdf-fonts/coverage.json';
 import sansRegular from './pdf-fonts/RobotoMono-Regular.ttf?url';
 import sansBold from './pdf-fonts/RobotoMono-Bold.ttf?url';
@@ -103,6 +103,7 @@ function blocks(nodes: BlockNode[], spansFor: typeof textSpans): PdfContent[] {
 					margin: [0, 3, 0, 8]
 				}
 			];
+		if (node.type === 'quote') return [quote(node, spansFor)];
 		return node.items.flatMap((item) => [
 			{
 				columns: [
@@ -114,6 +115,28 @@ function blocks(nodes: BlockNode[], spansFor: typeof textSpans): PdfContent[] {
 			...blocks(item.children, spansFor)
 		]);
 	});
+}
+
+/** A table of one cell, which is how pdfmake draws a line down the side of its text. */
+function quote(node: QuoteBlock, spansFor: typeof textSpans): PdfContent {
+	const lines = node.children.map((child): PdfContent => {
+		if (child.type === 'quote') return quote(child, spansFor);
+		const text = inline(child.inline, spansFor);
+		return { text: text.length ? text : ' ' };
+	});
+	return {
+		table: { widths: ['*'], body: [[{ stack: lines }]] },
+		layout: {
+			hLineWidth: () => 0,
+			vLineWidth: (column: number) => (column === 0 ? 1.5 : 0),
+			vLineColor: () => '#111111',
+			paddingLeft: () => 10,
+			paddingRight: () => 0,
+			paddingTop: () => 0,
+			paddingBottom: () => 0
+		},
+		margin: [0, 0, 0, 5]
+	};
 }
 
 const fontCache = new Map<string, Promise<string>>();

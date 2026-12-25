@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { Button, Icon } from '@ez/ui';
-	import { Editor, type EditorState } from '@ez/editor';
+	import { Editor, EditorViews, type EditorState, type EditorView } from '@ez/editor';
 	import { findPhotoRefs } from '@ez/media';
 	import JourneyDayChip from './JourneyDayChip.svelte';
 	import JourneyEntryDetails from './JourneyEntryDetails.svelte';
@@ -40,6 +40,8 @@
 		closing = false,
 		saving = false,
 		saveError = '',
+		view = 'source',
+		onView = () => {},
 		onSave = () => {},
 		onRequestClose = () => {},
 		onChange = () => {},
@@ -75,6 +77,9 @@
 		closing?: boolean;
 		saving?: boolean;
 		saveError?: string;
+		/** Source is for writing, rendered for reading. */
+		view?: EditorView;
+		onView?: (view: EditorView) => void;
 		onSave?: () => void;
 		onRequestClose?: () => void;
 		onChange?: (state: EditorState) => void;
@@ -106,6 +111,18 @@
 		} finally {
 			addingPhotos = false;
 		}
+	}
+
+	function switchView() {
+		onView(view === 'rendered' ? 'source' : 'rendered');
+	}
+
+	/** Ctrl+E or Cmd+E, as in blank and Obsidian. */
+	function handleKeydown(event: KeyboardEvent) {
+		if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey) return;
+		if (event.key.toLowerCase() !== 'e') return;
+		event.preventDefault();
+		if (!busy) switchView();
 	}
 
 	let surface: HTMLElement;
@@ -194,6 +211,8 @@
 	});
 </script>
 
+<svelte:window onkeydown={handleKeydown} />
+
 <div
 	bind:this={surface}
 	class="entry-editor fullscreen"
@@ -216,12 +235,27 @@
 			<Icon name="x-mark" />
 		</Button>
 		<div class="entry-tools">
+			<!-- Pressing it leaves the caret where it is, for the way back. -->
+			<span
+				role="presentation"
+				title={`${view === 'rendered' ? 'Source view' : 'Rendered view'} (Ctrl+E)`}
+				onmousedown={(event) => event.preventDefault()}
+			>
+				<Button
+					size="icon"
+					ariaLabel={view === 'rendered' ? 'Source view' : 'Rendered view'}
+					disabled={busy}
+					onclick={switchView}
+				>
+					<Icon name={view === 'rendered' ? 'edit' : 'book-open'} />
+				</Button>
+			</span>
 			<!-- Pressing it leaves the caret, and a phone's keyboard, where they are. -->
 			<span role="presentation" onmousedown={(event) => event.preventDefault()}>
 				<Button
 					size="icon"
 					ariaLabel="Add a photo"
-					disabled={busy}
+					disabled={busy || view === 'rendered'}
 					onclick={() => photoInput?.click()}
 				>
 					<Icon name="photo-plus" />
@@ -270,14 +304,16 @@
 					}}
 				/>
 			</header>
-			<Editor
-				bind:this={editorRef}
-				initialState={editorState}
-				placeholder="What’s on your mind?"
-				resolveImage={resolveJourneyImage}
-				onImageFiles={(files) => void addPhotos(files)}
-				{onChange}
-			/>
+			<EditorViews {view} text={editorState.text} resolveImage={resolveJourneyImage}>
+				<Editor
+					bind:this={editorRef}
+					initialState={editorState}
+					placeholder="What’s on your mind?"
+					resolveImage={resolveJourneyImage}
+					onImageFiles={(files) => void addPhotos(files)}
+					{onChange}
+				/>
+			</EditorViews>
 		</div>
 	</div>
 </div>
@@ -369,6 +405,8 @@
 		min-height: 100%;
 		width: min(680px, calc(100% - 2 * var(--space-5)));
 		margin: 0 auto;
+		/* Both views. */
+		--editor-page-padding: 0 var(--space-5) calc(var(--space-8) + env(safe-area-inset-bottom));
 	}
 
 	.entry-content :global(.editor) {
@@ -417,6 +455,6 @@
 	.entry-editor :global(.editable) {
 		flex: 1;
 		min-height: 8rem;
-		padding: 0 var(--space-5) calc(var(--space-8) + env(safe-area-inset-bottom));
+		padding: var(--editor-page-padding);
 	}
 </style>

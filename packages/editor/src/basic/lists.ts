@@ -1,5 +1,5 @@
 import type { BlockNode, ListBlock } from './ast';
-import { OUTSIDE_CODE, classifyLine } from './line-model.ts';
+import { OUTSIDE_CODE, classifyLine, isOutsideLists } from './line-model.ts';
 import { buildDocument } from './parser';
 import type { SelectionRange, TextChange } from './text';
 
@@ -51,11 +51,13 @@ export function getListMetadata(lineText: string): ListMetadata {
  */
 export interface ListContext {
 	regionStart(offset: number): number;
+	/** Whether `offset` is in a code block. Without it, no line is taken for code. */
+	inCode?(offset: number): boolean;
 }
 
 /**
  * Numbers the ordered lists an edit touched 1, 2, 3… again. Only the run of list and code lines
- * around the edit is parsed, from the line after the plain line or heading above it (which no
+ * around the edit is parsed, from the line after the plain line, heading or quote above it (which no
  * list crosses) to the one below it, so the work is the length of that list, not of the page.
  */
 export function normalizeOrderedListNumbers(
@@ -122,7 +124,7 @@ export function normalizeOrderedListNumbers(
 	};
 }
 
-/** Where the run of list and code lines from `from` ends: before the first plain line or heading past `after`. */
+/** Where the run of list and code lines from `from` ends: before the first plain line, heading or quote past `after`. */
 function listRegionEnd(text: string, from: number, after: number) {
 	let state = OUTSIDE_CODE;
 	let position = from;
@@ -130,7 +132,7 @@ function listRegionEnd(text: string, from: number, after: number) {
 		const newline = text.indexOf('\n', position);
 		const end = newline === -1 ? text.length : newline;
 		const { info, after: next } = classifyLine(text.slice(position, end), state, false);
-		if (position > after && (info.kind === 'paragraph' || info.kind === 'heading')) {
+		if (position > after && isOutsideLists(info.kind)) {
 			return Math.max(from, position - 1);
 		}
 		state = next;

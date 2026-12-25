@@ -14,6 +14,10 @@ Shared Markdown editing surface for ez-blank and ez-journey.
 
 `text` is the Markdown source. The host owns document identity, layout width, persistence, and media storage; the editor owns editing behavior and its internal text surface.
 
+## Two views
+
+`EditorViews` holds an `Editor` and shows either it (`view="source"`) or its text with the marks hidden (`view="rendered"`), keeping the line at the top of the window in place. `Rendered` is the reading view on its own; journey's minimized entries use it. Both views tell lines apart with the same rules (`classifyLine`). Web links, struck text, tables and dividers are drawn only when rendered. An empty line is a row tall in both views, so the space between blocks is the space that was typed.
+
 ## Long pages and large pastes
 
 The editor keeps the page as a tree of lines (`src/basic/line-tree.ts`) with one element per line, so its work for an edit is proportional to the lines the edit touches, not to the page:
@@ -33,3 +37,7 @@ What still goes over the whole page: drawing it when it opens, JavaScript copyin
 Inside one line, the browser makes the edit and the editor reads it back. Don't cancel those events or redraw the line's text for them: devices find the word to correct, and the phrase to revise, by the text they entered. iOS sends dictation as plain `insertText` events, with no composition around them.
 
 Edits that make, join or span lines follow Markdown's rules, so the editor cancels the browser's and makes its own. A browser scrolls to the caret only after its own edits, so after these the editor calls `scrollIntoView` at the caret. An app keeps the caret clear of a bar over its text with `scroll-padding`.
+
+## Quotes
+
+A line that starts with `> ` is a quote. Its marks stay in the text, in grey, and a long line wraps under its own words. Enter starts the next line with the same marks, and on a quote line with nothing after them it takes them away. `>>` or `> >` quotes inside a quote. Lists, headings and code fences inside a quote are drawn as plain text.

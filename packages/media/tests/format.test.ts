@@ -44,11 +44,13 @@ test('photo lines are found only when they stand alone', () => {
 test('text splits around photos for read-only views', () => {
 	const id = 'k3j9x2m1q8w7e5r4t6y0';
 	assert.deepEqual(splitPhotoText(`Before\n\n![Cap](photo:${id})\nAfter`), [
-		{ type: 'text', text: 'Before' },
+		{ type: 'text', text: 'Before\n' },
 		{ type: 'photo', id, caption: 'Cap' },
 		{ type: 'text', text: 'After' }
 	]);
-	assert.deepEqual(splitPhotoText(`![](photo:${id})`), [{ type: 'photo', id, caption: '' }]);
+	const photo = { type: 'photo', id, caption: '' };
+	assert.deepEqual(splitPhotoText(`![](photo:${id})`), [photo]);
+	assert.deepEqual(splitPhotoText(`![](photo:${id})\n\n![](photo:${id})\n`), [photo, photo]);
 });
 
 test('EXIF DateTimeOriginal is read from a JPEG', () => {

@@ -28,7 +28,10 @@
 			try {
 				const account = JSON.parse(localStorage.getItem('blank-last-auth-session'))?.userId;
 				const key = 'blank:last-page:' + (account ?? 'anonymous');
-				const page = location.pathname === '/' && JSON.parse(localStorage.getItem(key));
+				// A page that opens in the rendered view (remembered-view.ts) would flash its marks here.
+				const shown =
+					location.pathname === '/' && localStorage.getItem('ez-blank-view') !== 'rendered';
+				const page = shown && JSON.parse(localStorage.getItem(key));
 				for (const text of page ? page.content.slice(0, 8000).split('\n', 80) : []) {
 					const line = document.createElement('div');
 					line.textContent = text;

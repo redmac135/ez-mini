@@ -141,7 +141,10 @@ type PhotoPair = { inCard: HTMLImageElement; inEditor: HTMLImageElement };
 /** The photos the card and the open entry both show, matched by id and then by order. */
 function pairPhotos(card: HTMLElement | null, editor: HTMLElement): PhotoPair[] {
 	if (!card) return [];
-	const waiting = [...editor.querySelectorAll<HTMLImageElement>('.image-frame img[data-src]')];
+	// Both views of the entry hold its photos; the one that shows is the one with a size.
+	const waiting = [
+		...editor.querySelectorAll<HTMLImageElement>('.image-frame img[data-src]')
+	].filter((image) => image.getClientRects().length > 0);
 	const pairs: PhotoPair[] = [];
 	for (const inCard of card.querySelectorAll<HTMLImageElement>('[data-photo-id] img')) {
 		const id = inCard.closest<HTMLElement>('[data-photo-id]')?.dataset.photoId;

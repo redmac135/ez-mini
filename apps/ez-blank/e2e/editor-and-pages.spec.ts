@@ -84,6 +84,7 @@ test('note actions fit between the count and settings at a narrow phone width', 
 	const controls = [
 		page.getByRole('button', { name: 'Open pages' }),
 		page.getByRole('button', { name: /Open count menu.*characters/ }),
+		page.getByRole('button', { name: 'Rendered view' }),
 		page.getByRole('button', { name: 'Add a photo' }),
 		page.getByRole('button', { name: 'Share page' }),
 		page.getByRole('button', { name: 'Export PDF' }),
@@ -173,7 +174,7 @@ test('Export downloads selectable formatted AST text without opening a tab', asy
 	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
 	const longToken = 'unbroken-token-'.repeat(14);
 	await editor.fill(
-		`# Draft\n\n**bold** and *italic* and ***bold italic***\n\n${longToken}\n\n你好世界 한국어 हिन्दी ह हिन्दी श्रद्धा श्री नमस्ते क्ष कि क़ שלום مرحبا 😀 **after unicode**\n\n1. one\n    - nested\n\`\`\`\ncode text\n\`\`\``
+		`# Draft\n\n**bold** and *italic* and ***bold italic***\n\n${longToken}\n\n你好世界 한국어 हिन्दी ह हिन्दी श्रद्धा श्री नमस्ते क्ष कि क़ שלום مرحبا 😀 **after unicode**\n\n> quoted *line*\n>> deeper line\n\n1. one\n    - nested\n\`\`\`\ncode text\n\`\`\``
 	);
 	const dialog = await openExport(page);
 	const formatted = dialog.getByRole('radio', { name: 'Formatted' });
@@ -192,6 +193,9 @@ test('Export downloads selectable formatted AST text without opening a tab', asy
 	const result = await pdfContents((await download.path())!);
 	expect(result.text).toContain('Draft');
 	expect(result.text).toContain('bold and italic and bold italic');
+	expect(result.text).toContain('quoted line');
+	expect(result.text).toContain('deeper line');
+	expect(result.text).not.toContain('>');
 	expect(result.text.replace(/\s/g, '')).toContain(longToken);
 	expect(result.text).toContain('你好世界');
 	expect(result.text).toContain('😀');
@@ -576,8 +580,8 @@ test('turning Vim on keeps the text width, so every line wraps as before', async
 	const paragraph =
 		'A long sentence that runs across the whole width of the page and wraps more than once.';
 	await editor.fill(
-		['# A heading that is long enough to wrap on a phone', `- ${paragraph}`]
-			.concat(Array.from({ length: 118 }, () => paragraph))
+		['# A heading that is long enough to wrap on a phone', `- ${paragraph}`, `> ${paragraph}`]
+			.concat(Array.from({ length: 117 }, () => paragraph))
 			.join('\n')
 	);
 	for (const width of [1280, 390, 320]) {
