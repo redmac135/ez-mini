@@ -111,8 +111,14 @@
 	let unreported: TextEdit | null | undefined;
 	/** A native edit the editor could not follow line by line: the next draw redraws every line. */
 	let redrawAll = false;
-	/** The browser's own changes to the text, read after a native edit. */
+	/**
+	 * The browser's own changes to the text, read after a native edit. The observer hands them over
+	 * by itself when another listener for the same event ran first, as a browser's autofill or an
+	 * extension has; they wait in `mutationRecords`, or the edit would be drawn over with the old
+	 * text.
+	 */
 	let mutations: MutationObserver | null = null;
+	let mutationRecords: MutationRecord[] = [];
 	/** Renumbering a list reads only the lines of that list. */
 	const listContext = { regionStart: (offset: number) => doc.regionStart(offset) };
 	let editor: HTMLDivElement;
@@ -172,7 +178,6 @@
 	 * place: this is that edit, waiting for the browser's.
 	 */
 	let pendingEdit: TextChange | null = null;
-	let pendingRecords: MutationRecord[] = [];
 	const keepsKeyboardInStep =
 		typeof navigator !== 'undefined' &&
 		(/iP(hone|ad|od)/.test(navigator.userAgent) ||
@@ -187,7 +192,13 @@
 
 	/** Our own DOM changes are not native edits; the observer forgets them. */
 	function forgetMutations() {
-		mutations?.takeRecords();
+		takeMutations();
+	}
+
+	function takeMutations() {
+		const records = [...mutationRecords, ...(mutations?.takeRecords() ?? [])];
+		mutationRecords = [];
+		return records;
 	}
 
 	/**
@@ -481,9 +492,16 @@
 		onFocusChange(false);
 	}
 
-	/** Scrolls to the caret after an edit or a move made by this editor's person. */
+	/**
+	 * Scrolls to the caret after an edit or a move made by this editor's person. Just before the
+	 * next paint, so the page is laid out once for both, which counts on a long page.
+	 */
+	let followFrame = 0;
 	function followCaret() {
-		if (editor.contains(document.activeElement)) revealCaret(editor);
+		followFrame ||= requestAnimationFrame(() => {
+			followFrame = 0;
+			if (editor?.contains(document.activeElement)) revealCaret(editor);
+		});
 	}
 
 	function onCopy(event: ClipboardEvent) {
@@ -498,7 +516,7 @@
 	 * cannot place on a line, such as lines merged, split or added, re-reads the whole page.
 	 */
 	function readNativeEdit(): EditorState {
-		const records = mutations?.takeRecords() ?? [];
+		const records = takeMutations();
 		if (redrawAll || !mutations || !readChangedLines(records)) {
 			redrawAll = true;
 			const previous = doc.text;
@@ -719,9 +737,7 @@
 		const change = pendingEdit;
 		pendingEdit = null;
 		if (!editor) return;
-		const records = [...pendingRecords, ...(mutations?.takeRecords() ?? [])];
-		pendingRecords = [];
-		doc.discardNativeEdit(records);
+		doc.discardNativeEdit(takeMutations());
 		hydrateImages(doc.created);
 		applyControlledEdit(change.text, change.selectionStart, change.selectionEnd);
 	}
@@ -909,9 +925,7 @@
 
 		// The browser's own edits (typing through an input method, a drag) are read from here.
 		if (typeof MutationObserver !== 'undefined') {
-			mutations = new MutationObserver((records) => {
-				if (pendingEdit) pendingRecords.push(...records);
-			});
+			mutations = new MutationObserver((records) => mutationRecords.push(...records));
 			mutations.observe(editor, { childList: true, characterData: true, subtree: true });
 		}
 

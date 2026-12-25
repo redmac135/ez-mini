@@ -591,11 +591,11 @@ for (const viewport of [
 		for (let line = 0; line < 30; line += 1) {
 			await page.keyboard.type(`line ${line}`);
 			await page.keyboard.press('Enter');
-			expect(await spareRoom()).toBeGreaterThanOrEqual(0);
+			await expect.poll(spareRoom, { timeout: 2000 }).toBeGreaterThanOrEqual(0);
 		}
 		for (let part = 0; part < 8; part += 1) {
 			await page.keyboard.type('several words that wrap on to the next row of this line ');
-			expect(await spareRoom()).toBeGreaterThanOrEqual(0);
+			await expect.poll(spareRoom, { timeout: 2000 }).toBeGreaterThanOrEqual(0);
 		}
 		// Only the entry scrolls, not the timeline behind it.
 		expect(await page.evaluate(() => window.scrollY)).toBe(0);

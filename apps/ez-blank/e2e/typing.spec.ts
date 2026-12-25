@@ -33,29 +33,22 @@ const selectBefore = (page: Page, count: number) =>
 		getSelection()!.setBaseAndExtent(focusNode!, focusOffset - count, focusNode!, focusOffset);
 	}, count);
 
-/** The caret's line, and the part of the window it has to be in. */
-const caretPlace = (page: Page) =>
+/** How far the caret is inside the part of the window that shows; negative when it is outside. */
+const caretRoom = (page: Page) =>
 	page.evaluate(() => {
 		const { focusNode, focusOffset } = getSelection()!;
 		const range = document.createRange();
 		range.setStart(focusNode!, focusOffset);
-		const line = (focusNode instanceof Element ? focusNode : focusNode!.parentElement!).closest(
-			'.line'
-		)!;
-		const rect = range.getClientRects()[0] ?? line.getBoundingClientRect();
-		const bar = document.querySelector('.photo-bar');
+		const element = focusNode instanceof Element ? focusNode : focusNode!.parentElement!;
+		const rect = range.getClientRects()[0] ?? element.closest('.line')!.getBoundingClientRect();
+		const bar = document.querySelector('.photo-bar')?.clientHeight ?? 0;
 		const view = window.visualViewport!;
-		return {
-			top: rect.top - view.offsetTop,
-			below: view.offsetTop + view.height - (bar?.clientHeight ?? 0) - rect.bottom
-		};
+		return Math.min(rect.top - view.offsetTop, view.offsetTop + view.height - bar - rect.bottom);
 	});
 
-async function expectCaretInView(page: Page) {
-	const { top, below } = await caretPlace(page);
-	expect(top).toBeGreaterThanOrEqual(0);
-	expect(below).toBeGreaterThanOrEqual(0);
-}
+/** The page scrolls just before its next paint. */
+const expectCaretInView = (page: Page) =>
+	expect.poll(() => caretRoom(page), { timeout: 2000 }).toBeGreaterThanOrEqual(0);
 
 test('typing leaves the text the device is working on in place', async ({ page }) => {
 	await openEditor(page);
@@ -102,6 +95,30 @@ test('a phrase revised without a composition, as on iOS, appears once', async ({
 		phrase = next;
 	}
 	expect(await text(page)).toBe('Note: Hello, world. This is it.');
+});
+
+test('a page listener that runs first does not cost the edit', async ({ page }) => {
+	// Edge's autofill on iPhone listens this way. Once it has run, the browser hands the editor's
+	// observer its changes early, which used to put the old text back over the new.
+	await page.addInitScript(() => {
+		for (const type of ['beforeinput', 'input', 'compositionend']) {
+			document.addEventListener(type, () => {}, true);
+		}
+	});
+	await openEditor(page);
+	const device = await page.context().newCDPSession(page);
+	await page.keyboard.type('its ');
+	await device.send('Input.imeSetComposition', {
+		text: 'raining',
+		selectionStart: 7,
+		selectionEnd: 7
+	});
+	await device.send('Input.insertText', { text: 'raining' });
+	await page.keyboard.type(' now');
+	expect(await text(page)).toBe('its raining now');
+	await page.waitForTimeout(500);
+	await page.reload();
+	await expect.poll(() => text(page)).toBe('its raining now');
 });
 
 test('Markdown is still drawn as it is typed', async ({ page }) => {
