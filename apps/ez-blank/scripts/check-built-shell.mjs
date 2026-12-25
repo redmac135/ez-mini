@@ -42,7 +42,9 @@ for (const name of ['index.html', '200.html']) {
 
 // The first paint waits for the page's own files only: another server can be slow or out of reach.
 const shell = await readFile(new URL('index.html', build), 'utf8');
-const outside = [...shell.matchAll(/<(?:link|script)\b[^>]*\b(?:href|src)="(?:https?:)?\/\/[^"]*"/g)];
+const outside = [
+	...shell.matchAll(/<(?:link|script)\b[^>]*\b(?:href|src)="(?:https?:)?\/\/[^"]*"/g)
+];
 assert.deepEqual(
 	outside.map(([tag]) => tag),
 	[],
