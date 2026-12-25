@@ -236,7 +236,9 @@ test('after a failed read a shared link still opens read-only and nothing is wri
 	expect(await readStored(page)).toEqual(stored);
 });
 
-test('a page left alone does nothing: no timer keeps running and nothing is drawn', async ({ page }) => {
+test('a page left alone does nothing: no timer keeps running and nothing is drawn', async ({
+	page
+}) => {
 	await page.addInitScript(() => {
 		const counts = window as unknown as { scheduled: number };
 		counts.scheduled = 0;
