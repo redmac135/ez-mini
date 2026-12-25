@@ -33,3 +33,7 @@ What still goes over the whole page: drawing it when it opens, JavaScript copyin
 Inside one line, the browser makes the edit and the editor reads it back. Don't cancel those events or redraw the line's text for them: devices find the word to correct, and the phrase to revise, by the text they entered. iOS sends dictation as plain `insertText` events, with no composition around them.
 
 Edits that make, join or span lines follow Markdown's rules, so the editor cancels the browser's and makes its own. A browser scrolls to the caret only after its own edits, so after these the editor calls `scrollIntoView` at the caret. An app keeps the caret clear of a bar over its text with `scroll-padding`.
+
+## Quotes
+
+A line that starts with `> ` is a quote. Its marks stay in the text, in grey, and a long line wraps under its own words. Enter starts the next line with the same marks, and on a quote line with nothing after them it takes them away. `>>` or `> >` quotes inside a quote. Lists, headings and code fences inside a quote are drawn as plain text.

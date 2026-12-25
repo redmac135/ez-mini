@@ -1,4 +1,4 @@
-import type { BlockNode, InlineNode, ListBlock } from './ast';
+import type { BlockNode, InlineNode, ListBlock, QuoteLine } from './ast';
 import type { EditorDocument } from './parser';
 
 export type ExportMode = 'formatted' | 'source';
@@ -12,14 +12,18 @@ export function renderExportContent(document: EditorDocument, mode: ExportMode):
 	return document.blocks.map(renderBlock).join('');
 }
 
-function renderBlock(block: BlockNode): string {
-	if (block.type === 'paragraph') return `<p>${renderInline(block.inline)}</p>`;
+function renderBlock(block: BlockNode | QuoteLine): string {
+	if (block.type === 'paragraph' || block.type === 'quote_line')
+		return `<p>${renderInline(block.inline)}</p>`;
 	if (block.type === 'heading') {
 		const level = Math.max(1, Math.min(6, block.level));
 		return `<h${level}>${renderInline(block.inline)}</h${level}>`;
 	}
 	if (block.type === 'code_block') {
 		return `<pre><code>${escapeHtml(block.lines.map((line) => line.text).join('\n'))}</code></pre>`;
+	}
+	if (block.type === 'quote') {
+		return `<blockquote>${block.children.map(renderBlock).join('')}</blockquote>`;
 	}
 	return renderList(block);
 }

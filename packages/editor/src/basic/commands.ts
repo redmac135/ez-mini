@@ -1,9 +1,11 @@
 import { getListMetadata, normalizeOrderedListNumbers, type ListContext } from './lists';
+import { QUOTE } from './parser';
 import {
 	deleteBackward,
 	deleteForward,
 	getCurrentLineBounds,
 	getSelectedBlockBounds,
+	replaceRange,
 	type SelectionRange,
 	type TextChange
 } from './text';
@@ -33,6 +35,8 @@ export function applyEnterKey(
 	const { start, end } = selection;
 	const { lineStart, lineEnd } = getCurrentLineBounds(text, start);
 	const lineText = text.slice(lineStart, lineEnd);
+	const quote = context?.inCode?.(start) ? null : QUOTE.exec(lineText);
+	if (quote) return enterInQuote(text, selection, { lineStart, lineEnd }, quote[0]);
 	const metadata = getListMetadata(lineText);
 
 	if (metadata.listLevel === 0) {
@@ -74,6 +78,28 @@ export function applyEnterKey(
 		{ start: nextSelection, end: nextSelection },
 		context
 	);
+}
+
+/**
+ * Enter in a quote starts the next line with the same marks. On a quote line with nothing after
+ * them it takes them away, which leaves the quote, as Enter does on an empty list item. At the
+ * very start of a quote line it opens a plain line above.
+ */
+function enterInQuote(
+	text: string,
+	{ start, end }: SelectionRange,
+	{ lineStart, lineEnd }: { lineStart: number; lineEnd: number },
+	prefix: string
+): TextChange {
+	const contentStart = lineStart + prefix.length;
+	if (end <= lineEnd && text.slice(contentStart, lineEnd).trim() === '') {
+		return replaceRange(text, { start: lineStart, end: lineEnd }, '');
+	}
+	if (start === end && start < contentStart) {
+		const change = replaceRange(text, { start: lineStart, end: lineStart }, '\n');
+		return { ...change, selectionStart: start + 1, selectionEnd: start + 1 };
+	}
+	return replaceRange(text, { start, end }, `\n${prefix.trimEnd()} `);
 }
 
 export function applyDeleteBackward(

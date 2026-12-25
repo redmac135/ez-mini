@@ -112,7 +112,10 @@
 	let mutations: MutationObserver | null = null;
 	let mutationRecords: MutationRecord[] = [];
 	/** Renumbering a list reads only the lines of that list. */
-	const listContext = { regionStart: (offset: number) => doc.regionStart(offset) };
+	const listContext = {
+		regionStart: (offset: number) => doc.regionStart(offset),
+		inCode: (offset: number) => doc.inCode(offset)
+	};
 	let editor: HTMLDivElement;
 	let container: HTMLDivElement;
 	let editorHistory: EditorHistory;
@@ -1141,6 +1144,16 @@
 	:global(.editable .line.list) {
 		padding-left: calc(var(--prefix-width) * 1ch + var(--list-level) * 4ch);
 		text-indent: calc(-1 * (var(--prefix-width) * 1ch + var(--list-level) * 4ch));
+	}
+
+	/* A quote's marks go grey and stay in the text; a long line wraps under its words, as in a list. */
+	:global(.editable .line.quote) {
+		padding-left: calc(var(--prefix-width) * 1ch);
+		text-indent: calc(var(--prefix-width) * -1ch);
+	}
+
+	:global(.editable .quote-marker) {
+		color: var(--editor-muted-color);
 	}
 
 	:global(.editable .line.image) {

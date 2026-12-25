@@ -172,6 +172,54 @@ test('heading blocks track level and render with heading class', () => {
 	);
 });
 
+test('a quote line keeps its mark, with the space after it outside the mark', () => {
+	const { document, line } = getOnlyLine('> be *kind* & brief');
+
+	assert.equal(document.blocks[0]?.type, 'quote');
+	assert.equal(line.kind, 'quote');
+	assert.equal(line.prefix, '> ');
+	assert.equal(
+		renderEditorLine(line),
+		'<div class="line quote" data-line-id="line-0" style="--prefix-width: 2"><span class="syntax-marker quote-marker">&gt;</span> be <span class="syntax-marker">*</span><em>kind</em><span class="syntax-marker">*</span> &amp; brief</div>'
+	);
+});
+
+test('only marks followed by a space or nothing make a quote', () => {
+	for (const source of ['>', '> ', '>> a', '> > a']) {
+		assert.equal(getOnlyLine(source).line.kind, 'quote', source);
+	}
+	for (const source of ['>5 cats', '>>a', ' > a', '-> a', '>'.repeat(5000) + ' a']) {
+		assert.equal(getOnlyLine(source).line.kind, 'paragraph', source.slice(0, 10));
+	}
+});
+
+test('quote lines in a row are one block, and deeper lines a quote inside it', () => {
+	const document = buildDocument('> a\n>\n>> b\n> c\n\n> d\n- item\n> e');
+	assert.deepEqual(
+		document.blocks.map((block) => block.type),
+		['quote', 'paragraph', 'quote', 'list', 'quote']
+	);
+	const [quote] = document.blocks;
+	assert.equal(quote?.type, 'quote');
+	assert.deepEqual(
+		quote.children.map((child) => child.type),
+		['quote_line', 'quote_line', 'quote', 'quote_line']
+	);
+	assert.deepEqual(quote.range, { start: 0, end: '> a\n>\n>> b\n> c'.length });
+	assert.deepEqual(
+		document.lines.map((line) => line.raw),
+		document.text.split('\n')
+	);
+});
+
+test('renderSelectionHtml copies quote lines as a quote without their marks', () => {
+	const source = '> one\n> **two**\nafter';
+	assert.equal(
+		renderSelectionHtml(buildDocument(source), 0, source.indexOf('\nafter')),
+		'<div style="white-space: pre-wrap;"><blockquote><p>one</p><p><strong>two</strong></p></blockquote></div>'
+	);
+});
+
 test('unordered lists preserve nesting in AST and line metadata', () => {
 	const source = '- parent\n    - child\n- sibling';
 	const document = buildDocument(source);
