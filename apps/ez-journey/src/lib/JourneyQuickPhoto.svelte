@@ -85,13 +85,6 @@
 		if (pickedTime !== undefined) return pickedTime;
 		return takenAt ? timeOfDay(takenAt) : startingTime(day, started);
 	});
-	const fromPhoto = $derived.by(() => {
-		const parts = [pickedDay === null && 'day', pickedTime === undefined && 'time'].filter(Boolean);
-		if (!takenAt || parts.length === 0) return '';
-		return parts.length === 2
-			? 'Day and time come from the photo.'
-			: `The ${parts[0]} comes from the photo.`;
-	});
 
 	function when() {
 		return time === null ? timeOnDay(day, new Date()) : pickedMoment(day, time, takenAt ?? started);
@@ -107,15 +100,14 @@
 		}}
 	>
 		{#if preview}<img class="quick-preview" src={preview} alt="Preview of what you picked" />{/if}
-		<label class="quick-field">
-			<span>Caption</span>
-			<input
-				bind:this={captionInput}
-				bind:value={caption}
-				maxlength="300"
-				placeholder="Add a caption"
-			/>
-		</label>
+		<input
+			class="quick-caption"
+			bind:this={captionInput}
+			bind:value={caption}
+			maxlength="300"
+			placeholder="Add a caption"
+			aria-label="Caption"
+		/>
 		<div class="quick-chips">
 			<JourneyDayChip {day} {today} onChange={(next) => (pickedDay = next)} />
 			<JourneyTimeChip {day} {time} onChange={(next) => (pickedTime = next)} />
@@ -130,7 +122,6 @@
 				onChange={onPlaceChange}
 			/>
 		</div>
-		{#if fromPhoto}<p class="quick-when">{fromPhoto}</p>{/if}
 		{#if error}<p class="quick-error" role="alert">{error}</p>{/if}
 		<div class="quick-actions">
 			<Button type="button" onclick={onCancel} disabled={busy}>Cancel</Button>
@@ -152,17 +143,7 @@
 		border-radius: var(--radius-1);
 		background: color-mix(in srgb, var(--color-fg) 6%, var(--color-bg));
 	}
-	.quick-field {
-		display: flex;
-		flex-direction: column;
-		gap: var(--space-1);
-	}
-	.quick-field span,
-	.quick-when {
-		color: var(--color-subtle);
-		font-size: var(--font-size-xs);
-	}
-	.quick-field input {
+	.quick-caption {
 		border: 0;
 		border-bottom: 1px solid var(--color-border);
 		padding: var(--space-2) 0;
@@ -171,7 +152,7 @@
 		font: inherit;
 		outline: none;
 	}
-	.quick-field input:focus {
+	.quick-caption:focus {
 		border-bottom-color: var(--color-fg);
 	}
 	.quick-chips {
@@ -179,11 +160,8 @@
 		flex-wrap: wrap;
 		gap: var(--space-2);
 	}
-	.quick-when,
 	.quick-error {
 		margin: 0;
-	}
-	.quick-error {
 		color: var(--color-danger);
 		font-size: var(--font-size-xs);
 	}
