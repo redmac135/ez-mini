@@ -6,6 +6,21 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 `pnpm release:check` fails when the newest section below does not match the code.
 
+## v0.2.24
+
+| Component          | Version                                                   |
+| ------------------ | --------------------------------------------------------- |
+| Apps               | 0.2.24                                                    |
+| API Worker         | 0.2.24                                                    |
+| Sync protocol      | 2 (oldest supported: 1)                                   |
+| Database migration | `20261227000000_journey_entry_time_set`                   |
+| Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1, ez-distance 1 |
+
+- blank's Windows app: sign in with Google, GitHub and Microsoft, as on the website. They open in your own browser and bring you back to Blank; Profile connects them too ([#198](https://github.com/redmac135/ez-mini/pull/198)).
+- blank's Windows app: it now installs into an `ez-mini` folder, in `%LOCALAPPDATA%\ez-mini\blank`. Download `Blank-windows-setup.exe` under Assets and run it over the old version: it moves the app there and keeps your pages and shortcuts ([#198](https://github.com/redmac135/ez-mini/pull/198)).
+
+Deploy notes: no migration runs. This is the first release that builds and tests the Windows installer before the approval and publishes with it ([#197](https://github.com/redmac135/ez-mini/pull/197)). The provider sign-in in the app needs this release's Worker; nothing changes at the providers or in Supabase.
+
 ## v0.2.23
 
 | Component          | Version                                                   |
