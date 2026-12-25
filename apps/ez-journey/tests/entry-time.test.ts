@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { atTime, chosenTime, entryMoments, timeOfDay } from '../src/lib/journey/entry-time';
+import {
+	atTime,
+	chosenTime,
+	entryMoments,
+	pickedMoment,
+	startingTime,
+	timeOfDay
+} from '../src/lib/journey/entry-time';
 import { journeyEntryDateKey } from '../src/lib/journey/navigation';
 
 // Intent: an entry can have a time of its own. Setting, changing or clearing it, and moving the
@@ -19,10 +26,24 @@ test.after(() => {
 const now = new Date('2026-12-24T03:20:30.400Z');
 const today = '2026-12-23';
 
-test('without a day or time picked, an entry has only the moment it is written', () => {
+test('a new entry starts with the time it is now, and only on today', () => {
+	assert.equal(startingTime(today, now), '22:20');
+	assert.equal(startingTime('2026-12-19', now), null);
+});
+
+test('the starting time is when the entry was opened, to the second, not when it was saved', () => {
+	const saved = new Date('2026-12-24T03:41:00.000Z');
+	assert.deepEqual(entryMoments(today, '22:20', saved, null, now), {
+		createdAt: now.toISOString(),
+		writtenAt: saved.toISOString(),
+		timeSet: true
+	});
+});
+
+test('with its time taken off, a new entry sorts by when it is written and has none to show', () => {
 	assert.deepEqual(entryMoments(today, null, now), {
 		createdAt: now.toISOString(),
-		writtenAt: null,
+		writtenAt: now.toISOString(),
 		timeSet: false
 	});
 });
@@ -57,7 +78,7 @@ test('clearing the time goes back to when it was written, on the day it is for',
 	const sameDay = entryMoments(today, '15:30', now);
 	assert.deepEqual(entryMoments(today, null, later, sameDay), {
 		createdAt: now.toISOString(),
-		writtenAt: null,
+		writtenAt: now.toISOString(),
 		timeSet: false
 	});
 	const pastDay = entryMoments('2026-12-19', '15:30', now);
@@ -75,12 +96,13 @@ test('changing the day keeps a chosen time and when it was written', () => {
 	assert.equal(moved.writtenAt, now.toISOString());
 });
 
-test('giving a saved entry a time keeps when it was written, and moving it back undoes it', () => {
+test('giving a saved entry a time or another day keeps when it was written', () => {
 	const later = new Date('2026-12-26T12:00:00.000Z');
 	const plain = entryMoments(today, null, now);
 	const timed = entryMoments(today, '08:05', later, plain);
 	assert.equal(timed.writtenAt, now.toISOString());
 	const away = entryMoments('2026-12-01', null, later, plain);
+	assert.equal(away.writtenAt, now.toISOString());
 	assert.deepEqual(entryMoments(today, null, later, away), plain);
 });
 
@@ -113,6 +135,12 @@ test('moving a photo to another day keeps the seconds it was taken at', () => {
 		entryMoments('2026-12-20', '14:12', now, photo).createdAt,
 		'2026-12-20T19:12:44.000Z'
 	);
+});
+
+test('a picked time keeps the seconds of the moment it came from, and no others', () => {
+	const taken = new Date('2026-12-23T19:12:44.000Z');
+	assert.equal(pickedMoment(today, '14:12', taken).toISOString(), taken.toISOString());
+	assert.equal(pickedMoment(today, '14:13', taken).toISOString(), '2026-12-23T19:13:00.000Z');
 });
 
 test('daylight saving: the wall clock is kept, and a skipped time moves to a real one', () => {
