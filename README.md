@@ -51,6 +51,7 @@ CI runs all of them on every pull request into `dev`; [docs/ci.md](docs/ci.md) e
 - [Local-first sync](docs/local-first-sync.md) and [live collaboration](docs/live-collaboration.md)
 - [Versioning and releases](docs/versioning.md) and the [release history](docs/releases.md)
 - [CI and checks](docs/ci.md)
+- [Blank as an installed app](docs/blank-native.md), and its [Windows download](https://github.com/redmac135/ez-mini/releases/latest)
 - [AGENTS.md](AGENTS.md): the rules every change keeps (startup never waits on the network, offline stays usable)
 
 Storybook (`pnpm storybook`) shows the design tokens (`@ez/design`), the shared components (`@ez/ui`) and each app's own components. Component-specific sizes belong in the component's CSS, not in the tokens.

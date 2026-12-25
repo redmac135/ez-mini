@@ -11,7 +11,13 @@
 		"prepare": "svelte-kit sync || echo ''",
 		"test": "node scripts/run-parser-tests.mjs",
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
-		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch"
+		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
+		"dev:native": "node scripts/native-vite.mjs dev",
+		"build:native": "node scripts/native-vite.mjs build && node scripts/native-shell-check.mjs",
+		"tauri": "node scripts/tauri.mjs",
+		"test:native": "playwright test -c e2e-native/playwright.config.ts",
+		"bench:native": "playwright test -c e2e-native/bench.config.ts",
+		"test:native:linux": "node scripts/native-smoke.mjs"
 	},
 	"dependencies": {
 		"@ez/account": "workspace:*",
@@ -22,6 +28,7 @@
 		"@ez/sync": "workspace:*",
 		"@ez/ui": "workspace:*",
 		"@ez/version": "workspace:*",
+		"@tauri-apps/api": "catalog:",
 		"@supabase/realtime-js": "2.120.0",
 		"pdfmake": "0.3.14",
 		"yjs": "13.6.27"

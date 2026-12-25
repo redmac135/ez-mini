@@ -2,6 +2,8 @@ import { PUBLIC_EZ_API_URL } from '$env/static/public';
 import { configureAuth, createApiError } from '@ez/auth';
 import { createApiPhotoTransport, createPhotoLibrary } from '@ez/media';
 import { CLIENT_HEADER, CLIENT_PROTOCOL_HEADER, clientVersionHeaders } from '@ez/version';
+import { NATIVE } from '$lib/native';
+import { createNativeFetch } from '$lib/native/fetch';
 import type { PageLinkSharingApi, PageSharingApi } from '$lib/editor/sharing';
 import type { PageLink } from '$lib/blank/local-store';
 import type { AccountApi, DocApi } from '$lib/blank/sync';
@@ -12,6 +14,8 @@ const API_FETCH_TIMEOUT_MS = 8000;
 if (!apiUrl) {
 	throw new Error('PUBLIC_EZ_API_URL is required.');
 }
+
+const send = NATIVE ? createNativeFetch(apiUrl.replace(/\/+$/, '')) : fetch;
 
 export const auth = configureAuth({
 	apiUrl,
@@ -284,7 +288,7 @@ async function readJson<T>(response: Response): Promise<T> {
 async function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit = {}) {
 	const timeoutSignal = AbortSignal.timeout(API_FETCH_TIMEOUT_MS);
 	const signal = init.signal ? AbortSignal.any([init.signal, timeoutSignal]) : timeoutSignal;
-	return fetch(input, { ...init, signal });
+	return send(input, { ...init, signal });
 }
 
 /** Photos pasted, dropped or added to a page; kept on this device first, then uploaded. */

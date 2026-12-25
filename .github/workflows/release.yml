@@ -6,10 +6,12 @@ name: Release
 #   cut                    checks dev's release version, creates release/v<version> at dev's head
 #                          (or uses the release/* branch you name) and opens its pull request into prod
 #   checks, plan           check that commit (no secrets)
+#   windows                builds and tests Blank's Windows installer from that commit (no secrets)
 #   approve                waits for approval in Review deployments, then applies expand migrations
 #   deploy, verify-live    deploy the commit (Worker, then apps) and wait for /v1/version
 #   promote                marks it "Release deployed" and merges the pull request into prod
 #   tag                    tags the deployed commit v<version> and publishes the GitHub release
+#   installers             adds the Windows installer to that release's assets
 #   migrate-contract       applies contract migrations after a second approval
 #   rollback               if deploy, verify-live or promote fails, redeploys what prod holds
 #
@@ -139,6 +141,15 @@ jobs:
   checks:
     needs: cut
     uses: ./.github/workflows/checks.yml
+    with:
+      ref: ${{ needs.cut.outputs.sha }}
+      cache: false
+
+  # Beside the release, not in its way: if it fails, the web apps still go out, and re-running the
+  # failed jobs adds the installer later.
+  windows:
+    needs: cut
+    uses: ./.github/workflows/blank-windows.yml
     with:
       ref: ${{ needs.cut.outputs.sha }}
       cache: false
@@ -416,6 +427,23 @@ jobs:
           node scripts/release.mjs notes > "$RUNNER_TEMP/release-notes.md"
           # --verify-tag publishes only for the tag pushed above; it never creates a tag.
           gh release create "v$VERSION" --verify-tag --title "v$VERSION" --notes-file "$RUNNER_TEMP/release-notes.md"
+
+  installers:
+    name: Add the installers to the release
+    needs: [cut, windows, tag]
+    runs-on: ubuntu-latest
+    # No checkout: no code from the pull request runs with this token.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: blank-windows
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          VERSION: ${{ needs.cut.outputs.version }}
+        run: gh release upload "v$VERSION" Blank-windows-setup.exe --repo "$REPOSITORY" --clobber
 
   migrate-contract:
     name: Apply contract migrations

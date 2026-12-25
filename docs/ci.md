@@ -1,12 +1,16 @@
 # CI and checks
 
-Three workflows live in `.github/workflows/`.
+Five workflows live in `.github/workflows/`.
 
-| Workflow      | Runs on                                             | What it does                                                    |
-| ------------- | --------------------------------------------------- | --------------------------------------------------------------- |
-| `ci.yml`      | Pull requests (except into `prod`), pushes to `dev` | Runs `checks.yml`, plus a migration rehearsal on pull requests. |
-| `checks.yml`  | Called by `ci.yml` and `release.yml`                | The whole test suite, once.                                     |
-| `release.yml` | **Actions > Release > Run workflow** from `dev`     | Cuts, checks, approves, deploys, merges into `prod` and tags.   |
+| Workflow            | Runs on                                                | What it does                                                     |
+| ------------------- | ------------------------------------------------------ | ---------------------------------------------------------------- |
+| `ci.yml`            | Pull requests (except into `prod`), pushes to `dev`    | Runs `checks.yml`, plus a migration rehearsal on pull requests.  |
+| `checks.yml`        | Called by `ci.yml` and `release.yml`                   | The whole test suite, once.                                      |
+| `release.yml`       | **Actions > Release > Run workflow** from `dev`        | Cuts, checks, approves, deploys, merges into `prod` and tags.    |
+| `blank-native.yml`  | Pull requests into `dev` that touch Blank or a package | Builds and tests Blank's installed app for each system.          |
+| `blank-windows.yml` | Called by `blank-native.yml` and `release.yml`         | Builds the Windows installer, then installs, tests and times it. |
+
+[blank-native.md](blank-native.md) says what the installed app's tests cover.
 
 ## What `checks.yml` runs
 

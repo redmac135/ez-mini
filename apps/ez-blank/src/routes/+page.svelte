@@ -111,6 +111,9 @@
 	import { connectSupabaseRealtime, createDoorbell } from '$lib/blank/doorbell';
 	import { createLiveRoom, type LiveJoin, type LivePeer } from '$lib/blank/live-room';
 	import { deferredStore, openLocalStore } from '$lib/blank/local-store';
+	import { NATIVE, WEB_ORIGIN } from '$lib/native';
+	import { createNativeStore } from '$lib/native/store';
+	import { onWindowClose, setWindowTheme } from '$lib/native/window';
 	import { importLegacyOnce } from '$lib/blank/legacy-import';
 	import { browserLocks } from '$lib/blank/locks';
 	import {
@@ -310,6 +313,7 @@
 	const account = createAccountDataController<LoadedScope>({
 		authClient: auth,
 		appName: 'blank',
+		webAppUrl: NATIVE ? WEB_ORIGIN : undefined,
 		offlineStore: browser ? createOfflineAuthStore(window.localStorage) : undefined,
 		adapter: {
 			beforeSignOut: confirmSignOut,
@@ -418,7 +422,10 @@
 		loadFailed = source.loadFailed;
 		localSaveFailed = source.saveFailed;
 		pendingCount = source.pendingCount();
-		if (firstHydration) applyPreHydration(source);
+		if (firstHydration) {
+			performance.mark('blank:device-read');
+			applyPreHydration(source);
+		}
 		pages = source.pages();
 		folders = source.folders;
 		if (hydrated) ensureActivePage(source);
@@ -657,8 +664,10 @@
 	$: if (hydrated) applyTheme(pageTheme);
 
 	// The live room for the open page while online and signed in; nothing ever waits on it.
+	// The API lets only its web apps into the room, so the installed app has the doorbell alone.
 	$: liveRoom.watch(
-		hydrated &&
+		!NATIVE &&
+			hydrated &&
 			authUser &&
 			networkOnline &&
 			!accountState.contextTransition &&
@@ -986,6 +995,8 @@
 		if (managedPageAddress?.pageId !== pageId || managedPageAddress.scope !== currentScope()) {
 			clearPageAddress();
 		}
+		// The installed app has no address bar to show it in.
+		if (NATIVE) return;
 		if (!browser || !workspace || !authUser || !hydrated || !isBrowserOnline()) return;
 		if (device?.scope !== authUser.userId || window.location.search || window.location.hash) return;
 		const page = workspace.page(pageId);
@@ -2096,6 +2107,7 @@
 		// Synchronous, in the same task as the first render: the editor shows at once, from the
 		// last picture of the page, while IndexedDB opens and the account is checked.
 		const store = deferredStore(async () => {
+			if (NATIVE) return createNativeStore();
 			const opened = await openLocalStore();
 			// Pages saved by Blank before version 4 come across before any page list is read.
 			await importLegacyOnce(opened, browserLocks()).catch((error) =>
@@ -2179,18 +2191,26 @@
 			invitedPageId = invite.toLowerCase();
 		}
 		showQueuedAppUpdatedNotice();
-		const stopListeningForUpdate = navigator.serviceWorker
-			? listenForUpdate(navigator.serviceWorker, {
-					readyToReload,
-					updateReady: markUpdateAvailable
-				})
-			: () => {};
+		const stopListeningForUpdate =
+			!NATIVE && navigator.serviceWorker
+				? listenForUpdate(navigator.serviceWorker, {
+						readyToReload,
+						updateReady: markUpdateAvailable
+					})
+				: () => {};
 		setupTabCursors();
 		setTimeout(() => void account.initialize({ initialUser: cachedAuthSession }), 0);
 		window.addEventListener(APP_UPDATED_NOTICE_EVENT, handleAppUpdatedNotice);
+		const stopListeningForClose = NATIVE
+			? onWindowClose(async () => {
+					writeShownSnapshot();
+					await workspace?.flush();
+				})
+			: () => {};
 
 		return () => {
 			stopListeningForUpdate();
+			stopListeningForClose();
 			mobileViewportMedia.removeEventListener('change', syncMobileViewport);
 		};
 	});
@@ -2217,6 +2237,7 @@
 
 	function applyTheme(themeMode: ThemeMode) {
 		if (!browser) return;
+		if (NATIVE && document.body.dataset.theme !== themeMode) setWindowTheme(themeMode);
 		document.body.dataset.theme = themeMode;
 		try {
 			// app.html reads this at the next start, before IndexedDB can answer.
@@ -2669,6 +2690,7 @@
 		exportDataDisabled={!hydrated || !authUser || Boolean(accountState.contextTransition)}
 		syncBusy={false}
 		onLogoutAccount={(sessionId, userId) => void logoutAccountSession(sessionId, userId)}
+		emailOnly={NATIVE}
 	/>
 
 	{#if accountState.contextTransition}

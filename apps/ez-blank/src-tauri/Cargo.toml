@@ -1,0 +1,42 @@
+[package]
+name = "ez-blank-native"
+# The installed app's version is the release's: see `version` in tauri.conf.json.
+version = "0.0.0"
+description = "Blank, a writing app"
+edition = "2021"
+publish = false
+
+[lib]
+name = "ez_blank_native"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["gzip", "http2", "native-tls", "system-proxy"] }
+rusqlite = { version = "0.44", features = ["bundled", "serde_json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+open = { version = "5", features = ["shellexecute-on-windows"] }
+tauri-plugin-single-instance = "2"
+
+# Android has no TLS library to use, so it brings its own.
+[target.'cfg(target_os = "android")'.dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["native-tls-vendored"] }
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
+# Small and quick to load, at the cost of a slower build.
+[profile.release]
+codegen-units = 1
+lto = true
+panic = "abort"
+strip = true

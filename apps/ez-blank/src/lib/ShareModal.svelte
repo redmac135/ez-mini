@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
 	import { SvelteMap } from 'svelte/reactivity';
+	import { NATIVE, WEB_ORIGIN } from '$lib/native';
 	import { Button, ChipInput, FloatingMenu, Icon, Modal, SegmentedControl } from '@ez/ui';
 	import {
 		composeLinkUrl,
@@ -13,6 +14,8 @@
 		type PageLinkSharingApi,
 		type PageSharingApi
 	} from './editor/sharing';
+
+	const webOrigin = NATIVE ? WEB_ORIGIN : window.location.origin;
 
 	let {
 		pageId,
@@ -185,7 +188,7 @@
 	let peopleCount = $derived(`${shares.length} ${shares.length === 1 ? 'person' : 'people'}`);
 	/** The page's own address, once it has one. It opens only while the page is public. */
 	let pageAddress = $derived(
-		usernameSlug && savedSlug ? `${window.location.origin}/${usernameSlug}/${savedSlug}` : ''
+		usernameSlug && savedSlug ? `${webOrigin}/${usernameSlug}/${savedSlug}` : ''
 	);
 
 	async function copyPageLink() {
@@ -397,7 +400,7 @@
 	}
 
 	function urlFor(item: PageLinkKeyRecord) {
-		return composeLinkUrl(window.location.origin, item.key);
+		return composeLinkUrl(webOrigin, item.key);
 	}
 
 	async function copyLink(item: PageLinkKeyRecord) {
@@ -521,7 +524,7 @@
 			const rawPath = linkAccess.path.startsWith('/') ? linkAccess.path : `/${linkAccess.path}`;
 			const path = rawPath.split('?')[0] ?? rawPath;
 			const fragment = linkAccess.key ? `#${linkAccess.key}` : '';
-			await navigator.clipboard.writeText(`${window.location.origin}${path}${fragment}`);
+			await navigator.clipboard.writeText(`${webOrigin}${path}${fragment}`);
 			linkNotice = 'Edit URL copied';
 		} catch {
 			linkError = 'Could not copy the link. Try again.';
@@ -805,7 +808,7 @@
 					<p class="group-label">Page address</p>
 					<div class="slug-field">
 						<label for="page-link-slug" class="url-label">
-							<span class="url-prefix">{window.location.host}/{usernameSlug ?? '…'}/</span>
+							<span class="url-prefix">{new URL(webOrigin).host}/{usernameSlug ?? '…'}/</span>
 						</label>
 						<div class="inline-message">
 							<input

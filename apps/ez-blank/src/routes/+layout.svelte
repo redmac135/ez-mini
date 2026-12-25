@@ -2,13 +2,14 @@
 	import '@ez/design/tokens.css';
 	import '@ez/design/roboto-mono.css';
 	import robotoMonoLatin from '@ez/design/fonts/roboto-mono-latin.woff2?url';
+	import { NATIVE } from '$lib/native';
 	import { onMount } from 'svelte';
 	import { APP_UPDATED_NOTICE_EVENT, queueAppUpdatedNotice } from '$lib/pwa-update-notice';
 
 	let { children } = $props();
 
 	onMount(() => {
-		if (!navigator.serviceWorker?.controller) {
+		if (NATIVE || !navigator.serviceWorker?.controller) {
 			return;
 		}
 
