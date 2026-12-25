@@ -3244,8 +3244,8 @@
 	/* The caret stays clear of the top bar and has a row to spare below, or, on a phone, room for
 	   the Photo bar. */
 	:global(html) {
-		scroll-padding-block: calc(max(var(--space-3), env(safe-area-inset-top)) + 2rem + var(--space-3))
-			var(--space-6);
+		scroll-padding-top: calc(max(var(--space-3), env(safe-area-inset-top)) + 2rem + var(--space-3));
+		scroll-padding-bottom: var(--space-6);
 	}
 
 	@media (hover: none) and (pointer: coarse) {

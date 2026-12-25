@@ -174,6 +174,7 @@ test.describe('on a phone', () => {
 	test('the caret stays above the Photo bar', async ({ page }) => {
 		await openEditor(page);
 		await expect(page.getByRole('toolbar', { name: 'Writing tools' })).toBeVisible();
+		await expect(page.locator('html')).toHaveCSS('scroll-padding-bottom', '64px');
 		for (let line = 0; line < 20; line += 1) {
 			await page.keyboard.type(`line ${line}`);
 			await page.keyboard.press('Enter');
