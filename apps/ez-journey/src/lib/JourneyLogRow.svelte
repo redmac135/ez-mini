@@ -20,7 +20,9 @@
 		<svg viewBox="0 0 24 24"><path d={ICONS[item.kind]} /></svg>
 	</span>
 	<span class="log-text"
-		><strong>{item.title}</strong>{#if item.detail}<span class="log-detail">
+		>{#if item.kind === 'person'}<span class="visually-hidden">New person: </span>{/if}<strong
+			>{item.title}</strong
+		>{#if item.detail}<span class="log-detail">
 				· {item.detail}</span
 			>{/if}</span
 	>
@@ -70,5 +72,15 @@
 		flex: none;
 		color: var(--color-subtle);
 		font-size: var(--font-size-xs);
+	}
+
+	/* The icon says it to everyone else. */
+	.visually-hidden {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
 	}
 </style>

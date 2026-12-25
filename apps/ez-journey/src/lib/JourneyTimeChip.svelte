@@ -85,7 +85,7 @@
 	{#if open}
 		<FloatingMenu label="Set the time" role="dialog" align="start" onDismiss={() => void close()}>
 			<label class="time-field">
-				<span>Time</span>
+				<span>When?</span>
 				<input
 					bind:this={field}
 					type="time"
