@@ -117,8 +117,8 @@ export function buildLifeLog(
 				kind: 'person',
 				date: journeyDateKey(new Date(record.created_at)),
 				at: record.created_at,
-				title: 'New person',
-				detail: [contacts.get(record.id), howWeMet].filter(Boolean).join(' · '),
+				title: contacts.get(record.id) ?? '',
+				detail: howWeMet,
 				sourceId: record.id
 			});
 			continue;

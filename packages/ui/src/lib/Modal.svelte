@@ -2,6 +2,8 @@
 	import Icon from './Icon.svelte';
 
 	export let title: string;
+	/** For a dialog that shows what it is by itself: the title is only read out. */
+	export let titleHidden = false;
 	export let dismissible = true;
 	export let embedded = false;
 	export let onClose: () => void = () => {};
@@ -42,7 +44,7 @@
 				{/if}
 			</div>
 		{:else}
-			<h2 id={headingId}>{title}</h2>
+			<h2 id={headingId} class:hidden={titleHidden}>{title}</h2>
 		{/if}
 		<div class="modal-body">
 			<slot />
@@ -91,6 +93,19 @@
 	h2 {
 		font-size: var(--font-size-xl);
 		font-weight: var(--font-weight-normal);
+	}
+
+	h2.hidden {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
+	}
+
+	h2.hidden + .modal-body {
+		margin-top: 0;
 	}
 
 	.modal-body {

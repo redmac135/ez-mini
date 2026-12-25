@@ -7,10 +7,13 @@
 	let {
 		entry,
 		today,
+		titled = false,
 		onOpen = () => {}
 	}: {
 		entry: JourneyEntry;
 		today: Date;
+		/** Under an "On this day" heading, which it then doesn't repeat. */
+		titled?: boolean;
 		onOpen?: (entry: JourneyEntry, source: HTMLElement) => void;
 	} = $props();
 
@@ -32,7 +35,7 @@
 		>{/if}
 	<span class="memory-text">
 		<span class="memory-when"
-			>On this day · {years === 1 ? '1 year ago' : `${years} years ago`}</span
+			>{titled ? '' : 'On this day · '}{years === 1 ? '1 year ago' : `${years} years ago`}</span
 		>
 		<span class="memory-line">{line}</span>
 	</span>

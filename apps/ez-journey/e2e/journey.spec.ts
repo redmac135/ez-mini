@@ -13,7 +13,7 @@ test.use({ baseURL: 'http://127.0.0.1:1353' });
  * (it sets the theme on start) and for its entries store, which some tests write to directly.
  */
 async function waitForJourney(page: Page) {
-	await expect(page.getByRole('button', { name: 'Add', exact: true })).toBeVisible();
+	await expect(page.locator('.add-button')).toBeVisible();
 	await expect(page.locator('body')).toHaveAttribute('data-theme', /^(light|dark)$/);
 	await expect
 		.poll(() =>
@@ -24,31 +24,38 @@ async function waitForJourney(page: Page) {
 		.toBe(true);
 }
 
-/** Writes signed-out entries straight into the app's store; reload to see them. */
-async function putEntries(page: Page, entries: { id: string; text: string; createdAt: string }[]) {
-	await page.evaluate(async (entries) => {
-		const db = await new Promise<IDBDatabase>((resolve, reject) => {
-			const request = indexedDB.open('journey', 3);
-			request.onsuccess = () => resolve(request.result);
-			request.onerror = () => reject(request.error);
-		});
-		const tx = db.transaction('entries', 'readwrite');
-		for (const entry of entries) {
-			tx.objectStore('entries').put({
-				...entry,
-				userId: 'anonymous',
-				updatedAt: entry.createdAt,
-				deletedAt: null,
-				lastSyncedAt: null,
-				lastRemoteChangeAt: null
+/** Writes entries straight into the app's store, signed out by default; reload to see them. */
+async function putEntries(
+	page: Page,
+	entries: { id: string; text: string; createdAt: string }[],
+	userId = 'anonymous'
+) {
+	await page.evaluate(
+		async ({ entries, userId }) => {
+			const db = await new Promise<IDBDatabase>((resolve, reject) => {
+				const request = indexedDB.open('journey', 3);
+				request.onsuccess = () => resolve(request.result);
+				request.onerror = () => reject(request.error);
 			});
-		}
-		await new Promise<void>((resolve, reject) => {
-			tx.oncomplete = () => resolve();
-			tx.onerror = () => reject(tx.error);
-		});
-		db.close();
-	}, entries);
+			const tx = db.transaction('entries', 'readwrite');
+			for (const entry of entries) {
+				tx.objectStore('entries').put({
+					...entry,
+					userId,
+					updatedAt: entry.createdAt,
+					deletedAt: null,
+					lastSyncedAt: null,
+					lastRemoteChangeAt: null
+				});
+			}
+			await new Promise<void>((resolve, reject) => {
+				tx.oncomplete = () => resolve();
+				tx.onerror = () => reject(tx.error);
+			});
+			db.close();
+		},
+		{ entries, userId }
+	);
 }
 
 async function startWithAnonymousEntry(page: import('playwright/test').Page) {
@@ -96,7 +103,7 @@ async function startWithAnonymousEntry(page: import('playwright/test').Page) {
 	authenticated = true;
 	await page.reload();
 	await waitForJourney(page);
-	await expect(page.getByRole('dialog')).toContainText('Add local entries to this account?');
+	await expect(page.getByRole('dialog')).toContainText('Add local entries?');
 	return { uploadedEntries };
 }
 
@@ -550,8 +557,10 @@ test('Photo opens the picker with no camera-only capture, then saves a captioned
 	const chooser = await chooserPromise;
 	expect(await chooser.element().getAttribute('capture')).toBeNull();
 	await chooser.setFiles({ name: 'dot.png', mimeType: 'image/png', buffer: PNG });
+	// Named for screen readers; the photo says the rest.
 	const dialog = page.getByRole('dialog', { name: 'New photo' });
 	await expect(dialog).toBeVisible();
+	await expect(dialog.getByRole('heading', { name: 'New photo' })).toHaveClass(/hidden/);
 	await expect(dialog.getByRole('button', { name: /^For Today/ })).toBeVisible();
 	// The placeholder says what the box is for; nothing else on the window repeats it.
 	await expect(dialog.getByText('Caption', { exact: true })).toHaveCount(0);
@@ -744,7 +753,7 @@ test('choosing to add anonymous entries claims and syncs them to the signed-in a
 	page
 }) => {
 	const { uploadedEntries } = await startWithAnonymousEntry(page);
-	await page.getByRole('button', { name: 'Yes, add entries' }).click();
+	await page.getByRole('dialog').getByRole('button', { name: 'Add', exact: true }).click();
 	await expect(page.getByRole('button', { name: /open journal entry/i })).toContainText(
 		'Saved before signing in'
 	);
@@ -1220,9 +1229,74 @@ test('the app menu opens Settings, where the timeline sources live', async ({ pa
 	await page.getByRole('menuitem', { name: 'Settings' }).click();
 	const settings = page.getByRole('dialog', { name: 'Settings' });
 	await expect(settings).toBeVisible();
+	// Signed out there is nothing from connect or repeat to pick.
+	await expect(settings.getByRole('switch')).toHaveCount(1);
+	await expect(settings.getByRole('switch', { name: 'Automatically set location' })).toBeVisible();
+	await expect(settings).toContainText('Sign in for connect and repeat integration');
+	await expect(settings.getByRole('heading', { level: 3 })).toHaveCount(0);
+});
+
+test('signed in, a new person shows by name, and Settings has what connect and repeat bring', async ({
+	page
+}) => {
+	const user = {
+		sessionId: 'session-a',
+		userId: 'user-a',
+		email: 'journey@example.com',
+		username: 'journey-user',
+		createdAt: 1,
+		lastUsedAt: 1,
+		active: true
+	};
+	const now = new Date();
+	const lastYear = new Date(now);
+	lastYear.setFullYear(now.getFullYear() - 1);
+	const contact = {
+		id: 'c1',
+		kind: 'contact',
+		data: { firstName: 'Sam', lastName: 'Rivera', howWeMet: 'Climbing gym' },
+		created_at: now.toISOString(),
+		deleted_at: null
+	};
+	const answers: [string, unknown][] = [
+		['/auth/session', { activeSession: user, sessions: [user] }],
+		['/journey/entries', { entries: [], nextCursor: null }],
+		['/repeat/habits', [{ id: 'gym', title: 'Gym', archived_at: null, deleted_at: null }]],
+		['/repeat/completions', []],
+		['/connect/records', { records: [contact], nextCursor: null }]
+	];
+	await page.route('**/v1/**', async (route) => {
+		const { pathname } = new URL(route.request().url());
+		if (route.request().method() === 'POST') {
+			await route.fulfill({ json: route.request().postDataJSON() ?? {} });
+			return;
+		}
+		await route.fulfill({ json: answers.find(([end]) => pathname.endsWith(end))?.[1] ?? {} });
+	});
+	await putEntries(
+		page,
+		[{ id: 'memory', text: 'First snow', createdAt: lastYear.toISOString() }],
+		'user-a'
+	);
+	await page.setViewportSize({ width: 1400, height: 800 });
+	await page.reload();
+	await waitForJourney(page);
+
+	const row = page.locator('.log-row[data-log-kind="person"]');
+	await expect(row.locator('strong')).toHaveText('Sam Rivera');
+	await expect(row.locator('.log-detail')).toHaveText('· Climbing gym');
+	// Read out, it still says why the name is there.
+	await expect(row).toContainText('New person: Sam Rivera');
+
+	const today = page.getByRole('region', { name: 'Today at a glance' });
+	await expect(today.getByText('On this day')).toHaveCount(1);
+	await expect(today.locator('.memory-when')).toHaveText('1 year ago');
+
+	await openSettings(page);
+	const settings = page.getByRole('dialog', { name: 'Settings' });
 	await expect(settings.getByRole('switch', { name: 'Meetups' })).toBeChecked();
-	await expect(settings).not.toContainText('Pick what shows on your timeline');
-	await expect(settings).not.toContainText('Turning one off only hides it here');
+	await expect(settings.getByRole('switch', { name: 'Gym' })).toBeChecked();
+	await expect(settings).not.toContainText('Sign in');
 });
 
 for (const scheme of ['light', 'dark'] as const) {
@@ -1674,9 +1748,7 @@ test('a time, a day and a place are set apart, and the timeline sorts by the tim
 	const cards = day.locator('.entry-card');
 	await expect(cards).toHaveCount(2);
 	await expect(cards.nth(0)).toContainText('Breakfast');
-	await expect(cards.nth(0).locator('time')).toHaveText(
-		/^9:15\sAM · written \w+ \d+ · Harbourfront$/
-	);
+	await expect(cards.nth(0).locator('time')).toHaveText(/^9:15\sAM · Harbourfront$/);
 	await expect(cards.nth(1)).toContainText('Morning run');
 });
 
@@ -1728,7 +1800,7 @@ test('a quick photo starts with the time its camera recorded, or now when it rec
 	await dialog.getByRole('button', { name: 'Save' }).click();
 	await expect(dialog).toHaveCount(0);
 	const card = page.locator('.day-group[data-date="2026-10-18"] .entry-card');
-	await expect(card.locator('time')).toHaveText(/^8:42\sAM · written Oct 20$/);
+	await expect(card.locator('time')).toHaveText(/^8:42\sAM$/);
 });
 
 for (const scheme of ['light', 'dark'] as const) {
@@ -1746,6 +1818,23 @@ for (const scheme of ['light', 'dark'] as const) {
 		await expect(picker).toHaveClass(/floating-menu/);
 		await expect(picker).toBeInViewport({ ratio: 1 });
 		await expectReadableText(page, 'time picker');
+		// No title: the field sits evenly in the menu, and Done ends where the field does.
+		await expect(picker).toHaveText('Done');
+		const edges = await picker.evaluate((menu) => {
+			const outer = menu.getBoundingClientRect();
+			const field = menu.querySelector('input')!.getBoundingClientRect();
+			const done = document.createRange();
+			done.selectNodeContents(menu.querySelector('button')!);
+			return {
+				top: field.top - outer.top,
+				left: field.left - outer.left,
+				right: outer.right - field.right,
+				doneRight: outer.right - done.getBoundingClientRect().right
+			};
+		});
+		expect(edges.left).toBeCloseTo(edges.top, 0);
+		expect(edges.right).toBeCloseTo(edges.top, 0);
+		expect(edges.doneRight).toBeCloseTo(edges.right, 0);
 		await picker.getByLabel('Time').fill('15:30');
 		await picker.getByRole('button', { name: 'Done' }).click();
 		await expect(page.getByRole('button', { name: 'Remove time' })).toBeInViewport({ ratio: 1 });

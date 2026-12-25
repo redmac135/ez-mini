@@ -79,7 +79,8 @@ test('each kind becomes its own row', () => {
 	assert.equal(byId.get('meetup:i-meet')?.detail, 'Café Tati');
 	assert.equal(byId.get('checkin:i-check')?.title, 'Checked in with Maya Okafor');
 	assert.equal(byId.get('checkin:i-check')?.detail, 'on WhatsApp · Lisbon plans');
-	assert.equal(byId.get('person:c-dan')?.detail, 'Daniel Kim · Brunch with Priya');
+	assert.equal(byId.get('person:c-dan')?.title, 'Daniel Kim');
+	assert.equal(byId.get('person:c-dan')?.detail, 'Brunch with Priya');
 	assert.equal(byId.get('person:c-dan')?.date, '2026-12-20');
 });
 

@@ -91,7 +91,7 @@
 	}
 </script>
 
-<Modal title="New photo" onClose={onCancel}>
+<Modal title="New photo" titleHidden onClose={onCancel}>
 	<form
 		class="quick-photo"
 		onsubmit={(event) => {
