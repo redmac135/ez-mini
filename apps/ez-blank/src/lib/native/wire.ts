@@ -27,9 +27,10 @@ export function encodeMessage(head: unknown, blobs: readonly Uint8Array[] = []):
 
 export function decodeMessage<T>(buffer: ArrayBuffer): Message<T> {
 	const length = new DataView(buffer).getUint32(0, true);
-	const [head, sizes] = JSON.parse(
-		new TextDecoder().decode(new Uint8Array(buffer, 4, length))
-	) as [T, number[]];
+	const [head, sizes] = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, length))) as [
+		T,
+		number[]
+	];
 	let offset = 4 + length;
 	const blobs = sizes.map((size) => {
 		// A copy, so keeping one update doesn't keep the whole message.

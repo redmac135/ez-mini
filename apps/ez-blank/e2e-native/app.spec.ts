@@ -33,12 +33,16 @@ test('a saved note outlives the app being killed and its web view files being lo
 	let app = await start(NOTHING);
 	await editorOf(app.page).pressSequentially('Still here');
 	await expect
-		.poll(() => readFile(join(dataDirectory, 'blank.db-wal')).then((log) => log.includes('Still here')))
+		.poll(() =>
+			readFile(join(dataDirectory, 'blank.db-wal')).then((log) => log.includes('Still here'))
+		)
 		.toBe(true);
 	await app.kill();
 	expect(await readdir(dataDirectory)).toContain('web-view');
 	const elsewhere = `${dataDirectory}-moved`;
-	expect(spawnSync('cmd', ['/c', 'move', join(dataDirectory, 'web-view'), elsewhere]).status).toBe(0);
+	expect(spawnSync('cmd', ['/c', 'move', join(dataDirectory, 'web-view'), elsewhere]).status).toBe(
+		0
+	);
 
 	app = await start(NOTHING);
 	await expect(editorOf(app.page)).toHaveText('Still here');
@@ -65,7 +69,9 @@ test('the next start is in the chosen theme from its first paint', async ({ star
 	await app.close();
 
 	app = await start(NOTHING);
-	expect(await app.page.evaluate(() => Reflect.get(window, '__BLANK_THEME__') as string)).toBe('dark');
+	expect(await app.page.evaluate(() => Reflect.get(window, '__BLANK_THEME__') as string)).toBe(
+		'dark'
+	);
 	await expect(app.page.locator('body')).toHaveAttribute('data-theme', 'dark');
 	expect(await app.page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe(
 		'rgb(18, 19, 20)'
@@ -142,7 +148,11 @@ test('signing in with an emailed code syncs both ways, and lasts', async ({
 test('the page can reach nothing but the app itself and its own commands', async ({ start }) => {
 	const { page } = await start(NOTHING);
 	const blocked = await page.evaluate(async () => {
-		const attempt = (work: () => Promise<unknown>) => work().then(() => 'allowed', () => 'refused');
+		const attempt = (work: () => Promise<unknown>) =>
+			work().then(
+				() => 'allowed',
+				() => 'refused'
+			);
 		const invoke = (window as unknown as { __TAURI_INTERNALS__: { invoke: typeof fetch } })
 			.__TAURI_INTERNALS__.invoke as unknown as (name: string, args?: object) => Promise<unknown>;
 		return {

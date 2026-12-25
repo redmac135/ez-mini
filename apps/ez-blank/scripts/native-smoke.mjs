@@ -109,7 +109,7 @@ try {
 	const id = element['element-6066-11e4-a52e-4f735466cecf'];
 	await request(session + '/element/' + id + '/click', 'POST', {});
 	await request(session + '/element/' + id + '/value', 'POST', { text: sample });
-	await retry(storedText, 'the note in the app\'s file', sample);
+	await retry(storedText, "the note in the app's file", sample);
 	await request(session + '/refresh', 'POST', {});
 	await showsNote('after the page reloads');
 	// Automation gives the web view empty storage at each start, so this note can only have

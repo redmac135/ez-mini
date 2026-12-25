@@ -91,7 +91,12 @@ test('the store sends one operation at a time, and a failed one does not hold up
 		if (key === 'b') throw new Error('disk full');
 		return { head: null as never, blobs: [] };
 	});
-	const results = await Promise.allSettled(['a', 'b', 'c'].map((key) => store.putSetting('s', key, 1)));
+	const results = await Promise.allSettled(
+		['a', 'b', 'c'].map((key) => store.putSetting('s', key, 1))
+	);
 	assert.deepEqual(order, ['a', 'b', 'c']);
-	assert.deepEqual(results.map(({ status }) => status), ['fulfilled', 'rejected', 'fulfilled']);
+	assert.deepEqual(
+		results.map(({ status }) => status),
+		['fulfilled', 'rejected', 'fulfilled']
+	);
 });

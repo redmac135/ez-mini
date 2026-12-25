@@ -6,10 +6,7 @@ import type { LocalStore, PageMeta } from '../../src/lib/blank/local-store';
  * (tests/store-contract.test.ts), and in the installed app's own web view on IndexedDB and on
  * the app's SQLite file (e2e-native/store.spec.ts). Each case has scopes of its own.
  */
-export const storeContract: Record<
-	string,
-	(store: LocalStore, scope: string) => Promise<void>
-> = {
+export const storeContract: Record<string, (store: LocalStore, scope: string) => Promise<void>> = {
 	async 'a page and its edits come back as they were stored, in order'(store, scope) {
 		const id = 'page';
 		const edits = typed('Hello', ' offline', ' world 🌍');
@@ -19,12 +16,18 @@ export const storeContract: Record<
 		await store.addLocalUpdate(scope, 'bytes', every, meta(scope, 'bytes'));
 
 		const page = (await store.loadPage(scope, id))!;
-		same(page.updates.map(({ pending }) => pending), [true, true, true]);
+		same(
+			page.updates.map(({ pending }) => pending),
+			[true, true, true]
+		);
 		same(read(page.updates.map(({ update }) => update)), 'Hello offline world 🌍');
 		same(new Set(page.updates.map(({ key }) => key)).size, 3);
 		const all = await store.loadScope(scope);
 		same(all.map((entry) => entry.meta.id).sort(), ['bytes', id]);
-		same(all.find((entry) => entry.meta.id === id), page);
+		same(
+			all.find((entry) => entry.meta.id === id),
+			page
+		);
 		same([...all.find((entry) => entry.meta.id === 'bytes')!.updates[0]!.update], [...every]);
 		same(await store.loadPage(scope, 'none'), null);
 		same(await store.loadScope(`${scope}-other`), []);
@@ -41,7 +44,10 @@ export const storeContract: Record<
 		same(await store.listPages(scope), [after]);
 	},
 
-	async 'a late edit never brings back a page that is gone, or changes one it may not'(store, scope) {
+	async 'a late edit never brings back a page that is gone, or changes one it may not'(
+		store,
+		scope
+	) {
 		same(await store.addLocalUpdate(scope, 'none', edit()), false);
 		same(await store.getMeta(scope, 'none'), null);
 
@@ -61,7 +67,10 @@ export const storeContract: Record<
 		same((await store.readPending(scope, 'removed')).keys, []);
 	},
 
-	async 'updates from the server are stored once, and the position only moves forward'(store, scope) {
+	async 'updates from the server are stored once, and the position only moves forward'(
+		store,
+		scope
+	) {
 		same(await store.addRemoteUpdates(scope, 'page', [edit()], '1'), 'gone');
 		await store.putMeta(meta(scope, 'page'));
 		const at = (afterSeq: string, head: string) =>
@@ -75,7 +84,10 @@ export const storeContract: Record<
 		const stored = (await store.loadPage(scope, 'page'))!;
 		same(stored.meta.serverSeq, big);
 		same(stored.meta.remote, true);
-		same(stored.updates.map(({ pending }) => pending), [false, false, false]);
+		same(
+			stored.updates.map(({ pending }) => pending),
+			[false, false, false]
+		);
 
 		await store.addRemoteUpdates(scope, 'page', [], '1', {
 			patch: { access: 'edit', updatedAt: '2020-01-01T00:00:00.000Z' }
@@ -176,7 +188,10 @@ export const storeContract: Record<
 			[moved.meta.scope, moved.meta.access, moved.meta.remote, moved.meta.serverSeq],
 			[account, 'owner', false, '0']
 		);
-		same(moved.updates.map(({ pending }) => pending), [true]);
+		same(
+			moved.updates.map(({ pending }) => pending),
+			[true]
+		);
 		same([...moved.updates[0]!.update], [...edit('mine')]);
 		same(await store.pendingPageIds(scope), []);
 		same(await store.pendingPageIds(account), ['page']);

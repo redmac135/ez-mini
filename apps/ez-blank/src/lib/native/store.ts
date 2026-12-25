@@ -26,7 +26,9 @@ interface PageRow {
  * The installed app's page store: a SQLite file the app owns (src-tauri/src/store.rs), so pages
  * don't depend on the web view's storage. Each operation is one transaction there.
  */
-export function createNativeStore(send: Send = (operation, blobs) => call('store', operation, blobs)): LocalStore {
+export function createNativeStore(
+	send: Send = (operation, blobs) => call('store', operation, blobs)
+): LocalStore {
 	// One at a time and in order, as IndexedDB runs transactions on the same records.
 	let last: Promise<unknown> = Promise.resolve();
 	const run: Send = <T>(operation: unknown, blobs?: readonly Uint8Array[]) => {
@@ -65,8 +67,7 @@ export function createNativeStore(send: Send = (operation, blobs) => call('store
 			),
 		putMeta: (meta) => ask({ op: 'putMeta', meta }),
 		putLinkMeta: (meta) => ask({ op: 'putLinkMeta', meta }),
-		updateMeta: (scope, id, patch) =>
-			ask({ op: 'updateMeta', scope, id, patch: toPatch(patch) }),
+		updateMeta: (scope, id, patch) => ask({ op: 'updateMeta', scope, id, patch: toPatch(patch) }),
 		removePage: (scope, id) => ask({ op: 'removePage', scope, id }),
 		resetPage: (scope, id, patch) => ask({ op: 'resetPage', scope, id, patch: toPatch(patch) }),
 		pendingPageIds: (scope) => ask({ op: 'pendingPageIds', scope }),
@@ -88,7 +89,10 @@ export function createNativeStore(send: Send = (operation, blobs) => call('store
 					op: 'replaceUpdates',
 					scope,
 					id,
-					merged: merged.map((group) => ({ keys: group.map(({ key }) => key), pending: group[0]!.pending }))
+					merged: merged.map((group) => ({
+						keys: group.map(({ key }) => key),
+						pending: group[0]!.pending
+					}))
 				},
 				merged.map((group: StoredUpdate[]) => Y.mergeUpdates(group.map(({ update }) => update)))
 			);
