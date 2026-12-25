@@ -265,6 +265,32 @@ test('after a failed read a shared link still opens read-only and nothing is wri
 	expect(await readStored(page)).toEqual(stored);
 });
 
+test('a page left alone does nothing: no timer keeps running and nothing is drawn', async ({
+	page
+}) => {
+	await page.addInitScript(() => {
+		const counts = window as unknown as { scheduled: number };
+		counts.scheduled = 0;
+		for (const name of ['setTimeout', 'setInterval', 'requestAnimationFrame'] as const) {
+			const schedule = window[name] as (...args: unknown[]) => number;
+			(window as unknown as Record<string, unknown>)[name] = (...args: unknown[]) => {
+				counts.scheduled += 1;
+				return schedule.apply(window, args);
+			};
+		}
+	});
+	await page.reload();
+	await savePage(page, 'Left alone');
+	const scheduled = () =>
+		page.evaluate(() => (window as unknown as { scheduled: number }).scheduled);
+	// What typing set off (saving, the picture of the page, the sidebar) ends by itself.
+	await expect(async () => {
+		const before = await scheduled();
+		await page.waitForTimeout(1500);
+		expect(await scheduled()).toBe(before);
+	}).toPass({ timeout: 15_000 });
+});
+
 async function savePage(page: Page, content: string) {
 	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
 	await expect(editor).toBeVisible();
