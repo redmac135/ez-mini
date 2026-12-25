@@ -1,5 +1,6 @@
 import { getListMetadata, normalizeOrderedListNumbers, type ListContext } from './lists';
 import { QUOTE } from './parser';
+import { moveInTable } from './tables';
 import {
 	deleteBackward,
 	deleteForward,
@@ -20,6 +21,9 @@ export function applyTabKey(
 	shiftKey: boolean,
 	context?: ListContext
 ): TextChange {
+	const inTable = moveInTable(text, selection, shiftKey ? 'previous' : 'next', context);
+	if (inTable) return inTable;
+
 	if (selection.start !== selection.end) {
 		return applyTabToSelection(text, selection, shiftKey, context);
 	}
@@ -32,6 +36,9 @@ export function applyEnterKey(
 	selection: SelectionRange,
 	context?: ListContext
 ): TextChange {
+	const inTable = moveInTable(text, selection, 'down', context);
+	if (inTable) return inTable;
+
 	const { start, end } = selection;
 	const { lineStart, lineEnd } = getCurrentLineBounds(text, start);
 	const lineText = text.slice(lineStart, lineEnd);

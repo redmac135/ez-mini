@@ -163,3 +163,25 @@ test('text that looks like HTML, or a link that runs a script, stays text', asyn
 	await expect(rendered(page)).toHaveText(text);
 	await expect(rendered(page).locator('img, a')).toHaveCount(0);
 });
+
+test('a table typed under a quote is a table in the rendered view', async ({ page }) => {
+	await editorOf(page).click();
+	await page.keyboard.type('> note');
+	await page.keyboard.press('Enter');
+	await page.keyboard.press('Enter');
+	await page.keyboard.type('| Item | Price |');
+	await page.keyboard.press('Enter');
+	await page.keyboard.type('`a|b`');
+	await page.keyboard.press('Tab');
+	await page.keyboard.type('two');
+	await page.keyboard.press('Enter');
+	await page.keyboard.press('Enter');
+	await page.keyboard.type('after');
+	await page.keyboard.press('Control+e');
+
+	const view = rendered(page);
+	await expect(view.locator('blockquote')).toHaveText('note');
+	await expect(view.locator('th')).toHaveText(['Item', 'Price']);
+	await expect(view.locator('td')).toHaveText(['a|b', 'two']);
+	await expect(view).toContainText('after');
+});
