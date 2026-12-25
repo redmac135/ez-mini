@@ -4,6 +4,8 @@ SvelteKit app for a minimal local-first writing surface with sync through `@ez/a
 
 Open page search with the magnifying-glass button in the Pages drawer or with Ctrl+K / Cmd+K. Search matches page titles and content, with title matches first and more recently updated pages first within each group. Matched text is underlined; each result previews the first matching content line with one line of context above and below, or the first content line when only the title matched.
 
+A page has two views. The book button in the top bar, or Ctrl+E / Cmd+E, opens the rendered view, for reading: headings, quotes, code, tables, links and photos are drawn and their marks hidden, and lists look as they do in the editor. The pencil button, or the same keys, goes back to the source view, the editor with the text as it was typed. Pages open in the view last used on the device; an empty page opens in the source view. Vim's row numbers show only in the source view.
+
 Press Ctrl+S / Cmd+S to sync now; a notice always appears, including when everything is already synced, when signed out or offline. Press Ctrl+P / Cmd+P to open the PDF export dialog.
 
 Select the **Export PDF** toolbar icon, between the word count and the editor settings menu, to open the **Export PDF** dialog. Choose **Formatted** or **Markdown** source output, then select **Save as PDF** to download the PDF directly. See [PDF export details](PDF_EXPORT.md) for supported content and known limitations.

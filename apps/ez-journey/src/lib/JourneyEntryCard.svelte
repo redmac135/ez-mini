@@ -1,7 +1,10 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
+	import { Rendered } from '@ez/editor';
 	import { splitPhotoText } from '@ez/media';
 	import JourneyPhoto from './JourneyPhoto.svelte';
 	import type { JourneyEntry } from './journey';
+	import { cutHeight } from './journey/entry-cut';
 
 	let {
 		entry,
@@ -34,6 +37,25 @@
 		}
 		return result;
 	});
+
+	let whole: HTMLElement;
+	/** How much of a long entry shows, or null for all of it. */
+	let shownHeight = $state<number | null>(null);
+
+	// Photos arrive late and the window changes, so the entry is measured whenever it changes size.
+	onMount(() => {
+		const observer = new ResizeObserver(() => {
+			const { top, height } = whole.getBoundingClientRect();
+			const boxes = (selector: string) =>
+				[...whole.querySelectorAll(selector)].map((element) => {
+					const box = element.getBoundingClientRect();
+					return { top: box.top - top, bottom: box.bottom - top };
+				});
+			shownHeight = cutHeight(height, boxes('[data-photo-id]'), boxes('[data-line]:not(.blank)'));
+		});
+		observer.observe(whole);
+		return () => observer.disconnect();
+	});
 </script>
 
 <button
@@ -45,20 +67,32 @@
 	onclick={() => onOpen(entry, source)}
 >
 	{#if meta}<time class="entry-time" datetime={entry.createdAt}>{meta}</time>{/if}
-	{#each blocks as block, index (index)}
-		{#if block.type === 'text'}
-			<span class="entry-text">{block.text}</span>
-		{:else}
-			<span class="entry-photos" style={`--columns: ${Math.min(block.photos.length, 3)}`}>
-				{#each block.photos as photo (photo.id)}
-					<JourneyPhoto id={photo.id} caption={photo.caption} square={block.photos.length > 1} />
-				{/each}
-			</span>
-			{#if block.photos.length === 1 && block.photos[0].caption}
-				<span class="entry-caption">{block.photos[0].caption}</span>
-			{/if}
-		{/if}
-	{/each}
+	<div
+		class="entry-body"
+		class:cut={shownHeight !== null}
+		style:max-height={shownHeight === null ? null : `${shownHeight}px`}
+	>
+		<div class="entry-whole" bind:this={whole}>
+			{#each blocks as block, index (index)}
+				{#if block.type === 'text'}
+					<Rendered text={block.text} links={false} />
+				{:else}
+					<span class="entry-photos" style={`--columns: ${Math.min(block.photos.length, 3)}`}>
+						{#each block.photos as photo (photo.id)}
+							<JourneyPhoto
+								id={photo.id}
+								caption={photo.caption}
+								square={block.photos.length > 1}
+							/>
+						{/each}
+					</span>
+					{#if block.photos.length === 1 && block.photos[0].caption}
+						<span class="entry-caption">{block.photos[0].caption}</span>
+					{/if}
+				{/if}
+			{/each}
+		</div>
+	</div>
 </button>
 
 <style>
@@ -99,9 +133,16 @@
 		line-height: 1.3;
 	}
 
-	.entry-text {
-		white-space: pre-wrap;
-		line-height: 1.7;
+	.entry-body.cut {
+		overflow: hidden;
+		-webkit-mask-image: linear-gradient(#000 calc(100% - 6rem), transparent);
+		mask-image: linear-gradient(#000 calc(100% - 6rem), transparent);
+	}
+
+	.entry-whole {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
 	}
 
 	.entry-photos {

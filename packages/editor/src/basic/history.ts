@@ -37,10 +37,12 @@ export class EditorHistory {
 	}
 
 	undo() {
+		const currentState = this.getState();
+		// A key that only moved the caret, such as Tab in a table, is not a step to undo.
+		while (this.undoStack.at(-1)?.text === currentState.text) this.undoStack.pop();
 		if (this.undoStack.length === 0) return;
 
 		this.isApplyingHistory = true;
-		const currentState = this.getState();
 		this.redoStack.push(currentState);
 
 		const prevState = this.undoStack.pop()!;

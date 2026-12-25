@@ -42,6 +42,24 @@ export function restoreTextOffset(
 	selection.addRange(range);
 }
 
+/**
+ * Scrolls a text offset into view as the browser would, through a marker put there for a moment.
+ * The caret has no element of its own, and its line can be taller than the screen. Loses the
+ * selection.
+ */
+export function scrollToOffset(editor: HTMLDivElement, doc: LiveDocument, offset: number) {
+	const range = createTextRange(editor, doc, offset, offset);
+	if (!range) return;
+	const marker = document.createElement('span');
+	// A row high and a pixel wide: browsers scroll to an empty inline element's top edge only.
+	marker.style.cssText =
+		'display: inline-block; width: 1px; height: 1em; vertical-align: text-bottom';
+	range.insertNode(marker);
+	marker.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+	marker.remove();
+	doc.at(offset).line.element?.normalize();
+}
+
 /** A DOM range over text offsets in the editor, or null when the text is not rendered. */
 export function createTextRange(
 	editor: HTMLDivElement,
@@ -69,7 +87,8 @@ export function getLineElementAt(doc: LiveDocument, offset: number): HTMLElement
 
 /** The text the browser shows, line by line. For re-reading the page after a native edit. */
 export function extractText(editor: HTMLDivElement): string {
-	const lines = Array.from(editor.querySelectorAll<HTMLElement>('.line'));
+	// A browser can leave text of its own between the lines.
+	const lines = Array.from(editor.childNodes).filter((node) => node.nodeName !== 'BR');
 	return lines.map((line) => line.textContent ?? '').join('\n');
 }
 

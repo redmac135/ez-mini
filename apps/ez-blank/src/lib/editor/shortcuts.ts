@@ -5,12 +5,20 @@
  * Alt-modified chords belong to the browser or the system.
  */
 
-export type AppShortcut = 'sync' | 'export-pdf' | 'search' | 'toggle-pages' | 'new-page';
+export type AppShortcut =
+	| 'sync'
+	| 'export-pdf'
+	| 'search'
+	| 'toggle-pages'
+	| 'new-page'
+	| 'switch-view';
 
 const SHORTCUTS: ReadonlyArray<[chord: string, action: AppShortcut]> = [
 	['Mod+K', 'search'],
 	['Mod+\\', 'toggle-pages'],
 	['Mod+Shift+N', 'new-page'],
+	// As in Obsidian.
+	['Mod+E', 'switch-view'],
 	['Mod+S', 'sync'],
 	// Ctrl+Shift+S was the sync chord before plain Ctrl+S, and still syncs.
 	['Mod+Shift+S', 'sync'],

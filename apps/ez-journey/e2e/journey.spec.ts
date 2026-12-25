@@ -636,6 +636,37 @@ test('the photo button sits in the top bar, and leaves the caret in the writing'
 	await expect(editor.locator('img')).toHaveCount(1);
 });
 
+for (const viewport of [
+	{ width: 1280, height: 720 },
+	{ width: 390, height: 700 }
+]) {
+	test(`the entry follows the caret while typing at ${viewport.width}px`, async ({ page }) => {
+		await page.setViewportSize(viewport);
+		const editor = await openNewEntry(page);
+		await editor.click();
+		const spareRoom = () =>
+			page.evaluate(() => {
+				const { focusNode } = getSelection()!;
+				const line = (focusNode instanceof Element ? focusNode : focusNode!.parentElement!).closest(
+					'.line'
+				)!;
+				const scroller = document.querySelector('.entry-scroll')!;
+				return scroller.getBoundingClientRect().bottom - line.getBoundingClientRect().bottom;
+			});
+		for (let line = 0; line < 30; line += 1) {
+			await page.keyboard.type(`line ${line}`);
+			await page.keyboard.press('Enter');
+			await expect.poll(spareRoom, { timeout: 2000 }).toBeGreaterThanOrEqual(0);
+		}
+		for (let part = 0; part < 8; part += 1) {
+			await page.keyboard.type('several words that wrap on to the next row of this line ');
+			await expect.poll(spareRoom, { timeout: 2000 }).toBeGreaterThanOrEqual(0);
+		}
+		// Only the entry scrolls, not the timeline behind it.
+		expect(await page.evaluate(() => window.scrollY)).toBe(0);
+	});
+}
+
 test.describe('on a phone', () => {
 	test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
 
@@ -1993,4 +2024,80 @@ test.describe('entry details', () => {
 			await expectReadableText(page, 'entry details');
 		});
 	}
+});
+
+// Intent: minimized entries are read, not edited, so Markdown's marks are hidden there; opened, an
+// entry has blank's two views.
+test.describe('rendered entries', () => {
+	const LONG = [
+		'# A long day',
+		'',
+		'## Morning',
+		'',
+		'*early*, and **cold**',
+		'',
+		'> bring gloves',
+		...Array.from({ length: 30 }, (_, n) => `line ${n}`)
+	].join('\n');
+
+	async function openWith(page: Page, text: string) {
+		await putEntries(page, [{ id: 'entry-1', text, createdAt: new Date().toISOString() }]);
+		await page.reload();
+		await waitForJourney(page);
+		const card = page.locator('.entry-card');
+		await expect(card).toBeVisible();
+		return card;
+	}
+
+	test('a minimized entry hides its marks, and a long one fades out', async ({ page }) => {
+		const card = await openWith(page, LONG);
+		await expect(card.locator('h1')).toHaveText('A long day');
+		await expect(card.locator('h2')).toHaveText('Morning');
+		await expect(card.locator('em')).toHaveText('early');
+		await expect(card.locator('blockquote')).toHaveText('bring gloves');
+		await expect(card).not.toContainText(/[#*>]/);
+		await expect(card.locator('.entry-body')).toHaveClass(/\bcut\b/);
+		expect((await card.boundingBox())!.height).toBeLessThan(440);
+	});
+
+	test('a short one shows whole', async ({ page }) => {
+		const card = await openWith(page, 'one\ntwo\nthree');
+		await expect(card).toContainText('three');
+		await expect(card.locator('.entry-body')).not.toHaveClass(/\bcut\b/);
+	});
+
+	test('a cut that falls in empty lines still ends on words', async ({ page }) => {
+		const card = await openWith(page, `${'line\n'.repeat(10)}last${'\n'.repeat(8)}more\n\nend`);
+		await expect(card.locator('.entry-body')).toHaveClass(/\bcut\b/);
+		const bottoms = await card.evaluate((element) => {
+			const last = [...element.querySelectorAll('.row')].find((row) => row.textContent === 'last')!;
+			const body = element.querySelector('.entry-body')!;
+			return [last, body].map((part) => part.getBoundingClientRect().bottom);
+		});
+		expect(bottoms[0]).toBeCloseTo(bottoms[1], 0);
+	});
+
+	test('an open entry switches views with its button and Ctrl+E', async ({ page }) => {
+		const card = await openWith(page, '## Morning\n\nearly');
+		await card.click();
+		const screen = page.locator('.entry-editor');
+		const editor = screen.getByRole('textbox', { name: 'Markdown editor' });
+		await expect(editor).toBeVisible();
+		await screen.getByRole('button', { name: 'Rendered view' }).click();
+		await expect(screen.locator('.rendered h2')).toHaveText('Morning');
+		await expect(editor).toHaveCount(0);
+		await page.keyboard.press('Control+e');
+		await expect(editor).toBeFocused();
+		await expect(screen.locator('.rendered')).toHaveCount(0);
+
+		// The next entry opens the way the last one was read; a new one opens for writing.
+		await page.keyboard.press('Control+e');
+		await page.getByRole('button', { name: 'Close journal entry' }).click();
+		await expect(screen).toHaveCount(0);
+		await card.click();
+		await expect(screen.locator('.rendered h2')).toBeVisible();
+		await page.getByRole('button', { name: 'Close journal entry' }).click();
+		await expect(screen).toHaveCount(0);
+		await expect(await openNewEntry(page)).toBeVisible();
+	});
 });

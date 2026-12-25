@@ -53,14 +53,8 @@
 		for (let index = 0; index < keys; index += 1) {
 			caretAtEnd(editor);
 			started = performance.now();
-			editor.dispatchEvent(
-				new InputEvent('beforeinput', {
-					inputType: 'insertText',
-					data: 'y',
-					bubbles: true,
-					cancelable: true
-				})
-			);
+			// The browser's own edit, which is what typing is.
+			document.execCommand('insertText', false, 'y');
 			typing += performance.now() - started;
 			await nextFrame();
 			typingFrame += performance.now() - started;

@@ -7,6 +7,8 @@ import type {
 	ListBlock,
 	ListItemBlock,
 	ParagraphBlock,
+	QuoteBlock,
+	QuoteLine,
 	SourceRange,
 	TextNode,
 	WikiLinkNode
@@ -15,6 +17,7 @@ import type {
 export type LineKind =
 	| 'paragraph'
 	| 'heading'
+	| 'quote'
 	| 'unordered_list_item'
 	| 'ordered_list_item'
 	| 'code_fence'
@@ -50,7 +53,7 @@ interface RawLine {
 }
 
 interface LinePrefixInfo {
-	kind: 'paragraph' | 'heading' | 'unordered_list_item' | 'ordered_list_item' | 'code_fence';
+	kind: Exclude<LineKind, 'code_content'>;
 	listLevel: number;
 	listNumber: number;
 	headingLevel: number;
@@ -69,6 +72,12 @@ export function buildDocument(rawText: string): EditorDocument {
 export function normalizeText(rawText: string): string {
 	return rawText.replace(/\r\n?/g, '\n');
 }
+
+/**
+ * The marks that start a quote line: `> `, once per level. A `>` with nothing after it is an empty
+ * line of a quote; `>5` is text.
+ */
+export const QUOTE = /^>(?: ?>){0,9}(?: |$)/;
 
 /**
  * A picture on a line of its own: `![caption](src)`. The line keeps its text, so offsets,
@@ -104,6 +113,14 @@ export function renderEditorLine(line: EditorLine): string {
 	if (line.kind === 'ordered_list_item' || line.kind === 'unordered_list_item') {
 		const prefixWidth = line.prefix.trimStart().length;
 		return `<div class="line list" data-line-id="${line.id}" style="--list-level: ${line.listLevel - 1}; --prefix-width: ${prefixWidth}">${body}</div>`;
+	}
+
+	if (line.kind === 'quote') {
+		// The space after the marks stays outside their element, so words typed after it are in
+		// plain text of their own from the first letter, which a device's corrections rely on.
+		const marks = line.prefix.trimEnd();
+		const body = `<span class="syntax-marker quote-marker">${renderEditorText(marks)}</span>${line.prefix.slice(marks.length)}${content}`;
+		return `<div class="line quote" data-line-id="${line.id}" style="--prefix-width: ${line.prefix.length}">${body}</div>`;
 	}
 
 	if (line.kind === 'heading') {
@@ -215,6 +232,13 @@ function parseBlockSequence(lines: RawLine[], startIndex: number, listLevel: num
 		if (prefix.kind === 'heading') {
 			blocks.push(parseHeading(line, prefix));
 			index += 1;
+			continue;
+		}
+
+		if (prefix.kind === 'quote') {
+			const parsed = parseQuote(lines, index, 1);
+			blocks.push(parsed.block);
+			index = parsed.nextIndex;
 			continue;
 		}
 
@@ -339,6 +363,42 @@ function parseHeading(line: RawLine, prefix: LinePrefixInfo): HeadingBlock {
 	};
 }
 
+function parseQuote(lines: RawLine[], startIndex: number, level: number) {
+	const children: QuoteBlock['children'] = [];
+	let index = startIndex;
+
+	while (index < lines.length) {
+		const line = lines[index];
+		const { kind, prefix } = parsePrefix(line.text);
+		const lineLevel = kind === 'quote' ? prefix.replaceAll(' ', '').length : 0;
+		if (lineLevel < level) break;
+		if (lineLevel > level) {
+			const parsed = parseQuote(lines, index, level + 1);
+			children.push(parsed.block);
+			index = parsed.nextIndex;
+			continue;
+		}
+		children.push({
+			type: 'quote_line',
+			range: { start: line.start, end: line.end },
+			raw: line.text,
+			prefix,
+			inline: parseInline(line.text.slice(prefix.length), line.start + prefix.length)
+		} satisfies QuoteLine);
+		index += 1;
+	}
+
+	return {
+		block: {
+			type: 'quote',
+			range: { start: lines[startIndex].start, end: lines[index - 1].end },
+			level,
+			children
+		} satisfies QuoteBlock,
+		nextIndex: index
+	};
+}
+
 function parseParagraph(line: RawLine): ParagraphBlock {
 	return {
 		type: 'paragraph',
@@ -382,6 +442,18 @@ function appendBlockLines(block: BlockNode, lines: EditorLine[]) {
 				block.level
 			)
 		);
+		return;
+	}
+
+	if (block.type === 'quote') {
+		for (const child of block.children) {
+			if (child.type === 'quote') appendBlockLines(child, lines);
+			else {
+				lines.push(
+					createBaseLine(child.raw, child.range, 'quote', child.prefix, null, child.inline)
+				);
+			}
+		}
 		return;
 	}
 
@@ -514,6 +586,18 @@ function parsePrefix(raw: string): LinePrefixInfo {
 			listNumber: 0,
 			headingLevel: headingMatch[1].length,
 			prefix: headingMatch[0],
+			language: null
+		};
+	}
+
+	const quoteMatch = raw.match(QUOTE);
+	if (quoteMatch) {
+		return {
+			kind: 'quote',
+			listLevel: 0,
+			listNumber: 0,
+			headingLevel: 0,
+			prefix: quoteMatch[0],
 			language: null
 		};
 	}
@@ -698,19 +782,26 @@ function renderWikiLink(node: WikiLinkNode): string {
 
 function renderBlockSelection(
 	sourceText: string,
-	block: BlockNode,
+	block: BlockNode | QuoteLine,
 	start: number,
 	end: number
 ): string {
 	if (end <= block.range.start || start >= block.range.end) return '';
 
-	if (block.type === 'paragraph') {
+	if (block.type === 'paragraph' || block.type === 'quote_line') {
 		return `<p>${renderSemanticInlineSelection(sourceText, block.inline, start, end) || '<br>'}</p>`;
 	}
 
 	if (block.type === 'heading') {
 		const tag = `h${block.level}`;
 		return `<${tag}>${renderSemanticInlineSelection(sourceText, block.inline, start, end) || '<br>'}</${tag}>`;
+	}
+
+	if (block.type === 'quote') {
+		const parts = block.children.map((child) =>
+			renderBlockSelection(sourceText, child, start, end)
+		);
+		return `<blockquote>${parts.join('')}</blockquote>`;
 	}
 
 	if (block.type === 'code_block') {

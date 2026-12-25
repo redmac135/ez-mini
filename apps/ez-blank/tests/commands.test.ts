@@ -55,6 +55,42 @@ test('applyTabKey treats selection ends at the next line start as end-exclusive'
 	assert.equal(change.selectionEnd, end + 7);
 });
 
+/** Presses Enter where `|` is, or over the text between two of them. */
+function enter(source: string) {
+	const start = source.indexOf('|');
+	const end = Math.max(start, source.lastIndexOf('|') - 1);
+	const live = new LiveDocument(source.replaceAll('|', ''));
+	const change = applyEnterKey(live.text, { start, end }, live);
+	assert.equal(change.selectionStart, change.selectionEnd);
+	return change.text.slice(0, change.selectionStart) + '|' + change.text.slice(change.selectionEnd);
+}
+
+test('Enter in a quote starts the next line with its marks', () => {
+	assert.equal(enter('> one|'), '> one\n> |');
+	assert.equal(enter('> one |two'), '> one \n> |two');
+	assert.equal(enter('> o|ne\n> tw|o'), '> o\n> |o');
+	assert.equal(enter('>> one|'), '>> one\n>> |');
+	assert.equal(enter('> > one|'), '> > one\n> > |');
+});
+
+test('Enter on an empty quote line leaves the quote', () => {
+	assert.equal(enter('> one\n> |'), '> one\n|');
+	assert.equal(enter('> one\n>|'), '> one\n|');
+	assert.equal(enter('> one\n> |\n> two'), '> one\n|\n> two');
+	assert.equal(enter('>> |'), '|');
+});
+
+test('Enter before the words of a quote opens a plain line above it', () => {
+	assert.equal(enter('one\n|> two'), 'one\n\n|> two');
+	assert.equal(enter('one\n>| two'), 'one\n\n>| two');
+	assert.equal(enter('> |two'), '> \n> |two');
+});
+
+test('Enter leaves quote marks in code and in plain text alone', () => {
+	assert.equal(enter('```\n> one|\n```'), '```\n> one\n|\n```');
+	assert.equal(enter('>5 cats|'), '>5 cats\n|');
+});
+
 test('applyEnterKey inserts a list item and renumbers later ordered siblings', () => {
 	const source = '1. one\n2. two\n3. three';
 	const cursor = source.indexOf('2. two') + '2. two'.length;

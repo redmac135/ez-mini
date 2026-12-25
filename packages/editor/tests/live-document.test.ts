@@ -27,7 +27,13 @@ const PIECES = [
 	'[[page|Label]] link',
 	'![photo](photo:1)',
 	'tab\there',
-	'emoji 🎉 here'
+	'emoji 🎉 here',
+	'> quote with **bold**',
+	'> ',
+	'>',
+	'>> deeper',
+	'> > deeper still',
+	'>5 cats'
 ];
 
 function seeded(seed: number) {
@@ -145,6 +151,16 @@ test('copying a list item from a long page reads only its list', () => {
 		start: live.text.indexOf('1.'),
 		end: live.text.indexOf('three') + 'three'.length
 	});
+});
+
+test('a quote line in a code block is code', () => {
+	const live = new LiveDocument('> quote\n```\n> code\n```');
+	assert.deepEqual(
+		[...live.tree.all()].map((line) => line.info.kind),
+		['quote', 'code_fence', 'code_content', 'code_fence']
+	);
+	assert.equal(live.inCode(live.text.indexOf('quote')), false);
+	assert.equal(live.inCode(live.text.indexOf('code')), true);
 });
 
 test('timing: a 100,000-line paste and typing after it touch only the changed lines', (t) => {
