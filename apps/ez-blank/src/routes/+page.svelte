@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { NATIVE_PREVIEW, NATIVE_PREVIEW_NOTICE } from '$lib/native-preview';
 	import { browser } from '$app/environment';
 	import { getSearchPreview, splitSearchMatch } from '$lib/search-preview';
 	import { replaceState } from '$app/navigation';
@@ -109,6 +108,9 @@
 	import { connectSupabaseRealtime, createDoorbell } from '$lib/blank/doorbell';
 	import { createLiveRoom, type LiveJoin, type LivePeer } from '$lib/blank/live-room';
 	import { deferredStore, openLocalStore } from '$lib/blank/local-store';
+	import { NATIVE, WEB_ORIGIN } from '$lib/native';
+	import { createNativeStore } from '$lib/native/store';
+	import { onWindowClose, setWindowTheme } from '$lib/native/window';
 	import { importLegacyOnce } from '$lib/blank/legacy-import';
 	import { browserLocks } from '$lib/blank/locks';
 	import {
@@ -306,11 +308,10 @@
 	// Accounts
 
 	const account = createAccountDataController<LoadedScope>({
-		authClient: NATIVE_PREVIEW ? null : auth,
-		isOnline: isBrowserOnline,
+		authClient: auth,
 		appName: 'blank',
-		offlineStore:
-			browser && !NATIVE_PREVIEW ? createOfflineAuthStore(window.localStorage) : undefined,
+		webAppUrl: NATIVE ? WEB_ORIGIN : undefined,
+		offlineStore: browser ? createOfflineAuthStore(window.localStorage) : undefined,
 		adapter: {
 			beforeSignOut: confirmSignOut,
 			loadAnonymous: () => loadScope(null),
@@ -643,8 +644,10 @@
 	$: if (hydrated) applyTheme(pageTheme);
 
 	// The live room for the open page while online and signed in; nothing ever waits on it.
+	// The API lets only its web apps into the room, so the installed app has the doorbell alone.
 	$: liveRoom.watch(
-		hydrated &&
+		!NATIVE &&
+			hydrated &&
 			authUser &&
 			networkOnline &&
 			!accountState.contextTransition &&
@@ -972,6 +975,8 @@
 		if (managedPageAddress?.pageId !== pageId || managedPageAddress.scope !== currentScope()) {
 			clearPageAddress();
 		}
+		// The installed app has no address bar to show it in.
+		if (NATIVE) return;
 		if (!browser || !workspace || !authUser || !hydrated || !isBrowserOnline()) return;
 		if (device?.scope !== authUser.userId || window.location.search || window.location.hash) return;
 		const page = workspace.page(pageId);
@@ -1219,10 +1224,6 @@
 	// Signing in and out
 
 	async function openLoginOrAccountList() {
-		if (NATIVE_PREVIEW) {
-			showStatusNotice(NATIVE_PREVIEW_NOTICE);
-			return;
-		}
 		await account.openLoginOrAccountList();
 	}
 
@@ -1514,10 +1515,6 @@
 	}
 
 	function openShare() {
-		if (NATIVE_PREVIEW) {
-			showStatusNotice(NATIVE_PREVIEW_NOTICE);
-			return;
-		}
 		settingsMenuOpen = false;
 		countMenuOpen = false;
 		revealChrome(true);
@@ -1718,7 +1715,7 @@
 	function scheduleRemovalFlush(delayMs = 15_000) {
 		clearTimeout(removalTimer);
 		removalTimer = setTimeout(() => {
-			if (!isBrowserOnline()) return;
+			if (!navigator.onLine) return;
 			void photoLibrary
 				.flushRemovals((id) => {
 					const used = new Set(
@@ -1989,12 +1986,17 @@
 	function handleDocumentVisibilityChange() {
 		if (!browser) return;
 		if (document.visibilityState === 'visible') {
-			void workspace?.refresh();
+			refreshFromDevice();
 			device?.requestSync(currentScope(), 300);
 		} else {
 			void workspace?.flush();
 		}
 		publishCursor();
+	}
+
+	/** Reads what other tabs may have saved. The installed app has one window, so nothing is new. */
+	function refreshFromDevice() {
+		if (!NATIVE || loadFailed) void workspace?.refresh();
 	}
 
 	/** Saves everything this tab holds, then says whether reloading now would lose any of it. */
@@ -2026,10 +2028,9 @@
 	}
 
 	function handleWindowOnline() {
-		if (NATIVE_PREVIEW) return;
 		networkOnline = true;
 		void account.connectionReturned();
-		void workspace?.refresh();
+		refreshFromDevice();
 		device?.requestSync(undefined, 0);
 		liveRoom.retry();
 		if (linkState === 'offline') retryPageLink();
@@ -2039,7 +2040,7 @@
 	}
 
 	function handleWindowFocus() {
-		void workspace?.refresh();
+		refreshFromDevice();
 		device?.requestSync(currentScope(), 300);
 		publishCursor();
 	}
@@ -2049,7 +2050,7 @@
 	}
 
 	function handleWindowPageShow() {
-		void workspace?.refresh();
+		refreshFromDevice();
 	}
 
 	function handleWindowBlur() {
@@ -2070,6 +2071,7 @@
 		// Synchronous, in the same task as the first render: the editor shows at once, from the
 		// last picture of the page, while IndexedDB opens and the account is checked.
 		const store = deferredStore(async () => {
+			if (NATIVE) return createNativeStore();
 			const opened = await openLocalStore();
 			// Pages saved by Blank before version 4 come across before any page list is read.
 			await importLegacyOnce(opened, browserLocks()).catch((error) =>
@@ -2154,7 +2156,7 @@
 		}
 		showQueuedAppUpdatedNotice();
 		const stopListeningForUpdate =
-			!NATIVE_PREVIEW && navigator.serviceWorker
+			!NATIVE && navigator.serviceWorker
 				? listenForUpdate(navigator.serviceWorker, {
 						readyToReload,
 						updateReady: markUpdateAvailable
@@ -2163,9 +2165,16 @@
 		setupTabCursors();
 		setTimeout(() => void account.initialize({ initialUser: cachedAuthSession }), 0);
 		window.addEventListener(APP_UPDATED_NOTICE_EVENT, handleAppUpdatedNotice);
+		const stopListeningForClose = NATIVE
+			? onWindowClose(async () => {
+					writeShownSnapshot();
+					await workspace?.flush();
+				})
+			: () => {};
 
 		return () => {
 			stopListeningForUpdate();
+			stopListeningForClose();
 			mobileViewportMedia.removeEventListener('change', syncMobileViewport);
 		};
 	});
@@ -2191,11 +2200,12 @@
 
 	function applyTheme(themeMode: ThemeMode) {
 		if (!browser) return;
+		if (NATIVE && document.body.dataset.theme !== themeMode) setWindowTheme(themeMode);
 		document.body.dataset.theme = themeMode;
 	}
 
 	function isBrowserOnline() {
-		return !NATIVE_PREVIEW && (!browser || navigator.onLine);
+		return !browser || navigator.onLine;
 	}
 
 	function showQueuedAppUpdatedNotice() {
@@ -2209,18 +2219,15 @@
 	}
 
 	function readCachedAuthSession(): AuthSessionSummary | null {
-		return browser && !NATIVE_PREVIEW
-			? readCachedAuthSessionFromStorage(window.localStorage)
-			: null;
+		return browser ? readCachedAuthSessionFromStorage(window.localStorage) : null;
 	}
 
 	function writeCachedAuthSession(nextUser: AuthSessionSummary | null) {
-		if (browser && !NATIVE_PREVIEW) writeCachedAuthSessionToStorage(window.localStorage, nextUser);
+		if (browser) writeCachedAuthSessionToStorage(window.localStorage, nextUser);
 	}
 
 	function clearCachedAuthSessionForUser(userId: string) {
-		if (browser && !NATIVE_PREVIEW)
-			clearCachedAuthSessionForUserInStorage(window.localStorage, userId);
+		if (browser) clearCachedAuthSessionForUserInStorage(window.localStorage, userId);
 	}
 
 	function handleAppUpdatedNotice() {
@@ -2629,6 +2636,7 @@
 		exportDataDisabled={!hydrated || !authUser || Boolean(accountState.contextTransition)}
 		syncBusy={false}
 		onLogoutAccount={(sessionId, userId) => void logoutAccountSession(sessionId, userId)}
+		emailOnly={NATIVE}
 	/>
 
 	{#if accountState.contextTransition}
@@ -3054,7 +3062,6 @@
 		</section>
 	{/if}
 	<div class="sync-corner">
-		{#if NATIVE_PREVIEW}<span title={NATIVE_PREVIEW_NOTICE}>Native preview · local only</span>{/if}
 		{#if vimStatus}
 			<span class="vim-mode" aria-live="polite">{vimStatus}</span>
 		{/if}

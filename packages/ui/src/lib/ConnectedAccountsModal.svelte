@@ -36,6 +36,7 @@
 	export let exportDataDisabled = false;
 	export let onClose: () => void = () => {};
 	export let onRetry: () => void = () => {};
+	export let emailOnly = false;
 	export let onConnect: (provider: OAuthProvider) => void = () => {};
 	export let onUnlink: (identityId: string) => void = () => {};
 	export let onDisplayNameInput: (value: string) => void = () => {};
@@ -69,7 +70,7 @@
 		provider: provider.id,
 		label: provider.label,
 		identity: identities.find((identity) => identity.provider === provider.id)
-	}));
+	})).filter((method) => method.identity || !emailOnly);
 	$: usableIdentityCount = identities.filter(
 		(identity) =>
 			identity.provider === 'email' ||

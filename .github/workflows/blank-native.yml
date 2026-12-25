@@ -46,6 +46,9 @@ jobs:
           workspaces: apps/ez-blank/src-tauri
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @ez/apps-blank check
+      - run: pnpm --filter @ez/apps-blank build:native
+      - run: cargo test --locked
+        working-directory: apps/ez-blank/src-tauri
       - id: native-build
         run: pnpm --filter @ez/apps-blank tauri build --debug --no-bundle -- --locked
       - if: runner.os == 'Linux'

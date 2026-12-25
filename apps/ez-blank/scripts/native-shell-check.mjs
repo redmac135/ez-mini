@@ -16,5 +16,8 @@ for (const asset of new Set(assets)) {
 	assert(asset.startsWith('/_app/immutable/'), asset);
 	assert((await stat(new URL(asset.slice(1), root))).isFile(), asset);
 }
+for (const [, font] of html.matchAll(/url\('\/(fonts\/[^']+)'\)/g)) {
+	assert((await stat(new URL(font, root))).isFile(), font);
+}
 await assert.rejects(stat(new URL('service-worker.js', root)), { code: 'ENOENT' });
 console.log('Native shell has local JS/CSS and no PWA worker or remote fonts.');
