@@ -19,7 +19,7 @@ Everything else is the same code. `NATIVE` (`src/lib/native/index.ts`) is a buil
 3. The first paint shows the last page from a picture in `localStorage`, as on the website (`src/app.html`). Typing works as soon as the code runs.
 4. The pages arrive from SQLite. The account check and sync start after that and nothing waits for them.
 
-Closing hides the window at once, and the page saves what is still on its way out of sight. Starting Blank while it is running brings its window forward. Coming back to it reads only what was stored since.
+Closing hides the window at once, and the page saves what is still on its way out of sight. Starting Blank while it is running brings its window forward. A link in a page opens in the person's own browser. Coming back to it reads only what was stored since.
 
 On GitHub's Windows machines the first paint comes 0.45 to 0.65 s after starting the program. Blank's own code takes the first 20 to 35 ms of that and the page the last 80 to 140 ms; the rest is Windows starting WebView2, which only an app that is already running can skip. A minimized Blank is back in 30 to 50 ms.
 

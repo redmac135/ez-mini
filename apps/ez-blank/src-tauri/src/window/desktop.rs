@@ -2,8 +2,8 @@ use super::{read, write, Closing, LABEL};
 use serde::{Deserialize, Serialize};
 use std::{sync::atomic::Ordering, time::Duration};
 use tauri::{
-    utils::config::Color, App, AppHandle, LogicalPosition, LogicalSize, Manager, Theme,
-    WebviewWindowBuilder, Window, WindowEvent, Wry,
+    utils::config::Color, webview::NewWindowResponse, App, AppHandle, LogicalPosition, LogicalSize,
+    Manager, Theme, Url, WebviewWindowBuilder, Window, WindowEvent, Wry,
 };
 
 type Builder<'a> = WebviewWindowBuilder<'a, Wry, App>;
@@ -37,7 +37,11 @@ pub fn place<'a>(app: &'a App, window: Builder<'a>, theme: Theme) -> Builder<'a>
         .inner_size(1000.0, 720.0)
         .min_inner_size(320.0, 320.0)
         .theme(Some(theme))
-        .background_color(background(theme));
+        .background_color(background(theme))
+        .on_new_window(|url, _| {
+            open_outside(url);
+            NewWindowResponse::Deny
+        });
     if let Some(directory) = app.state::<crate::DataDirectory>().web_view() {
         window = window.data_directory(directory);
         // WebView2 reads this itself, but not in an app run as an administrator, as CI does.
@@ -51,6 +55,14 @@ pub fn place<'a>(app: &'a App, window: Builder<'a>, theme: Theme) -> Builder<'a>
             .position(bounds.x, bounds.y)
             .maximized(bounds.maximized),
         None => window.center(),
+    }
+}
+
+/// A link in a page opens in the person's own browser, or their mail app.
+fn open_outside(url: Url) {
+    if matches!(url.scheme(), "https" | "http" | "mailto") {
+        // Off the window's thread, which waits for this answer.
+        std::thread::spawn(move || open::that_detached(url.as_str()));
     }
 }
 

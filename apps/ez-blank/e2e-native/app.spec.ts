@@ -1,4 +1,6 @@
 import { spawnSync } from 'node:child_process';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, type Page } from 'playwright/test';
@@ -140,6 +142,30 @@ test('signing in with an emailed code syncs both ways, and lasts', async ({
 		expect(await readdir(dataDirectory)).toContain('sign-in.json');
 	} finally {
 		await api.stop();
+	}
+});
+
+test('a link opens in the browser, and Blank stays where it is', async ({ start }) => {
+	const { page } = await start(NOTHING);
+	let opened!: (browser: string | undefined) => void;
+	const request = new Promise((done) => (opened = done));
+	const site = createServer((message, response) => {
+		if (message.url === '/linked') opened(message.headers['user-agent']);
+		response.end('Hello');
+	});
+	await new Promise<void>((done) => site.listen(0, '127.0.0.1', done));
+	try {
+		const { port } = site.address() as AddressInfo;
+		await expect(editorOf(page)).toBeFocused();
+		await page.keyboard.insertText(`[A site](http://127.0.0.1:${port}/linked)`);
+		await page.keyboard.press('Control+e');
+		await page.getByRole('link', { name: 'A site' }).click();
+		expect(await request).toContain('Mozilla/');
+		await expect(page.getByRole('link', { name: 'A site' })).toBeVisible();
+		expect(page.context().pages()).toHaveLength(1);
+	} finally {
+		site.closeAllConnections();
+		site.close();
 	}
 });
 
