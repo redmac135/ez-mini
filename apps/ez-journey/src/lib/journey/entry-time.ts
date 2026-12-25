@@ -3,8 +3,11 @@ import { journeyDateKey } from './navigation';
 
 /**
  * An entry's moments. `createdAt` is the one it is about: it orders the timeline and gives the
- * entry its day. `writtenAt` is when it was written, kept whenever the two differ. `timeSet`
- * says the time of day in `createdAt` was chosen, so the card can show it.
+ * entry its day. `writtenAt` is when it was written. `timeSet` says `createdAt` has a time to
+ * show; without it, that time is only when the entry was written.
+ *
+ * Entries from before entries started with a time have no `writtenAt` when the two are the same
+ * moment, and keep showing it. One with a `writtenAt` and no `timeSet` had its time taken off.
  *
  * Like every other time here, a chosen time is a moment: on a device in another time zone it
  * shows as that zone's time.
@@ -36,31 +39,45 @@ export function chosenTime(entry: EntryMoments) {
 	return entry.timeSet ? timeOfDay(new Date(entry.createdAt)) : null;
 }
 
+/** The time a new entry starts with: now, or none when it is for another day. */
+export function startingTime(day: string, started: Date) {
+	return journeyDateKey(started) === day ? timeOfDay(started) : null;
+}
+
 /**
- * An entry's moments for the day and time picked. `time` is null when none is chosen. When it
- * was written never changes: picking a day or a time records it, and taking them off again goes
- * back to it.
+ * `HH:MM` on `day`. When that is the time `source` shows, it keeps its seconds too, so entries
+ * and photos from the same minute stay in order.
+ */
+export function pickedMoment(day: string, time: string, source: Date) {
+	return time === timeOfDay(source) ? timeOnDay(day, source) : atTime(day, time);
+}
+
+/**
+ * An entry's moments for the day and time picked. `time` is null when it has none, and it then
+ * sorts by when it was written. When that was never changes. `started` is when a new entry was
+ * opened, which is the time it starts with.
  */
 export function entryMoments(
 	day: string,
 	time: string | null,
 	now: Date,
-	existing: EntryMoments | null = null
+	existing: EntryMoments | null = null,
+	started: Date = now
 ): EntryMoments {
 	const before = existing ? chosenTime(existing) : null;
-	const saved = existing ? new Date(existing.createdAt) : now;
-	if (existing && time === before && journeyDateKey(saved) === day) {
+	const source = existing ? new Date(existing.createdAt) : started;
+	if (existing && time === before && journeyDateKey(source) === day) {
 		const { createdAt, writtenAt, timeSet } = existing;
 		return { createdAt, writtenAt, timeSet };
 	}
 	const writtenAt = existing?.writtenAt ?? existing?.createdAt ?? now.toISOString();
-	const written = new Date(writtenAt);
-	let moment: Date;
-	if (time === before) moment = timeOnDay(day, saved);
-	else moment = time === null ? timeOnDay(day, written) : atTime(day, time);
+	const moment =
+		time === null
+			? timeOnDay(day, existing && before === null ? source : new Date(writtenAt))
+			: pickedMoment(day, time, source);
 	return {
 		createdAt: moment.toISOString(),
-		writtenAt: moment.getTime() === written.getTime() ? null : writtenAt,
+		writtenAt,
 		// An entry an older version stored doesn't say whether its time was chosen; keep it so.
 		timeSet: time !== null || (before === null && existing ? existing.timeSet : false)
 	};

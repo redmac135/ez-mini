@@ -4,8 +4,8 @@
 	import { atTime } from './journey/entry-time';
 
 	/**
-	 * The time an entry is about, if you want one. It has nothing to do with when it was written:
-	 * without a time the chip is only an outline, and the x takes a time off again.
+	 * The time an entry is about. A new entry starts with now, and the x takes the time off; the
+	 * chip is then only an outline. It has nothing to do with when the entry was written.
 	 */
 	let {
 		day,
