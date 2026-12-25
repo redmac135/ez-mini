@@ -405,6 +405,8 @@
 		min-height: 100%;
 		width: min(680px, calc(100% - 2 * var(--space-5)));
 		margin: 0 auto;
+		/* Both views. */
+		--editor-page-padding: 0 var(--space-5) calc(var(--space-8) + env(safe-area-inset-bottom));
 	}
 
 	.entry-content :global(.editor) {
@@ -450,13 +452,9 @@
 		min-width: 0;
 	}
 
-	.entry-content {
-		--editor-page-padding: 0 var(--space-5) var(--space-8);
-	}
-
 	.entry-editor :global(.editable) {
 		flex: 1;
 		min-height: 8rem;
-		padding: 0 var(--space-5) calc(var(--space-8) + env(safe-area-inset-bottom));
+		padding: var(--editor-page-padding);
 	}
 </style>
