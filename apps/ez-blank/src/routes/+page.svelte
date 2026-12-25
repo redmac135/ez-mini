@@ -490,11 +490,12 @@
 	 */
 	let sidebarPages: PageView[] = [];
 	let sidebarTimer: ReturnType<typeof setTimeout> | null = null;
-	$: listSidebarPages(pages, drawerOpen || sidebarPages.length === 0);
-	function listSidebarPages(next: PageView[], now: boolean) {
+	$: listSidebarPages(pages, drawerOpen);
+	function listSidebarPages(next: PageView[], open: boolean) {
 		if (sidebarTimer) clearTimeout(sidebarTimer);
-		sidebarTimer = now ? null : setTimeout(() => listSidebarPages(pages, true), 300);
-		if (now) sidebarPages = next;
+		sidebarTimer = null;
+		if (open || sidebarPages.length === 0) sidebarPages = next;
+		else sidebarTimer = setTimeout(() => (sidebarPages = pages), 300);
 	}
 	$: folderRows = folderList(folders).map((folder) => ({
 		folder,
