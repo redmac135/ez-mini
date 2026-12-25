@@ -32,7 +32,9 @@ test('a saved note outlives the app being killed and its web view files being lo
 	dataDirectory
 }) => {
 	let app = await start(NOTHING);
-	await editorOf(app.page).pressSequentially('Still here');
+	// In one go, so the words stand together in the file.
+	await expect(editorOf(app.page)).toBeFocused();
+	await app.page.keyboard.insertText('Still here');
 	await expect
 		.poll(() =>
 			readFile(join(dataDirectory, 'blank.db-wal')).then((log) => log.includes('Still here'))
