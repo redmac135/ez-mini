@@ -13,6 +13,7 @@ use tauri::{
     ipc::{InvokeBody, Request, Response},
     Manager, State,
 };
+use vault::Vault;
 
 /// The store, opened when it is first needed. An open that failed is tried again by the next call.
 pub struct Pages {
@@ -106,7 +107,14 @@ pub fn run() {
                 path: directory.path.join("blank.db"),
                 store: Mutex::new(None),
             });
-            app.manage(api::Api::new(directory.path.clone(), &app.package_info().version.to_string()));
+            let version = app.package_info().version.to_string();
+            // Tests bring their own folder and API, and never touch the real sign-in.
+            app.manage(if directory.custom {
+                let base = std::env::var("BLANK_API_URL").ok();
+                api::Api::new(Vault::in_directory(&directory.path), base, &version)
+            } else {
+                api::Api::new(Vault::of_system(&directory.path), None, &version)
+            });
             app.manage(directory);
             app.manage(window::Closing::default());
             window::open(app)?;

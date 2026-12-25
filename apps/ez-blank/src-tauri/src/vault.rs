@@ -1,45 +1,51 @@
 //! Where this device's sign-in is kept: Windows Credential Manager or the macOS keychain. Linux
-//! has no store that is always there, so it gets a file only this user can read. Development
-//! builds use the file too, so they never touch the sign-in of an installed Blank.
+//! has no store that is always there, so it gets a file only this user can read.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-pub struct Vault {
-    file: PathBuf,
+pub enum Vault {
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+    System,
+    File(PathBuf),
 }
 
-const KEYCHAIN: bool = cfg!(all(
-    any(windows, target_os = "macos"),
-    not(debug_assertions)
-));
-
 impl Vault {
-    pub fn new(data_directory: PathBuf) -> Self {
-        Self {
-            file: data_directory.join("sign-in.json"),
+    pub fn in_directory(directory: &Path) -> Self {
+        Self::File(directory.join("sign-in.json"))
+    }
+
+    /// The system's own store, or the file where there is none.
+    pub fn of_system(directory: &Path) -> Self {
+        if cfg!(any(windows, target_os = "macos")) {
+            Self::System
+        } else {
+            Self::in_directory(directory)
         }
     }
 
     pub fn read(&self) -> Option<String> {
-        if KEYCHAIN {
-            return keychain::read(SERVICE);
+        match self {
+            Self::System => keychain::read(SERVICE),
+            Self::File(file) => std::fs::read_to_string(file).ok(),
         }
-        std::fs::read_to_string(&self.file).ok()
     }
 
     /// A sign-in that cannot be kept still works until Blank closes.
     pub fn write(&self, text: &str) {
-        if KEYCHAIN {
-            keychain::write(SERVICE, text);
-        } else if let Err(error) = write_private(&self.file, text) {
-            eprintln!("Could not keep the sign-in: {error}");
+        match self {
+            Self::System => keychain::write(SERVICE, text),
+            Self::File(file) => {
+                if let Err(error) = write_private(file, text) {
+                    eprintln!("Could not keep the sign-in: {error}");
+                }
+            }
         }
     }
 }
 
 const SERVICE: &str = "ca.ethanzhao.blank";
 
-fn write_private(file: &PathBuf, text: &str) -> std::io::Result<()> {
+fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
@@ -95,12 +101,15 @@ mod tests {
     fn the_file_is_readable_by_this_user_only() {
         let directory = std::env::temp_dir().join(format!("blank-vault-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
-        let vault = Vault::new(directory.clone());
+        let vault = Vault::in_directory(&directory);
         assert_eq!(vault.read(), None);
         vault.write("secret");
         vault.write("new");
         assert_eq!(vault.read().as_deref(), Some("new"));
-        let mode = std::fs::metadata(&vault.file).unwrap().permissions().mode();
+        let mode = std::fs::metadata(directory.join("sign-in.json"))
+            .unwrap()
+            .permissions()
+            .mode();
         assert_eq!(mode & 0o777, 0o600);
         std::fs::remove_dir_all(directory).unwrap();
     }

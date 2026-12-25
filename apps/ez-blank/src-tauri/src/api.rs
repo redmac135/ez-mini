@@ -2,7 +2,7 @@
 //! another site's, so the app keeps them itself: out of the page's reach, and in the system's
 //! password store between launches. Requests go to the API and nowhere else.
 
-use crate::vault;
+use crate::vault::Vault;
 use reqwest::{
     header::{COOKIE, SET_COOKIE},
     redirect, Client, Method,
@@ -11,7 +11,6 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
-    path::PathBuf,
     sync::{Mutex, MutexGuard},
     time::Duration,
 };
@@ -32,18 +31,14 @@ pub struct Call {
 pub struct Api {
     client: Client,
     base: String,
-    vault: vault::Vault,
+    vault: Vault,
     /// Read from the vault at the first request, so starting the app never waits for it.
     cookies: Mutex<Option<Cookies>>,
 }
 
 impl Api {
-    pub fn new(data_directory: PathBuf, version: &str) -> Self {
-        // Only a development build can be pointed at another API.
-        let base = std::env::var("BLANK_API_URL")
-            .ok()
-            .filter(|_| cfg!(debug_assertions))
-            .unwrap_or_else(|| API_URL.into());
+    /// `base` is another API to use, for tests.
+    pub fn new(vault: Vault, base: Option<String>, version: &str) -> Self {
         Self {
             client: Client::builder()
                 .user_agent(format!("Blank/{version}"))
@@ -52,8 +47,8 @@ impl Api {
                 .timeout(Duration::from_secs(60))
                 .build()
                 .expect("the HTTP client starts"),
-            base,
-            vault: vault::Vault::new(data_directory),
+            base: base.unwrap_or_else(|| API_URL.into()),
+            vault,
             cookies: Mutex::new(None),
         }
     }

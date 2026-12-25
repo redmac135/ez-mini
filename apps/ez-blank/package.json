@@ -15,8 +15,9 @@
 		"dev:native": "node scripts/native-vite.mjs dev",
 		"build:native": "node scripts/native-vite.mjs build && node scripts/native-shell-check.mjs",
 		"tauri": "node scripts/tauri.mjs",
-		"test:native": "node scripts/native-smoke.mjs",
-		"test:native:browser": "node scripts/native-browser-smoke.mjs"
+		"test:native": "playwright test -c e2e-native/playwright.config.ts",
+		"bench:native": "playwright test -c e2e-native/bench.config.ts",
+		"test:native:linux": "node scripts/native-smoke.mjs"
 	},
 	"dependencies": {
 		"@ez/account": "workspace:*",

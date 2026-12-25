@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 import * as Y from 'yjs';
 
@@ -10,9 +11,11 @@ if (process.platform !== 'linux') throw new Error('This smoke uses Linux WebKitW
 const binary = resolve('src-tauri/target/debug/ez-blank-native');
 await stat(binary);
 const profile = await mkdtemp(join(tmpdir(), 'blank-tauri-webdriver-'));
+const data = join(profile, 'blank');
 const driver = spawn('tauri-driver', [], {
 	env: {
 		...process.env,
+		BLANK_DATA_DIR: data,
 		XDG_DATA_HOME: join(profile, 'data'),
 		XDG_CONFIG_HOME: join(profile, 'config'),
 		XDG_CACHE_HOME: join(profile, 'cache')
@@ -70,31 +73,28 @@ async function stop() {
 async function execute(script, args = []) {
 	return request(session + '/execute/sync', 'POST', { script, args });
 }
-async function storedText() {
-	const rows = await request(session + '/execute/async', 'POST', {
-		script: `
-			const done = arguments[arguments.length - 1];
-			const req = indexedDB.open('blank-pages');
-			req.onerror = () => done([]);
-			req.onsuccess = () => {
-				const db = req.result;
-				if (!db.objectStoreNames.contains('updates')) { db.close(); done([]); return; }
-				const tx = db.transaction('updates', 'readonly');
-				const rows = tx.objectStore('updates').getAll();
-				tx.oncomplete = () => { db.close(); done(rows.result.map(row => Array.from(row.update))); };
-				tx.onerror = () => { db.close(); done([]); };
-			};
-		`,
-		args: []
-	});
+/** The note's text as it is in the app's own file, read from outside the app. */
+function storedText() {
+	const db = new DatabaseSync(join(data, 'blank.db'), { readOnly: true });
 	const doc = new Y.Doc();
-	for (const row of rows) Y.applyUpdate(doc, Uint8Array.from(row));
+	for (const { bytes } of db.prepare('SELECT bytes FROM updates ORDER BY key').all()) {
+		Y.applyUpdate(doc, bytes);
+	}
+	db.close();
 	const text = doc.getText('content').toString();
 	doc.destroy();
 	return text;
 }
 const sample = 'Native WebKit offline note';
 const selector = '[role="textbox"][aria-label="Markdown editor"]';
+/** innerText ends with a line break, which is the page's layout and not the note's. */
+const showsNote = (when) =>
+	retry(
+		async () =>
+			(await execute('return document.querySelector(arguments[0])?.innerText', [selector]))?.trim(),
+		'the saved note ' + when,
+		sample
+	);
 try {
 	await retry(() => request('/status').then((value) => value.ready), 'driver ready');
 	await start();
@@ -109,17 +109,16 @@ try {
 	const id = element['element-6066-11e4-a52e-4f735466cecf'];
 	await request(session + '/element/' + id + '/click', 'POST', {});
 	await request(session + '/element/' + id + '/value', 'POST', { text: sample });
-	await retry(async () => (await storedText()) === sample, 'IndexedDB saves Yjs update');
-	// WebKit automation sessions are ephemeral. Test a reload within this session;
-	// native-persistence.py independently tests process restarts with normal storage.
+	await retry(storedText, 'the note in the app\'s file', sample);
 	await request(session + '/refresh', 'POST', {});
-	await retry(
-		() => execute('return document.querySelector(arguments[0])?.innerText', [selector]),
-		'saved note after webview reload',
-		sample
-	);
-	assert.equal(await storedText(), sample);
-	console.log('Real Tauri WebKitWebView saved and restored an offline Yjs note across a reload.');
+	await showsNote('after the page reloads');
+	// Automation gives the web view empty storage at each start, so this note can only have
+	// come from the app's own file.
+	await stop();
+	await start();
+	await showsNote('after the app starts again');
+	assert.equal(storedText(), sample);
+	console.log('The Linux app kept its note across a reload and a restart.');
 } finally {
 	await stop().catch(() => {});
 	driver.kill();
