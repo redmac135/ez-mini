@@ -39,7 +39,7 @@ The editor still works on text plus a selection. A change is applied as the diff
 
 ## Start-up
 
-The first render waits for nothing. The editor shows at once, from a picture of the last page this browser showed for the account (`snapshot.ts`, kept in `localStorage`), while IndexedDB opens and the account is checked in the background. Text typed before IndexedDB answers is applied to that page once it does, rebased onto what was stored. A first visit shows a new empty page that is stored only when someone types in it; when the device syncs and pages arrive, that untouched page gives way to the newest one.
+The first render waits for nothing. The start of the last page this browser showed for the account is in the first paint, before the app's code has run: a script in `app.html` writes it from a picture kept in `localStorage` (`snapshot.ts`). The editor then takes its place at once, from the same picture, while IndexedDB opens and the account is checked in the background. Text typed before IndexedDB answers is applied to that page once it does, rebased onto what was stored. A first visit shows a new empty page that is stored only when someone types in it; when the device syncs and pages arrive, that untouched page gives way to the newest one.
 
 If the browser offers no IndexedDB, pages live in memory and a warning says they are lost when the tab closes. If IndexedDB exists but cannot be read, the saved pages are still there: nothing is presented as a new, empty set, editing is off, an alert says so, and the tab tries again when it is shown or the account loads. A public URL still opens read-only in that state.
 
