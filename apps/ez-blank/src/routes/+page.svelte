@@ -230,7 +230,7 @@
 	let exportDialog: HTMLDivElement | null = null;
 	let editorDocument: LiveDocument | null = null;
 	/** The editor's counts for the page on screen, kept as it edits; none before it opens. */
-	let editorStats: (DocumentStats & { text: string }) | null = null;
+	let editorStats: DocumentStats | null = null;
 	let editorDocumentPageId = '';
 	let hideChromeTimeout: ReturnType<typeof setTimeout> | null = null;
 	let preferences: EditorPreferences = DEFAULT_PREFERENCES;
@@ -484,13 +484,25 @@
 	$: if (openFolder && openFolder !== SHARED_FOLDER && !isLiveFolder(folders, openFolder)) {
 		openFolder = null;
 	}
+	/**
+	 * The pages the sidebar lists. Typing changes `pages` with every key; a closed sidebar follows
+	 * once typing pauses, so its rows are not redrawn behind the page.
+	 */
+	let sidebarPages: PageView[] = [];
+	let sidebarTimer: ReturnType<typeof setTimeout> | null = null;
+	$: listSidebarPages(pages, drawerOpen || sidebarPages.length === 0);
+	function listSidebarPages(next: PageView[], now: boolean) {
+		if (sidebarTimer) clearTimeout(sidebarTimer);
+		sidebarTimer = now ? null : setTimeout(() => listSidebarPages(pages, true), 300);
+		if (now) sidebarPages = next;
+	}
 	$: folderRows = folderList(folders).map((folder) => ({
 		folder,
-		count: pagesInFolder(folders, pages, folder.id).length
+		count: pagesInFolder(folders, sidebarPages, folder.id).length
 	}));
-	$: sharedPages = pagesInFolder(folders, pages, SHARED_FOLDER, editedAt);
+	$: sharedPages = pagesInFolder(folders, sidebarPages, SHARED_FOLDER, editedAt);
 	$: if (openFolder === SHARED_FOLDER && sharedPages.length === 0) openFolder = null;
-	$: listedPages = pagesInFolder(folders, pages, openFolder ?? ROOT_FOLDER, editedAt);
+	$: listedPages = pagesInFolder(folders, sidebarPages, openFolder ?? ROOT_FOLDER, editedAt);
 	$: drawerHeading =
 		openFolder === null
 			? 'Pages'
@@ -520,7 +532,7 @@
 	$: hasDocumentContent = activeText.length > 0;
 	// The editor keeps the counts as it edits, so a long page is not split up on every key.
 	$: countOptions =
-		editorStats && editorDocumentPageId === shownPage.id && editorStats.text === activeText
+		editorStats && editorDocumentPageId === shownPage.id
 			? countOptionsFrom(editorStats)
 			: buildCountOptions(activeText);
 	$: currentCountLabel =
@@ -2159,6 +2171,7 @@
 		if (syncIndicatorTimer) clearTimeout(syncIndicatorTimer);
 		clearAllToasts();
 		if (snapshotTimer) clearTimeout(snapshotTimer);
+		if (sidebarTimer) clearTimeout(sidebarTimer);
 		if (cursorTimer) clearTimeout(cursorTimer);
 		if (browser) {
 			document.removeEventListener('visibilitychange', handleDocumentVisibilityChange);
@@ -2940,7 +2953,7 @@
 					onDocumentChange={(document) => {
 						editorDocument = document;
 						editorDocumentPageId = page.id;
-						editorStats = { ...document.stats(), text: document.text };
+						editorStats = document.stats();
 					}}
 				/>
 			{/each}

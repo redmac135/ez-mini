@@ -240,7 +240,7 @@ export class Workspace {
 	}
 
 	private createEntry(meta: PageMeta, draft: boolean): Entry {
-		const doc = newPageDoc();
+		const doc = newPageDoc(meta.id);
 		const entry: Entry = {
 			meta,
 			doc,
