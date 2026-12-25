@@ -41,3 +41,11 @@ Edits that make, join or span lines follow Markdown's rules, so the editor cance
 ## Quotes
 
 A line that starts with `> ` is a quote. Its marks stay in the text, in grey, and a long line wraps under its own words. Enter starts the next line with the same marks, and on a quote line with nothing after them it takes them away. `>>` or `> >` quotes inside a quote. Lists, headings and code fences inside a quote are drawn as plain text.
+
+## Tables
+
+A table is the lines around the caret that start with a pipe, as plain Markdown (`src/basic/tables.ts`). Tab, Shift+Tab and Enter move between its cells and write it again with every column as wide as its widest cell; typing in a cell never does. Lines that don't start with a pipe cost one check, and only on those keys.
+
+- **Enter** after a first row such as `| a | b |` adds the dashes and an empty row. In a table it goes down a row, adds one after the last, and on an empty last row leaves the table.
+- **Tab** goes to the next cell. After the last heading it adds a column, and after the last cell a row. A last column left empty goes away again.
+- Going to a cell selects what it holds, so typing replaces it. Colons in the dashes set a column's alignment and are kept.
