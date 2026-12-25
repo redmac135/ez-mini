@@ -138,9 +138,10 @@ export { addJourneyPhotos, photoLibrary, resolveJourneyImage } from '$lib/journe
 /** What repeat and connect recorded, for the timeline's rows. Read-only. */
 export async function fetchLifeLog(signal?: AbortSignal): Promise<LifeLogSnapshot | null> {
 	if (!auth) return null;
+	// Without an await in between, so the reads run side by side.
 	const [habits, completions, records] = await Promise.all([
-		readJson<RemoteHabit[]>(await auth.authFetch('/repeat/habits', { signal })),
-		readJson<RemoteCompletion[]>(await auth.authFetch('/repeat/completions', { signal })),
+		auth.authFetch('/repeat/habits', { signal }).then(readJson<RemoteHabit[]>),
+		auth.authFetch('/repeat/completions', { signal }).then(readJson<RemoteCompletion[]>),
 		listConnectRecords(signal)
 	]);
 	return { habits, completions, records, fetchedAt: new Date().toISOString() };

@@ -1240,6 +1240,30 @@ async function tallPhoto(page: Page) {
 	return Buffer.from(base64, 'base64');
 }
 
+/** A small photo whose camera recorded `taken`, as `YYYY:MM:DD HH:MM:SS`. */
+async function datedPhoto(page: Page, taken: string) {
+	const base64 = await page.evaluate(() => {
+		const canvas = document.createElement('canvas');
+		canvas.width = 60;
+		canvas.height = 40;
+		canvas.getContext('2d')!.fillRect(0, 0, 60, 40);
+		return canvas.toDataURL('image/jpeg').split(',')[1];
+	});
+	const jpeg = Buffer.from(base64, 'base64');
+	// Big-endian TIFF: the first directory points at the Exif one, which holds DateTimeOriginal.
+	const tiff = [0x4d, 0x4d, 0, 42, 0, 0, 0, 8];
+	tiff.push(0, 1, 0x87, 0x69, 0, 4, 0, 0, 0, 1, 0, 0, 0, 26, 0, 0, 0, 0);
+	tiff.push(0, 1, 0x90, 0x03, 0, 2, 0, 0, 0, 20, 0, 0, 0, 44, 0, 0, 0, 0);
+	const exif = Buffer.concat([
+		Buffer.from('Exif\0\0', 'latin1'),
+		Buffer.from(tiff),
+		Buffer.from(`${taken}\0`, 'latin1')
+	]);
+	const size = exif.length + 2;
+	const marker = Buffer.from([0xff, 0xe1, size >> 8, size & 0xff]);
+	return Buffer.concat([jpeg.subarray(0, 2), marker, exif, jpeg.subarray(2)]);
+}
+
 async function writePhotoEntry(page: Page, text: string) {
 	const editor = await openNewEntry(page);
 	await editor.click();
@@ -1406,8 +1430,15 @@ test('closing an entry while it is still opening turns it round', async ({ page 
 	await expect(cardPhoto).toBeVisible();
 });
 
-// Intent: an entry can have a time of its own, set from a chip that stays an outline until used.
-// It is apart from when the entry was written, and from its day and place.
+// Intent: a new entry starts with the time it is now, and the x takes it off for good. The time is
+// apart from when the entry was written, and from its day and place.
+
+/** Opens journey at 3:07:30 PM on October 20. */
+async function startAtThree(page: Page) {
+	await page.clock.setFixedTime(new Date('2026-10-20T15:07:30'));
+	await page.reload();
+	await waitForJourney(page);
+}
 
 async function setTime(page: Page, time: string) {
 	await page.getByRole('button', { name: /^Time/ }).click();
@@ -1435,7 +1466,9 @@ test('a time can be set, changed and taken off, keeping when the entry was writt
 	const editor = await openNewEntry(page);
 	const empty = page.getByRole('button', { name: 'Time', exact: true });
 	const chip = page.getByRole('button', { name: /^Time: / });
-	await expect(empty).toBeVisible();
+	await expect(chip).toBeVisible();
+	await page.getByRole('button', { name: 'Remove time' }).click();
+	await expect(empty).toBeFocused();
 
 	// Opening it and backing out sets nothing, and the keyboard goes back to the chip.
 	await empty.click();
@@ -1470,9 +1503,75 @@ test('a time can be set, changed and taken off, keeping when the entry was writt
 	await confirmation.getByRole('button', { name: 'Cancel' }).click();
 	await page.getByRole('button', { name: 'Save journal entry' }).click();
 	await expect(screen).toHaveCount(0);
+	await expect(card.locator('time')).toHaveCount(0);
 	await card.click();
 	await expect(empty).toBeVisible();
 	expect(await createdLabel(page)).toBe(written);
+});
+
+test('a new entry starts with the time it is now, and taking it off sticks', async ({ page }) => {
+	await startAtThree(page);
+	const cards = page.getByRole('button', { name: /open journal entry/i });
+	const chip = page.getByRole('button', { name: /^Time: 3:07\sPM/ });
+	const empty = page.getByRole('button', { name: 'Time', exact: true });
+	const editor = await openNewEntry(page);
+	await expect(chip).toBeVisible();
+	// The time is not a reason to ask about an entry with nothing in it.
+	await page.getByRole('button', { name: 'Close new entry' }).click();
+	await expect(page.locator('.entry-editor')).toHaveCount(0);
+
+	// It is when the entry was opened, however long the writing takes.
+	await openNewEntry(page);
+	await page.clock.setFixedTime(new Date('2026-10-20T15:31:00'));
+	await editor.click();
+	await editor.pressSequentially('A walk');
+	await page.getByRole('button', { name: 'Save journal entry' }).click();
+	await expect(page.locator('.entry-editor')).toHaveCount(0);
+	await expect(cards.locator('time')).toHaveText(/^3:07\sPM$/);
+	await cards.click();
+	await expect(chip).toBeVisible();
+	await page.getByRole('button', { name: 'Close journal entry' }).click();
+	await expect(page.locator('.entry-editor')).toHaveCount(0);
+
+	await openNewEntry(page);
+	await page.getByRole('button', { name: 'Remove time' }).click();
+	await expect(empty).toBeVisible();
+	await editor.click();
+	await editor.pressSequentially('No time');
+	await page.getByRole('button', { name: 'Save journal entry' }).click();
+	await expect(page.locator('.entry-editor')).toHaveCount(0);
+	await page.reload();
+	await waitForJourney(page);
+	const untimed = cards.filter({ hasText: 'No time' });
+	await expect(untimed).toHaveAccessibleName(/open journal entry/i);
+	await expect(untimed.locator('time')).toHaveCount(0);
+	await untimed.click();
+	await expect(empty).toBeVisible();
+});
+
+test('an entry for an earlier day starts with no time, and one you set stays', async ({ page }) => {
+	await startAtThree(page);
+	const now = page.getByRole('button', { name: /^Time: 3:07\sPM/ });
+	const empty = page.getByRole('button', { name: 'Time', exact: true });
+	async function pickDay(day: string) {
+		await page.getByRole('button', { name: /^For / }).click();
+		await page
+			.getByRole('dialog', { name: 'Pick the day' })
+			.getByRole('button', { name: day })
+			.click();
+	}
+	await openNewEntry(page);
+	await expect(now).toBeVisible();
+	await pickDay('Yesterday');
+	await expect(empty).toBeVisible();
+	await pickDay('Today');
+	await expect(now).toBeVisible();
+	await setTime(page, '09:15');
+	await pickDay('Yesterday');
+	await expect(page.getByRole('button', { name: /^Time: 9:15\sAM/ })).toBeVisible();
+	await page.getByRole('button', { name: 'Remove time' }).click();
+	await pickDay('Today');
+	await expect(empty).toBeVisible();
 });
 
 test('a time, a day and a place are set apart, and the timeline sorts by the time', async ({
@@ -1536,6 +1635,35 @@ test('a quick photo has the time chip, and Enter in it doesn’t save the photo'
 	).toHaveText(/^6:20\sPM$/);
 });
 
+test('a quick photo starts with the time its camera recorded, or now when it recorded none', async ({
+	page
+}) => {
+	await startAtThree(page);
+	const dialog = page.getByRole('dialog', { name: 'New photo' });
+	async function pickPhoto(file: { name: string; mimeType: string; buffer: Buffer }) {
+		const chooserPromise = page.waitForEvent('filechooser');
+		await page.getByRole('button', { name: 'Add', exact: true }).click();
+		await page.getByRole('menuitem', { name: 'Photo' }).click();
+		await (await chooserPromise).setFiles(file);
+		await expect(dialog).toBeVisible();
+	}
+	await pickPhoto({ name: 'plain.png', mimeType: 'image/png', buffer: await tallPhoto(page) });
+	await expect(dialog.getByRole('button', { name: /^Time: 3:07\sPM/ })).toBeVisible();
+	await dialog.getByRole('button', { name: 'Cancel' }).click();
+	await expect(dialog).toHaveCount(0);
+
+	await pickPhoto({
+		name: 'dated.jpg',
+		mimeType: 'image/jpeg',
+		buffer: await datedPhoto(page, '2026:10:18 08:42:11')
+	});
+	await expect(dialog.getByRole('button', { name: /^Time: 8:42\sAM/ })).toBeVisible();
+	await dialog.getByRole('button', { name: 'Save' }).click();
+	await expect(dialog).toHaveCount(0);
+	const card = page.locator('.day-group[data-date="2026-10-18"] .entry-card');
+	await expect(card.locator('time')).toHaveText(/^8:42\sAM · written Oct 20$/);
+});
+
 for (const scheme of ['light', 'dark'] as const) {
 	test(`the time picker is the shared menu, with readable text, in ${scheme} mode on a phone`, async ({
 		page
@@ -1546,7 +1674,7 @@ for (const scheme of ['light', 'dark'] as const) {
 		await waitForJourney(page);
 		await openNewEntry(page);
 		await expect(page.locator('.entry-editor')).not.toHaveClass(/waiting|moving/);
-		await page.getByRole('button', { name: 'Time', exact: true }).click();
+		await page.getByRole('button', { name: /^Time: / }).click();
 		const picker = page.getByRole('dialog', { name: 'Set the time' });
 		await expect(picker).toHaveClass(/floating-menu/);
 		await expect(picker).toBeInViewport({ ratio: 1 });
