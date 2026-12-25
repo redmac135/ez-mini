@@ -418,7 +418,10 @@
 		loadFailed = source.loadFailed;
 		localSaveFailed = source.saveFailed;
 		pendingCount = source.pendingCount();
-		if (firstHydration) applyPreHydration(source);
+		if (firstHydration) {
+			performance.mark('blank:device-read');
+			applyPreHydration(source);
+		}
 		pages = source.pages();
 		folders = source.folders;
 		if (hydrated) ensureActivePage(source);

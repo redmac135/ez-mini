@@ -37,19 +37,23 @@ async function request(path, method = 'GET', body) {
 	if (!response.ok || data.value?.error) throw new Error(JSON.stringify(data));
 	return data.value;
 }
-async function retry(check, description) {
+/** Retries `check` until it is true, or equals `expected` when one is given. */
+async function retry(check, description, expected) {
 	const deadline = Date.now() + 30_000;
 	let last;
+	let seen;
 	while (Date.now() < deadline) {
 		try {
-			const value = await check();
-			if (value) return value;
+			seen = await check();
+			if (expected === undefined ? seen : seen === expected) return seen;
 		} catch (error) {
 			last = error;
 		}
 		await sleep(250);
 	}
-	throw new Error('Timed out: ' + description, { cause: last });
+	throw new Error('Timed out: ' + description + '. Last seen: ' + JSON.stringify(seen), {
+		cause: last
+	});
 }
 async function start() {
 	const value = await request('/session', 'POST', {
@@ -110,10 +114,9 @@ try {
 	// native-persistence.py independently tests process restarts with normal storage.
 	await request(session + '/refresh', 'POST', {});
 	await retry(
-		async () =>
-			(await execute('return document.querySelector(arguments[0])?.innerText', [selector])) ===
-			sample,
-		'saved note after webview reload'
+		() => execute('return document.querySelector(arguments[0])?.innerText', [selector]),
+		'saved note after webview reload',
+		sample
 	);
 	assert.equal(await storedText(), sample);
 	console.log('Real Tauri WebKitWebView saved and restored an offline Yjs note across a reload.');

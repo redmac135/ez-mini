@@ -66,7 +66,7 @@ before CI can produce signed releases.
   a disposable persistent Chromium profile: edit offline, verify a committed Yjs
   update (not just the startup snapshot), relaunch and check the text. Remote
   requests are blocked and counted. Install Playwright Chromium first.
-- The branch-only `Blank native preview` Actions workflow compiles the desktop
+- The branch-only `Blank app` Actions workflow compiles the desktop
   binary on Linux, Windows and macOS, plus an ARM64 Android debug APK and an iOS
   simulator build (no physical-device signing). Linux uses
   [tauri-driver](https://v2.tauri.app/develop/tests/webdriver/) with WebKitWebDriver
