@@ -11,6 +11,8 @@
 		checkin: 'M5 6h14v10H10l-5 4z',
 		person: 'M10 11a3.5 3.5 0 100-7 3.5 3.5 0 000 7zM3.5 20a6.5 6.5 0 0113 0M18 8v6M15 11h6'
 	};
+	/** What the icon says, for screen readers; the other rows' titles say it already. */
+	let hint = $derived(item.kind === 'person' ? 'New person: ' : '');
 	// Habit rows carry the day they were done, not a reliable time.
 	let time = $derived(item.kind === 'habit' ? '' : timeFormat.format(new Date(item.at)));
 </script>
@@ -20,11 +22,8 @@
 		<svg viewBox="0 0 24 24"><path d={ICONS[item.kind]} /></svg>
 	</span>
 	<span class="log-text"
-		>{#if item.kind === 'person'}<span class="visually-hidden">New person: </span>{/if}<strong
-			>{item.title}</strong
-		>{#if item.detail}<span class="log-detail">
-				· {item.detail}</span
-			>{/if}</span
+		>{#if hint}<span class="visually-hidden">{hint}</span>{/if}<strong>{item.title}</strong
+		>{#if item.detail}<span class="log-detail">{` · ${item.detail}`}</span>{/if}</span
 	>
 	{#if time}<time class="log-time" datetime={item.at}>{time}</time>{/if}
 </div>
@@ -74,7 +73,6 @@
 		font-size: var(--font-size-xs);
 	}
 
-	/* The icon says it to everyone else. */
 	.visually-hidden {
 		position: absolute;
 		width: 1px;
