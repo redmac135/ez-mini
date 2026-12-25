@@ -6,6 +6,21 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 `pnpm release:check` fails when the newest section below does not match the code.
 
+## v0.2.23
+
+| Component          | Version                                                   |
+| ------------------ | --------------------------------------------------------- |
+| Apps               | 0.2.23                                                    |
+| API Worker         | 0.2.23                                                    |
+| Sync protocol      | 2 (oldest supported: 1)                                   |
+| Database migration | `20261227000000_journey_entry_time_set`                   |
+| Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1, ez-distance 1 |
+
+- blank: a Windows app. Download `Blank-windows-setup.exe` under Assets. It opens where you left it, in your theme, with the last page already there; it works offline, keeps pages in a file of its own and saves what you typed last when you close it. Sign in with an email code to sync with the website ([#188](https://github.com/redmac135/ez-mini/pull/188)).
+- blank: the Windows installer is not signed yet, so Windows says it protected your PC. **More info**, then **Run anyway** opens it. The app does not update itself: a newer installer goes over the old one ([#188](https://github.com/redmac135/ez-mini/pull/188)).
+
+Deploy notes: no migration runs. `Blank-windows-setup.exe` is added right after the release is published. If that job fails, re-run it; the web apps don't wait for it.
+
 ## v0.2.22
 
 | Component          | Version                                                   |
