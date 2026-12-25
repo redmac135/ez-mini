@@ -989,6 +989,134 @@ test('successful OAuth sign-in loads the new context through the transition path
 	}
 });
 
+/** A controller whose providers open in the browser, each run answered by the test. */
+function browserOAuthSetup(initial: AuthSessionSummary | null) {
+	const runs: Array<{
+		provider: string;
+		intent: string;
+		signal: AbortSignal;
+		answer: (query: string) => void;
+		fail: (error: Error) => void;
+	}> = [];
+	const notices: string[] = [];
+	const auth = createAuthClient({
+		activeSession: initial,
+		sessions: initial ? [initial] : []
+	});
+	auth.getOAuthStartUrl = () => 'https://api.example.test/start';
+	auth.beginOAuthLink = async () => ({ authorizationUrl: 'https://provider.example.test/' });
+	const account = createAccountDataController({
+		authClient: auth,
+		adapter: createDataAdapter(),
+		isOnline: () => true,
+		onNotice: (message) => notices.push(message),
+		browserOAuth: (provider, intent, { signal, onOpened }) =>
+			new Promise((resolve, reject) => {
+				onOpened();
+				runs.push({
+					provider,
+					intent,
+					signal,
+					answer: (query) => resolve(new URL(`http://127.0.0.1:1/key?${query}`)),
+					fail: reject
+				});
+			})
+	});
+	return { account, auth, runs, notices };
+}
+
+test('a sign-in in the browser loads the account here, and nothing is busy meanwhile', async () => {
+	await withWindow(async () => {
+		const { account, auth, runs } = browserOAuthSetup(null);
+		await account.initialize();
+		account.openLoginFlow();
+		account.startOAuthSignIn('google');
+		assert.equal(account.getState().oauthBusyProvider, null);
+		assert.equal(account.getState().authMessage, 'Continue in your browser.');
+
+		// Closed the tab and picked another provider: only the newest try counts.
+		account.startOAuthSignIn('github');
+		assert.deepEqual(
+			runs.map(({ provider, signal }) => [provider, signal.aborted]),
+			[
+				['google', true],
+				['github', false]
+			]
+		);
+		const activeB = { ...userB, active: true };
+		auth.getSession = async () => ({ activeSession: activeB, sessions: [activeB] });
+		runs[0]!.answer('oauth=success&oauth_reason=sign-in');
+		await new Promise((done) => setTimeout(done, 5));
+		assert.equal(account.getState().user, null);
+		runs[1]!.answer('oauth=success&oauth_reason=sign-in');
+		await waitFor(() => account.getState().user?.userId === 'user-b');
+		await waitFor(() => account.getState().contextTransition === null);
+		assert.equal(account.getState().loginModalOpen, false);
+		assert.equal(account.getState().data, 'account:user-b');
+		account.destroy();
+	});
+});
+
+test('a sign-in cancelled in the browser says so, and closing Login gives up on it', async () => {
+	await withWindow(async () => {
+		const { account, runs } = browserOAuthSetup(null);
+		await account.initialize();
+		account.openLoginFlow();
+		account.startOAuthSignIn('azure');
+		runs[0]!.answer('oauth=error&oauth_reason=cancelled');
+		await waitFor(() => account.getState().authMessage === 'Sign-in was cancelled.');
+		assert.equal(account.getState().loginModalOpen, true);
+
+		account.startOAuthSignIn('azure');
+		runs[1]!.fail(new Error('No browser.'));
+		await waitFor(() => account.getState().authMessage === 'No browser.');
+
+		account.startOAuthSignIn('azure');
+		account.closeLoginModal();
+		assert.equal(runs[2]!.signal.aborted, true);
+		assert.equal(account.getState().authMessage, '');
+		account.destroy();
+	});
+});
+
+test('a provider connected in the browser shows in Profile', async () => {
+	await withWindow(async () => {
+		const { account, auth, runs, notices } = browserOAuthSetup(userA);
+		await account.initialize({ initialUser: userA });
+		account.connectOAuthProvider('github');
+		assert.deepEqual(notices, ['Continue in your browser.']);
+		let reads = 0;
+		auth.getIdentities = async () => {
+			reads += 1;
+			return { identities: [] };
+		};
+		runs[0]!.answer('oauth=success&oauth_reason=link&oauth_intent=link');
+		await waitFor(() => reads === 1);
+		assert.equal(runs[0]!.intent, 'link');
+		assert.equal(account.getState().connectedAccountsOpen, true);
+		assert.deepEqual(notices, ['Continue in your browser.', 'Account connected.']);
+		account.destroy();
+	});
+});
+
+async function withWindow(run: () => Promise<void>) {
+	const originalWindow = globalThis.window;
+	Object.defineProperty(globalThis, 'window', {
+		configurable: true,
+		value: {
+			location: { href: 'https://tauri.localhost/' },
+			history: { state: null, replaceState() {} },
+			addEventListener() {},
+			removeEventListener() {}
+		}
+	});
+	try {
+		await run();
+	} finally {
+		Object.defineProperty(globalThis, 'window', { configurable: true, value: originalWindow });
+	}
+}
+
 test('ignores repeated email submissions while the first request is pending', async () => {
 	let resolveLogin: (() => void) | null = null;
 	let loginCalls = 0;

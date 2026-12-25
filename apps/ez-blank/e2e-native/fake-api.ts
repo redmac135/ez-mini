@@ -11,6 +11,10 @@ export async function startFakeApi(server: FakeServer, account: FakeAccount) {
 	/** What the app sent that a web page never could or should. */
 	const origins = new Set<string | undefined>();
 	const agents = new Set<string | undefined>();
+	/** Provider sign-ins under way, and the browsers that showed the provider's page. */
+	const flows = new Map<string, { device: string; returnTo: string }>();
+	const browsers: string[] = [];
+	let refusing = false;
 
 	const http = createServer((request, response) => {
 		void (async () => {
@@ -41,6 +45,29 @@ export async function startFakeApi(server: FakeServer, account: FakeAccount) {
 				device.signIn(account, { active: true });
 				return answer(200, device.sessions());
 			}
+			// The provider's sign-in as the Worker runs it (apps/api/src/auth/oauth.ts): the browser is
+			// another device, and only carries the code back to the app that started.
+			const url = new URL(request.url ?? '', `http://${request.headers.host}`);
+			const query = (name: string) => url.searchParams.get(name) ?? '';
+			const redirect = (to: string) => response.writeHead(302, { location: to }).end();
+			if (url.pathname === '/v1/auth/oauth/start') {
+				const flow = crypto.randomUUID();
+				flows.set(flow, { device: id, returnTo: query('return_to') });
+				return redirect(`${url.origin}/provider?flow=${flow}`);
+			}
+			if (url.pathname === '/provider') {
+				browsers.push(request.headers['user-agent'] ?? '');
+				const answers = refusing ? 'error=access_denied' : 'code=the-code';
+				return redirect(`${url.origin}/v1/auth/oauth/callback?flow=${query('flow')}&${answers}`);
+			}
+			if (url.pathname === '/v1/auth/oauth/callback') {
+				const flow = flows.get(query('flow'))!;
+				if (flow.device !== id) return redirect(`${flow.returnTo}${url.search}`);
+				flows.delete(query('flow'));
+				if (query('error')) return redirect(`${flow.returnTo}?oauth=error&oauth_reason=cancelled`);
+				device.signIn(account, { active: true });
+				return redirect(`${flow.returnTo}?oauth=success&oauth_reason=sign-in&oauth_intent=sign-in`);
+			}
 			// Everything else is the shared fake server's, which answers a Playwright route.
 			const route = {
 				request: () => ({
@@ -67,6 +94,9 @@ export async function startFakeApi(server: FakeServer, account: FakeAccount) {
 		devices,
 		origins,
 		agents,
+		browsers,
+		/** Whether the person cancels at the provider. */
+		refuse: (value: boolean) => (refusing = value),
 		async stop() {
 			http.closeAllConnections();
 			await new Promise((done) => http.close(done));

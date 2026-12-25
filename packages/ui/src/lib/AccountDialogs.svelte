@@ -85,16 +85,13 @@
 		syncBusy = false,
 		onLogoutAccount,
 		onExportData,
-		exportDataDisabled = false,
-		emailOnly = false
+		exportDataDisabled = false
 	}: {
 		controller: AccountDialogController;
 		syncBusy?: boolean;
 		onLogoutAccount?: (sessionId: string, userId: string) => void;
 		onExportData?: () => void;
 		exportDataDisabled?: boolean;
-		/** Offers no provider sign-in, for an app a provider cannot return to. */
-		emailOnly?: boolean;
 	} = $props();
 
 	let state = $state<AccountDialogState | null>(null);
@@ -167,7 +164,6 @@
 				otpShake={state.otpShake}
 				resendCooldownRemaining={state.resendCooldownRemaining}
 				oauthBusyProvider={state.oauthBusyProvider}
-				{emailOnly}
 				onClose={controller.closeLoginModal}
 				onSubmitEmail={(email) => void controller.submitLogin(email)}
 				onVerifyOtp={(code) => void controller.verifyOtpCode(code)}
@@ -201,7 +197,6 @@
 		onClose={controller.closeConnectedAccounts}
 		onRetry={() => void controller.openConnectedAccounts()}
 		onConnect={controller.connectOAuthProvider}
-		{emailOnly}
 		onChangeEmail={controller.changeEmail}
 		onUnlink={(identityId) => void controller.unlinkOAuthIdentity(identityId)}
 		onDisplayNameInput={controller.setDisplayNameDraft}

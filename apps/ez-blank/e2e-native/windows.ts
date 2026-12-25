@@ -10,7 +10,7 @@ Add-Type -Namespace Test -Name User32 -MemberDefinition @'
 '@
 `;
 
-function powershell(script: string) {
+export function powershell(script: string) {
 	const result = spawnSync('powershell', ['-NoProfile', '-Command', USER32 + script], {
 		encoding: 'utf8'
 	});

@@ -1217,6 +1217,97 @@ test('Google can be linked to the signed-in account and appears in its identitie
 	});
 });
 
+test('an installed app signs in through the browser, which only carries the answer back to it', async () => {
+	const returnTo = 'http://127.0.0.1:50123/0b1e6ab0-6a53-4b8c-9d2b-5c1a3cf0a111';
+	let callbackUrl = '';
+	let exchanges = 0;
+	mockFetch(async (request) => {
+		const url = new URL(request.url);
+		if (url.pathname === '/auth/v1/authorize') {
+			callbackUrl = url.searchParams.get('redirect_to') ?? '';
+			return new Response(null, {
+				status: 302,
+				headers: { location: 'https://github.com/login/oauth/authorize' }
+			});
+		}
+		exchanges += 1;
+		assert.equal(((await request.json()) as { auth_code: string }).auth_code, 'provider-code');
+		return Response.json({
+			access_token: 'access',
+			refresh_token: 'refresh',
+			expires_at: Math.floor(Date.now() / 1000) + 3600,
+			user: { id: 'user-a', email: 'a@example.com', user_metadata: { display_name: 'A' } }
+		});
+	});
+	const get = async (url: string | URL, device?: string) => {
+		const headers: HeadersInit = device ? { cookie: `ez_mini_device_id=${device}` } : {};
+		const response = await handleRequest(new Request(url, { headers }), env);
+		assert.equal(response.status, 302);
+		return { response, to: new URL(response.headers.get('location')!) };
+	};
+	const start = () =>
+		get(
+			`https://mini.api.ethanzhao.ca/v1/auth/oauth/start?provider=github&return_to=${encodeURIComponent(returnTo)}`,
+			'the-app'
+		);
+
+	await start();
+	const answered = new URL(callbackUrl);
+	answered.searchParams.set('code', 'provider-code');
+	const inBrowser = await get(answered);
+	assert.equal(inBrowser.to.origin + inBrowser.to.pathname, returnTo);
+	assert.equal(inBrowser.to.searchParams.get('code'), 'provider-code');
+	assert.equal(exchanges, 0);
+	assert.doesNotMatch(inBrowser.response.headers.get('set-cookie') ?? '', /active_session/);
+
+	const finish = new URL(answered);
+	finish.search = inBrowser.to.search;
+	// Another device with the same address gets it sent back too, and no session.
+	const elsewhere = await get(finish, 'someone-else');
+	assert.equal(elsewhere.to.searchParams.has('oauth'), false);
+	assert.equal((await listDeviceSessions(env, 'someone-else')).length, 0);
+	const inApp = await get(finish, 'the-app');
+	assert.equal(inApp.to.searchParams.get('oauth'), 'success');
+	assert.match(inApp.response.headers.get('set-cookie') ?? '', /active_session/);
+	assert.equal((await listDeviceSessions(env, 'the-app'))[0]!.userId, 'user-a');
+	// Used up: once more says so, to the app.
+	const again = await get(finish);
+	assert.equal(again.to.origin + again.to.pathname, returnTo);
+	assert.equal(again.to.searchParams.get('oauth_reason'), 'expired');
+	assert.equal(exchanges, 1);
+
+	await start();
+	const refused = new URL(callbackUrl);
+	refused.searchParams.set('error', 'access_denied');
+	const back = await get(refused);
+	assert.equal(back.to.searchParams.get('error'), 'access_denied');
+	refused.search = back.to.search;
+	assert.equal((await get(refused, 'the-app')).to.searchParams.get('oauth_reason'), 'cancelled');
+});
+
+test('only this computer itself, on a port, is an address an installed app can come back to', async () => {
+	mockFetch(
+		async () => new Response(null, { status: 302, headers: { location: 'https://x.test/' } })
+	);
+	for (const [returnTo, status] of [
+		['http://127.0.0.1:50123/key', 302],
+		['http://127.0.0.1/key', 400],
+		['https://127.0.0.1:50123/key', 400],
+		['http://127.0.0.2:50123/key', 400],
+		['http://user@127.0.0.1:50123/key', 400],
+		['http://127.0.0.1.evil.test:50123/key', 400],
+		['http://192.168.0.2:50123/key', 400]
+	] as const) {
+		const response = await handleRequest(
+			new Request(
+				`https://mini.api.ethanzhao.ca/v1/auth/oauth/start?provider=github&return_to=${encodeURIComponent(returnTo)}`
+			),
+			env
+		);
+		assert.equal(response.status, status, returnTo);
+	}
+});
+
 function mockFetch(handler: (request: Request) => Promise<Response> | Response) {
 	globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
 		handler(new Request(input, init))) as typeof fetch;
