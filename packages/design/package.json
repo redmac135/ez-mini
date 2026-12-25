@@ -9,7 +9,9 @@
 		"./spacing.css": "./spacing.css",
 		"./radius.css": "./radius.css",
 		"./animation.css": "./animation.css",
-		"./typography.css": "./typography.css"
+		"./typography.css": "./typography.css",
+		"./roboto-mono.css": "./roboto-mono.css",
+		"./fonts/*": "./fonts/*"
 	},
 	"sideEffects": [
 		"*.css"

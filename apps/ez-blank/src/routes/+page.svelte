@@ -2176,6 +2176,12 @@
 	function applyTheme(themeMode: ThemeMode) {
 		if (!browser) return;
 		document.body.dataset.theme = themeMode;
+		try {
+			// app.html reads this at the next start, before IndexedDB can answer.
+			localStorage.setItem('blank:theme', themeMode);
+		} catch {
+			// The next start opens in the light theme until the setting is read.
+		}
 	}
 
 	function isBrowserOnline() {
