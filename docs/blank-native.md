@@ -1,132 +1,89 @@
-# Blank native preview (Tauri v2)
+# Blank as an installed app (Tauri v2)
 
-## Goal and scope
+The same Blank as the website, in a window of its own: one SvelteKit app and one editor, with a small Rust side (`apps/ez-blank/src-tauri`) for what a page cannot do. It exists to start and come back as fast as possible, so a feature goes in only when it serves that.
 
-Use Blank's existing static SvelteKit app, shared editor, Yjs documents and IndexedDB
-append-only log in a real installed WebView. Do not create a second editor, rewrite
-the sync engine, change the production Worker, or remove the PWA. This branch is
-experimental, **anonymous/local-only**, and is not a production release. Do not store
-irreplaceable notes in the preview: app uninstall, clearing WebView data or an
-origin/bundle-ID change can erase them. The browser and native app have separate
-databases; they cannot see one another's unsigned-in notes.
+| Part              | Website                         | Installed app                                                           |
+| ----------------- | ------------------------------- | ----------------------------------------------------------------------- |
+| Pages             | IndexedDB                       | A SQLite file the app owns (`src/store.rs`)                             |
+| Requests          | `fetch`, the browser's cookies  | The app's own client, its cookies in the system's password store        |
+| Sign-in           | Email code, Google, GitHub, Microsoft | Email code                                                        |
+| Live page changes | Live room, or the doorbell      | The doorbell                                                            |
+| Updates           | Service worker                  | A new installer                                                         |
 
-The native build writes `apps/ez-blank/build-tauri` and embeds that directory in
-Tauri. Its own HTML template avoids external fonts and PWA manifest; SvelteKit does
-not register a service worker and the build removes its generated script. Web builds
-continue to produce `build/` with the existing worker and nested-route asset checks.
-The preview uses its own stable application ID and grants no native plugin capabilities.
-The server transport is disabled in the preview; signing in and sharing show a notice
-instead of attempting an insecure workaround. The Markdown editor uses its existing
-local-first startup and save path. This is intentionally **not** proof of native sync,
-mobile typing or App Store readiness.
+Everything else is the same code. `NATIVE` (`src/lib/native/index.ts`) is a build-time constant, so each build drops the other's side. `src/lib/native/` holds the page's half of the bridge.
 
-## Run locally
+## How it starts
 
-Use the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS
-(Rust, native build tools, Windows WebView2, macOS Xcode; Android SDK/NDK for Android,
-and Xcode on a Mac for iOS). Install Node and pnpm as specified by the repository.
+1. Rust opens the SQLite file, reads the theme and where the window was, and opens the window there in the theme's background colour. Nothing flashes white or jumps.
+2. The web view loads the page from inside the program, font included. Nothing is fetched from the network.
+3. The first render shows the last page from a picture in `localStorage`, as on the website. Typing works at once.
+4. The pages arrive from SQLite. The account check and sync start after that and nothing waits for them.
+
+Closing hides the window at once, and the page saves what is still on its way out of sight. Starting Blank while it is running brings its window forward. There is one window, so coming back to it reads nothing again.
+
+## Storage
+
+`LocalStore` (`src/lib/blank/local-store.ts`) is the contract, and `tests/support/store-contract.ts` says what it means. The same cases run on the store in memory in the unit tests, and on SQLite and IndexedDB inside the real app.
+
+Each operation is one command and one transaction in Rust. The page cannot send SQL or name a file. Page records are JSON and edits are bytes, so a new field on a record needs no migration. A change to the tables is a new step at the end of `MIGRATIONS` in `src/store.rs`, counted in the file's `user_version`; never change a released step. A file from a newer Blank is refused and left as it is.
+
+Photos stay in the web view's IndexedDB, as on the website.
+
+The file is `blank.db` in the app's local data folder: `%LOCALAPPDATA%\ca.ethanzhao.blank` on Windows, `~/Library/Application Support/ca.ethanzhao.blank` on macOS and `~/.local/share/ca.ethanzhao.blank` on Linux. Never change the identifier in `tauri.conf.json`: it names that folder.
+
+## Signing in
+
+The API's cookies belong to its web apps, and a web view drops them as another site's. So requests go through one command (`src/api.rs`) that can reach the API and nothing else, and the page never sees a cookie. They carry no `Origin`, which the API accepts from a client that is not a browser.
+
+Two things need a change in the Worker first:
+
+- **Google, GitHub and Microsoft:** the provider has to open in the system browser and hand the sign-in back to the app. Until then the app offers the email code, which signs in to the same account.
+- **Live carets:** the page's live room accepts the web apps' origins only. Edits still arrive, through the doorbell and sync.
+
+## Run it
+
+Install the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your system, then:
 
 ```sh
-git switch blank-tauri
 pnpm install --frozen-lockfile
 pnpm --filter @ez/apps-blank tauri dev
-pnpm --filter @ez/apps-blank tauri build --debug --no-bundle -- --locked
+pnpm --filter @ez/apps-blank tauri build
 ```
 
-The first launch downloads the pinned Tauri CLI via pnpm and generates icons from
-the existing Blank PNG. Cargo dependencies are locked. For a locally packaged
-desktop app use `pnpm --filter @ez/apps-blank tauri build --debug -- --locked`.
-These are unsigned development builds, not installers distributed to customers.
-Development uses a separate Vite port (1358); dev and packaged WebViews have
-different origins and therefore separate notes. Test persistence in the packaged app.
+The first run downloads the pinned Tauri CLI and makes the icons from Blank's PNG. `BLANK_DATA_DIR` starts the app on another data folder, and `BLANK_API_URL` beside it on another API; tests use both.
 
-Mobile is scaffold-ready; CI attempts unsigned Android debug and iOS simulator builds. Physical devices remain unvalidated. On a machine with the mobile prerequisites:
+## Tests
 
-```sh
-pnpm --filter @ez/apps-blank tauri android init
-pnpm --filter @ez/apps-blank tauri android dev
-# On macOS only:
-pnpm --filter @ez/apps-blank tauri ios init
-pnpm --filter @ez/apps-blank tauri ios dev
-```
+| What                                                              | Where                          | Runs on                        |
+| ----------------------------------------------------------------- | ------------------------------ | ------------------------------ |
+| The store's contract, the bridge and the requests                 | `tests/`                       | Every pull request             |
+| The SQLite store, cookies, window placement and password store    | `cargo test` in `src-tauri`    | Windows, macOS, Linux          |
+| The installed Windows app: closing, a crash, a damaged file, theme, window, second start, sign-in and sync, what the page may reach | `e2e-native/*.spec.ts` | Windows |
+| A note across a reload and a restart in WebKit                    | `scripts/native-smoke.mjs`     | Linux                          |
+| Start-up times, and SQLite beside IndexedDB                       | `e2e-native/startup.bench.ts`  | Windows, in the run's summary  |
 
-For a physical device, use the CLI's mobile dev host selection and a reachable dev
-server on your LAN. For actual offline tests use a bundled app, not the dev server.
-The generated projects must be reviewed and committed with a dedicated mobile PR
-before CI can produce signed releases.
+The Windows tests drive the release build through WebView2's debugging port. `blank-native.yml` runs all of this when a pull request touches Blank or a shared package, and also builds the Android and iOS simulator apps. Those two only have to build: nobody has used them on a phone yet.
 
-## Testing layers
+## Releases
 
-- Existing unit and Playwright tests stay the primary fast tests for Svelte, Yjs,
-  storage races, account state and sync. Run `pnpm --filter @ez/apps-blank test`,
-  `pnpm --filter @ez/apps-blank check`, and the normal browser suite.
-- `pnpm --filter @ez/apps-blank build:native` validates the packaged shell assets
-  and absence of service-worker registration.
-- `pnpm --filter @ez/apps-blank test:native:browser` exercises that exact build in
-  a disposable persistent Chromium profile: edit offline, verify a committed Yjs
-  update (not just the startup snapshot), relaunch and check the text. Remote
-  requests are blocked and counted. Install Playwright Chromium first.
-- The branch-only `Blank app` Actions workflow compiles the desktop
-  binary on Linux, Windows and macOS, plus an ARM64 Android debug APK and an iOS
-  simulator build (no physical-device signing). Linux uses
-  [tauri-driver](https://v2.tauri.app/develop/tests/webdriver/) with WebKitWebDriver
-  and Xvfb to exercise the **real packaged app**: typing, committing Yjs updates, and
-  reloading within an automation session. WebKit automation can be ephemeral, so a
-  separate normal-process X11 test pastes a note, checks the committed database,
-  terminates the executable, removes the startup snapshot from its isolated profile,
-  and verifies the text after restarting. Run these after a debug build (install
-  `tauri-driver@2.2.0`, WebKitWebDriver, Xvfb, D-Bus, xdotool and xclip):
+The Release workflow builds and tests the installer from the commit it releases, and adds it to the GitHub release as `Blank-windows-setup.exe`. The newest one is always at `https://github.com/redmac135/ez-mini/releases/latest/download/Blank-windows-setup.exe`. A failed installer never holds up the web apps; re-run the failed jobs to add it later. The app's version is the release's, from the root `package.json`.
 
-  ```sh
-  WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 TAURI_WEBVIEW_AUTOMATION=true xvfb-run -a dbus-run-session -- pnpm --filter @ez/apps-blank test:native
-  cd apps/ez-blank
-  WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 xvfb-run -a dbus-run-session -- python3 scripts/native-persistence.py
-  ```
+The installer is not signed, so Windows shows **Windows protected your PC**, and it opens after **More info > Run anyway**. It installs for one person, without administrator rights. An older app keeps working after a release until its sync protocol is retired ([versioning.md](versioning.md)); then it says **Update required** and keeps its pages on the computer.
 
-  Both tests isolate the WebView's data directory. Windows native WebDriver needs a matching Edge driver;
-  macOS has no equivalent free desktop WebDriver from Tauri. Use actual Windows
-  WebView2 and iPhone/Android devices before shipping, plus Appium/XCUITest as useful.
-- Physical-device checklist: airplane-mode cold start; edit then immediately
-  background, force-quit and relaunch after a confirmed save; keyboard/IME,
-  composition/undo, selection, paste, shortcuts, text zoom, dark mode, accessibility,
-  rotate and safe areas; survival through binary update; restore/export; no data
-  loss under quota, database errors or revoked permissions. Measure startup and
-  input latency on realistic large notes, not just a blank screen.
+## Left out, and why
 
-## Roadmap
+- **Running in the background, a tray icon or starting with the computer:** a window that is already open would come back sooner, but at the cost of memory all day.
+- **Tauri's SQL, file system, HTTP and window plugins:** each gives the page more than Blank needs. A few narrow commands do the same work.
+- **A splash screen:** it only covers a wait.
+- **A native menu:** the page has its own shortcuts.
 
-### 1. Durable native storage and transport
+## Later
 
-Keep `LocalStore` as the contract. First compare WebView IndexedDB durability and
-performance to SQLite using a native adapter; keep Yjs updates as bytes and preserve
-atomic metadata / pending-update transactions, sequence comparisons, compaction,
-account isolation, sign-out warnings, and migration rollback. Put transactions in
-small Rust commands or a verified transaction-capable adapter, not a series of
-unrelated SQL calls. Do not expose a general SQL or filesystem capability to page
-content. Add the same contract tests against both stores. Provide a validated
-export/import path for the preview's local notes before switching storage. Do not
-promise uninstall recovery for unsigned-in notes.
+### Updates and signing
 
-### 2. Account and sync parity
+[Tauri's updater](https://v2.tauri.app/plugin/updater/) needs a signing key kept as a repository secret. Windows and macOS code signing need a paid certificate each. App stores need their accounts.
 
-Current cookie-backed device sessions, origin guard and PKCE callbacks are designed
-for HTTPS web origins. Add an explicitly native device flow through the existing
-Worker: system browser OAuth / PKCE plus state, one-time callback code and device
-binding; exchange it for revocable, narrowly scoped credentials kept in OS secure
-storage, not localStorage or query parameters. Keep web cookie sign-in unchanged.
-Configure exact native origins / CORS and authorization checks only where necessary;
-never grant a session just because a client claims it is native. Use an appropriate
-secure credential scheme for live WebSocket auth as well.
-
-After authenticating, reuse the existing `AccountApi`, Yjs sync, photo transport,
-account isolation and `x-ez-sync-protocol` headers. App-resume/reconnect should
-schedule a pass; mobile foreground timers and WebSockets are not reliable background
-delivery mechanisms. Test two independent web/native devices editing one document
-offline, reconnection, revoked access, logout, multiple accounts, old app versions,
-and never losing unsynced edits on an upgrade. Support importing anonymous notes
-without silently duplicating them or uploading them without confirmation.
-
-### 3. Native sharing, notifications and deep links
+### Sharing, notifications and deep links
 
 Aim: Alice shares a note with Bob; Bob gets an OS notification, taps it, and Blank
 opens the right shared document (even on cold start). Notification delivery is a
@@ -181,28 +138,8 @@ flowchart LR
 See [Cloudflare Queues](https://developers.cloudflare.com/queues/) and
 [Tauri deep linking](https://v2.tauri.app/plugin/deep-linking/).
 
-### 4. Make it feel installed
+### Phones
 
-Native share sheet (send Markdown and URLs into/out of Blank), open/import .md
-files, export Markdown/PDF via system save dialogs, OS menus and shortcuts, quick
-capture, desktop tray/launch, file associations, system theme, optional biometrics,
-mobile keyboard and safe-area polish. Keep narrow capabilities for native APIs.
-Add a simple native command for each host function only as needed; avoid building
-a parallel UI or adding Rust for application logic that is already correct in TS.
+Try the app on real devices first: starting in airplane mode, going to the background right after typing, the keyboard, dictation and composition, selection, rotation and safe areas. Reminders from the operating system about pages shared with you come with the flow above.
 
-### 5. Release and distribution
-
-Keep the current PWA service-worker workflow unchanged. Separate native package
-versions/build numbers from the Worker/PWA release and sync-protocol versions;
-keep older native clients compatible while store review and staged rollouts
-take days or longer. Use the [Tauri desktop updater](https://v2.tauri.app/plugin/updater/)
-with signed artifacts, secure signing-key storage, Windows/macOS code signing and
-macOS notarization; iOS/Android upgrades through stores. Save/flush before desktop
-restart; never bump minimum sync support just because web code updated.
-Ship Windows x64 and ARM64, macOS Apple Silicon/Intel and appropriate Linux packages.
-TestFlight/Play internal testing only after device checks, account deletion,
-privacy disclosures and applicable sign-in requirements (including Sign in with
-Apple if retaining social login). No remote JS hot patches that bypass store review.
-
-Only after Blank validates these boundaries extract a shared native host/platform
-package for Journey, Repeat, Connect and Distance; do not prematurely generalize.
+Extract a shared native package for the other apps only once Blank has proven these pieces.

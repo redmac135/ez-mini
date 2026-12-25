@@ -118,7 +118,8 @@ A release is one manual run of `.github/workflows/release.yml` from `dev` (**Act
 5. `verify-live` polls `GET /v1/version` for up to 10 minutes until `worker` equals the release version.
 6. `promote` sets the **Release deployed** status on the head commit and merges the pull request into `prod`, pinned to that commit. It checks out no code. The status has to be green first, because the `prod` ruleset requires it for the merge; if the merge fails, `promote` turns it red again, and so does `rollback` after a failure or cancel before the merge. It only stays green once the pull request is merged.
 7. `tag` tags the deployed commit `v<version>`, with its `releases.md` section as the message, and publishes the GitHub release for that tag (`gh release create --verify-tag`, so it never creates or moves a tag).
-8. `migrate-contract` (same environment, so a second approval) exports again, checks the budget, stores the export, then applies the `contract` migrations. It is skipped when there are none.
+8. `installers` adds Blank's Windows installer to that GitHub release. `windows` built and tested it from the same commit beside the other jobs, and nothing else waits for it ([blank-native.md](blank-native.md)).
+9. `migrate-contract` (same environment, so a second approval) exports again, checks the budget, stores the export, then applies the `contract` migrations. It is skipped when there are none.
 
 If `deploy`, `verify-live` or `promote` fails or is cancelled, `rollback` redeploys what `prod` holds, apps first and then the Worker, and waits for `/v1/version` to report that version again. The pull request stays open and nothing is tagged. The `expand` migrations stay applied: they are written so the previous release keeps working with them. If the pull request was merged after all, `rollback` does nothing.
 

@@ -34,7 +34,7 @@ Thumbs.db
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
 
-# Blank native preview
+# Blank as an installed app
 apps/ez-blank/build-tauri/
 apps/ez-blank/src-tauri/target/
 apps/ez-blank/src-tauri/gen/schemas/
