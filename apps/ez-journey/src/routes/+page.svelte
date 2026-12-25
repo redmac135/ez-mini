@@ -1178,7 +1178,7 @@
 			<!-- The menu opens upwards, so the last choice is nearest the button. -->
 			<AddButton
 				options={[
-					{ id: 'photo', label: 'Photo' },
+					{ id: 'photo', label: 'Photo', opensPicker: true },
 					{ id: 'entry', label: 'Entry' }
 				]}
 				onPick={(choice) => (choice === 'entry' ? openNewEntry() : openPhotoPicker())}
@@ -1273,9 +1273,9 @@
 		<ConfirmModal
 			title={entryBeingEdited ? 'Discard changes?' : 'Discard this entry?'}
 			message={entryBeingEdited
-				? 'Your changes to this journal entry haven’t been saved. Discard them?'
-				: 'This entry hasn’t been saved. Discard it?'}
-			actionLabel="Discard changes"
+				? 'Your changes haven’t been saved.'
+				: 'This entry hasn’t been saved.'}
+			actionLabel="Discard"
 			danger
 			onCancel={() => (discardEntryConfirmationOpen = false)}
 			onConfirm={() => {
