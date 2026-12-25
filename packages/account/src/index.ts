@@ -121,6 +121,11 @@ export interface AccountControllerOptions<TData> {
 	resendCooldownSeconds?: number;
 	getErrorMessage?: (error: unknown, fallback: string) => string;
 	replaceOAuthUrl?: (url: string) => void;
+	/**
+	 * The app's address on the web, for an installed app, whose own address no link can return to.
+	 * It also has no other web apps beside it to hear about a sign-in, so it opens no relay.
+	 */
+	webAppUrl?: string;
 	onAuthChanged?: (user: AuthSessionSummary | null) => void;
 	onNotice?: (message: string) => void;
 }
@@ -806,6 +811,7 @@ export function createAccountDataController<TData>(
 	}
 
 	function getOAuthReturnUrl() {
+		if (options.webAppUrl) return options.webAppUrl;
 		const returnUrl = new URL(window.location.href);
 		returnUrl.searchParams.delete('oauth');
 		returnUrl.searchParams.delete('oauth_reason');
@@ -1339,6 +1345,7 @@ export function createAccountDataController<TData>(
 	}
 
 	function openRelayAuthChannel() {
+		if (options.webAppUrl) return;
 		if (!options.authClient || typeof document === 'undefined' || typeof window === 'undefined') {
 			return;
 		}

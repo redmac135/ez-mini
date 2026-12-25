@@ -6,6 +6,7 @@
 	import TextInput from './TextInput.svelte';
 	import { OAUTH_PROVIDERS, type OAuthProvider } from '@ez/auth/providers';
 
+	export let emailOnly = false;
 	export let step: 'email' | 'otp' = 'email';
 	export let embedded = false;
 	export let email = '';
@@ -41,21 +42,23 @@
 				}}
 			/>
 		</label>
-		<div class="provider-options" aria-label="Other sign-in options">
-			<div class="provider-divider"><span>or continue with</span></div>
-			{#each OAUTH_PROVIDERS as provider, index (provider.id)}
-				<button
-					class="provider-button"
-					class:wide={index === 0 && OAUTH_PROVIDERS.length % 2 === 1}
-					type="button"
-					disabled={loginSubmitting || oauthBusyProvider !== null}
-					on:click={() => onOAuthSignIn(provider.id)}
-				>
-					<ProviderIcon provider={provider.id} />
-					{oauthBusyProvider === provider.id ? 'Connecting…' : provider.label}
-				</button>
-			{/each}
-		</div>
+		{#if !emailOnly}
+			<div class="provider-options" aria-label="Other sign-in options">
+				<div class="provider-divider"><span>or continue with</span></div>
+				{#each OAUTH_PROVIDERS as provider, index (provider.id)}
+					<button
+						class="provider-button"
+						class:wide={index === 0 && OAUTH_PROVIDERS.length % 2 === 1}
+						type="button"
+						disabled={loginSubmitting || oauthBusyProvider !== null}
+						on:click={() => onOAuthSignIn(provider.id)}
+					>
+						<ProviderIcon provider={provider.id} />
+						{oauthBusyProvider === provider.id ? 'Connecting…' : provider.label}
+					</button>
+				{/each}
+			</div>
+		{/if}
 	{:else}
 		<div class="auth-field">
 			<span>Code sent to {email.trim()}</span>

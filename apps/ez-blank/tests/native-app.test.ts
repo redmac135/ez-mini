@@ -1,0 +1,102 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createNativeFetch } from '../src/lib/native/fetch';
+import { createNativeStore } from '../src/lib/native/store';
+import { decodeMessage, encodeMessage, type Message } from '../src/lib/native/wire';
+
+const API = 'https://api.example.test/v1';
+type Sent = { command: string; head: Record<string, unknown>; blobs: Uint8Array[] };
+
+function fakeApp(answer: (sent: Sent) => Message<unknown> | Promise<Message<unknown>>) {
+	const sent: Sent[] = [];
+	const send = (async (command: string, head: unknown, blobs: Uint8Array[] = []) => {
+		const message = { command, head: head as Record<string, unknown>, blobs };
+		sent.push(message);
+		return answer(message);
+	}) as unknown as Parameters<typeof createNativeFetch>[1];
+	return { sent, send };
+}
+
+const ok = (body = '{}', status = 200): Message<unknown> => ({
+	head: { status, headers: { 'content-type': 'application/json' } },
+	blobs: [new TextEncoder().encode(body)]
+});
+
+test('a message reads back as it was written, each byte string in memory of its own', () => {
+	const blobs = [new Uint8Array([1, 2, 3]), new Uint8Array(), new Uint8Array([0, 255])];
+	const message = encodeMessage({ text: 'héllo' }, blobs);
+	const read = decodeMessage<{ text: string }>(message.buffer as ArrayBuffer);
+	assert.deepEqual(read, { head: { text: 'héllo' }, blobs });
+	assert.equal(read.blobs[0]!.buffer.byteLength, 3);
+});
+
+test('a request reaches the app with its path, headers and body, and answers like fetch', async () => {
+	const { sent, send } = fakeApp(() => ok('{"sent":true}', 201));
+	const response = await createNativeFetch(API, send)(`${API}/auth/login?a=1`, {
+		method: 'POST',
+		credentials: 'include',
+		headers: new Headers({ 'X-Ez-Client': 'blank' }),
+		body: '{"email":"a@b.c"}'
+	});
+	assert.equal(response.status, 201);
+	assert.equal(response.ok, true);
+	assert.equal(response.headers.get('content-type'), 'application/json');
+	assert.deepEqual(await response.json(), { sent: true });
+	assert.equal(sent[0]!.command, 'api');
+	assert.deepEqual(sent[0]!.head, {
+		method: 'POST',
+		path: '/auth/login?a=1',
+		headers: { 'x-ez-client': 'blank' }
+	});
+	assert.equal(new TextDecoder().decode(sent[0]!.blobs[0]), '{"email":"a@b.c"}');
+});
+
+test('a photo goes up as its bytes, and an answer without a body has none', async () => {
+	const { sent, send } = fakeApp(() => ok('', 204));
+	const bytes = new Uint8Array([137, 80, 78, 71]);
+	const response = await createNativeFetch(API, send)(`${API}/photos/1`, {
+		method: 'PUT',
+		body: new Blob([bytes])
+	});
+	assert.equal(response.status, 204);
+	assert.equal(response.body, null);
+	assert.deepEqual(sent[0]!.blobs, [bytes]);
+});
+
+test('no answer is the TypeError fetch throws, and an abort ends the wait', async () => {
+	const failing = createNativeFetch(API, fakeApp(() => Promise.reject('no route to host')).send);
+	await assert.rejects(failing(`${API}/x`), TypeError);
+
+	const waiting = createNativeFetch(API, fakeApp(() => new Promise(() => {})).send);
+	const controller = new AbortController();
+	const request = waiting(`${API}/x`, { signal: controller.signal });
+	controller.abort();
+	await assert.rejects(request, { name: 'AbortError' });
+	await assert.rejects(waiting(`${API}/x`, { signal: AbortSignal.abort() }), {
+		name: 'AbortError'
+	});
+	await assert.rejects(waiting('https://elsewhere.test/v1/x'), TypeError);
+});
+
+test('the store sends one operation at a time, and a failed one does not hold up the next', async () => {
+	let running = 0;
+	const order: string[] = [];
+	const store = createNativeStore(async (operation) => {
+		const { key } = operation as { key: string };
+		running += 1;
+		assert.equal(running, 1);
+		await new Promise((resolve) => setTimeout(resolve, 3 - order.length));
+		running -= 1;
+		order.push(key);
+		if (key === 'b') throw new Error('disk full');
+		return { head: null as never, blobs: [] };
+	});
+	const results = await Promise.allSettled(
+		['a', 'b', 'c'].map((key) => store.putSetting('s', key, 1))
+	);
+	assert.deepEqual(order, ['a', 'b', 'c']);
+	assert.deepEqual(
+		results.map(({ status }) => status),
+		['fulfilled', 'rejected', 'fulfilled']
+	);
+});

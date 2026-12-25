@@ -1,0 +1,71 @@
+name: Blank for Windows
+
+# Builds the installer people download, installs it and tests the installed app in the real WebView2.
+# blank-native.yml runs this on pull requests; release.yml runs it on the commit it releases.
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to check out. Empty checks out the event's own commit.
+        type: string
+        default: ''
+      cache:
+        description: Restore and save the pnpm and Rust caches.
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Build and test the installer
+    runs-on: windows-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v5
+        with:
+          version: 10.33.2
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: ${{ inputs.cache && 'pnpm' || '' }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        if: inputs.cache
+        with:
+          workspaces: apps/ez-blank/src-tauri
+          cache-on-failure: true
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @ez/apps-blank tauri build --bundles nsis -- --locked
+      # One name for every version, so releases/latest/download/Blank-windows-setup.exe always works.
+      - run: mv apps/ez-blank/src-tauri/target/release/bundle/nsis/*-setup.exe Blank-windows-setup.exe
+        shell: bash
+      - uses: actions/upload-artifact@v6
+        with:
+          name: blank-windows
+          path: Blank-windows-setup.exe
+          if-no-files-found: error
+          retention-days: 14
+      - name: Install it, as a person would
+        shell: pwsh
+        run: |
+          Start-Process ./Blank-windows-setup.exe /S -Wait
+          "BLANK_BINARY=$(Resolve-Path "$env:LOCALAPPDATA/Blank/ez-blank-native.exe")" >> $env:GITHUB_ENV
+      - name: Test the app
+        timeout-minutes: 10
+        run: pnpm --filter @ez/apps-blank test:native
+      # How long the app takes to show something, the saved page and all pages, in the run's summary.
+      - name: Time the app
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: pnpm --filter @ez/apps-blank bench:native
+      - run: cargo test --locked
+        if: ${{ !cancelled() }}
+        working-directory: apps/ez-blank/src-tauri

@@ -1,0 +1,128 @@
+name: Blank app
+
+# Builds and tests Blank's Tauri app on every pull request that can change it.
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'apps/ez-blank/**'
+      - 'packages/**'
+      - 'pnpm-lock.yaml'
+      - '.github/workflows/blank-native.yml'
+      - '.github/workflows/blank-windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blank-native-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Ubuntu 26.04 removed the WebKitGTK 4.1 driver package; use the LTS with it.
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v5
+        with:
+          version: 10.33.2
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev webkit2gtk-driver xvfb dbus-x11
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/ez-blank/src-tauri
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @ez/apps-blank check
+      - id: native-build
+        run: pnpm --filter @ez/apps-blank tauri build --debug --no-bundle -- --locked
+      - run: cargo test --locked
+        working-directory: apps/ez-blank/src-tauri
+      - if: runner.os == 'Linux'
+        run: |
+          cargo install tauri-driver --version 2.2.0 --locked
+          WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 TAURI_WEBVIEW_AUTOMATION=true xvfb-run -a dbus-run-session -- pnpm --filter @ez/apps-blank test:native:linux
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.native-build.outcome == 'success' }}
+        with:
+          name: blank-preview-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            apps/ez-blank/src-tauri/target/debug/ez-blank-native
+          if-no-files-found: error
+          retention-days: 14
+
+  windows:
+    uses: ./.github/workflows/blank-windows.yml
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v5
+        with:
+          version: 10.33.2
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - run: pnpm install --frozen-lockfile
+      - name: Select runner Android NDK
+        run: |
+          test -d "$ANDROID_NDK_LATEST_HOME"
+          echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+          # OpenSSL's build looks for a ranlib by the target's name, which the NDK no longer has.
+          echo "RANLIB_aarch64_linux_android=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ranlib" >> "$GITHUB_ENV"
+      - run: pnpm --filter @ez/apps-blank tauri android init --ci --skip-targets-install
+      - run: pnpm --filter @ez/apps-blank tauri android build --debug --apk --target aarch64 --ci
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blank-preview-android-arm64
+          path: apps/ez-blank/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+  ios-simulator:
+    runs-on: macos-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v5
+        with:
+          version: 10.33.2
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios-sim
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @ez/apps-blank tauri ios init --ci --skip-targets-install
+      - run: pnpm --filter @ez/apps-blank tauri ios build --debug --target aarch64-sim --ci
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blank-preview-ios-simulator
+          path: apps/ez-blank/src-tauri/gen/apple/build/**/*.app
+          if-no-files-found: warn
+          retention-days: 14
