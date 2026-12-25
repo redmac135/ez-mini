@@ -7,11 +7,11 @@ export type JourneyEntry = {
 	place?: string | null;
 	/** Google place id when the place was picked from search, so a map can find it later. */
 	placeId?: string | null;
-	/** When it was actually written, only for an entry given another day or its own time. */
+	/** When it was actually written. Missing on older entries where that is `createdAt`. */
 	writtenAt?: string | null;
 	/**
-	 * The time in `createdAt` was chosen, not just when it was written. Missing on entries stored
-	 * by a version that didn't know about it, until the next sync asks the server.
+	 * The entry has a time, the one in `createdAt`; false once it is taken off. Missing on entries
+	 * stored by a version that didn't know about it, until the next sync asks the server.
 	 */
 	timeSet?: boolean;
 	/** When it was last saved with a change, or first saved. Syncing never moves it. */
