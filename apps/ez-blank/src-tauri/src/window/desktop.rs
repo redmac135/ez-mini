@@ -8,6 +8,9 @@ use tauri::{
 
 type Builder<'a> = WebviewWindowBuilder<'a, Wry, App>;
 
+/// What wry gives WebView2 when it is given nothing else.
+const WEB_VIEW_ARGUMENTS: &str = "--autoplay-policy=no-user-gesture-required --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
+
 /// How long the page gets to save what is still on its way when the window closes.
 const CLOSING_TIME: Duration = Duration::from_secs(3);
 
@@ -37,6 +40,10 @@ pub fn place<'a>(app: &'a App, window: Builder<'a>, theme: Theme) -> Builder<'a>
         .background_color(background(theme));
     if let Some(directory) = app.state::<crate::DataDirectory>().web_view() {
         window = window.data_directory(directory);
+        // WebView2 reads this itself, but not in an app run as an administrator, as CI does.
+        if let Ok(arguments) = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") {
+            window = window.additional_browser_args(&format!("{WEB_VIEW_ARGUMENTS} {arguments}"));
+        }
     }
     match read::<Bounds>(app.handle(), "window").filter(|bounds| is_on_a_screen(app, bounds)) {
         Some(bounds) => window
