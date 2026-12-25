@@ -1,4 +1,7 @@
 export { default as Editor } from './Editor.svelte';
+export { default as EditorViews } from './EditorViews.svelte';
+export { rememberedView, rememberView, type EditorView } from './basic/remembered-view';
+export { default as Rendered } from './Rendered.svelte';
 export {
 	buildDocument,
 	IMAGE_LINE_PATTERN,

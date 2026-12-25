@@ -11,12 +11,16 @@
 	import { fade } from 'svelte/transition';
 	import {
 		Editor,
+		EditorViews,
+		rememberView,
+		rememberedView,
 		PhotoBar,
 		matchPages,
 		pageIdFromLinkTarget,
 		pageLinkTarget,
 		rebaseText,
 		type DocumentStats,
+		type EditorView,
 		type LinkSuggestion,
 		type LiveDocument,
 		type TextEdit
@@ -1660,6 +1664,19 @@
 		showStatusNotice(on ? 'vim mode on' : 'vim mode off');
 	}
 
+	let view: EditorView = 'source';
+	let viewPageId: string | null = null;
+	// A page opens in the view last switched to; one with nothing to read yet opens for writing.
+	$: if (shownPage.id !== viewPageId && !shownPage.loading) {
+		viewPageId = shownPage.id;
+		view = shownPage.content.trim() ? rememberedView('ez-blank') : 'source';
+	}
+
+	function switchView() {
+		view = view === 'rendered' ? 'source' : 'rendered';
+		rememberView('ez-blank', view);
+	}
+
 	/** Vim's :w syncs like Ctrl+S; :q leaves the editor. */
 	function handleVimCommand(command: 'write' | 'quit') {
 		if (command === 'write') requestImmediateSync({ showSuccessNotice: true });
@@ -1893,6 +1910,11 @@
 		if (shortcut === 'new-page') {
 			event.preventDefault();
 			addPage();
+			return;
+		}
+		if (shortcut === 'switch-view') {
+			event.preventDefault();
+			if (!searchOpen) switchView();
 			return;
 		}
 		if (event.key === 'Escape' && searchOpen) {
@@ -2333,11 +2355,22 @@
 
 		<Navbar visible={chromeVisible && !drawerOpen}>
 			<div class="settings-control" bind:this={settingsControl}>
+				<!-- Pressing it leaves the caret where it is, for the way back. -->
+				<button
+					class="action-toggle"
+					type="button"
+					aria-label={view === 'rendered' ? 'Source view' : 'Rendered view'}
+					title={`${view === 'rendered' ? 'Source view' : 'Rendered view'} (Ctrl+E)`}
+					on:mousedown|preventDefault
+					on:click={switchView}
+				>
+					<Icon name={view === 'rendered' ? 'edit' : 'book-open'} />
+				</button>
 				<button
 					class="action-toggle photo-toggle"
 					type="button"
 					aria-label="Add a photo"
-					disabled={!hydrated || readOnly}
+					disabled={!hydrated || readOnly || view === 'rendered'}
 					on:click={() => photoInput?.click()}
 				>
 					<Icon name="photo-plus" />
@@ -2943,36 +2976,43 @@
 				{:else if page.access === 'view'}
 					<p class="view-only" role="status">View only</p>
 				{/if}
-				<Editor
-					bind:this={pageEditor}
+				<EditorViews
+					{view}
+					text={page.content}
 					resolveImage={resolvePageImage}
-					onImageFiles={(files) => void addPagePhotos(files)}
-					autofocus={!suppressEditorFocus}
-					{readOnly}
-					resetHistoryOnExternalText
-					remoteCursors={page.id === activePage?.id ? remoteCursors : []}
-					initialState={{
-						text: page.content,
-						selectionStart: page.selectionStart,
-						selectionEnd: page.selectionEnd
-					}}
-					spellcheckEnabled={preferences.spellcheckEnabled}
-					onFocusChange={(focused) => {
-						editorFocused = focused;
-						publishCursor();
-					}}
-					linkSuggestions={(query) => pageLinkSuggestions(page.id, query)}
 					onOpenLink={openPageLinkTarget}
-					vimMode={preferences.vimMode}
-					onVimCommand={handleVimCommand}
-					onVimStatus={(label) => (vimStatus = label)}
-					onChange={(state, edit) => handleEditorChange(page.id, state, edit)}
-					onDocumentChange={(document) => {
-						editorDocument = document;
-						editorDocumentPageId = page.id;
-						editorStats = document.stats();
-					}}
-				/>
+				>
+					<Editor
+						bind:this={pageEditor}
+						resolveImage={resolvePageImage}
+						onImageFiles={(files) => void addPagePhotos(files)}
+						autofocus={!suppressEditorFocus}
+						{readOnly}
+						resetHistoryOnExternalText
+						remoteCursors={page.id === activePage?.id ? remoteCursors : []}
+						initialState={{
+							text: page.content,
+							selectionStart: page.selectionStart,
+							selectionEnd: page.selectionEnd
+						}}
+						spellcheckEnabled={preferences.spellcheckEnabled}
+						onFocusChange={(focused) => {
+							editorFocused = focused;
+							publishCursor();
+						}}
+						linkSuggestions={(query) => pageLinkSuggestions(page.id, query)}
+						onOpenLink={openPageLinkTarget}
+						vimMode={preferences.vimMode}
+						onVimCommand={handleVimCommand}
+						onVimStatus={(label) => (vimStatus = label)}
+						onChange={(state, edit) => handleEditorChange(page.id, state, edit)}
+						onDocumentChange={(document) => {
+							editorDocument = document;
+							editorDocumentPageId = page.id;
+							editorStats = document.stats();
+						}}
+					/>
+				</EditorViews>
 			{/each}
 			{#if !readOnly}
 				<PhotoBar visible={editorFocused} onPhotos={(files) => void addPagePhotos(files)} />
@@ -3065,7 +3105,7 @@
 		</section>
 	{/if}
 	<div class="sync-corner">
-		{#if vimStatus}
+		{#if vimStatus && view === 'source'}
 			<span class="vim-mode" aria-live="polite">{vimStatus}</span>
 		{/if}
 		<SyncStatus
@@ -3241,7 +3281,7 @@
 	.top-chrome {
 		position: fixed;
 		--chrome-action-size: 2rem;
-		--chrome-actions-width: calc(4 * var(--chrome-action-size) + 3 * var(--space-1));
+		--chrome-actions-width: calc(5 * var(--chrome-action-size) + 4 * var(--space-1));
 		top: 0;
 		right: 0;
 		left: 0;
@@ -3448,7 +3488,7 @@
 	/* Phones add photos from the bar above the keyboard instead, so only one shows. */
 	@media (hover: none) and (pointer: coarse) {
 		.top-chrome {
-			--chrome-actions-width: calc(3 * var(--chrome-action-size) + 2 * var(--space-1));
+			--chrome-actions-width: calc(4 * var(--chrome-action-size) + 3 * var(--space-1));
 		}
 
 		.photo-toggle {
