@@ -21,8 +21,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: brew install xcodegen
       - run: |
-          (cd apps/ez-journey && ../../node_modules/.bin/vite dev --host 0.0.0.0 --port 1353 --strictPort > /tmp/journey.log 2>&1 &)
-          sleep 15; curl -sS http://localhost:1353/ | head -c 300
+          cd apps/ez-journey && ../../node_modules/.bin/vite build > /tmp/build.log 2>&1; tail -3 /tmp/build.log
+          (../../node_modules/.bin/vite preview --host 0.0.0.0 --port 1353 --strictPort > /tmp/journey.log 2>&1 &)
+          sleep 5; curl -sS http://localhost:1353/ | head -c 200
       - name: Build
         run: |
           cd ios-check && xcodegen generate
@@ -31,6 +32,11 @@ jobs:
           xcodebuild build-for-testing -project JourneyCheck.xcodeproj -scheme UITests -destination 'platform=iOS Simulator,name=iPhone 16' -derivedDataPath /tmp/dd CODE_SIGNING_ALLOWED=NO 2>&1 | tail -15
       - name: Run
         run: |
+          xcrun simctl boot 'iPhone 16' || true
+          xcrun simctl bootstatus 'iPhone 16'
+          xcrun simctl openurl 'iPhone 16' http://localhost:1353/ || true
+          sleep 45
+          xcrun simctl io 'iPhone 16' screenshot /tmp/warm.png && sips -Z 900 -s format jpeg /tmp/warm.png --out /tmp/warm.jpg >/dev/null && echo "WARM $(base64 -i /tmp/warm.jpg | tr -d '\n')"
           cd ios-check
           xcodebuild test-without-building -project JourneyCheck.xcodeproj -scheme UITests -destination 'platform=iOS Simulator,name=iPhone 16' -derivedDataPath /tmp/dd -resultBundlePath /tmp/out.xcresult -only-testing:UITests/JourneyTests/${{ matrix.test }} > /tmp/test.log 2>&1 || true
           grep -E 'RESULT|error:|Test Case' /tmp/test.log | cut -c1-3000

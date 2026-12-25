@@ -41,7 +41,7 @@ final class JourneyTests: XCTestCase {
 		_ = item("Add").waitForExistence(timeout: 40)
 		// The page shows before the app has started; wait until the menu opens.
 		var tries = 0
-		while !item("Entry").exists && tries < 12 {
+		while !item("Entry").exists && tries < 8 {
 			closePopover()
 			if item("Add").exists { item("Add").tap() }
 			tries += 1
