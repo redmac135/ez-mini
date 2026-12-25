@@ -18,7 +18,10 @@ function powershell(script: string) {
 	return result.stdout.trim();
 }
 
-export function moveWindow(pid: number, to: { x: number; y: number; width: number; height: number }) {
+export function moveWindow(
+	pid: number,
+	to: { x: number; y: number; width: number; height: number }
+) {
 	powershell(
 		`[void][Test.User32]::MoveWindow((Get-Process -Id ${pid}).MainWindowHandle, ${to.x}, ${to.y}, ${to.width}, ${to.height}, $true)`
 	);
