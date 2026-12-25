@@ -948,9 +948,13 @@
 		const viewport = window.visualViewport;
 		let tallest = viewport?.height ?? 0;
 		let opening = 0;
+		const fitKeyboard = () => {
+			if (!editor) return;
+			makeRoomForKeyboard();
+			if (opening && performance.now() - opening < 600) followCaret();
+		};
 		const onViewportResize = () => {
 			const { height } = viewport!;
-			makeRoomForKeyboard();
 			// Less than a keyboard is a browser's toolbar, which moves while the person scrolls to
 			// read. A keyboard can slide in over several of these events.
 			if (tallest - height >= KEYBOARD_MIN) {
@@ -958,7 +962,8 @@
 				opening = performance.now();
 			}
 			tallest = Math.max(tallest, height);
-			if (opening && performance.now() - opening < 600) followCaret();
+			// After the app's own listeners, which may resize its screen to what shows.
+			requestAnimationFrame(fitKeyboard);
 		};
 		viewport?.addEventListener('resize', onViewportResize);
 		return () => {

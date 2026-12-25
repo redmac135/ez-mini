@@ -114,17 +114,15 @@ function paddingOf(value: string) {
 /**
  * How much of the end of the page the on-screen keyboard covers. iOS and Android lay the keyboard
  * over the page without shortening it, so the last lines could never be scrolled above it; the
- * editor adds this much room below its text. An app that shortens its own screen gets 0.
+ * editor adds this much room below its text. An app that fits its scroller above the keyboard
+ * itself gets 0.
  */
 export function keyboardCover(editor: HTMLElement) {
 	const viewport = window.visualViewport;
 	if (!viewport || viewport.scale > 1.01) return 0;
-	const end = scrollerOf(editor)?.getBoundingClientRect().bottom ?? window.innerHeight;
-	// Measured from the whole screen, not from where the view is panned to, which would change
-	// the page's length while it scrolls.
-	const covered =
-		end >= window.innerHeight - 1
-			? window.innerHeight - viewport.height
-			: end - viewport.offsetTop - viewport.height;
+	const scroller = scrollerOf(editor);
+	if (scroller && scroller.getBoundingClientRect().height <= viewport.height) return 0;
+	// Not from where the view is panned to, which would change the page's length as it scrolls.
+	const covered = window.innerHeight - viewport.height;
 	return covered >= KEYBOARD_MIN ? Math.round(covered) : 0;
 }
