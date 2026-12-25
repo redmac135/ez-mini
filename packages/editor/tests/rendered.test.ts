@@ -144,6 +144,25 @@ test('a table row may be short, and a line with a bar in it is no table', () => 
 	assert.deepEqual(kinds('this | that\nthe other'), ['paragraph']);
 });
 
+test('a pipe that is escaped, in code or in a page link stays in its cell', () => {
+	const cells = (row: string) => {
+		const [table] = parseRendered(`| a | b |\n| - | - |\n${row}`);
+		return table!.type === 'table' && table!.rows[0]!.cells.map(show);
+	};
+	assert.deepEqual(cells('| [[House|home]] | `x|y` |'), ['[House|home]', '{x|y}']);
+	assert.deepEqual(cells('| a \\| b | c |'), ['a | b', 'c']);
+	assert.deepEqual(cells('| a || c'), ['a', '', 'c']);
+	assert.deepEqual(cells('a|b'), ['a', 'b']);
+});
+
+test('a table can have one column', () => {
+	const [table] = parseRendered('| a |\n| --- |\n| b |');
+	assert.ok(table!.type === 'table');
+	assert.deepEqual(table.head.map(show), ['a']);
+	// Dashes with no pipe are a divider.
+	assert.deepEqual(kinds('| a |\n---'), ['paragraph', 'divider']);
+});
+
 test('headings, lists, quotes and code fall on the same lines as in the editor', () => {
 	const pieces = [
 		'# a',

@@ -38,7 +38,9 @@ type TableRow = { line: number; cells: RenderedInline[][] };
 
 const DIVIDER = /^(?:-{3,}|\*{3,}|_{3,})\s*$/;
 /** The row of dashes under a table's first row. */
-const TABLE_RULE = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?\s*$/;
+const TABLE_RULE = /^(?=.*\|)\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
+/** One cell, to the pipe that ends it or the end of the row: a pipe that is escaped, in `code` or in a [[page|link]] doesn't end it. */
+const TABLE_CELL = /((?:\\.|`[^`]*`|\[\[[^[\]]*\]\]|[^|])*)(?:\||$)/g;
 
 /** The page as blocks. `firstLine` is the number of the text's first line in the page. */
 export function parseRendered(text: string, firstLine = 0): RenderedBlock[] {
@@ -108,11 +110,11 @@ export function parseRendered(text: string, firstLine = 0): RenderedBlock[] {
 }
 
 function tableCells(row: string) {
-	return row
-		.trim()
-		.replace(/^\||\|$/g, '')
-		.split('|')
-		.map((cell) => parseRenderedInline(cell.trim()));
+	const cells = [...row.trim().replace(/^\|/, '').matchAll(TABLE_CELL)];
+	// The last match is always the nothing after the last cell.
+	return cells
+		.slice(0, -1)
+		.map(([, cell]) => parseRenderedInline(cell!.trim().replaceAll('\\|', '|')));
 }
 
 const CODE = /^`([^`]+)`/;
