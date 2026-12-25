@@ -808,8 +808,16 @@
 		if (event.key === 'Tab' && !(event.ctrlKey || event.metaKey)) {
 			event.preventDefault();
 			editorHistory.push({ text, selectionStart: start, selectionEnd: end });
+			// What is typed next, such as in a table's next cell, is a step of its own to undo.
+			lastEditType = null;
 			const change = applyTabKey(text, { start, end }, event.shiftKey, listContext);
-			applyControlledEdit(change.text, change.selectionStart, change.selectionEnd);
+			// Vim's normal mode has a caret, not a selection.
+			const caretOnly = vimMode && vim.mode === 'normal';
+			applyControlledEdit(
+				change.text,
+				change.selectionStart,
+				caretOnly ? change.selectionStart : change.selectionEnd
+			);
 			return;
 		}
 

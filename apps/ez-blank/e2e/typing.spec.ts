@@ -190,6 +190,64 @@ test('typing in a new quote line leaves the text the device is working on in pla
 	expect(await text(page)).toBe('> one\n> He’s here');
 });
 
+test('Enter and Tab write a table and keep its columns lined up', async ({ page }) => {
+	await openEditor(page);
+	await page.keyboard.type('| if I type this | then this |');
+	await page.keyboard.press('Enter');
+	await page.keyboard.type('one');
+	await page.keyboard.press('Tab');
+	await page.keyboard.type('a much longer cell');
+	await page.keyboard.press('Enter');
+	const table = [
+		'| if I type this | then this          |',
+		'| -------------- | ------------------ |',
+		'| one            | a much longer cell |'
+	].join('\n');
+	const emptyRow = '|                |                    |';
+	expect(await text(page)).toBe(`${table}\n${emptyRow}`);
+
+	await page.keyboard.press('Enter');
+	await page.keyboard.type('after');
+	expect(await text(page)).toBe(`${table}\nafter`);
+
+	// One step back for the word, one for leaving, one for the row.
+	await page.keyboard.press('Control+z');
+	await page.keyboard.press('Control+z');
+	expect(await text(page)).toBe(`${table}\n${emptyRow}`);
+	await page.keyboard.press('Control+z');
+	await page.keyboard.press('Control+y');
+	expect(await text(page)).toBe(`${table}\n${emptyRow}`);
+
+	// Going back to a cell selects it, so typing replaces it.
+	await page.keyboard.press('Shift+Tab');
+	expect(await page.evaluate(() => getSelection()!.toString())).toBe('a much longer cell');
+	await page.keyboard.type('short');
+	await page.keyboard.press('Tab');
+	const narrow = [
+		'| if I type this | then this |',
+		'| -------------- | --------- |',
+		'| one            | short     |',
+		'|                |           |'
+	].join('\n');
+	expect(await text(page)).toBe(narrow);
+	await page.waitForTimeout(500);
+	await page.reload();
+	await expect.poll(() => text(page)).toBe(narrow);
+});
+
+test('a key that only moves between cells is not a step to undo', async ({ page }) => {
+	await openEditor(page);
+	await page.keyboard.type('| a | b |');
+	await page.keyboard.press('Enter');
+	await page.keyboard.type('x');
+	const typed = '| a   | b   |\n| --- | --- |\n| x    |     |';
+	expect(await text(page)).toBe(typed);
+	for (const key of ['Tab', 'Shift+Tab', 'Tab', 'Shift+Tab']) await page.keyboard.press(key);
+	expect(await text(page)).toBe(typed.replace('x    ', 'x   '));
+	await page.keyboard.press('Control+z');
+	expect(await text(page)).toBe(typed);
+});
+
 for (const viewport of [
 	{ width: 1280, height: 720 },
 	{ width: 390, height: 700 }
