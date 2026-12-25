@@ -47,18 +47,34 @@ jobs:
       # One name for every version, so releases/latest/download/Blank-windows-setup.exe always works.
       - run: mv apps/ez-blank/src-tauri/target/release/bundle/nsis/*-setup.exe Blank-windows-setup.exe
         shell: bash
+      # Over the first release, which was installed somewhere else.
+      - name: Test the update
+        timeout-minutes: 5
+        shell: bash
+        env:
+          FIRST_RELEASE: https://github.com/redmac135/ez-mini/releases/download/v0.2.23/Blank-windows-setup.exe
+          BLANK_FIRST_SETUP: ${{ runner.temp }}/first-setup.exe
+          BLANK_SETUP: ${{ github.workspace }}/Blank-windows-setup.exe
+        run: |
+          curl --fail --silent --show-error --location --retry 3 -o "$BLANK_FIRST_SETUP" "$FIRST_RELEASE"
+          pnpm --filter @ez/apps-blank test:native:upgrade
       - uses: actions/upload-artifact@v6
         with:
           name: blank-windows
           path: Blank-windows-setup.exe
           if-no-files-found: error
-          retention-days: 14
+          # A re-run of this job replaces the installer.
+          overwrite: true
+          # The release publishes this file after its approval, which can wait 30 days.
+          retention-days: 35
       - name: Install it, as a person would
+        if: ${{ !cancelled() }}
         shell: pwsh
         run: |
           Start-Process ./Blank-windows-setup.exe /S -Wait
-          "BLANK_BINARY=$(Resolve-Path "$env:LOCALAPPDATA/Blank/ez-blank-native.exe")" >> $env:GITHUB_ENV
+          "BLANK_BINARY=$(Resolve-Path "$env:LOCALAPPDATA/ez-mini/blank/ez-blank-native.exe")" >> $env:GITHUB_ENV
       - name: Test the app
+        if: ${{ !cancelled() }}
         timeout-minutes: 10
         run: pnpm --filter @ez/apps-blank test:native
       # How long the app takes to show something, the saved page and all pages, in the run's summary.

@@ -6,7 +6,7 @@ The same Blank as the website, in a window of its own: one SvelteKit app and one
 | ----------------- | ------------------------------------- | ---------------------------------------------------------------- |
 | Pages             | IndexedDB                             | A SQLite file the app owns (`src/store.rs`)                      |
 | Requests          | `fetch`, the browser's cookies        | The app's own client, its cookies in the system's password store |
-| Sign-in           | Email code, Google, GitHub, Microsoft | Email code                                                       |
+| Sign-in           | Email code, Google, GitHub, Microsoft | The same, the providers in the person's own browser              |
 | Live page changes | Live room, or the doorbell            | The doorbell                                                     |
 | Updates           | Service worker                        | A new installer                                                  |
 
@@ -39,10 +39,21 @@ The file is `blank.db` in the app's local data folder: `%LOCALAPPDATA%\ca.ethanz
 
 The API's cookies belong to its web apps, and a web view drops them as another site's. So requests go through one command (`src/api.rs`) that can reach the API and nothing else, and the page never sees a cookie. They carry no `Origin`, which the API accepts from a client that is not a browser.
 
-Two things need a change in the Worker first:
+Google, GitHub and Microsoft open in the person's own browser, never in the app, as [RFC 8252](https://www.rfc-editor.org/rfc/rfc8252) asks:
 
-- **Google, GitHub and Microsoft:** the provider has to open in the system browser and hand the sign-in back to the app. Until then the app offers the email code, which signs in to the same account.
+1. The app opens a port on `127.0.0.1` for this one sign-in (`src/sign_in.rs`) and starts the flow at the API with its own device cookie. The address to come back to holds a random key.
+2. The browser shows the provider. The API's callback sees another device than the one that started, so it only sends the browser back to that address with the one-time code.
+3. The app calls the callback itself with the code, and gets its session as a web app would.
+
+The code in the browser's address is of no use to another program: finishing takes the app's device cookie, and the PKCE verifier stays at the API. A sign-in left in the browser holds nothing up; closing Login or trying again ends the wait, and so do ten minutes. Nothing about it runs at startup. The providers and Supabase need no setting of their own.
+
+One thing needs a change in the Worker first:
+
 - **Live carets:** the page's live room accepts the web apps' origins only. Edits still arrive, through the doorbell and sync.
+
+## Where it is installed
+
+Windows installs it for one person in `%LOCALAPPDATA%\ez-mini\blank`, beside the other ez mini apps to come. `src-tauri/installer.nsh` sees to that, and moves v0.2.23, which went to `%LOCALAPPDATA%\Blank`: an update leaves one Blank, with its notes, shortcuts and entry in the list of installed apps. A folder someone chose themselves stays.
 
 ## Run it
 
@@ -58,19 +69,20 @@ The first run downloads the pinned Tauri CLI and makes the icons from Blank's PN
 
 ## Tests
 
-| What                                                                                                                                | Where                         | Runs on                       |
-| ----------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- | ----------------------------- |
-| The store's contract, the bridge and the requests                                                                                   | `tests/`                      | Every pull request            |
-| The SQLite store, cookies, window placement and password store                                                                      | `cargo test` in `src-tauri`   | Windows, macOS, Linux         |
-| The installed Windows app: closing, a crash, a damaged file, theme, window, second start, sign-in and sync, what the page may reach | `e2e-native/*.spec.ts`        | Windows                       |
-| A note across a reload and a restart in WebKit                                                                                      | `scripts/native-smoke.mjs`    | Linux                         |
-| Start-up times, and SQLite beside IndexedDB                                                                                         | `e2e-native/startup.bench.ts` | Windows, in the run's summary |
+| What                                                                                                                                | Where                           | Runs on                       |
+| ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- | ----------------------------- |
+| The store's contract, the bridge and the requests                                                                                   | `tests/`                        | Every pull request            |
+| The SQLite store, cookies, window placement and password store                                                                      | `cargo test` in `src-tauri`     | Windows, macOS, Linux         |
+| The installed Windows app: closing, a crash, a damaged file, theme, window, second start, sign-in and sync, what the page may reach | `e2e-native/*.spec.ts`          | Windows                       |
+| A note across a reload and a restart in WebKit                                                                                      | `scripts/native-smoke.mjs`      | Linux                         |
+| Updating the first release: one Blank left, in the new folder, with its notes and shortcuts                                         | `e2e-native/install.upgrade.ts` | Windows                       |
+| Start-up times, and SQLite beside IndexedDB                                                                                         | `e2e-native/startup.bench.ts`   | Windows, in the run's summary |
 
 The Windows tests drive the app through WebView2's debugging port. CI first installs it from the installer people download. `blank-native.yml` runs all of this when a pull request touches Blank or a shared package, and also builds the Android and iOS simulator apps. Those two only have to build: nobody has used them on a phone yet.
 
 ## Releases
 
-The Release workflow builds and tests the installer from the commit it releases, and adds it to the GitHub release as `Blank-windows-setup.exe`. The newest one is always at `https://github.com/redmac135/ez-mini/releases/latest/download/Blank-windows-setup.exe`. A failed installer never holds up the web apps; re-run the failed jobs to add it later. The app's version is the release's, from the root `package.json`.
+The Release workflow builds and tests the installer from the commit it releases, before it asks for approval, and publishes the GitHub release with it as `Blank-windows-setup.exe`. The newest one is always at `https://github.com/redmac135/ez-mini/releases/latest/download/Blank-windows-setup.exe`. A release waits for its installer: if the build or its tests fail, nothing is deployed. The app's version is the release's, from the root `package.json`.
 
 The installer is not signed, so Windows shows **Windows protected your PC**, and it opens after **More info > Run anyway**. It installs for one person, without administrator rights. An older app keeps working after a release until its sync protocol is retired ([versioning.md](versioning.md)); then it says **Update required** and keeps its pages on the computer.
 

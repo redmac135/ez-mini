@@ -16,6 +16,7 @@
 		"build:native": "node scripts/native-vite.mjs build && node scripts/native-shell-check.mjs",
 		"tauri": "node scripts/tauri.mjs",
 		"test:native": "playwright test -c e2e-native/playwright.config.ts",
+		"test:native:upgrade": "playwright test -c e2e-native/upgrade.config.ts",
 		"bench:native": "playwright test -c e2e-native/bench.config.ts",
 		"test:native:linux": "node scripts/native-smoke.mjs"
 	},

@@ -126,9 +126,22 @@ export interface AccountControllerOptions<TData> {
 	 * It also has no other web apps beside it to hear about a sign-in, so it opens no relay.
 	 */
 	webAppUrl?: string;
+	/** Shows a provider in the person's own browser, for an installed app: this page stays open. */
+	browserOAuth?: BrowserOAuth;
 	onAuthChanged?: (user: AuthSessionSummary | null) => void;
 	onNotice?: (message: string) => void;
 }
+
+/**
+ * Runs one provider sign-in or link outside this page and gives back the address the API answers
+ * with, `oauth` and `oauth_reason` included. The browser can be closed without a word, so it may
+ * wait until `signal` aborts.
+ */
+export type BrowserOAuth = (
+	provider: OAuthProvider,
+	intent: 'sign-in' | 'link',
+	options: { signal: AbortSignal; onOpened: () => void }
+) => Promise<URL>;
 
 export interface AccountController<TData> {
 	subscribe(run: (state: AccountControllerState<TData>) => void): () => void;
@@ -256,6 +269,8 @@ export function createAccountDataController<TData>(
 	let relayReady = false;
 	const relayQueue: AccountBroadcastMessage[] = [];
 	let destroyed = false;
+	/** The provider sign-in waiting in the person's browser. */
+	let waitingOAuth: AbortController | null = null;
 	let pendingContextTransition: {
 		previousUser: AuthSessionSummary | null;
 		targetUser: AuthSessionSummary | null;
@@ -482,6 +497,7 @@ export function createAccountDataController<TData>(
 			loginLookupAbortController.abort();
 			loginLookupAbortController = null;
 		}
+		stopWaitingOAuth();
 		stopResendCooldown();
 		setState({
 			loginModalOpen: false,
@@ -516,6 +532,7 @@ export function createAccountDataController<TData>(
 		}
 
 		if (state.loginSubmitting) return;
+		stopWaitingOAuth();
 		setState({ loginSubmitting: true, authMessage: '' });
 		try {
 			await options.authClient.login(trimmedEmail);
@@ -746,6 +763,7 @@ export function createAccountDataController<TData>(
 	}
 
 	function closeConnectedAccounts() {
+		stopWaitingOAuth();
 		setState({ connectedAccountsOpen: false, connectedAccountsError: '', authMessage: '' });
 	}
 
@@ -758,6 +776,10 @@ export function createAccountDataController<TData>(
 		}
 		if (!options.authClient?.beginOAuthLink || typeof window === 'undefined') {
 			options.onNotice?.('Provider connection is unavailable.');
+			return;
+		}
+		if (options.browserOAuth) {
+			void runBrowserOAuth(options.browserOAuth, provider, 'link');
 			return;
 		}
 		const returnUrl = getOAuthReturnUrl();
@@ -806,8 +828,59 @@ export function createAccountDataController<TData>(
 			setState({ authMessage: 'Provider sign-in is unavailable.' });
 			return;
 		}
+		if (options.browserOAuth) {
+			void runBrowserOAuth(options.browserOAuth, provider, 'sign-in');
+			return;
+		}
 		setState({ oauthBusyProvider: provider, authMessage: '' });
 		window.location.assign(options.authClient.getOAuthStartUrl(provider, getOAuthReturnUrl()));
+	}
+
+	async function runBrowserOAuth(
+		run: BrowserOAuth,
+		provider: OAuthProvider,
+		intent: 'sign-in' | 'link'
+	) {
+		stopWaitingOAuth();
+		const waiting = new AbortController();
+		const { signal } = waiting;
+		waitingOAuth = waiting;
+		const tell = (message: string) => {
+			setState({ oauthBusyProvider: null, authMessage: intent === 'sign-in' ? message : '' });
+			if (intent === 'link') options.onNotice?.(message);
+		};
+		setState({ oauthBusyProvider: provider, authMessage: '' });
+		try {
+			const answer = await run(provider, intent, {
+				signal,
+				// Nothing here stays busy meanwhile: another try, or the email code, has to work.
+				onOpened: () => signal.aborted || tell('Continue in your browser.')
+			});
+			if (signal.aborted) return;
+			waitingOAuth = null;
+			setState({ oauthBusyProvider: null, authMessage: '' });
+			const result = readOAuthResult(answer);
+			if (result?.broadcast) {
+				const nextRequestId = beginRequest();
+				const response = await options.authClient!.getSession();
+				choseOnline(response.activeSession?.sessionId ?? null);
+				if (!isLatest(nextRequestId)) return;
+				setState({ loginModalOpen: false, accountModalOpen: false });
+				await applyAuthResponse(response, { requestId: nextRequestId, transition: true });
+			}
+			await applyOAuthResult(result);
+		} catch (error) {
+			if (signal.aborted) return;
+			waitingOAuth = null;
+			tell(getAuthErrorMessage(error, 'Unable to complete provider sign-in.'));
+		}
+	}
+
+	function stopWaitingOAuth() {
+		if (!waitingOAuth) return;
+		waitingOAuth.abort();
+		waitingOAuth = null;
+		setState({ oauthBusyProvider: null });
 	}
 
 	function getOAuthReturnUrl() {
@@ -839,10 +912,8 @@ export function createAccountDataController<TData>(
 	function consumeOAuthResult() {
 		if (typeof window === 'undefined') return null;
 		const url = new URL(window.location.href);
-		const result = url.searchParams.get('oauth');
+		const result = readOAuthResult(url);
 		if (!result) return null;
-		const reason = url.searchParams.get('oauth_reason');
-		const linkAttempt = url.searchParams.get('oauth_intent') === 'link';
 		url.searchParams.delete('oauth');
 		url.searchParams.delete('oauth_reason');
 		url.searchParams.delete('oauth_intent');
@@ -851,6 +922,15 @@ export function createAccountDataController<TData>(
 		} else {
 			window.history.replaceState(window.history.state, '', url.toString());
 		}
+		return result;
+	}
+
+	/** What the API says about a provider sign-in in the address it goes back to. */
+	function readOAuthResult(url: URL) {
+		const result = url.searchParams.get('oauth');
+		if (!result) return null;
+		const reason = url.searchParams.get('oauth_reason');
+		const linkAttempt = url.searchParams.get('oauth_intent') === 'link';
 		const messages: Record<string, string> = {
 			already_signed_in: 'Already signed into this account.',
 			cancelled: 'Sign-in was cancelled.',
@@ -1751,6 +1831,7 @@ export function createAccountDataController<TData>(
 		loginLookupAbortController = null;
 		pendingContextTransition?.abortController.abort();
 		pendingContextTransition = null;
+		waitingOAuth?.abort();
 		stopResendCooldown();
 		unsubscribeDataChanges?.();
 		unsubscribeDataChanges = null;

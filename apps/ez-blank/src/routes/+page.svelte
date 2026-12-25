@@ -112,6 +112,7 @@
 	import { createLiveRoom, type LiveJoin, type LivePeer } from '$lib/blank/live-room';
 	import { deferredStore, openLocalStore } from '$lib/blank/local-store';
 	import { NATIVE, WEB_ORIGIN } from '$lib/native';
+	import { createBrowserOAuth } from '$lib/native/oauth';
 	import { createNativeStore } from '$lib/native/store';
 	import { onWindowClose, setWindowTheme } from '$lib/native/window';
 	import { importLegacyOnce } from '$lib/blank/legacy-import';
@@ -314,6 +315,7 @@
 		authClient: auth,
 		appName: 'blank',
 		webAppUrl: NATIVE ? WEB_ORIGIN : undefined,
+		browserOAuth: NATIVE ? createBrowserOAuth(auth) : undefined,
 		offlineStore: browser ? createOfflineAuthStore(window.localStorage) : undefined,
 		adapter: {
 			beforeSignOut: confirmSignOut,
@@ -2690,7 +2692,6 @@
 		exportDataDisabled={!hydrated || !authUser || Boolean(accountState.contextTransition)}
 		syncBusy={false}
 		onLogoutAccount={(sessionId, userId) => void logoutAccountSession(sessionId, userId)}
-		emailOnly={NATIVE}
 	/>
 
 	{#if accountState.contextTransition}

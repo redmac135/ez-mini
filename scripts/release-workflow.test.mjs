@@ -201,14 +201,67 @@ test('every release job builds the cut commit; cut reads dev and rollback reads 
 
 test('the release jobs run in order, each waiting for what it depends on', () => {
 	assert.deepEqual(needs(releaseJob('plan')), ['cut']);
-	assert.deepEqual(needs(releaseJob('approve')), ['cut', 'checks', 'plan']);
+	assert.deepEqual(needs(releaseJob('approve')), ['cut', 'checks', 'plan', 'windows']);
 	assert.deepEqual(needs(releaseJob('deploy')), ['cut', 'approve']);
-	assert.deepEqual(needs(releaseJob('verify-live')), ['cut', 'deploy']);
-	assert.deepEqual(needs(releaseJob('promote')), ['cut', 'verify-live']);
+	assert.deepEqual(needs(releaseJob('promote')), ['cut', 'deploy']);
 	assert.deepEqual(needs(releaseJob('tag')), ['cut', 'promote']);
-	assert.deepEqual(needs(releaseJob('installers')), ['cut', 'windows', 'tag']);
-	assert.deepEqual(needs(releaseJob('migrate-contract')), ['cut', 'plan', 'promote']);
-	assert.deepEqual(needs(releaseJob('rollback')), ['cut', 'deploy', 'verify-live', 'promote']);
+	assert.deepEqual(needs(releaseJob('migrate-contract')), ['cut', 'plan', 'tag']);
+	assert.deepEqual(needs(releaseJob('rollback')), ['cut', 'approve', 'deploy', 'promote']);
+});
+
+/**
+ * Plays a release through the real `needs` and `if` of every job. `results` sets how a job that
+ * runs ends; the rest succeed. Returns the jobs that ran, in order.
+ */
+function playRelease(results = {}, { contract = '0' } = {}) {
+	const ended = {};
+	const ran = [];
+	const waiting = new Set(Object.keys(release.jobs));
+	while (waiting.size) {
+		const ready = [...waiting].filter((name) =>
+			needs(releaseJob(name)).every((need) => ended[need])
+		);
+		assert.ok(ready.length, `jobs wait for each other: ${[...waiting].join(', ')}`);
+		for (const name of ready) {
+			const { if: condition } = releaseJob(name);
+			const succeeded = needs(releaseJob(name)).every((need) => ended[need] === 'success');
+			const runs =
+				(succeeded || /always\(\)/.test(condition ?? '')) &&
+				(!condition ||
+					evaluateIf(condition, { results: ended, outputs: { 'plan.contract': contract } }));
+			ended[name] = runs ? (results[name] ?? 'success') : 'skipped';
+			if (runs) ran.push(name);
+			waiting.delete(name);
+		}
+	}
+	return ran;
+}
+
+const BEFORE_APPROVAL = ['cut', 'checks', 'windows', 'plan'];
+
+test('nothing reaches production or GitHub releases before every check, the installer and approval', () => {
+	const live = [...BEFORE_APPROVAL, 'approve', 'deploy', 'promote', 'tag'];
+	assert.deepEqual(playRelease(), live);
+	assert.deepEqual(playRelease({}, { contract: '1' }), [...live, 'migrate-contract']);
+	for (const name of ['checks', 'windows', 'plan']) {
+		assert.deepEqual(playRelease({ [name]: 'failure' }), BEFORE_APPROVAL, name);
+	}
+	for (const result of ['failure', 'cancelled']) {
+		assert.deepEqual(playRelease({ approve: result }), [...BEFORE_APPROVAL, 'approve'], result);
+	}
+});
+
+test('a release that fails after approval is restored, and never published or contracted', () => {
+	const contract = { contract: '1' };
+	const approved = [...BEFORE_APPROVAL, 'approve', 'deploy'];
+	assert.deepEqual(playRelease({ deploy: 'failure' }, contract), [...approved, 'rollback']);
+	assert.deepEqual(playRelease({ promote: 'failure' }, contract), [
+		...approved,
+		'promote',
+		'rollback'
+	]);
+	// Already live and merged: nothing to restore, and the contract migrations wait for a re-run.
+	assert.deepEqual(playRelease({ tag: 'failure' }, contract), [...approved, 'promote', 'tag']);
 });
 
 test('approval comes first, then a recheck, then the expand migrations', () => {
@@ -245,16 +298,17 @@ test('the deploy sends the Worker before the apps and holds no database secret',
 	assert.equal(deploy.if, undefined);
 });
 
-test('verify-live polls /v1/version for up to ten minutes', () => {
-	const text = releaseJob('verify-live')
-		.steps.map((step) => step.run ?? '')
-		.join('\n');
-	assert.match(text, /\/v1\/version/);
-	assert.match(text, /DEADLINE=\$\(\(SECONDS \+ 600\)\)/);
+test('promote polls /v1/version for up to ten minutes before it merges', () => {
+	const [verify, merge] = releaseJob('promote').steps;
+	assert.match(verify.run, /\/v1\/version/);
+	assert.match(verify.run, /DEADLINE=\$\(\(SECONDS \+ 600\)\)/);
+	assert.deepEqual(Object.keys(verify.env), ['VERSION']);
+	assert.match(merge.run, /\/pulls\/\$PR_NUMBER\/merge/);
+	assert.ok([verify, merge].every((step) => !step.if && !step['continue-on-error']));
 });
 
-test('only cut, promote, tag, installers and rollback can write, and promote runs no code', () => {
-	assert.deepEqual(writers(release), ['cut', 'promote', 'tag', 'installers', 'rollback']);
+test('only cut, promote, tag and rollback can write, and promote runs no code', () => {
+	assert.deepEqual(writers(release), ['cut', 'promote', 'tag', 'rollback']);
 	assert.deepEqual(releaseJob('rollback').permissions, {
 		contents: 'read',
 		'pull-requests': 'read',
@@ -292,7 +346,7 @@ test('the deployed commit is tagged without force, then published without creati
 	assert.doesNotMatch(create.line, /\s--target(\s|=)/);
 });
 
-test('the tested Windows installer is what the release gets, and it holds nothing else up', () => {
+test('the Windows installer that was tested is published with the release', () => {
 	const build = job(windows, 'windows');
 	assert.deepEqual(Object.keys(windows.on), ['workflow_call']);
 	assert.doesNotMatch(JSON.stringify(windows), /secrets\./);
@@ -309,25 +363,26 @@ test('the tested Windows installer is what the release gets, and it holds nothin
 	);
 	const artifact = build.steps.find((step) => step.uses?.startsWith('actions/upload-artifact@'));
 
-	const installers = releaseJob('installers');
-	assert.deepEqual(installers.permissions, { contents: 'write' });
-	assert.equal(checkouts(installers).length, 0);
-	const download = installers.steps.find((step) =>
+	// A re-run after a failed test uploads again, and the file outlasts the 30 days approval can wait.
+	assert.equal(artifact.with.overwrite, true);
+	assert.ok(artifact.with['retention-days'] > 30);
+
+	const tag = releaseJob('tag');
+	const download = tag.steps.findIndex((step) =>
 		step.uses?.startsWith('actions/download-artifact@')
 	);
-	assert.equal(download.with.name, artifact.with.name);
-	assertCommandOrder(installers, `gh release upload "v$VERSION" ${artifact.with.path}`);
-
-	for (const [name, value] of Object.entries(release.jobs)) {
-		if (name !== 'installers') assert.ok(!needs(value).includes('windows'), name);
-	}
+	assert.equal(tag.steps[download].with.name, artifact.with.name);
+	assert.equal(tag.steps[download].with.path, '${{ runner.temp }}/installers');
+	const [create] = assertCommandOrder(tag, 'gh release create "v$VERSION"');
+	assert.ok(download < create.step);
+	assert.ok(create.line.includes(`"$RUNNER_TEMP/installers/${artifact.with.path}"`));
 });
 
-test('contract migrations wait for promote and a second approval, and only when planned', () => {
+test('contract migrations wait for the published release and a second approval, and only when planned', () => {
 	const contract = releaseJob('migrate-contract');
 	assert.equal(contract.environment, 'production-database');
 	assert.equal(contract.env.PHASE, 'contract');
-	const results = { plan: 'success', promote: 'success' };
+	const results = { plan: 'success', tag: 'success' };
 	assert.equal(evaluateIf(contract.if, { results, outputs: { 'plan.contract': '1' } }), true);
 	assert.equal(evaluateIf(contract.if, { results, outputs: { 'plan.contract': '0' } }), false);
 	assertCommandOrder(
@@ -338,16 +393,18 @@ test('contract migrations wait for promote and a second approval, and only when 
 	);
 });
 
-test('a failed or cancelled deploy, verify or merge restores prod; anything else does not', () => {
+test('a failed or cancelled deploy or merge restores prod, but never before approval', () => {
 	const { if: condition } = releaseJob('rollback');
 	const run = (results) => evaluateIf(condition, { results });
-	const live = { deploy: 'success', 'verify-live': 'success', promote: 'success' };
+	const live = { approve: 'success', deploy: 'success', promote: 'success' };
 	assert.equal(run(live), false);
-	assert.equal(run({ deploy: 'skipped', 'verify-live': 'skipped', promote: 'skipped' }), false);
-	for (const name of ['deploy', 'verify-live', 'promote']) {
+	for (const name of ['deploy', 'promote']) {
 		for (const result of ['failure', 'cancelled']) {
 			assert.equal(run({ ...live, [name]: result }), true, `${name} ${result}`);
 		}
+	}
+	for (const result of ['skipped', 'cancelled']) {
+		assert.equal(run({ approve: 'cancelled', deploy: result, promote: result }), false, result);
 	}
 });
 
@@ -370,14 +427,7 @@ test('rollback skips a merged pull request and redeploys prod apps before its Wo
 
 test('one release at a time: every production job shares a non-cancelling group', () => {
 	const group = { group: 'production-release', 'cancel-in-progress': false };
-	for (const name of [
-		'approve',
-		'deploy',
-		'verify-live',
-		'promote',
-		'migrate-contract',
-		'rollback'
-	]) {
+	for (const name of ['approve', 'deploy', 'promote', 'migrate-contract', 'rollback']) {
 		assert.deepEqual(releaseJob(name).concurrency, group, name);
 	}
 });
