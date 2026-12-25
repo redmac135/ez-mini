@@ -1584,7 +1584,7 @@ async function startAtThree(page: Page) {
 async function setTime(page: Page, time: string) {
 	await page.getByRole('button', { name: /^Time/ }).click();
 	const picker = page.getByRole('dialog', { name: 'Set the time' });
-	const field = picker.getByLabel('When?');
+	const field = picker.getByLabel('Time');
 	await expect(field).toBeFocused();
 	await field.fill(time);
 	await field.press('Enter');
@@ -1818,7 +1818,24 @@ for (const scheme of ['light', 'dark'] as const) {
 		await expect(picker).toHaveClass(/floating-menu/);
 		await expect(picker).toBeInViewport({ ratio: 1 });
 		await expectReadableText(page, 'time picker');
-		await picker.getByLabel('When?').fill('15:30');
+		// No title: the field sits evenly in the menu, and Done ends where the field does.
+		await expect(picker).toHaveText('Done');
+		const edges = await picker.evaluate((menu) => {
+			const outer = menu.getBoundingClientRect();
+			const field = menu.querySelector('input')!.getBoundingClientRect();
+			const done = document.createRange();
+			done.selectNodeContents(menu.querySelector('button')!);
+			return {
+				top: field.top - outer.top,
+				left: field.left - outer.left,
+				right: outer.right - field.right,
+				doneRight: outer.right - done.getBoundingClientRect().right
+			};
+		});
+		expect(edges.left).toBeCloseTo(edges.top, 0);
+		expect(edges.right).toBeCloseTo(edges.top, 0);
+		expect(edges.doneRight).toBeCloseTo(edges.right, 0);
+		await picker.getByLabel('Time').fill('15:30');
 		await picker.getByRole('button', { name: 'Done' }).click();
 		await expect(page.getByRole('button', { name: 'Remove time' })).toBeInViewport({ ratio: 1 });
 		await expectReadableText(page, 'set time');
