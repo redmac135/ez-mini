@@ -1,0 +1,39 @@
+name: TEMP iPhone check
+on:
+  push:
+    branches: [feat/journey-editor-top-bar]
+permissions:
+  contents: read
+jobs:
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false }
+      - uses: pnpm/action-setup@v5
+        with: { version: 10.33.2 }
+      - uses: actions/setup-node@v6
+        with: { node-version: 22, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: brew install xcodegen
+      - run: |
+          (cd apps/ez-journey && ../../node_modules/.bin/vite dev --host 0.0.0.0 --port 1353 --strictPort > /tmp/journey.log 2>&1 &)
+          sleep 15; curl -sS http://localhost:1353/ | head -c 300
+      - name: Build
+        run: |
+          cd ios-check && xcodegen generate
+          xcrun simctl list devices available | grep -E 'iOS|iPhone' | head -30
+          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
+          xcodebuild build-for-testing -project JourneyCheck.xcodeproj -scheme UITests -destination 'platform=iOS Simulator,name=iPhone 16' -derivedDataPath /tmp/dd CODE_SIGNING_ALLOWED=NO 2>&1 | tail -15
+      - name: Run
+        run: |
+          cd ios-check
+          xcodebuild test-without-building -project JourneyCheck.xcodeproj -scheme UITests -destination 'platform=iOS Simulator,name=iPhone 16' -derivedDataPath /tmp/dd -resultBundlePath /tmp/out.xcresult > /tmp/test.log 2>&1 || true
+          grep -E 'RESULT|error:|Test Case' /tmp/test.log | cut -c1-3000
+          tail -5 /tmp/journey.log
+          xcrun xcresulttool export attachments --path /tmp/out.xcresult --output-path /tmp/shots || true
+          cd /tmp/shots 2>/dev/null && grep -E 'exportedFileName|suggestedHuman' manifest.json | head -60
+          for f in /tmp/shots/*.png; do sips -Z 900 -s format jpeg -s formatOptions 55 "$f" --out "$f.jpg" >/dev/null; echo "SHOT $(basename $f) $(base64 -i $f.jpg | tr -d '\n')"; done
+      - if: always()
+        run: tail -60 /tmp/test.log | cut -c1-400
