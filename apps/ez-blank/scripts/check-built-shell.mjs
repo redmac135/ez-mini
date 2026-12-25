@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile, stat } from 'node:fs/promises';
+import { brotliCompressSync } from 'node:zlib';
 
 const build = new URL('../build/', import.meta.url);
 const origin = 'https://blank.example';
@@ -38,5 +39,32 @@ for (const name of ['index.html', '200.html']) {
 		}
 	}
 }
+
+// The first paint waits for the page's own files only: another server can be slow or out of reach.
+const shell = await readFile(new URL('index.html', build), 'utf8');
+const outside = [
+	...shell.matchAll(/<(?:link|script)\b[^>]*\b(?:href|src)="(?:https?:)?\/\/[^"]*"/g)
+];
+assert.deepEqual(
+	outside.map(([tag]) => tag),
+	[],
+	'index.html loads a file from another server, which the first paint would wait for'
+);
+
+// Everything Blank reads and runs before the page can be typed in, as sent over the network. If
+// this fails, load the new code when it is first used (`await import(...)`), or raise the budget
+// in the same pull request and say what the extra buys.
+const START_BUDGET_KB = 160;
+const startFiles = new Set(shell.match(/\/_app\/immutable\/[^"'\s]+\.(?:js|css)/g));
+let startBytes = brotliCompressSync(shell).length;
+for (const file of startFiles) {
+	startBytes += brotliCompressSync(await readFile(new URL('.' + file, build))).length;
+}
+const startKb = Math.round(startBytes / 102.4) / 10;
+console.log(`Blank starts from ${startKb} KB (budget ${START_BUDGET_KB} KB).`);
+assert(
+	startKb <= START_BUDGET_KB,
+	`Blank's start grew to ${startKb} KB, over its budget of ${START_BUDGET_KB} KB`
+);
 
 console.log('Blank built shells resolve CSS, JS and service worker assets at nested routes.');

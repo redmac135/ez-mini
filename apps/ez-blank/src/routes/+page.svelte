@@ -26,7 +26,6 @@
 		APP_UPDATED_NOTICE_EVENT,
 		consumeQueuedAppUpdatedNotice
 	} from '$lib/pwa-update-notice';
-	import { downloadPdf } from '$lib/editor/pdf-download';
 	import { GLOBAL_SHORTCUTS, appShortcutFor } from '$lib/editor/shortcuts';
 	import {
 		clearCachedAuthSessionForUser as clearCachedAuthSessionForUserInStorage,
@@ -1592,6 +1591,8 @@
 		exportBusy = true;
 		exportError = '';
 		try {
+			// Its table of which font has which character is large, and only an export needs it.
+			const { downloadPdf } = await import('$lib/editor/pdf-download');
 			await downloadPdf(editorDocument.document(), shownPage.title, exportFormat === 'Formatted');
 		} catch (error) {
 			exportError =
@@ -2176,6 +2177,12 @@
 	function applyTheme(themeMode: ThemeMode) {
 		if (!browser) return;
 		document.body.dataset.theme = themeMode;
+		try {
+			// app.html reads this at the next start, before IndexedDB can answer.
+			localStorage.setItem('blank:theme', themeMode);
+		} catch {
+			// The next start opens in the light theme until the setting is read.
+		}
 	}
 
 	function isBrowserOnline() {
