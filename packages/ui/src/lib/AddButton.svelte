@@ -11,7 +11,8 @@
 		icon,
 		label = 'Add'
 	}: {
-		options: Array<{ id: T; label: string }>;
+		/** `opensPicker` marks a choice that opens the device's own file or photo menu. */
+		options: Array<{ id: T; label: string; opensPicker?: boolean }>;
 		onPick: (choice: T) => void;
 		/** Draws a choice's icon from its id. */
 		icon?: Snippet<[T]>;
@@ -38,6 +39,16 @@
 		onPick(choice);
 	}
 
+	/**
+	 * Whether the browser would refuse `choice` now. Browsers open the device's file menu only for
+	 * a tap, and iOS doesn't count a finger that slid or stayed down as one (WebKit's limits are
+	 * 45 px and 0.75 s).
+	 */
+	function needsTap(choice: T) {
+		const option = options.find(({ id }) => id === choice);
+		return Boolean(option?.opensPicker) && navigator.userActivation?.isActive === false;
+	}
+
 	// Tap opens the menu; press, slide onto an option and let go picks it in one move.
 	function down(event: PointerEvent) {
 		if (event.button !== 0) return;
@@ -61,6 +72,11 @@
 		if (!pressing || event.pointerId !== pointerId) return;
 		pressing = false;
 		const choice = optionAt(event.clientX, event.clientY);
+		if (choice && needsTap(choice)) {
+			// Leave the menu open with the choice marked, one tap away, rather than do nothing.
+			hot = choice;
+			return;
+		}
 		if (choice) {
 			pick(choice);
 			return;
@@ -77,7 +93,9 @@
 
 	function keyToggle(event: MouseEvent) {
 		// Keyboard activation sends a click with no pointer press before it.
-		if (event.detail === 0) open = !open;
+		if (event.detail !== 0) return;
+		hot = null;
+		open = !open;
 	}
 </script>
 

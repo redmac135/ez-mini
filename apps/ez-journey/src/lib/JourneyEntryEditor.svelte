@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { Button, Icon } from '@ez/ui';
-	import { Editor, PhotoBar, type EditorState } from '@ez/editor';
+	import { Editor, type EditorState } from '@ez/editor';
 	import { findPhotoRefs } from '@ez/media';
 	import JourneyDayChip from './JourneyDayChip.svelte';
 	import JourneyEntryDetails from './JourneyEntryDetails.svelte';
@@ -14,14 +14,14 @@
 		prefersReducedMotion,
 		type EntryMotion
 	} from './journey/entry-motion';
+	import { followVisibleArea } from './journey/visible-area';
 	import { readBounds, type ElementBounds, type JourneyEntry } from './journey';
 	import type { EntryPlace, FindMyCity, Position } from './journey/places';
 
 	/**
 	 * The one place an entry is written: a new one from the Add button, or one opened from the
-	 * timeline. It grows out of what was tapped (see `entry-motion.ts`). Close and Save sit in the
-	 * top bar, which on computers also has the photo button; phones get the Photo bar above the
-	 * keyboard instead.
+	 * timeline. It grows out of what was tapped (see `entry-motion.ts`). Close, Save and the photo
+	 * button sit in the top bar, which stays in sight while you write, also above a phone's keyboard.
 	 */
 	let {
 		entry = null,
@@ -91,7 +91,6 @@
 
 	let editorRef = $state<{ insertLines(lines: string[]): void }>();
 	let photoInput = $state<HTMLInputElement>();
-	let editorFocused = $state(false);
 	let addingPhotos = $state(false);
 	let busy = $derived(closing || saving || addingPhotos);
 
@@ -114,7 +113,6 @@
 	let photoLayer: HTMLElement;
 	let toolbar: HTMLElement;
 	let scroller: HTMLElement;
-	let photoBar: HTMLElement;
 	/** `waiting` holds the screen back until its photos can be drawn; `moving` is the motion. */
 	let phase = $state<'waiting' | 'moving' | 'still'>('waiting');
 	let closeStarted = false;
@@ -132,7 +130,7 @@
 			bounds.top + bounds.height > 0;
 		return playEntryMotion(
 			direction,
-			{ sheet, photoLayer, contents: [toolbar, scroller, photoBar], editor: scroller },
+			{ sheet, photoLayer, contents: [toolbar, scroller], editor: scroller },
 			shown ? bounds : sourceBounds,
 			shown ? card : null
 		);
@@ -179,9 +177,11 @@
 	}
 
 	onMount(() => {
+		const stopFollowing = followVisibleArea(surface, sheet);
 		void animateOpen();
 		return () => {
 			disposed = true;
+			stopFollowing();
 			motion?.clear();
 		};
 	});
@@ -216,7 +216,8 @@
 			<Icon name="x-mark" />
 		</Button>
 		<div class="entry-tools">
-			<span class="pointer-only">
+			<!-- Pressing it leaves the caret, and a phone's keyboard, where they are. -->
+			<span role="presentation" onmousedown={(event) => event.preventDefault()}>
 				<Button
 					size="icon"
 					ariaLabel="Add a photo"
@@ -255,9 +256,7 @@
 						onChange={onPlaceChange}
 					/>
 				</div>
-				{#if !entry && day !== today}
-					<span class="entry-note">Writing for an earlier day</span>
-				{/if}
+				<!-- No `capture`, so a phone offers its own menu: photo library, camera or files. -->
 				<input
 					bind:this={photoInput}
 					type="file"
@@ -277,13 +276,9 @@
 				placeholder="What’s on your mind?"
 				resolveImage={resolveJourneyImage}
 				onImageFiles={(files) => void addPhotos(files)}
-				onFocusChange={(focused) => (editorFocused = focused)}
 				{onChange}
 			/>
 		</div>
-	</div>
-	<div bind:this={photoBar}>
-		<PhotoBar visible={editorFocused && !busy} onPhotos={(files) => void addPhotos(files)} />
 	</div>
 </div>
 
@@ -305,13 +300,14 @@
 		opacity: 0;
 	}
 
-	/* The sheet is the background while it grows; at rest the screen has its own. */
+	/* The sheet is the background while it grows; at rest the screen has its own. It covers the
+	   whole page, also where a keyboard does, so the timeline never shows below the writing. */
 	.entry-editor.moving {
 		background: transparent;
 	}
 
 	.entry-sheet {
-		position: absolute;
+		position: fixed;
 		inset: 0;
 		z-index: -1;
 		background: var(--color-bg);
@@ -320,7 +316,7 @@
 
 	/* Over the writing, under the top bar. Empty except while photos travel. */
 	.photo-travel {
-		position: absolute;
+		position: fixed;
 		inset: 0;
 		pointer-events: none;
 	}
@@ -386,9 +382,15 @@
 		font-size: var(--font-size-xs);
 	}
 
+	/* With nothing to scroll, dragging the writing would drag the whole screen, and the top bar
+	   with it, out from under the keyboard. One pixel to scroll keeps the drag in here. */
 	@media (hover: none) and (pointer: coarse) {
-		.pointer-only {
-			display: none;
+		.entry-content {
+			min-height: calc(100% + 1px);
+		}
+
+		.entry-toolbar {
+			touch-action: none;
 		}
 	}
 
@@ -408,10 +410,6 @@
 		align-items: center;
 		gap: var(--space-2);
 		min-width: 0;
-	}
-
-	.entry-note {
-		color: var(--color-warning);
 	}
 
 	.entry-editor :global(.editable) {
