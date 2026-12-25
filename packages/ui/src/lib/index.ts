@@ -4,6 +4,7 @@ export { default as AccountModal } from './AccountModal.svelte';
 export { default as ConnectedAccountsModal } from './ConnectedAccountsModal.svelte';
 export { default as AccountDialogs } from './AccountDialogs.svelte';
 export { default as AccountLoading } from './AccountLoading.svelte';
+export { default as AppUpdate } from './AppUpdate.svelte';
 export { default as Button } from './Button.svelte';
 export { default as Chip } from './Chip.svelte';
 export { default as ChipInput } from './ChipInput.svelte';

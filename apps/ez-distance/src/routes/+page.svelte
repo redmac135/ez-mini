@@ -13,6 +13,7 @@
 	import {
 		AccountDialogs,
 		AccountLoading,
+		AppUpdate,
 		Button,
 		ConfirmModal,
 		FloatingMenu,
@@ -55,11 +56,6 @@
 		Positions,
 		StoredPage
 	} from '$lib/distance/types';
-	import {
-		APP_UPDATED_NOTICE,
-		APP_UPDATED_NOTICE_EVENT,
-		consumeQueuedAppUpdatedNotice
-	} from '$lib/pwa-update-notice';
 
 	const THEME_KEY = 'ez-distance-theme';
 	const PAGE_KEY = 'ez-distance-page';
@@ -285,23 +281,32 @@
 	}
 
 	let saveTimer: ReturnType<typeof setTimeout> | undefined;
+	/** This tab changed the open page since it last saved it. */
+	let unsaved = false;
 
 	function scheduleSave() {
+		unsaved = true;
 		clearTimeout(saveTimer);
 		saveTimer = setTimeout(flushSave, SAVE_DELAY_MS);
 	}
 
-	/** Writes the open page's text and picture now, if either changed. */
-	function flushSave() {
+	/**
+	 * Writes the open page's text and picture now, if this tab changed either. A tab that only shows
+	 * the page writes nothing, or it would put its older text over what another tab wrote since.
+	 * False when it couldn't be saved.
+	 */
+	async function flushSave() {
 		clearTimeout(saveTimer);
-		saveTimer = undefined;
 		const current = activePage;
-		if (!current) return;
+		if (!current || !unsaved) return true;
+		unsaved = false;
 		const nextPositions = $state.snapshot(positions) as Positions;
 		const roundedSame =
 			JSON.stringify(roundAll(nextPositions)) === JSON.stringify(current.data.positions);
-		if (current.data.text === text && roundedSame) return;
-		void persist([updatePage(current, { text, positions: nextPositions })]);
+		if (current.data.text === text && roundedSame) return true;
+		const saved = await persist([updatePage(current, { text, positions: nextPositions })]);
+		if (!saved && activePage?.id === current.id) unsaved = true;
+		return saved;
 	}
 
 	function roundAll(p: Positions) {
@@ -328,7 +333,7 @@
 		confirmDeletePage = false;
 		if (!current) return;
 		clearTimeout(saveTimer);
-		saveTimer = undefined;
+		unsaved = false;
 		if (!(await persist([deletePage(current)]))) return;
 		toastController.show(`Deleted ${current.data.name}`);
 		activeId = null;
@@ -432,7 +437,7 @@
 			void ensureAPage();
 			return;
 		}
-		if (saveTimer === undefined && fresh.data.text !== text) {
+		if (!unsaved && fresh.data.text !== text) {
 			text = fresh.data.text;
 			positions = { ...positions, ...fresh.data.positions };
 		}
@@ -531,20 +536,6 @@
 		requestImmediateSync();
 	}
 
-	function showQueuedAppUpdatedNotice() {
-		try {
-			const message = consumeQueuedAppUpdatedNotice();
-			if (message) toastController.show(message);
-		} catch {
-			// Storage can be unavailable; the notice is optional.
-		}
-	}
-
-	function handleAppUpdatedNotice() {
-		showQueuedAppUpdatedNotice();
-		if (toastNotices.length === 0) toastController.show(APP_UPDATED_NOTICE);
-	}
-
 	function toggleTheme() {
 		theme = theme === 'dark' ? 'light' : 'dark';
 		document.body.dataset.theme = theme;
@@ -585,8 +576,6 @@
 		window.addEventListener('offline', handleOffline);
 		window.addEventListener('pagehide', flushSave);
 		document.addEventListener('visibilitychange', handleVisibility);
-		window.addEventListener(APP_UPDATED_NOTICE_EVENT, handleAppUpdatedNotice);
-		showQueuedAppUpdatedNotice();
 
 		return () => {
 			clearTimeout(startTimer);
@@ -596,7 +585,6 @@
 			window.removeEventListener('offline', handleOffline);
 			window.removeEventListener('pagehide', flushSave);
 			document.removeEventListener('visibilitychange', handleVisibility);
-			window.removeEventListener(APP_UPDATED_NOTICE_EVENT, handleAppUpdatedNotice);
 			unsubscribeAccount();
 			account.destroy();
 			syncController.cancel();
@@ -877,7 +865,9 @@
 {/if}
 
 <AccountDialogs controller={account} {syncBusy} />
-<ToastStack notices={toastNotices} onDismiss={(id) => toastController.dismiss(id)} />
+<ToastStack notices={toastNotices} onDismiss={(id) => toastController.dismiss(id)}>
+	<AppUpdate app="distance" readyToReload={flushSave} required={syncStatus === 'update_required'} />
+</ToastStack>
 {#if accountState.contextTransition}
 	<AccountLoading
 		canceling={accountState.contextTransition.canceling}

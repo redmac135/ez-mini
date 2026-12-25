@@ -41,28 +41,6 @@ test('token entrypoints include animation tokens', async () => {
 	assert.match(indexCss, /@import '\.\/animation\.css';/);
 });
 
-test('PWA support uses SvelteKit native service worker instead of the Vite plugin', async () => {
-	const viteConfig = await read('apps/ez-blank/vite.config.ts');
-	const serviceWorker = await read('apps/ez-blank/src/service-worker.ts');
-	const layout = await read('apps/ez-blank/src/routes/+layout.svelte');
-	const manifest = JSON.parse(await read('apps/ez-blank/static/manifest.webmanifest'));
-
-	assert.equal(viteConfig.includes('@vite-pwa/sveltekit'), false);
-	assert.equal(serviceWorker.includes('$service-worker'), true);
-	assert.equal(layout.includes('controllerchange'), true);
-	assert.equal(layout.includes('queueAppUpdatedNotice'), true);
-	assert.equal(manifest.display, 'standalone');
-	assert.equal(manifest.icons.length >= 2, true);
-});
-
-test('service worker serves cached app shell before remote navigation fetches', async () => {
-	const serviceWorker = await read('apps/ez-blank/src/service-worker.ts');
-
-	assert.match(serviceWorker, /caches\.match\(APP_SHELL\)/);
-	assert.match(serviceWorker, /event\.waitUntil\(refreshedShell\)/);
-	assert.equal(serviceWorker.includes('fetch(event.request).catch'), false);
-});
-
 test('top chrome controls share one fixed container to avoid overscroll drift', async () => {
 	const page = await read('apps/ez-blank/src/routes/+page.svelte');
 

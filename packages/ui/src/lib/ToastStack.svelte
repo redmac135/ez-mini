@@ -27,7 +27,7 @@
 
 	async function placeClear(menu: typeof avoid, count: number) {
 		await tick();
-		if (!menu || !stack || count === 0) {
+		if (!menu || !stack || (count === 0 && stack.offsetHeight === 0)) {
 			shift = '';
 			return;
 		}
@@ -45,7 +45,7 @@
 	}
 </script>
 
-{#if notices.length > 0}
+{#if notices.length > 0 || $$slots.default}
 	<div
 		bind:this={stack}
 		class="toast-stack"
@@ -54,6 +54,8 @@
 		aria-live="polite"
 		aria-atomic="false"
 	>
+		<!-- What stays until it is dealt with, such as <AppUpdate>, above the notices that pass. -->
+		<slot />
 		{#each notices as notice (notice.id)}
 			<button type="button" class="toast" onclick={() => onDismiss(notice.id)}>
 				<span class="toast-message">{notice.message}</span>
@@ -80,6 +82,7 @@
 		flex-direction: column;
 		align-items: flex-end;
 		gap: var(--space-3);
+		max-width: min(22rem, calc(100vw - 2rem));
 		pointer-events: none;
 		transition: transform var(--duration-slow) var(--ease-standard);
 	}
@@ -99,7 +102,6 @@
 		display: flex;
 		align-items: flex-start;
 		gap: var(--space-3);
-		max-width: min(22rem, calc(100vw - 2rem));
 		padding: var(--space-3) var(--space-4);
 		border: 1px solid var(--color-border);
 		border-radius: var(--radius-2);

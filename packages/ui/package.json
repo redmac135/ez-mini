@@ -17,6 +17,7 @@
 		"svelte": "^5.0.0"
 	},
 	"dependencies": {
-		"@ez/auth": "workspace:*"
+		"@ez/auth": "workspace:*",
+		"@ez/pwa": "workspace:*"
 	}
 }

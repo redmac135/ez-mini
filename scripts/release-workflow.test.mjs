@@ -103,8 +103,8 @@ test('CI checks dev and pull requests, and runs nothing for prod', () => {
 
 test('the shared checks run the release check and the whole suite, each suite once', () => {
 	assert.ok(checksWorkflow.on.workflow_call);
-	assert.deepEqual(Object.keys(checksWorkflow.jobs).sort(), ['e2e', 'verify']);
-	for (const name of ['verify', 'e2e']) {
+	assert.deepEqual(Object.keys(checksWorkflow.jobs).sort(), ['e2e', 'offline', 'verify']);
+	for (const name of ['verify', 'e2e', 'offline']) {
 		const value = job(checksWorkflow, name);
 		assert.deepEqual(value.permissions, { contents: 'read' }, name);
 		const [checkout] = checkouts(value);
@@ -126,6 +126,12 @@ test('the shared checks run the release check and the whole suite, each suite on
 	const e2e = job(checksWorkflow, 'e2e');
 	assert.deepEqual(e2e.strategy.matrix.shard, [1, 2]);
 	assertCommandOrder(e2e, 'pnpm install --frozen-lockfile', 'pnpm test:e2e');
+	assertCommandOrder(
+		job(checksWorkflow, 'offline'),
+		'pnpm install --frozen-lockfile',
+		'pnpm build:offline',
+		'pnpm test:offline'
+	);
 	// pnpm test already runs every package's unit tests, the account and auth suites included.
 	const all = Object.values(checksWorkflow.jobs).flatMap((value) => commands(value));
 	assert.equal(
@@ -133,7 +139,7 @@ test('the shared checks run the release check and the whole suite, each suite on
 		0,
 		'test:account-flow repeats suites that pnpm test runs'
 	);
-	for (const suite of ['pnpm test', 'pnpm test-storybook', 'pnpm test:e2e']) {
+	for (const suite of ['pnpm test', 'pnpm test-storybook', 'pnpm test:e2e', 'pnpm test:offline']) {
 		assert.equal(
 			all.filter(({ line }) => line === suite || line.startsWith(`${suite} `)).length,
 			1,

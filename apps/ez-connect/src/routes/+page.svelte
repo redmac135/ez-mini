@@ -13,6 +13,7 @@
 	import {
 		AccountDialogs,
 		AccountLoading,
+		AppUpdate,
 		ConfirmModal,
 		FloatingMenu,
 		Modal,
@@ -80,11 +81,6 @@
 		type StoredContact,
 		type StoredInteraction
 	} from '$lib/connect/types';
-	import {
-		APP_UPDATED_NOTICE,
-		APP_UPDATED_NOTICE_EVENT,
-		consumeQueuedAppUpdatedNotice
-	} from '$lib/pwa-update-notice';
 
 	// Storage keys keep their ez-connect prefix so saved settings survive the rename.
 	const THEME_KEY = 'ez-connect-theme';
@@ -235,8 +231,6 @@
 		window.addEventListener('online', handleOnline);
 		window.addEventListener('offline', handleOffline);
 		document.addEventListener('visibilitychange', handleVisibility);
-		window.addEventListener(APP_UPDATED_NOTICE_EVENT, handleAppUpdatedNotice);
-		showQueuedAppUpdatedNotice();
 
 		return () => {
 			clearTimeout(startTimer);
@@ -244,7 +238,6 @@
 			window.removeEventListener('online', handleOnline);
 			window.removeEventListener('offline', handleOffline);
 			document.removeEventListener('visibilitychange', handleVisibility);
-			window.removeEventListener(APP_UPDATED_NOTICE_EVENT, handleAppUpdatedNotice);
 			unsubscribeAccount();
 			account.destroy();
 			syncController.cancel();
@@ -391,20 +384,6 @@
 		if (choice === 'checkin') open({ name: 'checkin', ids: [] });
 		else if (choice === 'meetup') open({ name: 'meetup', ids: [] });
 		else open({ name: 'edit', id: null });
-	}
-
-	function showQueuedAppUpdatedNotice() {
-		try {
-			const message = consumeQueuedAppUpdatedNotice();
-			if (message) toastController.show(message);
-		} catch {
-			// Storage can be unavailable; the notice is optional.
-		}
-	}
-
-	function handleAppUpdatedNotice() {
-		showQueuedAppUpdatedNotice();
-		if (toastNotices.length === 0) toastController.show(APP_UPDATED_NOTICE);
 	}
 
 	function handleVisibility() {
@@ -939,7 +918,13 @@
 {/if}
 
 <AccountDialogs controller={account} {syncBusy} />
-<ToastStack notices={toastNotices} onDismiss={(id) => toastController.dismiss(id)} />
+<ToastStack notices={toastNotices} onDismiss={(id) => toastController.dismiss(id)}>
+	<AppUpdate
+		app="connect"
+		readyToReload={() => !['edit', 'meetup', 'checkin'].includes(screen?.name ?? '')}
+		required={syncStatus === 'update_required'}
+	/>
+</ToastStack>
 {#if accountState.contextTransition}
 	<AccountLoading
 		canceling={accountState.contextTransition.canceling}

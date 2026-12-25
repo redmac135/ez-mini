@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
 import test from 'node:test';
 import { createContact, createInteraction, updateContact } from '../src/lib/connect/records.ts';
 import { ConnectStorage } from '../src/lib/connect/storage.ts';
@@ -207,16 +205,4 @@ test('signing in can claim contacts saved while signed out', async () => {
 	assert.equal(await ConnectStorage.hasPromptedForAnonymousImport('user-a'), false);
 	await ConnectStorage.markPromptedForAnonymousImport('user-a');
 	assert.equal(await ConnectStorage.hasPromptedForAnonymousImport('user-a'), true);
-});
-
-test('the app installs as a PWA with a manifest, icons and a service worker', async () => {
-	const html = await readFile(resolve('src/app.html'), 'utf8');
-	assert.match(html, /manifest\.webmanifest/);
-	assert.match(html, /apple-touch-icon\.png/);
-	const manifest = JSON.parse(await readFile(resolve('static/manifest.webmanifest'), 'utf8'));
-	assert.equal(manifest.display, 'standalone');
-	assert.equal(manifest.start_url, '/');
-	assert.ok(manifest.icons.some((icon: { sizes: string }) => icon.sizes === '512x512'));
-	const worker = await readFile(resolve('src/service-worker.ts'), 'utf8');
-	assert.match(worker, /connect-\$\{version\}/);
 });
