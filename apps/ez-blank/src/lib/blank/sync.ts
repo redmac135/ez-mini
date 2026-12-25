@@ -833,7 +833,7 @@ export class AccountSync {
 			}
 			this.setOversized(pageId, false);
 			this.clearStaleError();
-			this.announce({ type: 'page', pageId });
+			this.announce({ type: 'sent', pageId });
 		});
 	}
 

@@ -10,6 +10,8 @@ export type TabMessage =
 	| { type: 'update'; scope: string; pageId: string; update: Uint8Array; from: string }
 	/** A page record changed: created, removed, access, or its unsent edits. */
 	| { type: 'page'; scope: string; pageId: string; from: string }
+	/** The server took a page's edits: its record and unsent edits changed, its text did not. */
+	| { type: 'sent'; scope: string; pageId: string; from: string }
 	/** A page was emptied to load again from the server; rebuild it from storage. */
 	| { type: 'reset'; scope: string; pageId: string; from: string }
 	/** Many pages of a scope changed at once, such as an account removed from this device. */
@@ -104,6 +106,7 @@ function readMessage(value: unknown): TabMessage | null {
 				? (message as TabMessage)
 				: null;
 		case 'page':
+		case 'sent':
 		case 'reset':
 			return typeof message.pageId === 'string' ? (message as TabMessage) : null;
 		case 'scope':
