@@ -41,6 +41,7 @@ jobs:
         if: inputs.cache
         with:
           workspaces: apps/ez-blank/src-tauri
+          cache-on-failure: true
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @ez/apps-blank tauri build --bundles nsis -- --locked
       - name: Test the app
