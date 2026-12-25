@@ -6,6 +6,31 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 `pnpm release:check` fails when the newest section below does not match the code.
 
+## v0.2.22
+
+| Component          | Version                                                   |
+| ------------------ | --------------------------------------------------------- |
+| Apps               | 0.2.22                                                    |
+| API Worker         | 0.2.22                                                    |
+| Sync protocol      | 2 (oldest supported: 1)                                   |
+| Database migration | `20261227000000_journey_entry_time_set`                   |
+| Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1, ez-distance 1 |
+
+- blank and journey: autocorrect, automatic capitals and dictation keep what the device writes. In Edge on an iPhone the editor put the old text back, and dictation could repeat or lose its phrase. A new line after Enter starts with a capital on an iPhone, and undo from a phone's gesture or the browser's menu uses the editor's own history ([#184](https://github.com/redmac135/ez-mini/pull/184)).
+- blank and journey: the page follows the caret while you type, press Enter, paste or undo, also above a phone's keyboard ([#184](https://github.com/redmac135/ez-mini/pull/184)).
+- blank and journey: a rendered view for reading, beside the source view. The book and pencil button at the top right switches between them, and so does Ctrl+E, or Cmd+E on a Mac. It hides the Markdown marks and draws headings, quotes, code, links, photos, tables and dividers, and empty lines stay as you typed them. Pages and entries open in the view last used on the device ([#187](https://github.com/redmac135/ez-mini/pull/187)).
+- blank and journey: a line that starts with `> ` is a quote. Its `>` goes grey, and Enter starts the next line with one; Enter on an empty quote line leaves the quote ([#186](https://github.com/redmac135/ez-mini/pull/186)).
+- blank and journey: Enter after a row like `| a | b |` starts a table, and Tab, Shift+Tab and Enter move through it and keep its columns lined up ([#192](https://github.com/redmac135/ez-mini/pull/192)).
+- blank: opens faster. The last page's text is in the first paint when pages open in the source view, the font comes with the app instead of from Google, a dark theme no longer flashes white, and files that did not change are kept from one release to the next ([#189](https://github.com/redmac135/ez-mini/pull/189), [#191](https://github.com/redmac135/ez-mini/pull/191)).
+- blank: typing on a page with a long history, and coming back to a tab, redo only what changed ([#190](https://github.com/redmac135/ez-mini/pull/190)).
+- journey: entries on the timeline show headings, bold, italics and quotes without their marks, and long ones fade out ([#187](https://github.com/redmac135/ez-mini/pull/187)).
+- journey: Close, the photo button and Save stay in the top bar while you type, also above a phone's keyboard, and the Photo bar is gone. On an iPhone, sliding from Add to Photo leaves Photo marked for one tap instead of doing nothing ([#181](https://github.com/redmac135/ez-mini/pull/181)).
+- journey: a new entry starts with the time it is now in its Time chip, and the x takes it off. An entry for another day starts without one ([#182](https://github.com/redmac135/ez-mini/pull/182)).
+- journey: fewer repeated words on the timeline, in Settings, and in the photo, place, time and discard windows ([#181](https://github.com/redmac135/ez-mini/pull/181), [#193](https://github.com/redmac135/ez-mini/pull/193)).
+- repeat and journey: a habit is sent as soon as you tap it, and an open journey shows it when you come back to it, or within about 30 seconds while it is on screen ([#183](https://github.com/redmac135/ez-mini/pull/183)).
+
+Deploy notes: no migration runs.
+
 ## v0.2.21
 
 | Component          | Version                                                   |
