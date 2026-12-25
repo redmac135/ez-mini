@@ -156,13 +156,20 @@ export async function completeOAuth(
 	if (!flowId) throw new ApiError(400, 'OAuth flow is missing.');
 	const key = oauthFlowKey(flowId);
 	const rawFlow = await env.SESSIONS.get(key, 'json');
+	if (
+		isOAuthFlow(rawFlow) &&
+		rawFlow.deviceId !== context.deviceId &&
+		isAppReturn(rawFlow.returnTo)
+	) {
+		return handBackToApp(url, rawFlow.returnTo, headers);
+	}
 	await env.SESSIONS.delete(key);
 	if (!isOAuthFlow(rawFlow) || rawFlow.flowId !== flowId) {
 		const rawRecovery = await env.SESSIONS.get(oauthFlowRecoveryKey(flowId), 'json');
 		if (
 			isOAuthFlowRecovery(rawRecovery) &&
 			rawRecovery.flowId === flowId &&
-			rawRecovery.deviceId === context.deviceId &&
+			(rawRecovery.deviceId === context.deviceId || isAppReturn(rawRecovery.returnTo)) &&
 			rawRecovery.expiresAt > Date.now()
 		) {
 			return redirectWithResult(
@@ -273,6 +280,28 @@ export async function completeOAuth(
 	}
 }
 
+/**
+ * An installed app shows the provider in the person's own browser, which is another device to the
+ * API. The browser only carries the answer back to the app, on the same computer; the app then
+ * calls this callback itself and finishes the flow. The code is of no use to anything else that
+ * sees it: finishing takes the app's device cookie, and the PKCE verifier never leaves the API.
+ */
+function handBackToApp(callback: URL, returnTo: string, headers: Headers) {
+	const back = new URL(returnTo);
+	for (const name of ['flow', 'code', 'error']) {
+		const value = callback.searchParams.get(name);
+		if (value) back.searchParams.set(name, value);
+	}
+	headers.set('location', back.toString());
+	return new Response(null, { status: 302, headers });
+}
+
+/** Where an installed app listens while it signs in: this computer, on a port of its own (RFC 8252). */
+function isAppReturn(value: string) {
+	const url = new URL(value);
+	return url.protocol === 'http:' && url.hostname === '127.0.0.1' && url.port !== '';
+}
+
 export async function listOAuthIdentities(env: Env, context: RequestContext) {
 	const session = await refreshStoredSession(
 		env,
@@ -317,6 +346,9 @@ export function validateReturnTo(value: string | null, env: Env) {
 		returnUrl = new URL(value);
 	} catch {
 		throw new ApiError(400, 'Invalid app return URL.');
+	}
+	if (returnUrl.username === '' && returnUrl.password === '' && isAppReturn(value)) {
+		return returnUrl.toString();
 	}
 	const allowedOrigins = new Set(
 		(env.CORS_ORIGINS ?? '')

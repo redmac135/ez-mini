@@ -27,11 +27,12 @@ export interface RunningApp {
 /** Starts the app and connects to its page. */
 export async function startApp(
 	dataDirectory: string,
-	environment: Record<string, string> = {}
+	environment: Record<string, string> = {},
+	binary = BINARY
 ): Promise<RunningApp> {
 	if (process.platform !== 'win32') throw new Error('These tests drive the Windows app.');
 	const startedAt = now();
-	const app = spawn(BINARY, [], {
+	const app = spawn(binary, [], {
 		stdio: 'ignore',
 		env: {
 			...process.env,

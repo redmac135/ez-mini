@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createNativeFetch } from '../src/lib/native/fetch';
+import { createBrowserOAuth } from '../src/lib/native/oauth';
 import { createNativeStore } from '../src/lib/native/store';
 import { decodeMessage, encodeMessage, type Message } from '../src/lib/native/wire';
 
@@ -99,4 +100,78 @@ test('the store sends one operation at a time, and a failed one does not hold up
 		results.map(({ status }) => status),
 		['fulfilled', 'rejected', 'fulfilled']
 	);
+});
+
+/** The app's side and the API's of one sign-in; `answer` is what the browser comes back with. */
+function fakeSignIn({ start, answer }: { start: string; answer: Promise<string> }) {
+	const steps: string[] = [];
+	const run = createBrowserOAuth(
+		{
+			getOAuthStartUrl: (provider, returnTo) => `${API}/auth/oauth/start?${provider} ${returnTo}`,
+			beginOAuthLink: async (provider, returnTo) => {
+				steps.push(`link ${provider} ${returnTo}`);
+				return { authorizationUrl: 'https://provider.test/link' };
+			},
+			authFetch: async (path) => {
+				steps.push(path);
+				const location = path.includes('/start')
+					? start
+					: 'http://127.0.0.1:9/key?oauth=success&oauth_reason=sign-in';
+				return new Response(null, { status: 302, headers: { location } });
+			}
+		},
+		async (command, args) => {
+			steps.push(command === 'sign_in_open' ? `open ${String(args!.address)}` : command);
+			if (command === 'sign_in_listen') return 'http://127.0.0.1:9/key';
+			if (command === 'sign_in_open') return answer;
+		}
+	);
+	return { run, steps };
+}
+
+test('a provider opens in the browser, and the app finishes what comes back', async () => {
+	const { run, steps } = fakeSignIn({
+		start: 'https://provider.test/sign-in',
+		answer: Promise.resolve('?flow=1&code=2')
+	});
+	let opened = 0;
+	const options = { signal: new AbortController().signal, onOpened: () => (opened += 1) };
+	const answer = await run('google', 'sign-in', options);
+	assert.equal(answer.searchParams.get('oauth_reason'), 'sign-in');
+	assert.deepEqual(steps, [
+		'sign_in_listen',
+		`${API}/auth/oauth/start?google http://127.0.0.1:9/key`,
+		'open https://provider.test/sign-in',
+		'/auth/oauth/callback?flow=1&code=2'
+	]);
+	await run('google', 'link', options);
+	assert.deepEqual(steps.slice(5, 7), [
+		'link google http://127.0.0.1:9/key',
+		'open https://provider.test/link'
+	]);
+	assert.equal(opened, 2);
+});
+
+test('a sign-in the API refuses opens nothing, and one given up on stops the wait', async () => {
+	const refused = fakeSignIn({
+		start: 'http://127.0.0.1:9/key?oauth=error&oauth_reason=provider_start_failed',
+		answer: Promise.resolve('')
+	});
+	const none = { signal: new AbortController().signal, onOpened: () => assert.fail('opened') };
+	const answer = await refused.run('github', 'sign-in', none);
+	assert.equal(answer.searchParams.get('oauth_reason'), 'provider_start_failed');
+
+	let stop!: (error: Error) => void;
+	const waiting = fakeSignIn({
+		start: 'https://provider.test/',
+		answer: new Promise((_, reject) => (stop = reject))
+	});
+	const controller = new AbortController();
+	const run = waiting.run('github', 'sign-in', {
+		signal: controller.signal,
+		onOpened: () => controller.abort()
+	});
+	setTimeout(() => stop(new Error('Stopped.')));
+	await assert.rejects(run, /Stopped/);
+	assert.equal(waiting.steps.at(-1), 'sign_in_stop');
 });

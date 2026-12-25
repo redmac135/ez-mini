@@ -8,6 +8,7 @@ import { FakeServer, accountA } from '../e2e/support/fake-server';
 import { editorOf, startAgain, test } from './app';
 import { moveWindow, windowOf } from './windows';
 import { startFakeApi } from './fake-api';
+import { addPageTools } from './page-tools';
 
 const NOTHING = { BLANK_API_URL: 'http://127.0.0.1:9/v1' };
 
@@ -114,8 +115,6 @@ test('signing in with an emailed code syncs both ways, and lasts', async ({
 		let { page, close } = await start(environment);
 		await openSettings(page);
 		await page.getByRole('button', { name: 'Login' }).click();
-		// A provider's page has nowhere to return to, so only email is offered.
-		await expect(page.getByLabel('Other sign-in options')).toHaveCount(0);
 		await page.getByPlaceholder('you@example.com').fill(accountA.email);
 		await page.getByRole('button', { name: 'Send Email' }).click();
 		await page.getByLabel('8-digit verification code').fill('12345678');
@@ -166,6 +165,46 @@ test('a link opens in the browser, and Blank stays where it is', async ({ start 
 	} finally {
 		site.closeAllConnections();
 		site.close();
+	}
+});
+
+test('signing in with a provider happens in the browser and ends in Blank, with its pages', async ({
+	start
+}) => {
+	const server = new FakeServer();
+	server.register(accountA);
+	server.addPage(accountA, '22222222-2222-4222-8222-222222222222', 'From the account');
+	const api = await startFakeApi(server, accountA);
+	try {
+		const { page } = await start({ BLANK_API_URL: api.url });
+		await editorOf(page).pressSequentially('Written before signing in');
+		await openSettings(page);
+		await page.getByRole('button', { name: 'Login' }).click();
+
+		api.refuse(true);
+		await page.getByRole('button', { name: 'GitHub' }).click();
+		await expect(page.getByText('Sign-in was cancelled.')).toBeVisible();
+		api.refuse(false);
+		await page.getByRole('button', { name: 'Google' }).click();
+		await expect(editorOf(page)).toHaveText('From the account');
+		await expect(page.getByText('Add local data to this account?')).toBeVisible();
+		await page.getByRole('button', { name: 'No', exact: true }).click();
+
+		// The provider was shown by a browser, and the app itself stayed on its page.
+		expect(api.browsers).toHaveLength(2);
+		for (const browser of api.browsers) expect(browser).toContain('Mozilla/');
+		expect(page.context().pages()).toHaveLength(1);
+		expect(new URL(page.url()).hostname).toBe('tauri.localhost');
+		// What was written before stays on this computer, outside the account.
+		await addPageTools(page);
+		expect(
+			await page.evaluate(async () => {
+				const store = await window.blankTools.open('sqlite');
+				return (await store.listPages('anonymous')).length;
+			})
+		).toBe(1);
+	} finally {
+		await api.stop();
 	}
 });
 

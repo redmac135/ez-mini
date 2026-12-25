@@ -2,6 +2,8 @@
 //! does what a page cannot: keep the pages in a file, talk to the API, and own the window.
 
 mod api;
+#[cfg(desktop)]
+mod sign_in;
 mod store;
 mod vault;
 mod window;
@@ -117,12 +119,20 @@ pub fn run() {
             });
             app.manage(directory);
             app.manage(window::Closing::default());
+            #[cfg(desktop)]
+            app.manage(sign_in::SignIn::default());
             window::open(app)?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             store,
             api,
+            #[cfg(desktop)]
+            sign_in::sign_in_listen,
+            #[cfg(desktop)]
+            sign_in::sign_in_open,
+            #[cfg(desktop)]
+            sign_in::sign_in_stop,
             window::close,
             window::set_theme
         ])
