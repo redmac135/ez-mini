@@ -359,14 +359,8 @@
 		overflow-y: auto;
 		overscroll-behavior: contain;
 		scrollbar-gutter: stable both-edges;
-		/* The caret has a row to spare below it, or room for the Photo bar on a phone. */
+		/* The caret has a row to spare below it. */
 		scroll-padding-bottom: var(--space-6);
-	}
-
-	@media (hover: none) and (pointer: coarse) {
-		.entry-scroll {
-			scroll-padding-bottom: var(--space-8);
-		}
 	}
 
 	.entry-content {
