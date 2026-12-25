@@ -13,7 +13,7 @@
 	import { onMount } from 'svelte';
 	import { fade } from 'svelte/transition';
 	import { SvelteMap } from 'svelte/reactivity';
-	import type { EditorState } from '@ez/editor';
+	import { rememberedView, rememberView, type EditorState, type EditorView } from '@ez/editor';
 	import {
 		AccountDialogs,
 		AccountLoading,
@@ -49,6 +49,7 @@
 		writeLifeLogSnapshot,
 		writeTimelineSources
 	} from '../lib/journey/life-log-store';
+	import { createLifeLogRefresher } from '../lib/journey/life-log-refresh';
 	import { onThisDay } from '../lib/journey/memories';
 	import {
 		commonPlaces,
@@ -72,8 +73,7 @@
 		type StoredJourneyEntry
 	} from '../lib/journey';
 	import { JourneyStorage, type EntryCursor, type EntryPage } from '../lib/journey/storage';
-	import { photoMoments } from '../lib/journey/entry-details';
-	import { chosenTime, entryMoments } from '../lib/journey/entry-time';
+	import { chosenTime, entryMoments, startingTime } from '../lib/journey/entry-time';
 	import { seedJourneyDemoData } from '../lib/journey/demo-data';
 	import { syncJourneyEntries } from '../lib/journey/sync';
 	import {
@@ -127,7 +127,7 @@
 				if (user && !data.initialSyncCompleted) queueMicrotask(requestImmediateSync);
 				setPhotoUploadsAllowed(Boolean(user));
 				lifeLog = user ? readLifeLogSnapshot(user.userId) : null;
-				if (user) queueMicrotask(() => void refreshLifeLog());
+				if (user) queueMicrotask(() => void lifeLogRefresher.refresh());
 				queueMicrotask(() => void refreshSavedEntries());
 			}
 		},
@@ -156,10 +156,19 @@
 	/** The card that was opened. An entry can have two: its own, and one under "On this day". */
 	let entrySource: HTMLElement | null = null;
 	let entryEditorState = $state<EditorState>(EMPTY_STATE);
+	/** An entry opens in the view last switched to; a new one opens for writing. */
+	let entryView = $state<EditorView>('source');
 	let entryEditorClosing = $state(false);
 	let entryDay = $state(journeyDateKey(new Date()));
-	/** `HH:MM` chosen for the entry, or null when it only has the time it is written. */
-	let entryTime = $state<string | null>(null);
+	/** When the entry screen opened. */
+	let entryStarted = $state(new Date());
+	/** Undefined until the time is changed; null once it is taken off. */
+	let pickedTime = $state<string | null | undefined>(undefined);
+	/** The entry's `HH:MM`, or null when it has none. A new one starts with now. */
+	let entryTime = $derived.by(() => {
+		if (pickedTime !== undefined) return pickedTime;
+		return entryBeingEdited ? chosenTime(entryBeingEdited) : startingTime(entryDay, entryStarted);
+	});
 	let entryPlace = $state<EntryPlace | null>(null);
 	let entryPlaceAuto = $state(false);
 	/** Photo ids added on the entry screen, so any left out of the saved text can be binned. */
@@ -215,7 +224,15 @@
 	let lifeLog = $state<LifeLogSnapshot | null>(null);
 	let timelineSources = $state<TimelineSources>(readTimelineSources());
 	let photoPickInput = $state<HTMLInputElement>();
-	let lifeLogRequest = 0;
+	const lifeLogRefresher = createLifeLogRefresher({
+		read: fetchLifeLog,
+		getUserId: () => (navigator.onLine ? (accountState.user?.userId ?? null) : null),
+		getShown: () => lifeLog,
+		show(snapshot, userId) {
+			lifeLog = snapshot;
+			writeLifeLogSnapshot(userId, snapshot);
+		}
+	});
 
 	let lifeLogItems = $derived(lifeLog ? buildLifeLog(lifeLog, timelineSources) : []);
 	/** Rows from repeat and connect, kept to the stretch of days the loaded entries cover. */
@@ -287,12 +304,14 @@
 		// Before SvelteKit's own handler, which scrolls for the page being returned to.
 		window.addEventListener('popstate', rememberScroll, true);
 		const clock = window.setInterval(() => (now = new Date()), 60_000);
+		const stopLifeLog = lifeLogRefresher.watch();
 
 		return () => {
 			window.removeEventListener('online', handleOnline);
 			window.removeEventListener('offline', handleOffline);
 			window.removeEventListener('popstate', rememberScroll, true);
 			window.clearInterval(clock);
+			stopLifeLog();
 			pageObserver.disconnect();
 			unsubscribeAccount();
 			account.destroy();
@@ -395,10 +414,12 @@
 			height: 56
 		};
 		entryEditorState = EMPTY_STATE;
+		entryView = 'source';
 		entryEditorClosing = false;
 		entrySaveError = '';
 		entryDay = day > todayKey ? todayKey : day;
-		entryTime = null;
+		entryStarted = new Date();
+		pickedTime = undefined;
 		entryPlace = null;
 		entryPlaceAuto = false;
 		screenPhotos = [];
@@ -470,7 +491,9 @@
 				id: crypto.randomUUID(),
 				userId: accountState.user?.userId ?? 'anonymous',
 				text: photoMarkdown(photo.id, details.caption),
-				...photoMoments(details.createdAt, details.timeSet, current),
+				createdAt: details.createdAt.toISOString(),
+				writtenAt: current.toISOString(),
+				updatedAt: current.toISOString(),
 				deletedAt: null,
 				place: place?.name ?? null,
 				placeId: place?.placeId ?? null,
@@ -493,20 +516,6 @@
 		}
 	}
 
-	async function refreshLifeLog() {
-		const userId = accountState.user?.userId;
-		if (!userId || !navigator.onLine) return;
-		const request = ++lifeLogRequest;
-		try {
-			const snapshot = await fetchLifeLog();
-			if (!snapshot || request !== lifeLogRequest || accountState.user?.userId !== userId) return;
-			lifeLog = snapshot;
-			writeLifeLogSnapshot(userId, snapshot);
-		} catch {
-			// Keep the last rows; they refresh on the next sync.
-		}
-	}
-
 	function updateTimelineSources(next: TimelineSources) {
 		timelineSources = next;
 		writeTimelineSources(next);
@@ -521,10 +530,11 @@
 			selectionStart: entry.text.length,
 			selectionEnd: entry.text.length
 		};
+		entryView = rememberedView('ez-journey');
 		entryEditorClosing = false;
 		entrySaveError = '';
 		entryDay = journeyEntryDateKey(entry.createdAt);
-		entryTime = chosenTime(entry);
+		pickedTime = undefined;
 		entryPlace = entry.place ? { name: entry.place, placeId: entry.placeId ?? null } : null;
 		entryPlaceAuto = false;
 		entryPlaceTouched = false;
@@ -613,7 +623,7 @@
 					id: crypto.randomUUID(),
 					userId,
 					text,
-					...entryMoments(entryDay, entryTime, current),
+					...entryMoments(entryDay, entryTime, current, null, entryStarted),
 					updatedAt: current.toISOString(),
 					deletedAt: null,
 					place: place?.name ?? null,
@@ -701,7 +711,7 @@
 					: null;
 			syncStatus = navigator.onLine ? 'synced' : 'offline';
 			savedEntries = result.items;
-			void refreshLifeLog();
+			void lifeLogRefresher.refresh();
 			// Only now does the server hold the texts that dropped these photos.
 			void photoLibrary
 				.flushRemovals((id) =>
@@ -1178,7 +1188,7 @@
 			<!-- The menu opens upwards, so the last choice is nearest the button. -->
 			<AddButton
 				options={[
-					{ id: 'photo', label: 'Photo' },
+					{ id: 'photo', label: 'Photo', opensPicker: true },
 					{ id: 'entry', label: 'Entry' }
 				]}
 				onPick={(choice) => (choice === 'entry' ? openNewEntry() : openPhotoPicker())}
@@ -1255,11 +1265,16 @@
 			closing={entryEditorClosing}
 			saving={entrySaving}
 			saveError={entrySaveError}
+			view={entryView}
+			onView={(next) => {
+				entryView = next;
+				rememberView('ez-journey', next);
+			}}
 			onSave={saveCurrentEntry}
 			onRequestClose={requestCloseEntry}
 			onChange={(state) => (entryEditorState = state)}
 			onDayChange={(day) => (entryDay = day)}
-			onTimeChange={(time) => (entryTime = time)}
+			onTimeChange={(time) => (pickedTime = time)}
 			onPlaceChange={changeEntryPlace}
 			onPhotosAdded={(ids) => (screenPhotos = [...screenPhotos, ...ids])}
 			onPhotoError={showStatusNotice}
@@ -1273,9 +1288,9 @@
 		<ConfirmModal
 			title={entryBeingEdited ? 'Discard changes?' : 'Discard this entry?'}
 			message={entryBeingEdited
-				? 'Your changes to this journal entry haven’t been saved. Discard them?'
-				: 'This entry hasn’t been saved. Discard it?'}
-			actionLabel="Discard changes"
+				? 'Your changes haven’t been saved.'
+				: 'This entry hasn’t been saved.'}
+			actionLabel="Discard"
 			danger
 			onCancel={() => (discardEntryConfirmationOpen = false)}
 			onConfirm={() => {
@@ -1293,8 +1308,8 @@
 		/>
 	{/if}
 	{#if anonymousImportOpen}
-		<Modal title="Add local entries to this account?" dismissible={false}>
-			<p>There are entries saved on this device. Would you like to add them to this account?</p>
+		<Modal title="Add local entries?" dismissible={false}>
+			<p>These were written on this device.</p>
 			{#if anonymousImportError}<p role="alert">{anonymousImportError}</p>{/if}
 			<svelte:fragment slot="actions">
 				<Button disabled={anonymousImportBusy} onclick={() => void resolveAnonymousImport(false)}>
@@ -1305,7 +1320,7 @@
 					disabled={anonymousImportBusy}
 					onclick={() => void resolveAnonymousImport(true)}
 				>
-					Yes, add entries
+					Add
 				</Button>
 			</svelte:fragment>
 		</Modal>

@@ -4,8 +4,8 @@
 	import { atTime } from './journey/entry-time';
 
 	/**
-	 * The time an entry is about, if you want one. It has nothing to do with when it was written:
-	 * without a time the chip is only an outline, and the x takes a time off again.
+	 * The time an entry is about. A new entry starts with now, and the x takes the time off; the
+	 * chip is then only an outline. It has nothing to do with when the entry was written.
 	 */
 	let {
 		day,
@@ -84,11 +84,11 @@
 	{/if}
 	{#if open}
 		<FloatingMenu label="Set the time" role="dialog" align="start" onDismiss={() => void close()}>
-			<label class="time-field">
-				<span>Time</span>
+			<div class="time-picker">
 				<input
 					bind:this={field}
 					type="time"
+					aria-label="Time"
 					value={startingTime}
 					oninput={(event) => onChange(event.currentTarget.value.slice(0, 5) || null)}
 					onkeydown={(event) => {
@@ -98,8 +98,8 @@
 						void close();
 					}}
 				/>
-			</label>
-			<button type="button" onclick={() => void close()}>Done</button>
+				<button class="done" type="button" onclick={() => void close()}>Done</button>
+			</div>
 		</FloatingMenu>
 	{/if}
 </div>
@@ -180,17 +180,15 @@
 		height: 0.8rem;
 	}
 
-	.time-field {
+	/* The field sits the same distance from the top and both sides of the menu. */
+	.time-picker {
 		display: flex;
 		flex-direction: column;
-		gap: var(--space-1);
 		min-width: 11rem;
-		padding: var(--space-2) var(--space-3);
-		color: var(--color-muted);
-		font-size: var(--font-size-xs);
+		padding: var(--space-2) var(--space-2) 0;
 	}
 
-	.time-field input {
+	.time-picker input {
 		height: 2rem;
 		padding: 0 var(--space-2);
 		border: 1px solid var(--color-border);
@@ -202,9 +200,17 @@
 		transition: var(--theme-transition);
 	}
 
+	/* Its word ends where the field does, so its own padding reaches past the field. */
+	.time-picker .done {
+		align-self: flex-end;
+		min-height: 2rem;
+		margin: var(--space-1) calc(-1 * var(--space-2)) 0 0;
+		padding: 0 var(--space-2);
+	}
+
 	/* Phones zoom the page in when a smaller field takes focus. */
 	@media (hover: none) and (pointer: coarse) {
-		.time-field input {
+		.time-picker input {
 			font-size: max(16px, var(--font-size-sm));
 		}
 	}

@@ -37,6 +37,12 @@ test('plain letters, Alt chords and other keys are not shortcuts', () => {
 	assert.equal(appShortcutFor(press('j', { ctrlKey: true })), null);
 });
 
+// As in Obsidian.
+test('Ctrl+E and Cmd+E switch between the source and rendered views', () => {
+	assert.equal(appShortcutFor(press('e', { ctrlKey: true })), 'switch-view');
+	assert.equal(appShortcutFor(press('e', { metaKey: true })), 'switch-view');
+});
+
 // Issue #53: the fixed shortcuts for search, the sidebar and a new page.
 test('search, the sidebar and a new page have shortcuts', () => {
 	assert.equal(appShortcutFor(press('k', { ctrlKey: true })), 'search');

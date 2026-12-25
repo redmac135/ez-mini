@@ -20,7 +20,14 @@ import {
 	readFolderState,
 	type FolderState
 } from './folders';
-import type { LocalStore, PageAccess, PageLink, PageMeta, StoredPage } from './local-store';
+import {
+	laterTime,
+	type LocalStore,
+	type PageAccess,
+	type PageLink,
+	type PageMeta,
+	type StoredPage
+} from './local-store';
 import type { Locks } from './locks';
 import type { TabBus, TabMessage } from './tab-bus';
 
@@ -121,6 +128,8 @@ export class Workspace {
 	private destroyed = false;
 	private readonly unsubscribe: () => void;
 	private loading: Promise<void> | null = null;
+	/** The last stored update this tab has read. The log only grows, so what it lacks comes after. */
+	private lastKey: number | undefined;
 
 	constructor(options: WorkspaceOptions) {
 		this.options = options;
@@ -165,7 +174,7 @@ export class Workspace {
 	private async load() {
 		let stored: StoredPage[];
 		try {
-			stored = await this.options.store.loadScope(this.scope);
+			stored = await this.options.store.loadScope(this.scope, this.lastKey);
 		} catch (error) {
 			console.error('Could not read pages from this device.', error);
 			this.loadFailed = !this.hydrated;
@@ -174,9 +183,14 @@ export class Workspace {
 		}
 		if (this.destroyed) return;
 		const seen = new Set<string>();
+		const again = this.lastKey !== undefined;
 		for (const page of stored) {
 			seen.add(page.meta.id);
-			this.absorb(page);
+			// A page this tab does not hold needs all of its log, not only the new part.
+			if (again && page.meta.deletedAt === null && !this.entries.has(page.meta.id))
+				await this.reloadPage(page.meta.id);
+			else this.absorb(page);
+			for (const { key } of page.updates) this.lastKey = Math.max(this.lastKey ?? 0, key);
 			if (page.updates.length > COMPACT_THRESHOLD) {
 				void this.options.store.compact(this.scope, page.meta.id).catch(() => {});
 			}
@@ -198,9 +212,7 @@ export class Workspace {
 			return;
 		}
 		const target = entry ?? this.createEntry(page.meta, false);
-		target.meta = page.meta;
-		target.draft = false;
-		target.pending = page.updates.some((update) => update.pending);
+		this.applyStatus(target, page);
 		if (page.updates.length > 0) {
 			this.applyExternal(
 				target,
@@ -209,12 +221,26 @@ export class Workspace {
 					: Y.mergeUpdates(page.updates.map((update) => update.update))
 			);
 		}
-		target.view = null;
+	}
+
+	/** Takes a page's stored record. A page that did not change keeps its view, so nothing redraws. */
+	private applyStatus(entry: Entry, { meta, pending }: Omit<StoredPage, 'updates'>) {
+		if (
+			entry.view &&
+			!entry.draft &&
+			entry.pending === pending &&
+			JSON.stringify(entry.meta) === JSON.stringify(meta)
+		)
+			return;
+		entry.meta = meta;
+		entry.draft = false;
+		entry.pending = pending;
+		entry.view = null;
 		this.emit();
 	}
 
 	private createEntry(meta: PageMeta, draft: boolean): Entry {
-		const doc = newPageDoc();
+		const doc = newPageDoc(meta.id);
 		const entry: Entry = {
 			meta,
 			doc,
@@ -548,12 +574,15 @@ export class Workspace {
 					// The page's text has arrived; it stops showing as loading.
 					if (entry.meta.awaitingText) entry.meta = { ...entry.meta, awaitingText: false };
 					this.applyExternal(entry, message.update);
-					void this.refreshUpdatedAt(message.pageId);
+					void this.readStatus(message.pageId);
 				} else void this.reloadPage(message.pageId);
 				return;
 			}
 			case 'page':
 				void this.reloadPage(message.pageId);
+				return;
+			case 'sent':
+				void this.readStatus(message.pageId);
 				return;
 			case 'reset':
 				void this.reloadPage(message.pageId, true);
@@ -608,21 +637,21 @@ export class Workspace {
 	}
 
 	/**
-	 * Takes the stored time of a page's last change, which sync moves to the server's when
-	 * another device edited it, so the page list orders it as the other devices do.
+	 * Reads a page's record again, not its text: after its edits were sent, or for the time of its
+	 * last change, which sync moves to the server's so every device orders the page list alike.
 	 */
-	private async refreshUpdatedAt(id: string) {
-		let meta: PageMeta | null;
+	private async readStatus(id: string) {
+		let status: Omit<StoredPage, 'updates'> | null;
 		try {
-			meta = await this.options.store.getMeta(this.scope, id);
+			status = await this.options.store.getStatus(this.scope, id);
 		} catch {
 			return;
 		}
 		const entry = this.entries.get(id);
-		if (this.destroyed || !meta || !entry || meta.updatedAt <= entry.meta.updatedAt) return;
-		entry.meta = { ...entry.meta, updatedAt: meta.updatedAt };
-		entry.view = null;
-		this.emit();
+		if (this.destroyed || !status || status.meta.deletedAt !== null || !entry || entry.draft)
+			return;
+		const updatedAt = laterTime(status.meta.updatedAt, entry.meta.updatedAt);
+		this.applyStatus(entry, { ...status, meta: { ...status.meta, updatedAt } });
 	}
 
 	private async reloadPage(id: string, rebuild = false) {

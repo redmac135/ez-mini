@@ -374,6 +374,11 @@
 		cursor: pointer;
 	}
 
+	/* A line parts two rows, so the last one has none. */
+	.row:not(:has(~ .row)) {
+		border-bottom: 0;
+	}
+
 	.row:hover {
 		background: var(--color-hover);
 	}

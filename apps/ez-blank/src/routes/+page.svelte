@@ -11,12 +11,16 @@
 	import { fade } from 'svelte/transition';
 	import {
 		Editor,
+		EditorViews,
+		rememberView,
+		rememberedView,
 		PhotoBar,
 		matchPages,
 		pageIdFromLinkTarget,
 		pageLinkTarget,
 		rebaseText,
 		type DocumentStats,
+		type EditorView,
 		type LinkSuggestion,
 		type LiveDocument,
 		type TextEdit
@@ -26,7 +30,6 @@
 		APP_UPDATED_NOTICE_EVENT,
 		consumeQueuedAppUpdatedNotice
 	} from '$lib/pwa-update-notice';
-	import { downloadPdf } from '$lib/editor/pdf-download';
 	import { GLOBAL_SHORTCUTS, appShortcutFor } from '$lib/editor/shortcuts';
 	import {
 		clearCachedAuthSessionForUser as clearCachedAuthSessionForUserInStorage,
@@ -230,7 +233,7 @@
 	let exportDialog: HTMLDivElement | null = null;
 	let editorDocument: LiveDocument | null = null;
 	/** The editor's counts for the page on screen, kept as it edits; none before it opens. */
-	let editorStats: (DocumentStats & { text: string }) | null = null;
+	let editorStats: DocumentStats | null = null;
 	let editorDocumentPageId = '';
 	let hideChromeTimeout: ReturnType<typeof setTimeout> | null = null;
 	let preferences: EditorPreferences = DEFAULT_PREFERENCES;
@@ -484,13 +487,26 @@
 	$: if (openFolder && openFolder !== SHARED_FOLDER && !isLiveFolder(folders, openFolder)) {
 		openFolder = null;
 	}
+	/**
+	 * The pages the sidebar lists. Typing changes `pages` with every key; a closed sidebar follows
+	 * once typing pauses, so its rows are not redrawn behind the page.
+	 */
+	let sidebarPages: PageView[] = [];
+	let sidebarTimer: ReturnType<typeof setTimeout> | null = null;
+	$: listSidebarPages(pages, drawerOpen);
+	function listSidebarPages(next: PageView[], open: boolean) {
+		if (sidebarTimer) clearTimeout(sidebarTimer);
+		sidebarTimer = null;
+		if (open || sidebarPages.length === 0) sidebarPages = next;
+		else sidebarTimer = setTimeout(() => (sidebarPages = pages), 300);
+	}
 	$: folderRows = folderList(folders).map((folder) => ({
 		folder,
-		count: pagesInFolder(folders, pages, folder.id).length
+		count: pagesInFolder(folders, sidebarPages, folder.id).length
 	}));
-	$: sharedPages = pagesInFolder(folders, pages, SHARED_FOLDER, editedAt);
+	$: sharedPages = pagesInFolder(folders, sidebarPages, SHARED_FOLDER, editedAt);
 	$: if (openFolder === SHARED_FOLDER && sharedPages.length === 0) openFolder = null;
-	$: listedPages = pagesInFolder(folders, pages, openFolder ?? ROOT_FOLDER, editedAt);
+	$: listedPages = pagesInFolder(folders, sidebarPages, openFolder ?? ROOT_FOLDER, editedAt);
 	$: drawerHeading =
 		openFolder === null
 			? 'Pages'
@@ -520,7 +536,7 @@
 	$: hasDocumentContent = activeText.length > 0;
 	// The editor keeps the counts as it edits, so a long page is not split up on every key.
 	$: countOptions =
-		editorStats && editorDocumentPageId === shownPage.id && editorStats.text === activeText
+		editorStats && editorDocumentPageId === shownPage.id
 			? countOptionsFrom(editorStats)
 			: buildCountOptions(activeText);
 	$: currentCountLabel =
@@ -595,10 +611,14 @@
 	let snapshotTimer: ReturnType<typeof setTimeout> | null = null;
 	function rememberSnapshot() {
 		if (!hydrated || snapshotTimer) return;
-		snapshotTimer = setTimeout(() => {
-			snapshotTimer = null;
-			writeShownSnapshot();
-		}, 400);
+		snapshotTimer = setTimeout(
+			() => {
+				snapshotTimer = null;
+				writeShownSnapshot();
+				// Copying a long page takes a moment, so it is copied less often while it changes.
+			},
+			(activePage?.content.length ?? 0) > 100_000 ? 5000 : 400
+		);
 	}
 
 	/** Keeps a picture of the page on screen for the next start-up to show at once. */
@@ -1592,6 +1612,8 @@
 		exportBusy = true;
 		exportError = '';
 		try {
+			// Its table of which font has which character is large, and only an export needs it.
+			const { downloadPdf } = await import('$lib/editor/pdf-download');
 			await downloadPdf(editorDocument.document(), shownPage.title, exportFormat === 'Formatted');
 		} catch (error) {
 			exportError =
@@ -1640,6 +1662,19 @@
 	function setVimMode(on: boolean) {
 		updatePreferences({ ...preferences, vimMode: on });
 		showStatusNotice(on ? 'vim mode on' : 'vim mode off');
+	}
+
+	let view: EditorView = 'source';
+	let viewPageId: string | null = null;
+	// A page opens in the view last switched to; one with nothing to read yet opens for writing.
+	$: if (shownPage.id !== viewPageId && !shownPage.loading) {
+		viewPageId = shownPage.id;
+		view = shownPage.content.trim() ? rememberedView('ez-blank') : 'source';
+	}
+
+	function switchView() {
+		view = view === 'rendered' ? 'source' : 'rendered';
+		rememberView('ez-blank', view);
 	}
 
 	/** Vim's :w syncs like Ctrl+S; :q leaves the editor. */
@@ -1877,6 +1912,11 @@
 			addPage();
 			return;
 		}
+		if (shortcut === 'switch-view') {
+			event.preventDefault();
+			if (!searchOpen) switchView();
+			return;
+		}
 		if (event.key === 'Escape' && searchOpen) {
 			searchOpen = false;
 			searchQuery = '';
@@ -1979,6 +2019,7 @@
 			device?.requestSync(currentScope(), 300);
 		} else {
 			void workspace?.flush();
+			writeShownSnapshot();
 		}
 		publishCursor();
 	}
@@ -2159,6 +2200,7 @@
 		if (syncIndicatorTimer) clearTimeout(syncIndicatorTimer);
 		clearAllToasts();
 		if (snapshotTimer) clearTimeout(snapshotTimer);
+		if (sidebarTimer) clearTimeout(sidebarTimer);
 		if (cursorTimer) clearTimeout(cursorTimer);
 		if (browser) {
 			document.removeEventListener('visibilitychange', handleDocumentVisibilityChange);
@@ -2176,6 +2218,12 @@
 	function applyTheme(themeMode: ThemeMode) {
 		if (!browser) return;
 		document.body.dataset.theme = themeMode;
+		try {
+			// app.html reads this at the next start, before IndexedDB can answer.
+			localStorage.setItem('blank:theme', themeMode);
+		} catch {
+			// The next start opens in the light theme until the setting is read.
+		}
 	}
 
 	function isBrowserOnline() {
@@ -2307,11 +2355,22 @@
 
 		<Navbar visible={chromeVisible && !drawerOpen}>
 			<div class="settings-control" bind:this={settingsControl}>
+				<!-- Pressing it leaves the caret where it is, for the way back. -->
+				<button
+					class="action-toggle"
+					type="button"
+					aria-label={view === 'rendered' ? 'Source view' : 'Rendered view'}
+					title={`${view === 'rendered' ? 'Source view' : 'Rendered view'} (Ctrl+E)`}
+					on:mousedown|preventDefault
+					on:click={switchView}
+				>
+					<Icon name={view === 'rendered' ? 'edit' : 'book-open'} />
+				</button>
 				<button
 					class="action-toggle photo-toggle"
 					type="button"
 					aria-label="Add a photo"
-					disabled={!hydrated || readOnly}
+					disabled={!hydrated || readOnly || view === 'rendered'}
 					on:click={() => photoInput?.click()}
 				>
 					<Icon name="photo-plus" />
@@ -2906,6 +2965,10 @@
 					try again.
 				</p>
 			{/if}
+			{#if !workspace}
+				<!-- app.html fills this with the last page's text for the first paint. -->
+				<div id="last-page" class="last-page" aria-hidden="true"></div>
+			{/if}
 			<!-- Keep a departing editor's blur/selection events tied to its own page ID. -->
 			{#each workspace ? [shownPage] : [] as page (page.id)}
 				{#if page.loading}
@@ -2913,36 +2976,43 @@
 				{:else if page.access === 'view'}
 					<p class="view-only" role="status">View only</p>
 				{/if}
-				<Editor
-					bind:this={pageEditor}
+				<EditorViews
+					{view}
+					text={page.content}
 					resolveImage={resolvePageImage}
-					onImageFiles={(files) => void addPagePhotos(files)}
-					autofocus={!suppressEditorFocus}
-					{readOnly}
-					resetHistoryOnExternalText
-					remoteCursors={page.id === activePage?.id ? remoteCursors : []}
-					initialState={{
-						text: page.content,
-						selectionStart: page.selectionStart,
-						selectionEnd: page.selectionEnd
-					}}
-					spellcheckEnabled={preferences.spellcheckEnabled}
-					onFocusChange={(focused) => {
-						editorFocused = focused;
-						publishCursor();
-					}}
-					linkSuggestions={(query) => pageLinkSuggestions(page.id, query)}
 					onOpenLink={openPageLinkTarget}
-					vimMode={preferences.vimMode}
-					onVimCommand={handleVimCommand}
-					onVimStatus={(label) => (vimStatus = label)}
-					onChange={(state, edit) => handleEditorChange(page.id, state, edit)}
-					onDocumentChange={(document) => {
-						editorDocument = document;
-						editorDocumentPageId = page.id;
-						editorStats = { ...document.stats(), text: document.text };
-					}}
-				/>
+				>
+					<Editor
+						bind:this={pageEditor}
+						resolveImage={resolvePageImage}
+						onImageFiles={(files) => void addPagePhotos(files)}
+						autofocus={!suppressEditorFocus}
+						{readOnly}
+						resetHistoryOnExternalText
+						remoteCursors={page.id === activePage?.id ? remoteCursors : []}
+						initialState={{
+							text: page.content,
+							selectionStart: page.selectionStart,
+							selectionEnd: page.selectionEnd
+						}}
+						spellcheckEnabled={preferences.spellcheckEnabled}
+						onFocusChange={(focused) => {
+							editorFocused = focused;
+							publishCursor();
+						}}
+						linkSuggestions={(query) => pageLinkSuggestions(page.id, query)}
+						onOpenLink={openPageLinkTarget}
+						vimMode={preferences.vimMode}
+						onVimCommand={handleVimCommand}
+						onVimStatus={(label) => (vimStatus = label)}
+						onChange={(state, edit) => handleEditorChange(page.id, state, edit)}
+						onDocumentChange={(document) => {
+							editorDocument = document;
+							editorDocumentPageId = page.id;
+							editorStats = document.stats();
+						}}
+					/>
+				</EditorViews>
 			{/each}
 			{#if !readOnly}
 				<PhotoBar visible={editorFocused} onPhotos={(files) => void addPagePhotos(files)} />
@@ -3035,7 +3105,7 @@
 		</section>
 	{/if}
 	<div class="sync-corner">
-		{#if vimStatus}
+		{#if vimStatus && view === 'source'}
 			<span class="vim-mode" aria-live="polite">{vimStatus}</span>
 		{/if}
 		<SyncStatus
@@ -3054,6 +3124,20 @@
 </AppShell>
 
 <style>
+	/* Set like the editor's text, which replaces it where it stands. */
+	.last-page {
+		padding: var(--space-8) var(--space-5);
+		font-family: var(--font-family-mono);
+		font-size: 18px;
+		line-height: 1.7;
+		white-space: pre-wrap;
+		word-break: break-word;
+	}
+
+	.last-page > :global(div) {
+		min-height: 1.7em;
+	}
+
 	.sync-corner {
 		position: fixed;
 		z-index: 28;
@@ -3197,7 +3281,7 @@
 	.top-chrome {
 		position: fixed;
 		--chrome-action-size: 2rem;
-		--chrome-actions-width: calc(4 * var(--chrome-action-size) + 3 * var(--space-1));
+		--chrome-actions-width: calc(5 * var(--chrome-action-size) + 4 * var(--space-1));
 		top: 0;
 		right: 0;
 		left: 0;
@@ -3239,6 +3323,19 @@
 	.top-chrome :global(.navbar-shell),
 	.top-chrome :global(.navbar) {
 		pointer-events: none;
+	}
+
+	/* The caret stays clear of the top bar and has a row to spare below, or, on a phone, room for
+	   the Photo bar. */
+	:global(html) {
+		scroll-padding-top: calc(max(var(--space-3), env(safe-area-inset-top)) + 2rem + var(--space-3));
+		scroll-padding-bottom: var(--space-6);
+	}
+
+	@media (hover: none) and (pointer: coarse) {
+		:global(html) {
+			scroll-padding-bottom: var(--space-8);
+		}
 	}
 
 	:global(body) {
@@ -3391,7 +3488,7 @@
 	/* Phones add photos from the bar above the keyboard instead, so only one shows. */
 	@media (hover: none) and (pointer: coarse) {
 		.top-chrome {
-			--chrome-actions-width: calc(3 * var(--chrome-action-size) + 2 * var(--space-1));
+			--chrome-actions-width: calc(4 * var(--chrome-action-size) + 3 * var(--space-1));
 		}
 
 		.photo-toggle {

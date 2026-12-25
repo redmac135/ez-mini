@@ -82,6 +82,60 @@ test('the saved page shows at once while IndexedDB loads, and early typing lands
 	await expect(editor).toHaveText('Saved before reload, typed while loading');
 });
 
+test('the last page is in the first paint, before the app has run, where the editor then shows it', async ({
+	page
+}) => {
+	await savePage(page, '# Shopping\nMilk and a **long** line that wraps, '.padEnd(200, 'word '));
+	await expect
+		.poll(() => page.evaluate(() => localStorage.getItem('blank:last-page:anonymous')))
+		.toContain('Shopping');
+	const place = (selector: string) =>
+		page
+			.locator(selector)
+			.evaluateAll((lines) => lines.map((line) => line.getBoundingClientRect().toJSON()));
+
+	let run = () => {};
+	const running = new Promise<void>((resolve) => (run = resolve));
+	await page.route('**/*', async (route) => {
+		if (route.request().resourceType() === 'script') await running;
+		await route.fallback();
+	});
+	await page.reload({ waitUntil: 'commit' });
+	await expect(page.locator('.last-page')).toContainText('Shopping');
+	const pictured = await place('.last-page > div');
+	expect(pictured).toHaveLength(2);
+
+	run();
+	await expect(page.getByRole('textbox', { name: 'Markdown editor' })).toContainText('Shopping');
+	await expect(page.locator('.last-page')).toHaveCount(0);
+	expect(await place('.editable .line')).toEqual(pictured);
+});
+
+test('a page that opens in the rendered view never shows its marks on the way', async ({
+	page
+}) => {
+	await savePage(page, '# Shopping\nMilk');
+	await expect
+		.poll(() => page.evaluate(() => localStorage.getItem('blank:last-page:anonymous')))
+		.toContain('Shopping');
+	await page.keyboard.press('Control+e');
+	await expect(page.locator('.rendered h1')).toHaveText('Shopping');
+
+	let run = () => {};
+	const running = new Promise<void>((resolve) => (run = resolve));
+	await page.route('**/*', async (route) => {
+		if (route.request().resourceType() === 'script') await running;
+		await route.fallback();
+	});
+	await page.reload({ waitUntil: 'commit' });
+	await expect(page.locator('.last-page')).toBeAttached();
+	await page.waitForFunction(() => document.readyState !== 'loading');
+	await expect(page.locator('.last-page')).toBeEmpty();
+
+	run();
+	await expect(page.locator('.rendered h1')).toHaveText('Shopping');
+});
+
 test('a first visit can type before IndexedDB answers, and the text becomes a saved page', async ({
 	page
 }) => {
@@ -234,6 +288,32 @@ test('after a failed read a shared link still opens read-only and nothing is wri
 
 	expect(docWrites).toEqual([]);
 	expect(await readStored(page)).toEqual(stored);
+});
+
+test('a page left alone does nothing: no timer keeps running and nothing is drawn', async ({
+	page
+}) => {
+	await page.addInitScript(() => {
+		const counts = window as unknown as { scheduled: number };
+		counts.scheduled = 0;
+		for (const name of ['setTimeout', 'setInterval', 'requestAnimationFrame'] as const) {
+			const schedule = window[name] as (...args: unknown[]) => number;
+			(window as unknown as Record<string, unknown>)[name] = (...args: unknown[]) => {
+				counts.scheduled += 1;
+				return schedule.apply(window, args);
+			};
+		}
+	});
+	await page.reload();
+	await savePage(page, 'Left alone');
+	const scheduled = () =>
+		page.evaluate(() => (window as unknown as { scheduled: number }).scheduled);
+	// What typing set off (saving, the picture of the page, the sidebar) ends by itself.
+	await expect(async () => {
+		const before = await scheduled();
+		await page.waitForTimeout(1500);
+		expect(await scheduled()).toBe(before);
+	}).toPass({ timeout: 15_000 });
 });
 
 async function savePage(page: Page, content: string) {

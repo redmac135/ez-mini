@@ -151,6 +151,66 @@ test('a tab that missed messages catches up from the device when it refreshes', 
 	laptop.closeAll();
 });
 
+test('coming back to a tab reads only what was stored since, and leaves unchanged pages alone', async () => {
+	const laptop = device(null, 'anonymous');
+	const typing = laptop.tab('anonymous');
+	await typing.ws.hydrate();
+	const ids = ['one', 'two', 'three'].map((text) => {
+		const id = typing.ws.createDraft();
+		type(typing.ws, id, text);
+		return id;
+	});
+	await typing.ws.flush();
+
+	const reads: number[] = [];
+	const loadScope = laptop.store.loadScope.bind(laptop.store);
+	laptop.store.loadScope = async (scope, afterKey) => {
+		const pages = await loadScope(scope, afterKey);
+		reads.push(pages.reduce((sum, page) => sum + page.updates.length, 0));
+		return pages;
+	};
+	const asleep = laptop.tab('anonymous');
+	await asleep.ws.hydrate();
+	const before = asleep.ws.pages();
+	await asleep.ws.refresh();
+	assert.deepEqual(reads, [3, 0]);
+	asleep.ws.pages().forEach((page, index) => assert.equal(page, before[index]));
+
+	// Stored behind this tab's back, as if it had been frozen.
+	const typed = new Y.Doc();
+	Y.applyUpdate(typed, typing.ws.stateOf(ids[1]!)!);
+	const vector = Y.encodeStateVector(typed);
+	typed.getText('content').insert(3, ' more');
+	await laptop.store.addLocalUpdate('anonymous', ids[1]!, Y.encodeStateAsUpdate(typed, vector));
+	await asleep.ws.refresh();
+	assert.deepEqual(reads, [3, 0, 1]);
+	assert.equal(asleep.ws.page(ids[1]!)?.content, 'two more');
+	laptop.closeAll();
+});
+
+test('sending edits does not read the page back', async () => {
+	const server = new FakeBlankServer();
+	const laptop = device(server, 'ann');
+	const tab = laptop.tab();
+	await tab.ws.hydrate();
+	const id = tab.ws.createDraft();
+	type(tab.ws, id, 'Sent');
+	await tab.ws.flush();
+	let reads = 0;
+	const loadPage = laptop.store.loadPage.bind(laptop.store);
+	laptop.store.loadPage = (...args) => {
+		reads += 1;
+		return loadPage(...args);
+	};
+	await tab.sync.pushPage(id);
+	await settle();
+	assert.equal(reads, 0);
+	assert.equal(tab.ws.page(id)?.pending, false);
+	assert.equal(tab.ws.page(id)?.remote, true);
+	assert.equal(tab.ws.page(id)?.content, 'Sent');
+	laptop.closeAll();
+});
+
 test('deleting a page removes it from every tab, and a stale tab cannot save it back', async () => {
 	const server = new FakeBlankServer();
 	const laptop = device(server, 'ann');

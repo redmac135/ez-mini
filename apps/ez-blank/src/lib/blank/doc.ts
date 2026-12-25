@@ -49,8 +49,9 @@ export interface ResolvedCursor {
 	end: number;
 }
 
-export function newPageDoc(): Y.Doc {
-	return new Y.Doc({ gc: true });
+/** A new page document. The id is given because Yjs draws a random one slowly, page after page. */
+export function newPageDoc(id = ''): Y.Doc {
+	return new Y.Doc({ gc: true, guid: id });
 }
 
 /** The page's text and title. `known`, when given, is the text as already known. */

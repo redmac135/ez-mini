@@ -31,7 +31,7 @@ export interface RepeatApi {
 	}): Promise<RemoteRepeatHabitRow[]>;
 	upsertHabit(
 		habit: RemoteRepeatHabitRow,
-		options?: { signal?: AbortSignal }
+		options?: { signal?: AbortSignal; keepalive?: boolean }
 	): Promise<RemoteRepeatHabitRow>;
 	listCompletions(options?: {
 		since?: string | null;
@@ -39,7 +39,7 @@ export interface RepeatApi {
 	}): Promise<RemoteRepeatCompletionRow[]>;
 	upsertCompletion(
 		completion: RemoteRepeatCompletionRow,
-		options?: { signal?: AbortSignal }
+		options?: { signal?: AbortSignal; keepalive?: boolean }
 	): Promise<RemoteRepeatCompletionRow>;
 }
 
@@ -93,18 +93,7 @@ function syncHabits(api: RepeatApi, userId: string, signal?: AbortSignal) {
 		push: (habit) => api.upsertHabit(habit, { signal }),
 		getLocal: async () => (await RepeatStorage.loadSnapshot(userId)).habits,
 		saveLocal: (habits) => RepeatStorage.saveHabits(habits),
-		toRemote: (habit) => ({
-			id: habit.id,
-			user_id: userId,
-			title: habit.title,
-			target_count: habit.targetCount,
-			recurrence: habit.recurrence,
-			replaces_habit_id: habit.replacesHabitId,
-			archived_at: habit.archivedAt,
-			deleted_at: habit.deletedAt,
-			created_at: habit.createdAt,
-			updated_at: habit.updatedAt
-		}),
+		toRemote: (habit) => toRemoteHabit(habit, userId),
 		toLocal: (remote, existing) => ({
 			id: remote.id,
 			userId: remote.user_id,
@@ -153,14 +142,7 @@ function syncCompletions(api: RepeatApi, userId: string, signal?: AbortSignal) {
 		push: (completion) => api.upsertCompletion(completion, { signal }),
 		getLocal: async () => (await RepeatStorage.loadSnapshot(userId)).completions,
 		saveLocal: (completions) => RepeatStorage.saveCompletions(completions),
-		toRemote: (completion) => ({
-			user_id: userId,
-			habit_id: completion.habitId,
-			completed_on: completion.completedOn,
-			count: completion.count,
-			created_at: completion.createdAt,
-			updated_at: completion.updatedAt
-		}),
+		toRemote: (completion) => toRemoteCompletion(completion, userId),
 		toLocal: (remote, existing) => ({
 			userId: remote.user_id,
 			habitId: remote.habit_id,
@@ -199,6 +181,35 @@ function syncCompletions(api: RepeatApi, userId: string, signal?: AbortSignal) {
 			];
 		}
 	}).sync();
+}
+
+export function toRemoteHabit(habit: Habit, userId: string): RemoteRepeatHabitRow {
+	return {
+		id: habit.id,
+		user_id: userId,
+		title: habit.title,
+		target_count: habit.targetCount,
+		recurrence: habit.recurrence,
+		replaces_habit_id: habit.replacesHabitId,
+		archived_at: habit.archivedAt,
+		deleted_at: habit.deletedAt,
+		created_at: habit.createdAt,
+		updated_at: habit.updatedAt
+	};
+}
+
+export function toRemoteCompletion(
+	completion: Completion,
+	userId: string
+): RemoteRepeatCompletionRow {
+	return {
+		user_id: userId,
+		habit_id: completion.habitId,
+		completed_on: completion.completedOn,
+		count: completion.count,
+		created_at: completion.createdAt,
+		updated_at: completion.updatedAt
+	};
 }
 
 function toLocalHabit(remote: RemoteRepeatHabitRow, existing?: Habit | null): Habit {

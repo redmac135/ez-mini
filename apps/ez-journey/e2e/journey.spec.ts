@@ -13,7 +13,7 @@ test.use({ baseURL: 'http://127.0.0.1:1353' });
  * (it sets the theme on start) and for its entries store, which some tests write to directly.
  */
 async function waitForJourney(page: Page) {
-	await expect(page.getByRole('button', { name: 'Add', exact: true })).toBeVisible();
+	await expect(page.locator('.add-button')).toBeVisible();
 	await expect(page.locator('body')).toHaveAttribute('data-theme', /^(light|dark)$/);
 	await expect
 		.poll(() =>
@@ -24,31 +24,38 @@ async function waitForJourney(page: Page) {
 		.toBe(true);
 }
 
-/** Writes signed-out entries straight into the app's store; reload to see them. */
-async function putEntries(page: Page, entries: { id: string; text: string; createdAt: string }[]) {
-	await page.evaluate(async (entries) => {
-		const db = await new Promise<IDBDatabase>((resolve, reject) => {
-			const request = indexedDB.open('journey', 3);
-			request.onsuccess = () => resolve(request.result);
-			request.onerror = () => reject(request.error);
-		});
-		const tx = db.transaction('entries', 'readwrite');
-		for (const entry of entries) {
-			tx.objectStore('entries').put({
-				...entry,
-				userId: 'anonymous',
-				updatedAt: entry.createdAt,
-				deletedAt: null,
-				lastSyncedAt: null,
-				lastRemoteChangeAt: null
+/** Writes entries straight into the app's store, signed out by default; reload to see them. */
+async function putEntries(
+	page: Page,
+	entries: { id: string; text: string; createdAt: string }[],
+	userId = 'anonymous'
+) {
+	await page.evaluate(
+		async ({ entries, userId }) => {
+			const db = await new Promise<IDBDatabase>((resolve, reject) => {
+				const request = indexedDB.open('journey', 3);
+				request.onsuccess = () => resolve(request.result);
+				request.onerror = () => reject(request.error);
 			});
-		}
-		await new Promise<void>((resolve, reject) => {
-			tx.oncomplete = () => resolve();
-			tx.onerror = () => reject(tx.error);
-		});
-		db.close();
-	}, entries);
+			const tx = db.transaction('entries', 'readwrite');
+			for (const entry of entries) {
+				tx.objectStore('entries').put({
+					...entry,
+					userId,
+					updatedAt: entry.createdAt,
+					deletedAt: null,
+					lastSyncedAt: null,
+					lastRemoteChangeAt: null
+				});
+			}
+			await new Promise<void>((resolve, reject) => {
+				tx.oncomplete = () => resolve();
+				tx.onerror = () => reject(tx.error);
+			});
+			db.close();
+		},
+		{ entries, userId }
+	);
 }
 
 async function startWithAnonymousEntry(page: import('playwright/test').Page) {
@@ -96,7 +103,7 @@ async function startWithAnonymousEntry(page: import('playwright/test').Page) {
 	authenticated = true;
 	await page.reload();
 	await waitForJourney(page);
-	await expect(page.getByRole('dialog')).toContainText('Add local entries to this account?');
+	await expect(page.getByRole('dialog')).toContainText('Add local entries?');
 	return { uploadedEntries };
 }
 
@@ -171,7 +178,6 @@ test('the day chip writes an entry for an earlier day', async ({ page }) => {
 		.click();
 	const chip = page.getByRole('button', { name: /^For Yesterday/ });
 	await expect(chip).toHaveClass(/past/);
-	await expect(page.locator('.entry-editor')).toContainText('Writing for an earlier day');
 	await editor.click();
 	await editor.pressSequentially('Looking back');
 	await page.getByRole('button', { name: 'Save journal entry' }).click();
@@ -551,9 +557,13 @@ test('Photo opens the picker with no camera-only capture, then saves a captioned
 	const chooser = await chooserPromise;
 	expect(await chooser.element().getAttribute('capture')).toBeNull();
 	await chooser.setFiles({ name: 'dot.png', mimeType: 'image/png', buffer: PNG });
+	// Named for screen readers; the photo says the rest.
 	const dialog = page.getByRole('dialog', { name: 'New photo' });
 	await expect(dialog).toBeVisible();
+	await expect(dialog.getByRole('heading', { name: 'New photo' })).toHaveClass(/hidden/);
 	await expect(dialog.getByRole('button', { name: /^For Today/ })).toBeVisible();
+	// The placeholder says what the box is for; nothing else on the window repeats it.
+	await expect(dialog.getByText('Caption', { exact: true })).toHaveCount(0);
 	await dialog.getByRole('textbox', { name: 'Caption' }).fill('A tiny dot');
 	await dialog.getByRole('button', { name: 'Save' }).click();
 	await expect(dialog).toHaveCount(0);
@@ -562,25 +572,154 @@ test('Photo opens the picker with no camera-only capture, then saves a captioned
 	);
 });
 
-test('on a computer the photo button sits in the top bar, with no keyboard bar', async ({
+/** Presses Add, slides onto a choice and lets go. */
+async function slideToAdd(page: Page, choice: 'Entry' | 'Photo') {
+	const add = (await page.getByRole('button', { name: 'Add', exact: true }).boundingBox())!;
+	await page.mouse.move(add.x + add.width / 2, add.y + add.height / 2);
+	await page.mouse.down();
+	const item = (await page.getByRole('menuitem', { name: choice }).boundingBox())!;
+	await page.mouse.move(item.x + item.width / 2, item.y + item.height / 2, { steps: 4 });
+	await page.mouse.up();
+}
+
+test('sliding from Add to Photo opens the picker in one move', async ({ page }) => {
+	const chooser = page.waitForEvent('filechooser');
+	await slideToAdd(page, 'Photo');
+	await chooser;
+	await expect(page.getByRole('menu', { name: 'Add' })).toHaveCount(0);
+});
+
+test('where a slide may not open the picker, Photo stays marked for one tap', async ({ page }) => {
+	// iOS doesn't count a finger that slid as a tap, so the browser would ignore the request.
+	await page.evaluate(() =>
+		Object.defineProperty(navigator, 'userActivation', {
+			value: { isActive: false, hasBeenActive: true }
+		})
+	);
+	await slideToAdd(page, 'Photo');
+	const photo = page.getByRole('menuitem', { name: 'Photo' });
+	await expect(photo).toHaveClass(/hot/);
+	const chooser = page.waitForEvent('filechooser');
+	await photo.click();
+	await chooser;
+	await expect(page.getByRole('menu', { name: 'Add' })).toHaveCount(0);
+
+	// Writing needs nothing from the device, so a slide still opens it.
+	await slideToAdd(page, 'Entry');
+	await expect(page.locator('.entry-editor')).toBeVisible();
+});
+
+test('the place picker draws a line between rows, none under the last', async ({ page }) => {
+	await openNewEntry(page);
+	await page.getByRole('button', { name: 'Place', exact: true }).click();
+	const picker = page.getByRole('dialog', { name: 'Where was this?' });
+	const rows = picker.locator('.row');
+	await expect(rows).toHaveText(['Use my location']);
+	await expect(rows).toHaveCSS('border-bottom-width', '0px');
+	await picker.getByRole('textbox', { name: 'Search places' }).fill('Toronto');
+	await expect(rows.nth(1)).toBeVisible();
+	await expect(rows.first()).toHaveCSS('border-bottom-width', '1px');
+	await expect(rows.last()).toHaveCSS('border-bottom-width', '0px');
+});
+
+test('the photo button sits in the top bar, and leaves the caret in the writing', async ({
 	page
 }) => {
 	const editor = await openNewEntry(page);
-	await editor.click();
-	await expect(page.getByRole('button', { name: 'Add a photo' })).toBeVisible();
-	await expect(page.getByRole('toolbar', { name: 'Writing tools' })).toHaveCount(0);
+	await editor.pressSequentially('Before');
+	const chooserPromise = page.waitForEvent('filechooser');
+	await page.getByRole('button', { name: 'Add a photo' }).click();
+	const chooser = await chooserPromise;
+	expect(await chooser.element().getAttribute('capture')).toBeNull();
+	await expect(editor).toBeFocused();
+	await chooser.setFiles({ name: 'dot.png', mimeType: 'image/png', buffer: PNG });
+	await expect(editor.locator('img')).toHaveCount(1);
 });
+
+for (const viewport of [
+	{ width: 1280, height: 720 },
+	{ width: 390, height: 700 }
+]) {
+	test(`the entry follows the caret while typing at ${viewport.width}px`, async ({ page }) => {
+		await page.setViewportSize(viewport);
+		const editor = await openNewEntry(page);
+		await editor.click();
+		const spareRoom = () =>
+			page.evaluate(() => {
+				const { focusNode } = getSelection()!;
+				const line = (focusNode instanceof Element ? focusNode : focusNode!.parentElement!).closest(
+					'.line'
+				)!;
+				const scroller = document.querySelector('.entry-scroll')!;
+				return scroller.getBoundingClientRect().bottom - line.getBoundingClientRect().bottom;
+			});
+		for (let line = 0; line < 30; line += 1) {
+			await page.keyboard.type(`line ${line}`);
+			await page.keyboard.press('Enter');
+			await expect.poll(spareRoom, { timeout: 2000 }).toBeGreaterThanOrEqual(0);
+		}
+		for (let part = 0; part < 8; part += 1) {
+			await page.keyboard.type('several words that wrap on to the next row of this line ');
+			await expect.poll(spareRoom, { timeout: 2000 }).toBeGreaterThanOrEqual(0);
+		}
+		// Only the entry scrolls, not the timeline behind it.
+		expect(await page.evaluate(() => window.scrollY)).toBe(0);
+	});
+}
 
 test.describe('on a phone', () => {
 	test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
 
-	test('the Photo bar shows above the keyboard instead of the top bar button', async ({ page }) => {
+	test('the top bar stays above the keyboard while writing', async ({ page }) => {
+		// Chromium has no keyboard to open here, so the part of the page it leaves is made up: the
+		// browser slid the page up 180 px and shows 360 px of it.
+		await page.addInitScript(() => {
+			const viewport = Object.assign(new EventTarget(), {
+				scale: 1,
+				width: 390,
+				height: 844,
+				offsetTop: 0,
+				offsetLeft: 0
+			});
+			Object.defineProperty(window, 'visualViewport', { value: viewport });
+		});
+		const showPart = (height: number, offsetTop: number) =>
+			page.evaluate(
+				(part) => {
+					Object.assign(window.visualViewport!, part);
+					window.visualViewport!.dispatchEvent(new Event('resize'));
+				},
+				{ height, offsetTop }
+			);
+		await page.reload();
+		await waitForJourney(page);
 		const editor = await openNewEntry(page);
-		await editor.tap();
-		const bar = page.getByRole('toolbar', { name: 'Writing tools' });
-		await expect(bar).toBeVisible();
-		await expect(bar.getByRole('button', { name: 'Photo' })).toBeVisible();
-		await expect(page.getByRole('button', { name: 'Add a photo' })).toBeHidden();
+		const screen = page.locator('.entry-editor');
+		await expect(screen).not.toHaveClass(/waiting|moving/);
+		for (let line = 1; line <= 30; line += 1) {
+			await editor.pressSequentially(`Line ${line}`);
+			if (line < 30) await editor.press('Enter');
+		}
+
+		await showPart(360, 180);
+		const box = async (name: string) =>
+			(await page.getByRole('button', { name }).boundingBox()) ?? { x: 0, y: 0, height: 0 };
+		for (const name of ['Close new entry', 'Add a photo', 'Save journal entry']) {
+			const button = await box(name);
+			expect(button.y).toBeGreaterThanOrEqual(180);
+			expect(button.y + button.height).toBeLessThan(180 + 100);
+		}
+		// The writing scrolls in what is left, under the bar.
+		const writing = page.locator('.entry-scroll');
+		expect((await writing.boundingBox())!.y).toBeGreaterThan((await box('Add a photo')).y);
+		await writing.evaluate((element) => (element.scrollTop = element.scrollHeight));
+		const end = (await editor.getByText('Line 30').last().boundingBox())!;
+		expect(end.y + end.height).toBeLessThanOrEqual(180 + 360);
+
+		// The keyboard goes, and the screen is whole again.
+		await showPart(844, 180);
+		expect(await screen.boundingBox()).toEqual({ x: 0, y: 0, width: 390, height: 844 });
+		await expect(page.getByRole('toolbar', { name: 'Writing tools' })).toHaveCount(0);
 	});
 });
 
@@ -645,7 +784,7 @@ test('choosing to add anonymous entries claims and syncs them to the signed-in a
 	page
 }) => {
 	const { uploadedEntries } = await startWithAnonymousEntry(page);
-	await page.getByRole('button', { name: 'Yes, add entries' }).click();
+	await page.getByRole('dialog').getByRole('button', { name: 'Add', exact: true }).click();
 	await expect(page.getByRole('button', { name: /open journal entry/i })).toContainText(
 		'Saved before signing in'
 	);
@@ -922,9 +1061,7 @@ test('backing out of a changed journal entry asks before discarding edits', asyn
 	await page.getByRole('button', { name: 'Close journal entry' }).click();
 
 	const confirmation = page.getByRole('dialog', { name: 'Discard changes?' });
-	await expect(confirmation).toContainText(
-		'Your changes to this journal entry haven’t been saved.'
-	);
+	await expect(confirmation.locator('p')).toHaveText('Your changes haven’t been saved.');
 	await confirmation.getByRole('button', { name: 'Cancel' }).click();
 	await expect(confirmation).toHaveCount(0);
 	await expect(entryEditor).toContainText('with an unsaved addition');
@@ -932,7 +1069,7 @@ test('backing out of a changed journal entry asks before discarding edits', asyn
 	await page.getByRole('button', { name: 'Close journal entry' }).click();
 	await page
 		.getByRole('dialog', { name: 'Discard changes?' })
-		.getByRole('button', { name: 'Discard changes' })
+		.getByRole('button', { name: 'Discard', exact: true })
 		.click();
 	await expect(page.locator('.entry-editor')).toHaveCount(0);
 	await expect(entryCard).toContainText('A saved moment');
@@ -949,8 +1086,9 @@ test('closing a new entry with text asks before discarding it', async ({ page })
 	await editor.pressSequentially('Half a thought');
 	await page.getByRole('button', { name: 'Close new entry' }).click();
 	const confirmation = page.getByRole('dialog', { name: 'Discard this entry?' });
-	await expect(confirmation).toBeVisible();
-	await confirmation.getByRole('button', { name: 'Discard changes' }).click();
+	await expect(confirmation.locator('p')).toHaveText('This entry hasn’t been saved.');
+	await expect(confirmation.getByRole('button')).toHaveText(['Cancel', 'Discard']);
+	await confirmation.getByRole('button', { name: 'Discard' }).click();
 	await expect(page.locator('.entry-editor')).toHaveCount(0);
 	await expect(page.getByRole('button', { name: /open journal entry/i })).toHaveCount(0);
 });
@@ -1122,9 +1260,74 @@ test('the app menu opens Settings, where the timeline sources live', async ({ pa
 	await page.getByRole('menuitem', { name: 'Settings' }).click();
 	const settings = page.getByRole('dialog', { name: 'Settings' });
 	await expect(settings).toBeVisible();
+	// Signed out there is nothing from connect or repeat to pick.
+	await expect(settings.getByRole('switch')).toHaveCount(1);
+	await expect(settings.getByRole('switch', { name: 'Automatically set location' })).toBeVisible();
+	await expect(settings).toContainText('Sign in for connect and repeat integration');
+	await expect(settings.getByRole('heading', { level: 3 })).toHaveCount(0);
+});
+
+test('signed in, a new person shows by name, and Settings has what connect and repeat bring', async ({
+	page
+}) => {
+	const user = {
+		sessionId: 'session-a',
+		userId: 'user-a',
+		email: 'journey@example.com',
+		username: 'journey-user',
+		createdAt: 1,
+		lastUsedAt: 1,
+		active: true
+	};
+	const now = new Date();
+	const lastYear = new Date(now);
+	lastYear.setFullYear(now.getFullYear() - 1);
+	const contact = {
+		id: 'c1',
+		kind: 'contact',
+		data: { firstName: 'Sam', lastName: 'Rivera', howWeMet: 'Climbing gym' },
+		created_at: now.toISOString(),
+		deleted_at: null
+	};
+	const answers: [string, unknown][] = [
+		['/auth/session', { activeSession: user, sessions: [user] }],
+		['/journey/entries', { entries: [], nextCursor: null }],
+		['/repeat/habits', [{ id: 'gym', title: 'Gym', archived_at: null, deleted_at: null }]],
+		['/repeat/completions', []],
+		['/connect/records', { records: [contact], nextCursor: null }]
+	];
+	await page.route('**/v1/**', async (route) => {
+		const { pathname } = new URL(route.request().url());
+		if (route.request().method() === 'POST') {
+			await route.fulfill({ json: route.request().postDataJSON() ?? {} });
+			return;
+		}
+		await route.fulfill({ json: answers.find(([end]) => pathname.endsWith(end))?.[1] ?? {} });
+	});
+	await putEntries(
+		page,
+		[{ id: 'memory', text: 'First snow', createdAt: lastYear.toISOString() }],
+		'user-a'
+	);
+	await page.setViewportSize({ width: 1400, height: 800 });
+	await page.reload();
+	await waitForJourney(page);
+
+	const row = page.locator('.log-row[data-log-kind="person"]');
+	await expect(row.locator('strong')).toHaveText('Sam Rivera');
+	await expect(row.locator('.log-detail')).toHaveText('· Climbing gym');
+	// Read out, it still says why the name is there.
+	await expect(row).toContainText('New person: Sam Rivera');
+
+	const today = page.getByRole('region', { name: 'Today at a glance' });
+	await expect(today.getByText('On this day')).toHaveCount(1);
+	await expect(today.locator('.memory-when')).toHaveText('1 year ago');
+
+	await openSettings(page);
+	const settings = page.getByRole('dialog', { name: 'Settings' });
 	await expect(settings.getByRole('switch', { name: 'Meetups' })).toBeChecked();
-	await expect(settings).not.toContainText('Pick what shows on your timeline');
-	await expect(settings).not.toContainText('Turning one off only hides it here');
+	await expect(settings.getByRole('switch', { name: 'Gym' })).toBeChecked();
+	await expect(settings).not.toContainText('Sign in');
 });
 
 for (const scheme of ['light', 'dark'] as const) {
@@ -1207,6 +1410,30 @@ async function tallPhoto(page: Page) {
 		return btoa(text);
 	});
 	return Buffer.from(base64, 'base64');
+}
+
+/** A small photo whose camera recorded `taken`, as `YYYY:MM:DD HH:MM:SS`. */
+async function datedPhoto(page: Page, taken: string) {
+	const base64 = await page.evaluate(() => {
+		const canvas = document.createElement('canvas');
+		canvas.width = 60;
+		canvas.height = 40;
+		canvas.getContext('2d')!.fillRect(0, 0, 60, 40);
+		return canvas.toDataURL('image/jpeg').split(',')[1];
+	});
+	const jpeg = Buffer.from(base64, 'base64');
+	// Big-endian TIFF: the first directory points at the Exif one, which holds DateTimeOriginal.
+	const tiff = [0x4d, 0x4d, 0, 42, 0, 0, 0, 8];
+	tiff.push(0, 1, 0x87, 0x69, 0, 4, 0, 0, 0, 1, 0, 0, 0, 26, 0, 0, 0, 0);
+	tiff.push(0, 1, 0x90, 0x03, 0, 2, 0, 0, 0, 20, 0, 0, 0, 44, 0, 0, 0, 0);
+	const exif = Buffer.concat([
+		Buffer.from('Exif\0\0', 'latin1'),
+		Buffer.from(tiff),
+		Buffer.from(`${taken}\0`, 'latin1')
+	]);
+	const size = exif.length + 2;
+	const marker = Buffer.from([0xff, 0xe1, size >> 8, size & 0xff]);
+	return Buffer.concat([jpeg.subarray(0, 2), marker, exif, jpeg.subarray(2)]);
 }
 
 async function writePhotoEntry(page: Page, text: string) {
@@ -1375,8 +1602,15 @@ test('closing an entry while it is still opening turns it round', async ({ page 
 	await expect(cardPhoto).toBeVisible();
 });
 
-// Intent: an entry can have a time of its own, set from a chip that stays an outline until used.
-// It is apart from when the entry was written, and from its day and place.
+// Intent: a new entry starts with the time it is now, and the x takes it off for good. The time is
+// apart from when the entry was written, and from its day and place.
+
+/** Opens journey at 3:07:30 PM on October 20. */
+async function startAtThree(page: Page) {
+	await page.clock.setFixedTime(new Date('2026-10-20T15:07:30'));
+	await page.reload();
+	await waitForJourney(page);
+}
 
 async function setTime(page: Page, time: string) {
 	await page.getByRole('button', { name: /^Time/ }).click();
@@ -1404,7 +1638,9 @@ test('a time can be set, changed and taken off, keeping when the entry was writt
 	const editor = await openNewEntry(page);
 	const empty = page.getByRole('button', { name: 'Time', exact: true });
 	const chip = page.getByRole('button', { name: /^Time: / });
-	await expect(empty).toBeVisible();
+	await expect(chip).toBeVisible();
+	await page.getByRole('button', { name: 'Remove time' }).click();
+	await expect(empty).toBeFocused();
 
 	// Opening it and backing out sets nothing, and the keyboard goes back to the chip.
 	await empty.click();
@@ -1439,9 +1675,75 @@ test('a time can be set, changed and taken off, keeping when the entry was writt
 	await confirmation.getByRole('button', { name: 'Cancel' }).click();
 	await page.getByRole('button', { name: 'Save journal entry' }).click();
 	await expect(screen).toHaveCount(0);
+	await expect(card.locator('time')).toHaveCount(0);
 	await card.click();
 	await expect(empty).toBeVisible();
 	expect(await createdLabel(page)).toBe(written);
+});
+
+test('a new entry starts with the time it is now, and taking it off sticks', async ({ page }) => {
+	await startAtThree(page);
+	const cards = page.getByRole('button', { name: /open journal entry/i });
+	const chip = page.getByRole('button', { name: /^Time: 3:07\sPM/ });
+	const empty = page.getByRole('button', { name: 'Time', exact: true });
+	const editor = await openNewEntry(page);
+	await expect(chip).toBeVisible();
+	// The time is not a reason to ask about an entry with nothing in it.
+	await page.getByRole('button', { name: 'Close new entry' }).click();
+	await expect(page.locator('.entry-editor')).toHaveCount(0);
+
+	// It is when the entry was opened, however long the writing takes.
+	await openNewEntry(page);
+	await page.clock.setFixedTime(new Date('2026-10-20T15:31:00'));
+	await editor.click();
+	await editor.pressSequentially('A walk');
+	await page.getByRole('button', { name: 'Save journal entry' }).click();
+	await expect(page.locator('.entry-editor')).toHaveCount(0);
+	await expect(cards.locator('time')).toHaveText(/^3:07\sPM$/);
+	await cards.click();
+	await expect(chip).toBeVisible();
+	await page.getByRole('button', { name: 'Close journal entry' }).click();
+	await expect(page.locator('.entry-editor')).toHaveCount(0);
+
+	await openNewEntry(page);
+	await page.getByRole('button', { name: 'Remove time' }).click();
+	await expect(empty).toBeVisible();
+	await editor.click();
+	await editor.pressSequentially('No time');
+	await page.getByRole('button', { name: 'Save journal entry' }).click();
+	await expect(page.locator('.entry-editor')).toHaveCount(0);
+	await page.reload();
+	await waitForJourney(page);
+	const untimed = cards.filter({ hasText: 'No time' });
+	await expect(untimed).toHaveAccessibleName(/open journal entry/i);
+	await expect(untimed.locator('time')).toHaveCount(0);
+	await untimed.click();
+	await expect(empty).toBeVisible();
+});
+
+test('an entry for an earlier day starts with no time, and one you set stays', async ({ page }) => {
+	await startAtThree(page);
+	const now = page.getByRole('button', { name: /^Time: 3:07\sPM/ });
+	const empty = page.getByRole('button', { name: 'Time', exact: true });
+	async function pickDay(day: string) {
+		await page.getByRole('button', { name: /^For / }).click();
+		await page
+			.getByRole('dialog', { name: 'Pick the day' })
+			.getByRole('button', { name: day })
+			.click();
+	}
+	await openNewEntry(page);
+	await expect(now).toBeVisible();
+	await pickDay('Yesterday');
+	await expect(empty).toBeVisible();
+	await pickDay('Today');
+	await expect(now).toBeVisible();
+	await setTime(page, '09:15');
+	await pickDay('Yesterday');
+	await expect(page.getByRole('button', { name: /^Time: 9:15\sAM/ })).toBeVisible();
+	await page.getByRole('button', { name: 'Remove time' }).click();
+	await pickDay('Today');
+	await expect(empty).toBeVisible();
 });
 
 test('a time, a day and a place are set apart, and the timeline sorts by the time', async ({
@@ -1477,9 +1779,7 @@ test('a time, a day and a place are set apart, and the timeline sorts by the tim
 	const cards = day.locator('.entry-card');
 	await expect(cards).toHaveCount(2);
 	await expect(cards.nth(0)).toContainText('Breakfast');
-	await expect(cards.nth(0).locator('time')).toHaveText(
-		/^9:15\sAM · written \w+ \d+ · Harbourfront$/
-	);
+	await expect(cards.nth(0).locator('time')).toHaveText(/^9:15\sAM · Harbourfront$/);
 	await expect(cards.nth(1)).toContainText('Morning run');
 });
 
@@ -1505,6 +1805,35 @@ test('a quick photo has the time chip, and Enter in it doesn’t save the photo'
 	).toHaveText(/^6:20\sPM$/);
 });
 
+test('a quick photo starts with the time its camera recorded, or now when it recorded none', async ({
+	page
+}) => {
+	await startAtThree(page);
+	const dialog = page.getByRole('dialog', { name: 'New photo' });
+	async function pickPhoto(file: { name: string; mimeType: string; buffer: Buffer }) {
+		const chooserPromise = page.waitForEvent('filechooser');
+		await page.getByRole('button', { name: 'Add', exact: true }).click();
+		await page.getByRole('menuitem', { name: 'Photo' }).click();
+		await (await chooserPromise).setFiles(file);
+		await expect(dialog).toBeVisible();
+	}
+	await pickPhoto({ name: 'plain.png', mimeType: 'image/png', buffer: await tallPhoto(page) });
+	await expect(dialog.getByRole('button', { name: /^Time: 3:07\sPM/ })).toBeVisible();
+	await dialog.getByRole('button', { name: 'Cancel' }).click();
+	await expect(dialog).toHaveCount(0);
+
+	await pickPhoto({
+		name: 'dated.jpg',
+		mimeType: 'image/jpeg',
+		buffer: await datedPhoto(page, '2026:10:18 08:42:11')
+	});
+	await expect(dialog.getByRole('button', { name: /^Time: 8:42\sAM/ })).toBeVisible();
+	await dialog.getByRole('button', { name: 'Save' }).click();
+	await expect(dialog).toHaveCount(0);
+	const card = page.locator('.day-group[data-date="2026-10-18"] .entry-card');
+	await expect(card.locator('time')).toHaveText(/^8:42\sAM$/);
+});
+
 for (const scheme of ['light', 'dark'] as const) {
 	test(`the time picker is the shared menu, with readable text, in ${scheme} mode on a phone`, async ({
 		page
@@ -1515,11 +1844,28 @@ for (const scheme of ['light', 'dark'] as const) {
 		await waitForJourney(page);
 		await openNewEntry(page);
 		await expect(page.locator('.entry-editor')).not.toHaveClass(/waiting|moving/);
-		await page.getByRole('button', { name: 'Time', exact: true }).click();
+		await page.getByRole('button', { name: /^Time: / }).click();
 		const picker = page.getByRole('dialog', { name: 'Set the time' });
 		await expect(picker).toHaveClass(/floating-menu/);
 		await expect(picker).toBeInViewport({ ratio: 1 });
 		await expectReadableText(page, 'time picker');
+		// No title: the field sits evenly in the menu, and Done ends where the field does.
+		await expect(picker).toHaveText('Done');
+		const edges = await picker.evaluate((menu) => {
+			const outer = menu.getBoundingClientRect();
+			const field = menu.querySelector('input')!.getBoundingClientRect();
+			const done = document.createRange();
+			done.selectNodeContents(menu.querySelector('button')!);
+			return {
+				top: field.top - outer.top,
+				left: field.left - outer.left,
+				right: outer.right - field.right,
+				doneRight: outer.right - done.getBoundingClientRect().right
+			};
+		});
+		expect(edges.left).toBeCloseTo(edges.top, 0);
+		expect(edges.right).toBeCloseTo(edges.top, 0);
+		expect(edges.doneRight).toBeCloseTo(edges.right, 0);
 		await picker.getByLabel('Time').fill('15:30');
 		await picker.getByRole('button', { name: 'Done' }).click();
 		await expect(page.getByRole('button', { name: 'Remove time' })).toBeInViewport({ ratio: 1 });
@@ -1678,4 +2024,80 @@ test.describe('entry details', () => {
 			await expectReadableText(page, 'entry details');
 		});
 	}
+});
+
+// Intent: minimized entries are read, not edited, so Markdown's marks are hidden there; opened, an
+// entry has blank's two views.
+test.describe('rendered entries', () => {
+	const LONG = [
+		'# A long day',
+		'',
+		'## Morning',
+		'',
+		'*early*, and **cold**',
+		'',
+		'> bring gloves',
+		...Array.from({ length: 30 }, (_, n) => `line ${n}`)
+	].join('\n');
+
+	async function openWith(page: Page, text: string) {
+		await putEntries(page, [{ id: 'entry-1', text, createdAt: new Date().toISOString() }]);
+		await page.reload();
+		await waitForJourney(page);
+		const card = page.locator('.entry-card');
+		await expect(card).toBeVisible();
+		return card;
+	}
+
+	test('a minimized entry hides its marks, and a long one fades out', async ({ page }) => {
+		const card = await openWith(page, LONG);
+		await expect(card.locator('h1')).toHaveText('A long day');
+		await expect(card.locator('h2')).toHaveText('Morning');
+		await expect(card.locator('em')).toHaveText('early');
+		await expect(card.locator('blockquote')).toHaveText('bring gloves');
+		await expect(card).not.toContainText(/[#*>]/);
+		await expect(card.locator('.entry-body')).toHaveClass(/\bcut\b/);
+		expect((await card.boundingBox())!.height).toBeLessThan(440);
+	});
+
+	test('a short one shows whole', async ({ page }) => {
+		const card = await openWith(page, 'one\ntwo\nthree');
+		await expect(card).toContainText('three');
+		await expect(card.locator('.entry-body')).not.toHaveClass(/\bcut\b/);
+	});
+
+	test('a cut that falls in empty lines still ends on words', async ({ page }) => {
+		const card = await openWith(page, `${'line\n'.repeat(10)}last${'\n'.repeat(8)}more\n\nend`);
+		await expect(card.locator('.entry-body')).toHaveClass(/\bcut\b/);
+		const bottoms = await card.evaluate((element) => {
+			const last = [...element.querySelectorAll('.row')].find((row) => row.textContent === 'last')!;
+			const body = element.querySelector('.entry-body')!;
+			return [last, body].map((part) => part.getBoundingClientRect().bottom);
+		});
+		expect(bottoms[0]).toBeCloseTo(bottoms[1], 0);
+	});
+
+	test('an open entry switches views with its button and Ctrl+E', async ({ page }) => {
+		const card = await openWith(page, '## Morning\n\nearly');
+		await card.click();
+		const screen = page.locator('.entry-editor');
+		const editor = screen.getByRole('textbox', { name: 'Markdown editor' });
+		await expect(editor).toBeVisible();
+		await screen.getByRole('button', { name: 'Rendered view' }).click();
+		await expect(screen.locator('.rendered h2')).toHaveText('Morning');
+		await expect(editor).toHaveCount(0);
+		await page.keyboard.press('Control+e');
+		await expect(editor).toBeFocused();
+		await expect(screen.locator('.rendered')).toHaveCount(0);
+
+		// The next entry opens the way the last one was read; a new one opens for writing.
+		await page.keyboard.press('Control+e');
+		await page.getByRole('button', { name: 'Close journal entry' }).click();
+		await expect(screen).toHaveCount(0);
+		await card.click();
+		await expect(screen.locator('.rendered h2')).toBeVisible();
+		await page.getByRole('button', { name: 'Close journal entry' }).click();
+		await expect(screen).toHaveCount(0);
+		await expect(await openNewEntry(page)).toBeVisible();
+	});
 });

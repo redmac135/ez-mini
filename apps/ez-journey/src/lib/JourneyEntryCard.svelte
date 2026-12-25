@@ -1,8 +1,10 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
+	import { Rendered } from '@ez/editor';
 	import { splitPhotoText } from '@ez/media';
 	import JourneyPhoto from './JourneyPhoto.svelte';
 	import type { JourneyEntry } from './journey';
-	import { journeyDateKey } from './journey/navigation';
+	import { cutHeight } from './journey/entry-cut';
 
 	let {
 		entry,
@@ -16,23 +18,12 @@
 		hour: 'numeric',
 		minute: '2-digit'
 	});
-	const writtenFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
 
 	let source: HTMLButtonElement;
 	let createdAt = $derived(new Date(entry.createdAt));
-	let writtenAt = $derived(entry.writtenAt ? new Date(entry.writtenAt) : null);
-	/** Its time, unless that is only when it was written on some other day; then the day it was. */
-	let meta = $derived(
-		[
-			entry.timeSet || !writtenAt ? timeFormat.format(createdAt) : '',
-			writtenAt && !(entry.timeSet && journeyDateKey(writtenAt) === journeyDateKey(createdAt))
-				? `written ${writtenFormat.format(writtenAt)}`
-				: '',
-			entry.place ?? ''
-		]
-			.filter(Boolean)
-			.join(' · ')
-	);
+	/** Empty when it has no time: it was taken off, or it is for a day it wasn't written on. */
+	let time = $derived(entry.timeSet || !entry.writtenAt ? timeFormat.format(createdAt) : '');
+	let meta = $derived([time, entry.place ?? ''].filter(Boolean).join(' · '));
 	/** Text runs, with photos that sit next to each other gathered into one grid. */
 	let blocks = $derived.by(() => {
 		const result: Array<
@@ -46,6 +37,25 @@
 		}
 		return result;
 	});
+
+	let whole: HTMLElement;
+	/** How much of a long entry shows, or null for all of it. */
+	let shownHeight = $state<number | null>(null);
+
+	// Photos arrive late and the window changes, so the entry is measured whenever it changes size.
+	onMount(() => {
+		const observer = new ResizeObserver(() => {
+			const { top, height } = whole.getBoundingClientRect();
+			const boxes = (selector: string) =>
+				[...whole.querySelectorAll(selector)].map((element) => {
+					const box = element.getBoundingClientRect();
+					return { top: box.top - top, bottom: box.bottom - top };
+				});
+			shownHeight = cutHeight(height, boxes('[data-photo-id]'), boxes('[data-line]:not(.blank)'));
+		});
+		observer.observe(whole);
+		return () => observer.disconnect();
+	});
 </script>
 
 <button
@@ -53,24 +63,36 @@
 	type="button"
 	class="entry-card"
 	data-entry-id={entry.id}
-	aria-label={`Open journal entry from ${timeFormat.format(createdAt)}`}
+	aria-label={time ? `Open journal entry from ${time}` : 'Open journal entry'}
 	onclick={() => onOpen(entry, source)}
 >
-	<time class="entry-time" datetime={entry.createdAt}>{meta}</time>
-	{#each blocks as block, index (index)}
-		{#if block.type === 'text'}
-			<span class="entry-text">{block.text}</span>
-		{:else}
-			<span class="entry-photos" style={`--columns: ${Math.min(block.photos.length, 3)}`}>
-				{#each block.photos as photo (photo.id)}
-					<JourneyPhoto id={photo.id} caption={photo.caption} square={block.photos.length > 1} />
-				{/each}
-			</span>
-			{#if block.photos.length === 1 && block.photos[0].caption}
-				<span class="entry-caption">{block.photos[0].caption}</span>
-			{/if}
-		{/if}
-	{/each}
+	{#if meta}<time class="entry-time" datetime={entry.createdAt}>{meta}</time>{/if}
+	<div
+		class="entry-body"
+		class:cut={shownHeight !== null}
+		style:max-height={shownHeight === null ? null : `${shownHeight}px`}
+	>
+		<div class="entry-whole" bind:this={whole}>
+			{#each blocks as block, index (index)}
+				{#if block.type === 'text'}
+					<Rendered text={block.text} links={false} />
+				{:else}
+					<span class="entry-photos" style={`--columns: ${Math.min(block.photos.length, 3)}`}>
+						{#each block.photos as photo (photo.id)}
+							<JourneyPhoto
+								id={photo.id}
+								caption={photo.caption}
+								square={block.photos.length > 1}
+							/>
+						{/each}
+					</span>
+					{#if block.photos.length === 1 && block.photos[0].caption}
+						<span class="entry-caption">{block.photos[0].caption}</span>
+					{/if}
+				{/if}
+			{/each}
+		</div>
+	</div>
 </button>
 
 <style>
@@ -111,9 +133,16 @@
 		line-height: 1.3;
 	}
 
-	.entry-text {
-		white-space: pre-wrap;
-		line-height: 1.7;
+	.entry-body.cut {
+		overflow: hidden;
+		-webkit-mask-image: linear-gradient(#000 calc(100% - 6rem), transparent);
+		mask-image: linear-gradient(#000 calc(100% - 6rem), transparent);
+	}
+
+	.entry-whole {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
 	}
 
 	.entry-photos {

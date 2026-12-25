@@ -25,7 +25,7 @@ flowchart LR
 
 - **A page is a Yjs document.** Its text is the document's `content` text; a custom title is its `title` text. Nothing stores or sends a page's whole text: the editor's change is diffed into the document as one edit (`doc.ts`), and the document is what is saved and synced.
 - **IndexedDB is the durable source of truth on a device** (`local-store.ts`). Each page is a record plus an append-only log of Yjs updates. A tab only ever **adds** an update; it never writes a whole page back, so two tabs saving at once cannot overwrite each other. The document is whatever the log merges to, in any order.
-- **A tab is a collaborator** (`workspace.ts`). It holds one document per page and applies the person's edit to it at once, appends that update to the log, and then announces it on the tab bus (`tab-bus.ts`). Other tabs merge it in. A tab that missed messages (frozen, asleep, no `BroadcastChannel`) reads the log again when it is shown, focused or comes online; merging is idempotent, so reading twice is harmless.
+- **A tab is a collaborator** (`workspace.ts`). It holds one document per page and applies the person's edit to it at once, appends that update to the log, and then announces it on the tab bus (`tab-bus.ts`). Other tabs merge it in. A tab that missed messages (frozen, asleep, no `BroadcastChannel`) reads what was added to the log since it last read it when it is shown, focused or comes online; merging is idempotent, so reading twice is harmless.
 - **The server is the durable copy across devices and decides access.** It stores accepted updates in each page's log. Sync sends what this device made and fetches what the server has; it never chooses between two texts.
 - **Signed-out pages** use the same store under the `anonymous` scope and never reach the server, except pages opened through a public URL.
 
@@ -39,7 +39,7 @@ The editor still works on text plus a selection. A change is applied as the diff
 
 ## Start-up
 
-The first render waits for nothing. The editor shows at once, from a picture of the last page this browser showed for the account (`snapshot.ts`, kept in `localStorage`), while IndexedDB opens and the account is checked in the background. Text typed before IndexedDB answers is applied to that page once it does, rebased onto what was stored. A first visit shows a new empty page that is stored only when someone types in it; when the device syncs and pages arrive, that untouched page gives way to the newest one.
+The first render waits for nothing. The start of the last page this browser showed for the account is in the first paint, before the app's code has run: a script in `app.html` writes it from a picture kept in `localStorage` (`snapshot.ts`). The editor then takes its place at once, from the same picture, while IndexedDB opens and the account is checked in the background. Text typed before IndexedDB answers is applied to that page once it does, rebased onto what was stored. A first visit shows a new empty page that is stored only when someone types in it; when the device syncs and pages arrive, that untouched page gives way to the newest one.
 
 If the browser offers no IndexedDB, pages live in memory and a warning says they are lost when the tab closes. If IndexedDB exists but cannot be read, the saved pages are still there: nothing is presented as a new, empty set, editing is off, an alert says so, and the tab tries again when it is shown or the account loads. A public URL still opens read-only in that state.
 
