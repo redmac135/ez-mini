@@ -47,12 +47,6 @@ jobs:
       # One name for every version, so releases/latest/download/Blank-windows-setup.exe always works.
       - run: mv apps/ez-blank/src-tauri/target/release/bundle/nsis/*-setup.exe Blank-windows-setup.exe
         shell: bash
-      - uses: actions/upload-artifact@v6
-        with:
-          name: blank-windows
-          path: Blank-windows-setup.exe
-          if-no-files-found: error
-          retention-days: 14
       # Over the first release, which was installed somewhere else.
       - name: Test the update
         timeout-minutes: 5
@@ -64,6 +58,12 @@ jobs:
         run: |
           curl --fail --silent --show-error --location --retry 3 -o "$BLANK_FIRST_SETUP" "$FIRST_RELEASE"
           pnpm --filter @ez/apps-blank test:native:upgrade
+      - uses: actions/upload-artifact@v6
+        with:
+          name: blank-windows
+          path: Blank-windows-setup.exe
+          if-no-files-found: error
+          retention-days: 14
       - name: Install it, as a person would
         if: ${{ !cancelled() }}
         shell: pwsh

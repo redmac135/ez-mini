@@ -16,7 +16,7 @@ Function UseEzMiniFolder
   ${EndIf}
 FunctionEnd
 
-; Makes a shortcut to v0.2.23's program again, to this one.
+; Replaces a shortcut to v0.2.23's program with one to this one.
 !macro MoveShortcut shortcut
   ${If} ${FileExists} "${shortcut}"
     !insertmacro IsShortcutTarget "${shortcut}" "${FIRST_HOME}\${PROGRAM}"
