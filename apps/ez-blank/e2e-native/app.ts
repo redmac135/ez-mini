@@ -41,7 +41,11 @@ export async function startApp(
 		}
 	});
 	const ended = new Promise<void>((done) => app.once('exit', () => done()));
-	const { browser, page } = await connect(app);
+	const { browser, page } = await connect(app).catch((error: unknown) => {
+		// Left running, it would take the next start over instead of letting it be one.
+		spawnSync('taskkill', ['/PID', String(app.pid), '/T', '/F']);
+		throw error;
+	});
 
 	async function end(limit: number) {
 		const inTime = await Promise.race([ended.then(() => true), sleep(limit).then(() => false)]);
