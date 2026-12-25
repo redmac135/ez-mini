@@ -35,6 +35,7 @@
 	import HabitCreateModal from '$lib/components/HabitCreateModal.svelte';
 	import HabitList from '$lib/components/HabitList.svelte';
 	import { createRepeatController, type RepeatViewModel, type ThemeMode } from '$lib';
+	import { createQuickPush, pushRepeatChange, type RepeatChange } from '$lib/repeat/quick-push';
 	import { getRepeatSyncNotice, syncRepeatData } from '$lib/repeat/sync';
 	import type { HabitProgress, ParsedHabitInput } from '$lib/repeat/types';
 
@@ -122,6 +123,10 @@
 		delayMs: EDIT_SYNC_DEBOUNCE_MS,
 		runSync: executeSync
 	});
+	const quickPush = createQuickPush(async (change) => {
+		const userId = accountState.user?.userId;
+		if (repeatApi && userId) await pushRepeatChange(repeatApi, userId, change);
+	});
 
 	onMount(() => {
 		const initialUser = readCachedAuthSession(window.localStorage, AUTH_SESSION_CACHE_KEY);
@@ -170,10 +175,10 @@
 	}
 
 	async function createHabit(parsed: ParsedHabitInput) {
-		await repeat.createHabit(parsed);
+		const change = await repeat.createHabit(parsed);
 		addModalOpen = false;
 		markSavedLocally();
-		scheduleSync();
+		sendChange(change);
 	}
 
 	async function editHabit(parsed: ParsedHabitInput) {
@@ -181,10 +186,10 @@
 			return;
 		}
 
-		await repeat.editHabit(editHabitProgress.habit.id, parsed);
+		const change = await repeat.editHabit(editHabitProgress.habit.id, parsed);
 		editHabitProgress = null;
 		markSavedLocally();
-		scheduleSync();
+		sendChange(change);
 	}
 
 	async function confirmSelectedAction() {
@@ -192,15 +197,15 @@
 			return;
 		}
 
-		if (confirmAction.type === 'archive') {
-			await repeat.archiveHabit(confirmAction.progress.habit.id);
-		} else {
-			await repeat.deleteHabit(confirmAction.progress.habit.id);
-		}
+		const habitId = confirmAction.progress.habit.id;
+		const change =
+			confirmAction.type === 'archive'
+				? await repeat.archiveHabit(habitId)
+				: await repeat.deleteHabit(habitId);
 
 		confirmAction = null;
 		markSavedLocally();
-		scheduleSync();
+		sendChange(change);
 	}
 
 	async function toggleTheme() {
@@ -208,21 +213,27 @@
 	}
 
 	async function addCompletion(progress: HabitProgress) {
-		await repeat.addCompletion(progress);
+		const change = await repeat.addCompletion(progress);
 		markSavedLocally();
-		scheduleSync();
+		sendChange(change);
 	}
 
 	async function undoCompletion(progress: HabitProgress) {
-		await repeat.undoCompletion(progress);
+		const change = await repeat.undoCompletion(progress);
 		markSavedLocally();
-		scheduleSync();
+		sendChange(change);
 	}
 
 	async function logoutCurrentAccount() {
 		if (!accountState.user || accountState.authBusy || syncBusy) return;
 		await account.logoutCurrentAccount();
 		settingsMenuOpen = false;
+	}
+
+	/** Sends what was just tapped, then lets the debounced sync settle everything else. */
+	function sendChange(change: RepeatChange | null) {
+		if (change && accountState.user && isBrowserOnline()) quickPush.request(change);
+		scheduleSync();
 	}
 
 	function scheduleSync() {
@@ -244,7 +255,8 @@
 	}
 
 	async function executeSync(options: { showSuccessNotice: boolean }) {
-		if (!repeatApi || !accountState.user) {
+		const userId = accountState.user?.userId;
+		if (!repeatApi || !userId) {
 			return;
 		}
 		if (!isBrowserOnline()) {
@@ -255,7 +267,10 @@
 		syncBusy = true;
 		appSyncStatus = isBrowserOnline() ? 'syncing' : 'offline';
 		try {
-			const result = await syncRepeatData(repeatApi, accountState.user.userId);
+			// A tap still being sent lands first, so this pass reads it back instead of racing it.
+			await quickPush.idle();
+			if (accountState.user?.userId !== userId) return;
+			const result = await syncRepeatData(repeatApi, userId);
 			await repeat.refresh();
 			const notice = getRepeatSyncNotice(result, options);
 			if (notice) {

@@ -112,6 +112,43 @@ const comeBackTo = (page: Page) =>
 const row = (page: Page, count: number) =>
 	page.locator('.log-row').filter({ hasText: `Gym +${count}` });
 
+// Intent: what you do in repeat is in journey by the time you look, without a reload.
+
+test('a habit done in repeat shows when you come back to journey', async ({ context }) => {
+	const api = await startSharedApi(context);
+	const journey = await openJourney(context);
+	const { habit } = await openRepeat(context);
+	await habit.click();
+	// Sent at once: the debounced sync would only start after three seconds.
+	await expect.poll(() => api.received.length, { timeout: 2000 }).toBe(1);
+	await expect(row(journey, 1)).toHaveCount(0);
+	await comeBackTo(journey);
+	await expect(row(journey, 1)).toBeVisible();
+});
+
+test('a habit done just before closing repeat is in journey when it opens', async ({ context }) => {
+	const api = await startSharedApi(context);
+	const { page, habit } = await openRepeat(context);
+	await habit.click();
+	await expect.poll(() => api.received.length, { timeout: 2000 }).toBe(1);
+	await page.close();
+	await expect(row(await openJourney(context), 1)).toBeVisible();
+});
+
+test('journey left open shows what another device did within half a minute', async ({
+	context
+}) => {
+	const api = await startSharedApi(context);
+	const page = await context.newPage();
+	await page.clock.install();
+	api.add(1);
+	await page.goto(JOURNEY_URL);
+	await expect(row(page, 1)).toBeVisible();
+	api.add(2);
+	await page.clock.fastForward(31_000);
+	await expect(row(page, 2)).toBeVisible();
+});
+
 test('TIMING repeat to journey', async ({ context }) => {
 	test.setTimeout(120_000);
 	const api = await startSharedApi(context, 100);

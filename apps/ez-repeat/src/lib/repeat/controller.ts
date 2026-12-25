@@ -6,6 +6,7 @@ import {
 	REPEAT_STORAGE_CHANNEL_NAME,
 	RepeatStorage
 } from './storage';
+import type { RepeatChange } from './quick-push';
 import type { Habit, HabitProgress, ParsedHabitInput, RepeatSnapshot } from './types';
 import { ANONYMOUS_USER_ID } from './types';
 
@@ -109,18 +110,21 @@ export function createRepeatController() {
 		}));
 	}
 
-	async function createHabit(parsed: ParsedHabitInput) {
-		const current = get(state);
-		await RepeatStorage.addHabit(createHabitRecord(parsed, current.selectedDate));
+	async function createHabit(parsed: ParsedHabitInput): Promise<RepeatChange> {
+		const habit = createHabitRecord(parsed, get(state).selectedDate);
+		await RepeatStorage.addHabit(habit);
 		await refresh();
+		return { habitIds: [habit.id], completions: [] };
 	}
 
-	async function editHabit(habitId: string, parsed: ParsedHabitInput) {
+	async function editHabit(habitId: string, parsed: ParsedHabitInput): Promise<RepeatChange> {
 		const current = get(state);
 		const archivedAt = createTimestampForDate(current.selectedDate);
 		await RepeatStorage.archiveHabit(habitId, archivedAt, new Date().toISOString());
-		await RepeatStorage.addHabit(createHabitRecord(parsed, current.selectedDate, habitId));
+		const habit = createHabitRecord(parsed, current.selectedDate, habitId);
+		await RepeatStorage.addHabit(habit);
 		await refresh();
+		return { habitIds: [habitId, habit.id], completions: [] };
 	}
 
 	function createHabitRecord(
@@ -145,7 +149,7 @@ export function createRepeatController() {
 		};
 	}
 
-	async function addCompletion(progress: HabitProgress) {
+	async function addCompletion(progress: HabitProgress): Promise<RepeatChange> {
 		const current = get(state);
 		const timestamp = new Date().toISOString();
 		await RepeatStorage.incrementCompletion({
@@ -158,11 +162,12 @@ export function createRepeatController() {
 			lastSyncedAt: null
 		});
 		await refresh();
+		return completionChange(progress, current.selectedDate);
 	}
 
-	async function undoCompletion(progress: HabitProgress) {
+	async function undoCompletion(progress: HabitProgress): Promise<RepeatChange | null> {
 		if (progress.count <= 0) {
-			return;
+			return null;
 		}
 
 		const current = get(state);
@@ -172,9 +177,14 @@ export function createRepeatController() {
 			new Date().toISOString()
 		);
 		await refresh();
+		return completionChange(progress, current.selectedDate);
 	}
 
-	async function archiveHabit(habitId: string) {
+	function completionChange(progress: HabitProgress, completedOn: string): RepeatChange {
+		return { habitIds: [], completions: [{ habitId: progress.habit.id, completedOn }] };
+	}
+
+	async function archiveHabit(habitId: string): Promise<RepeatChange> {
 		const current = get(state);
 		await RepeatStorage.archiveHabit(
 			habitId,
@@ -182,11 +192,13 @@ export function createRepeatController() {
 			new Date().toISOString()
 		);
 		await refresh();
+		return { habitIds: [habitId], completions: [] };
 	}
 
-	async function deleteHabit(habitId: string) {
+	async function deleteHabit(habitId: string): Promise<RepeatChange> {
 		await RepeatStorage.deleteHabit(habitId, new Date().toISOString());
 		await refresh();
+		return { habitIds: [habitId], completions: [] };
 	}
 
 	async function setThemeMode(themeMode: ThemeMode) {
