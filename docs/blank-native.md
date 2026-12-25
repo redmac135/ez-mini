@@ -70,7 +70,7 @@ The Windows tests drive the app through WebView2's debugging port. CI first inst
 
 ## Releases
 
-The Release workflow builds and tests the installer from the commit it releases, and adds it to the GitHub release as `Blank-windows-setup.exe`. The newest one is always at `https://github.com/redmac135/ez-mini/releases/latest/download/Blank-windows-setup.exe`. A failed installer never holds up the web apps; re-run the failed jobs to add it later. The app's version is the release's, from the root `package.json`.
+The Release workflow builds and tests the installer from the commit it releases, before it asks for approval, and publishes the GitHub release with it as `Blank-windows-setup.exe`. The newest one is always at `https://github.com/redmac135/ez-mini/releases/latest/download/Blank-windows-setup.exe`. A release waits for its installer: if the build or its tests fail, nothing is deployed. The app's version is the release's, from the root `package.json`.
 
 The installer is not signed, so Windows shows **Windows protected your PC**, and it opens after **More info > Run anyway**. It installs for one person, without administrator rights. An older app keeps working after a release until its sync protocol is retired ([versioning.md](versioning.md)); then it says **Update required** and keeps its pages on the computer.
 

@@ -52,7 +52,10 @@ jobs:
           name: blank-windows
           path: Blank-windows-setup.exe
           if-no-files-found: error
-          retention-days: 14
+          # A re-run of this job replaces the installer.
+          overwrite: true
+          # The release publishes this file after its approval, which can wait 30 days.
+          retention-days: 35
       - name: Install it, as a person would
         shell: pwsh
         run: |
