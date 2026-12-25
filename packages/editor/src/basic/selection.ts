@@ -51,6 +51,8 @@ export function scrollToOffset(editor: HTMLDivElement, doc: LiveDocument, offset
 	const range = createTextRange(editor, doc, offset, offset);
 	if (!range) return;
 	const marker = document.createElement('span');
+	// Empty, it would have no height on an empty line. This character is never seen or wrapped at.
+	marker.textContent = '\u2060';
 	range.insertNode(marker);
 	marker.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
 	marker.remove();
