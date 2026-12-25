@@ -93,7 +93,9 @@
 
 	function keyToggle(event: MouseEvent) {
 		// Keyboard activation sends a click with no pointer press before it.
-		if (event.detail === 0) open = !open;
+		if (event.detail !== 0) return;
+		hot = null;
+		open = !open;
 	}
 </script>
 
