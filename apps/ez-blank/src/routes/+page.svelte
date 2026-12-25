@@ -26,7 +26,6 @@
 		APP_UPDATED_NOTICE_EVENT,
 		consumeQueuedAppUpdatedNotice
 	} from '$lib/pwa-update-notice';
-	import { downloadPdf } from '$lib/editor/pdf-download';
 	import { GLOBAL_SHORTCUTS, appShortcutFor } from '$lib/editor/shortcuts';
 	import {
 		clearCachedAuthSessionForUser as clearCachedAuthSessionForUserInStorage,
@@ -608,10 +607,14 @@
 	let snapshotTimer: ReturnType<typeof setTimeout> | null = null;
 	function rememberSnapshot() {
 		if (!hydrated || snapshotTimer) return;
-		snapshotTimer = setTimeout(() => {
-			snapshotTimer = null;
-			writeShownSnapshot();
-		}, 400);
+		snapshotTimer = setTimeout(
+			() => {
+				snapshotTimer = null;
+				writeShownSnapshot();
+				// Copying a long page takes a moment, so it is copied less often while it changes.
+			},
+			(activePage?.content.length ?? 0) > 100_000 ? 5000 : 400
+		);
 	}
 
 	/** Keeps a picture of the page on screen for the next start-up to show at once. */
@@ -1605,6 +1608,8 @@
 		exportBusy = true;
 		exportError = '';
 		try {
+			// Its table of which font has which character is large, and only an export needs it.
+			const { downloadPdf } = await import('$lib/editor/pdf-download');
 			await downloadPdf(editorDocument.document(), shownPage.title, exportFormat === 'Formatted');
 		} catch (error) {
 			exportError =
@@ -1992,6 +1997,7 @@
 			device?.requestSync(currentScope(), 300);
 		} else {
 			void workspace?.flush();
+			writeShownSnapshot();
 		}
 		publishCursor();
 	}
@@ -2190,6 +2196,12 @@
 	function applyTheme(themeMode: ThemeMode) {
 		if (!browser) return;
 		document.body.dataset.theme = themeMode;
+		try {
+			// app.html reads this at the next start, before IndexedDB can answer.
+			localStorage.setItem('blank:theme', themeMode);
+		} catch {
+			// The next start opens in the light theme until the setting is read.
+		}
 	}
 
 	function isBrowserOnline() {
@@ -2920,6 +2932,10 @@
 					try again.
 				</p>
 			{/if}
+			{#if !workspace}
+				<!-- app.html fills this with the last page's text for the first paint. -->
+				<div id="last-page" class="last-page" aria-hidden="true"></div>
+			{/if}
 			<!-- Keep a departing editor's blur/selection events tied to its own page ID. -->
 			{#each workspace ? [shownPage] : [] as page (page.id)}
 				{#if page.loading}
@@ -3068,6 +3084,20 @@
 </AppShell>
 
 <style>
+	/* Set like the editor's text, which replaces it where it stands. */
+	.last-page {
+		padding: var(--space-8) var(--space-5);
+		font-family: var(--font-family-mono);
+		font-size: 18px;
+		line-height: 1.7;
+		white-space: pre-wrap;
+		word-break: break-word;
+	}
+
+	.last-page > :global(div) {
+		min-height: 1.7em;
+	}
+
 	.sync-corner {
 		position: fixed;
 		z-index: 28;

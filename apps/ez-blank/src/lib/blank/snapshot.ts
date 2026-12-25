@@ -11,8 +11,8 @@ export interface PageSnapshot {
 	readOnly: boolean;
 }
 
-/** Long pages are not copied; they show once IndexedDB has answered, a moment later. */
-const MAX_SNAPSHOT_LENGTH = 100_000;
+/** Longer pages would not fit in localStorage; they show once IndexedDB has answered. */
+const MAX_SNAPSHOT_LENGTH = 1_000_000;
 const snapshotKey = (scope: string) => `blank:last-page:${scope}`;
 const activeKey = (scope: string) => `blank:active-page:${scope}`;
 
@@ -51,9 +51,10 @@ export function readSnapshot(scope: string): PageSnapshot | null {
 export function writeSnapshot(scope: string, snapshot: PageSnapshot | null) {
 	try {
 		const local = storage('localStorage');
-		if (!snapshot || snapshot.content.length > MAX_SNAPSHOT_LENGTH)
-			local?.removeItem(snapshotKey(scope));
-		else local?.setItem(snapshotKey(scope), JSON.stringify(snapshot));
+		// Removed first, so a page that does not fit leaves no picture instead of an old one.
+		local?.removeItem(snapshotKey(scope));
+		if (snapshot && snapshot.content.length <= MAX_SNAPSHOT_LENGTH)
+			local?.setItem(snapshotKey(scope), JSON.stringify(snapshot));
 	} catch {
 		// Full or unavailable storage only costs the picture.
 	}
