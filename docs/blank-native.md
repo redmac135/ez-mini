@@ -2,13 +2,13 @@
 
 The same Blank as the website, in a window of its own: one SvelteKit app and one editor, with a small Rust side (`apps/ez-blank/src-tauri`) for what a page cannot do. It exists to start and come back as fast as possible, so a feature goes in only when it serves that.
 
-| Part              | Website                         | Installed app                                                           |
-| ----------------- | ------------------------------- | ----------------------------------------------------------------------- |
-| Pages             | IndexedDB                       | A SQLite file the app owns (`src/store.rs`)                             |
-| Requests          | `fetch`, the browser's cookies  | The app's own client, its cookies in the system's password store        |
-| Sign-in           | Email code, Google, GitHub, Microsoft | Email code                                                        |
-| Live page changes | Live room, or the doorbell      | The doorbell                                                            |
-| Updates           | Service worker                  | A new installer                                                         |
+| Part              | Website                               | Installed app                                                    |
+| ----------------- | ------------------------------------- | ---------------------------------------------------------------- |
+| Pages             | IndexedDB                             | A SQLite file the app owns (`src/store.rs`)                      |
+| Requests          | `fetch`, the browser's cookies        | The app's own client, its cookies in the system's password store |
+| Sign-in           | Email code, Google, GitHub, Microsoft | Email code                                                       |
+| Live page changes | Live room, or the doorbell            | The doorbell                                                     |
+| Updates           | Service worker                        | A new installer                                                  |
 
 Everything else is the same code. `NATIVE` (`src/lib/native/index.ts`) is a build-time constant, so each build drops the other's side. `src/lib/native/` holds the page's half of the bridge.
 
@@ -54,13 +54,13 @@ The first run downloads the pinned Tauri CLI and makes the icons from Blank's PN
 
 ## Tests
 
-| What                                                              | Where                          | Runs on                        |
-| ----------------------------------------------------------------- | ------------------------------ | ------------------------------ |
-| The store's contract, the bridge and the requests                 | `tests/`                       | Every pull request             |
-| The SQLite store, cookies, window placement and password store    | `cargo test` in `src-tauri`    | Windows, macOS, Linux          |
-| The installed Windows app: closing, a crash, a damaged file, theme, window, second start, sign-in and sync, what the page may reach | `e2e-native/*.spec.ts` | Windows |
-| A note across a reload and a restart in WebKit                    | `scripts/native-smoke.mjs`     | Linux                          |
-| Start-up times, and SQLite beside IndexedDB                       | `e2e-native/startup.bench.ts`  | Windows, in the run's summary  |
+| What                                                                                                                                | Where                         | Runs on                       |
+| ----------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- | ----------------------------- |
+| The store's contract, the bridge and the requests                                                                                   | `tests/`                      | Every pull request            |
+| The SQLite store, cookies, window placement and password store                                                                      | `cargo test` in `src-tauri`   | Windows, macOS, Linux         |
+| The installed Windows app: closing, a crash, a damaged file, theme, window, second start, sign-in and sync, what the page may reach | `e2e-native/*.spec.ts`        | Windows                       |
+| A note across a reload and a restart in WebKit                                                                                      | `scripts/native-smoke.mjs`    | Linux                         |
+| Start-up times, and SQLite beside IndexedDB                                                                                         | `e2e-native/startup.bench.ts` | Windows, in the run's summary |
 
 The Windows tests drive the release build through WebView2's debugging port. `blank-native.yml` runs all of this when a pull request touches Blank or a shared package, and also builds the Android and iOS simulator apps. Those two only have to build: nobody has used them on a phone yet.
 

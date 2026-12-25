@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium, test as base, type Browser, type Page } from 'playwright/test';
 
-export const BINARY = resolve(
+const BINARY = resolve(
 	process.env.BLANK_BINARY ??
 		fileURLToPath(new URL('../src-tauri/target/release/ez-blank-native.exe', import.meta.url))
 );
@@ -70,6 +70,12 @@ export async function startApp(
 			await end(10_000);
 		}
 	};
+}
+
+/** Starts Blank while it is running, and returns the exit code once it has handed over. */
+export function startAgain(dataDirectory: string) {
+	const second = spawn(BINARY, [], { env: { ...process.env, BLANK_DATA_DIR: dataDirectory } });
+	return new Promise<number | null>((done) => second.once('exit', done));
 }
 
 async function connect(app: ChildProcess): Promise<{ browser: Browser; page: Page }> {

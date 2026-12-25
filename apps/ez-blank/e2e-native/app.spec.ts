@@ -1,9 +1,10 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, type Page } from 'playwright/test';
 import { FakeServer, accountA } from '../e2e/support/fake-server';
-import { BINARY, editorOf, test } from './app';
+import { editorOf, startAgain, test } from './app';
+import { moveWindow, windowOf } from './windows';
 import { startFakeApi } from './fake-api';
 
 const NOTHING = { BLANK_API_URL: 'http://127.0.0.1:9/v1' };
@@ -90,9 +91,7 @@ test('starting Blank again brings the running one forward instead', async ({
 }) => {
 	const app = await start(NOTHING);
 	await editorOf(app.page).pressSequentially('One window');
-	const second = spawn(BINARY, [], { env: { ...process.env, BLANK_DATA_DIR: dataDirectory } });
-	const code = await new Promise((done) => second.once('exit', done));
-	expect(code).toBe(0);
+	expect(await startAgain(dataDirectory)).toBe(0);
 	expect(app.process.exitCode).toBeNull();
 	await expect(editorOf(app.page)).toHaveText('One window');
 });
@@ -167,35 +166,4 @@ async function openSettings(page: Page) {
 		await page.mouse.move(380, 10);
 		await page.getByRole('button', { name: 'Open editor settings' }).click({ timeout: 1000 });
 	}).toPass();
-}
-
-const USER32 = `
-Add-Type -Namespace Test -Name User32 -MemberDefinition @'
-[DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr window, int x, int y, int width, int height, bool repaint);
-[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, int[] sides);
-'@
-`;
-
-function powershell(script: string) {
-	const result = spawnSync('powershell', ['-NoProfile', '-Command', USER32 + script], {
-		encoding: 'utf8'
-	});
-	if (result.status !== 0) throw new Error(result.stderr);
-	return result.stdout.trim();
-}
-
-function moveWindow(pid: number, to: { x: number; y: number; width: number; height: number }) {
-	powershell(
-		`[void][Test.User32]::MoveWindow((Get-Process -Id ${pid}).MainWindowHandle, ${to.x}, ${to.y}, ${to.width}, ${to.height}, $true)`
-	);
-}
-
-/** Left, top, width and height of the app's window on the screen. */
-function windowOf(pid: number) {
-	const [left, top, right, bottom] = powershell(
-		`$sides = New-Object int[] 4; [void][Test.User32]::GetWindowRect((Get-Process -Id ${pid}).MainWindowHandle, $sides); $sides -join ' '`
-	)
-		.split(' ')
-		.map(Number);
-	return [left, top, right! - left!, bottom! - top!];
 }

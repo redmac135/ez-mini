@@ -4,15 +4,18 @@ import {
 	editorOf,
 	emptyDataDirectory,
 	removeDataDirectory,
+	startAgain,
 	startApp,
 	test,
 	type RunningApp
 } from './app';
 import { addPageTools, type StoreKind } from './page-tools';
+import { minimizeWindow } from './windows';
 
 // Not a check but a measurement, of the app as it is installed: how long after starting the
-// process the window shows something, the saved page and all pages; and the same reads and
-// saves on IndexedDB, which the website uses. The table goes to the run's summary.
+// process the window shows something, the saved page and all pages, and how long a minimized
+// Blank takes to come back; and the same reads and saves on IndexedDB, which the website uses.
+// The table goes to the run's summary.
 
 const LAUNCHES = 7;
 const LINE = 'The quick brown fox jumps over the lazy dog and keeps on writing.\n';
@@ -88,13 +91,25 @@ async function timesOf({ page, startedAt }: RunningApp) {
 	};
 }
 
-/** The first read after a start, and a hundred saves one after the other. */
+/** From opening Blank again to its minimized window being back. */
+async function timeResume(app: RunningApp, directory: string) {
+	minimizeWindow(app.process.pid!);
+	const from = performance.now();
+	await startAgain(directory);
+	return performance.now() - from;
+}
+
+/** The first read after a start, the one a return to Blank does, and a hundred saves in a row. */
 async function timeStore({ page }: RunningApp, kind: StoreKind) {
 	return page.evaluate(async (name) => {
 		const start = performance.now();
 		const store = await window.blankTools.open(name);
 		const pages = await store.loadScope('anonymous');
 		const read = performance.now() - start;
+		const lastKey = Math.max(...pages.flatMap((page) => page.updates.map(({ key }) => key)));
+		const back = performance.now();
+		await store.loadScope('anonymous', lastKey);
+		const again = performance.now() - back;
 		const { meta } = pages[0]!;
 		const scope = `bench-${name}`;
 		const update = new Uint8Array(24);
@@ -106,7 +121,7 @@ async function timeStore({ page }: RunningApp, kind: StoreKind) {
 			saves.push(performance.now() - from);
 		}
 		await store.deleteScope(scope);
-		return { read, save: saves.sort((a, b) => a - b)[50]! };
+		return { read, again, save: saves.sort((a, b) => a - b)[50]! };
 	}, kind);
 }
 
@@ -127,6 +142,7 @@ test('start-up', async () => {
 			await app.close();
 
 			const times: Awaited<ReturnType<typeof timesOf>>[] = [];
+			const resumes: number[] = [];
 			const store = { sqlite: [], indexedDb: [] } as Record<
 				StoreKind,
 				Awaited<ReturnType<typeof timeStore>>[]
@@ -138,17 +154,21 @@ test('start-up', async () => {
 				// Whichever goes first pays for warming up, so they take turns.
 				const order: StoreKind[] = index % 2 ? ['sqlite', 'indexedDb'] : ['indexedDb', 'sqlite'];
 				for (const kind of order) store[kind].push(await timeStore(app, kind));
+				resumes.push(await timeResume(app, directory));
 				await app.close();
 			}
 			const pages = `${count} ${count === 1 ? 'page' : 'pages'}`;
 			const column = (key: keyof (typeof times)[number]) => show(times.map((time) => time[key]));
 			startup.push(
-				`| ${pages} | ${column('webView')} | ${column('paint')} | ${column('page')} | ${column('read')} |`
+				`| ${pages} | ${column('webView')} | ${column('paint')} | ${column('page')} | ${column('read')} | ${show(resumes)} |`
 			);
 			for (const kind of ['sqlite', 'indexedDb'] as const) {
 				stores.push(
 					`| ${pages} | ${kind} | ${show(
 						store[kind].map(({ read }) => read),
+						1
+					)} | ${show(
+						store[kind].map(({ again }) => again),
 						1
 					)} | ${show(
 						store[kind].map(({ save }) => save),
@@ -163,12 +183,12 @@ test('start-up', async () => {
 	const report = [
 		`Milliseconds, median of ${LAUNCHES} starts (fastest to slowest).`,
 		'',
-		'| On the device | Web view runs | First paint | Page on screen | All pages read |',
-		'| --- | --- | --- | --- | --- |',
+		'| On the device | Web view runs | First paint | Page on screen | All pages read | Back from minimized |',
+		'| --- | --- | --- | --- | --- | --- |',
 		...startup,
 		'',
-		'| On the device | Store | Open and read all | Save one edit |',
-		'| --- | --- | --- | --- |',
+		'| On the device | Store | Open and read all | Read what is new | Save one edit |',
+		'| --- | --- | --- | --- | --- |',
 		...stores,
 		''
 	].join('\n');
