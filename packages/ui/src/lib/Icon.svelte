@@ -2,6 +2,7 @@
 	export let name:
 		| 'archive-box'
 		| 'bars-3'
+		| 'book-open'
 		| 'calendar'
 		| 'calendar-days'
 		| 'check'
@@ -50,6 +51,17 @@
 			stroke="currentColor"
 			stroke-linecap="round"
 			stroke-width="1.5"
+		></path>
+	</svg>
+{:else if name === 'book-open'}
+	<svg viewBox="0 0 24 24" aria-hidden="true">
+		<path
+			d="M12 6.2C10 4.8 7 4.4 3.5 4.8v13.4c3.5-.4 6.5 0 8.5 1.4 2-1.4 5-1.8 8.5-1.4V4.8C17 4.4 14 4.8 12 6.2zm0 0v13.4"
+			fill="none"
+			stroke="currentColor"
+			stroke-linecap="round"
+			stroke-linejoin="round"
+			stroke-width="1.7"
 		></path>
 	</svg>
 {:else if name === 'calendar' || name === 'calendar-days'}

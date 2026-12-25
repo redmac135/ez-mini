@@ -13,7 +13,7 @@
 	import { onMount } from 'svelte';
 	import { fade } from 'svelte/transition';
 	import { SvelteMap } from 'svelte/reactivity';
-	import type { EditorState } from '@ez/editor';
+	import { rememberedView, rememberView, type EditorState, type EditorView } from '@ez/editor';
 	import {
 		AccountDialogs,
 		AccountLoading,
@@ -156,6 +156,8 @@
 	/** The card that was opened. An entry can have two: its own, and one under "On this day". */
 	let entrySource: HTMLElement | null = null;
 	let entryEditorState = $state<EditorState>(EMPTY_STATE);
+	/** An entry opens in the view last switched to; a new one opens for writing. */
+	let entryView = $state<EditorView>('source');
 	let entryEditorClosing = $state(false);
 	let entryDay = $state(journeyDateKey(new Date()));
 	/** When the entry screen opened. */
@@ -412,6 +414,7 @@
 			height: 56
 		};
 		entryEditorState = EMPTY_STATE;
+		entryView = 'source';
 		entryEditorClosing = false;
 		entrySaveError = '';
 		entryDay = day > todayKey ? todayKey : day;
@@ -527,6 +530,7 @@
 			selectionStart: entry.text.length,
 			selectionEnd: entry.text.length
 		};
+		entryView = rememberedView('ez-journey');
 		entryEditorClosing = false;
 		entrySaveError = '';
 		entryDay = journeyEntryDateKey(entry.createdAt);
@@ -1261,6 +1265,11 @@
 			closing={entryEditorClosing}
 			saving={entrySaving}
 			saveError={entrySaveError}
+			view={entryView}
+			onView={(next) => {
+				entryView = next;
+				rememberView('ez-journey', next);
+			}}
 			onSave={saveCurrentEntry}
 			onRequestClose={requestCloseEntry}
 			onChange={(state) => (entryEditorState = state)}

@@ -14,6 +14,10 @@ Shared Markdown editing surface for ez-blank and ez-journey.
 
 `text` is the Markdown source. The host owns document identity, layout width, persistence, and media storage; the editor owns editing behavior and its internal text surface.
 
+## Two views
+
+`EditorViews` holds an `Editor` and shows either it (`view="source"`) or its text with the marks hidden (`view="rendered"`), keeping the line at the top of the window in place. `Rendered` is the reading view on its own; journey's minimized entries use it. Both views tell lines apart with the same rules (`classifyLine`). Web links, struck text, tables and dividers are drawn only when rendered.
+
 ## Long pages and large pastes
 
 The editor keeps the page as a tree of lines (`src/basic/line-tree.ts`) with one element per line, so its work for an edit is proportional to the lines the edit touches, not to the page:
