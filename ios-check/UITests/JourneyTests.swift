@@ -25,12 +25,36 @@ final class JourneyTests: XCTestCase {
 		let board = XCUIApplication(bundleIdentifier: "com.apple.springboard")
 		for title in ["Don’t Allow", "Don't Allow"] where board.buttons[title].exists { board.buttons[title].tap() }
 	}
+	/// Safari's own tips sit over the page; tapping an empty part of it closes them.
+	func closePopover() {
+		if safari.staticTexts.matching(NSPredicate(format: "label CONTAINS 'View Bookmarks'")).firstMatch.exists {
+			safari.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+			sleep(1)
+		}
+	}
 	func open() {
 		XCUIDevice.shared.system.open(URL(string: "http://localhost:1353/")!)
 		_ = safari.wait(for: .runningForeground, timeout: 20)
-		sleep(10)
+		sleep(12)
 		dismissTips()
-		print("RESULT add exists \(item("Add").waitForExistence(timeout: 20))")
+		closePopover()
+		_ = item("Add").waitForExistence(timeout: 40)
+		// The page shows before the app has started; wait until the menu opens.
+		var tries = 0
+		while !item("Entry").exists && tries < 12 {
+			closePopover()
+			if item("Add").exists { item("Add").tap() }
+			tries += 1
+			sleep(2)
+		}
+		print("RESULT menu opens \(item("Entry").exists) after \(tries)")
+		shot("0-menu")
+		if item("Close").exists { item("Close").tap() }
+		sleep(1)
+		// A tap in the last seconds would still count as one for the slide.
+		sleep(6)
+		closePopover()
+		print("RESULT ready \(item("Add").exists)")
 	}
 	func report(_ stage: String) {
 		for name in ["Close new entry", "Add a photo", "Save journal entry"] {

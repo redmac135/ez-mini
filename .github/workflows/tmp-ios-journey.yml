@@ -8,6 +8,9 @@ jobs:
   ios:
     runs-on: macos-15
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix: { test: [testWriting, testSlidePhoto, testSlideEntry] }
     steps:
       - uses: actions/checkout@v5
         with: { persist-credentials: false }
@@ -29,11 +32,11 @@ jobs:
       - name: Run
         run: |
           cd ios-check
-          xcodebuild test-without-building -project JourneyCheck.xcodeproj -scheme UITests -destination 'platform=iOS Simulator,name=iPhone 16' -derivedDataPath /tmp/dd -resultBundlePath /tmp/out.xcresult > /tmp/test.log 2>&1 || true
+          xcodebuild test-without-building -project JourneyCheck.xcodeproj -scheme UITests -destination 'platform=iOS Simulator,name=iPhone 16' -derivedDataPath /tmp/dd -resultBundlePath /tmp/out.xcresult -only-testing:UITests/JourneyTests/${{ matrix.test }} > /tmp/test.log 2>&1 || true
           grep -E 'RESULT|error:|Test Case' /tmp/test.log | cut -c1-3000
           tail -5 /tmp/journey.log
           xcrun xcresulttool export attachments --path /tmp/out.xcresult --output-path /tmp/shots || true
-          cd /tmp/shots 2>/dev/null && grep -E 'exportedFileName|suggestedHuman' manifest.json | head -60
+          cd /tmp/shots 2>/dev/null && grep -B1 -E 'suggestedHuman.*png' manifest.json
           for f in /tmp/shots/*.png; do sips -Z 900 -s format jpeg -s formatOptions 55 "$f" --out "$f.jpg" >/dev/null; echo "SHOT $(basename $f) $(base64 -i $f.jpg | tr -d '\n')"; done
       - if: always()
         run: tail -60 /tmp/test.log | cut -c1-400
