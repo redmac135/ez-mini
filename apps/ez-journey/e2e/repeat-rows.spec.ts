@@ -12,8 +12,8 @@ type Completion = {
 	updated_at: string;
 };
 
-/** One account on one API, shared by repeat and journey, answering after `latencyMs`. */
-async function startSharedApi(context: BrowserContext, latencyMs = 0) {
+/** One account on one API, shared by repeat and journey. */
+async function startSharedApi(context: BrowserContext) {
 	const user = {
 		sessionId: 'session-a',
 		userId: 'user-a',
@@ -58,7 +58,6 @@ async function startSharedApi(context: BrowserContext, latencyMs = 0) {
 	await context.route('**/v1/**', async (route) => {
 		const request = route.request();
 		const path = new URL(request.url()).pathname;
-		if (latencyMs) await new Promise((resolve) => setTimeout(resolve, latencyMs));
 		let json: unknown = {};
 		if (path.endsWith('/auth/session') || path.endsWith('/auth/accounts')) {
 			json = { activeSession: user, sessions: [user] };
@@ -147,57 +146,4 @@ test('journey left open shows what another device did within half a minute', asy
 	api.add(2);
 	await page.clock.fastForward(31_000);
 	await expect(row(page, 2)).toBeVisible();
-});
-
-test('TIMING repeat to journey', async ({ context }) => {
-	test.setTimeout(120_000);
-	const api = await startSharedApi(context, 100);
-	const report = (name: string, from: number, seen: boolean) =>
-		console.log(`TIMING ${name}: ${seen ? `${Date.now() - from} ms` : 'not within the limit'}`);
-	const sees = (page: Page, count: number, timeout: number) =>
-		row(page, count)
-			.waitFor({ timeout })
-			.then(
-				() => true,
-				() => false
-			);
-
-	const journey = await openJourney(context);
-	const repeat = await openRepeat(context);
-	await repeat.page.waitForTimeout(1500);
-
-	let from = Date.now();
-	await repeat.habit.click();
-	await expect.poll(() => api.received.length, { timeout: 10_000 }).toBeGreaterThan(0);
-	console.log(`TIMING tap to server: ${api.received[0] - from} ms`);
-	await repeat.page.waitForTimeout(5000);
-
-	from = Date.now();
-	await repeat.habit.click();
-	await repeat.page.waitForTimeout(1000);
-	await comeBackTo(journey);
-	report('tap, journey open, back in it after 1 s', from, await sees(journey, 2, 10_000));
-	await repeat.page.waitForTimeout(5000);
-
-	from = Date.now();
-	await repeat.habit.click();
-	await repeat.page.waitForTimeout(1000);
-	await repeat.page.close();
-	const opened = await openJourney(context);
-	report('tap, repeat closed after 1 s, journey opened', from, await sees(opened, 3, 10_000));
-	await opened.close();
-
-	from = Date.now();
-	api.add(9);
-	report('another device, journey left open in front', from, await sees(journey, 9, 40_000));
-
-	api.add(12);
-	const fresh = await context.newPage();
-	let firstRead = 0;
-	fresh.on('request', (request) => {
-		if (request.url().endsWith('/repeat/habits')) firstRead ||= Date.now();
-	});
-	await fresh.goto(JOURNEY_URL);
-	const seen = await sees(fresh, 12, 10_000);
-	report('journey opened: first read to row shown', firstRead, seen);
 });
