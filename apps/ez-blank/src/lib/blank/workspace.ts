@@ -648,7 +648,8 @@ export class Workspace {
 			return;
 		}
 		const entry = this.entries.get(id);
-		if (this.destroyed || !status || status.meta.deletedAt !== null || !entry || entry.draft) return;
+		if (this.destroyed || !status || status.meta.deletedAt !== null || !entry || entry.draft)
+			return;
 		const updatedAt = laterTime(status.meta.updatedAt, entry.meta.updatedAt);
 		this.applyStatus(entry, { ...status, meta: { ...status.meta, updatedAt } });
 	}
