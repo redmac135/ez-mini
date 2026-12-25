@@ -594,11 +594,14 @@
 	let snapshotTimer: ReturnType<typeof setTimeout> | null = null;
 	function rememberSnapshot() {
 		if (!hydrated || snapshotTimer) return;
-		snapshotTimer = setTimeout(() => {
-			snapshotTimer = null;
-			writeShownSnapshot();
-			// Copying a long page takes a moment, so it is copied less often while it changes.
-		}, (activePage?.content.length ?? 0) > 100_000 ? 5000 : 400);
+		snapshotTimer = setTimeout(
+			() => {
+				snapshotTimer = null;
+				writeShownSnapshot();
+				// Copying a long page takes a moment, so it is copied less often while it changes.
+			},
+			(activePage?.content.length ?? 0) > 100_000 ? 5000 : 400
+		);
 	}
 
 	/** Keeps a picture of the page on screen for the next start-up to show at once. */
