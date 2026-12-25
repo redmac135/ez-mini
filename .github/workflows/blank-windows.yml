@@ -1,6 +1,6 @@
 name: Blank for Windows
 
-# Builds the installer people download and tests the app in it, as it is, in the real WebView2.
+# Builds the installer people download, installs it and tests the installed app in the real WebView2.
 # blank-native.yml runs this on pull requests; release.yml runs it on the commit it releases.
 on:
   workflow_call:
@@ -44,6 +44,20 @@ jobs:
           cache-on-failure: true
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @ez/apps-blank tauri build --bundles nsis -- --locked
+      # One name for every version, so releases/latest/download/Blank-windows-setup.exe always works.
+      - run: mv apps/ez-blank/src-tauri/target/release/bundle/nsis/*-setup.exe Blank-windows-setup.exe
+        shell: bash
+      - uses: actions/upload-artifact@v6
+        with:
+          name: blank-windows
+          path: Blank-windows-setup.exe
+          if-no-files-found: error
+          retention-days: 14
+      - name: Install it, as a person would
+        shell: pwsh
+        run: |
+          Start-Process ./Blank-windows-setup.exe /S -Wait
+          "BLANK_BINARY=$(Resolve-Path "$env:LOCALAPPDATA/Blank/ez-blank-native.exe")" >> $env:GITHUB_ENV
       - name: Test the app
         timeout-minutes: 10
         run: pnpm --filter @ez/apps-blank test:native
@@ -55,14 +69,3 @@ jobs:
       - run: cargo test --locked
         if: ${{ !cancelled() }}
         working-directory: apps/ez-blank/src-tauri
-      # One name for every version, so releases/latest/download/Blank-windows-setup.exe always works.
-      - run: mv apps/ez-blank/src-tauri/target/release/bundle/nsis/*-setup.exe Blank-windows-setup.exe
-        if: ${{ !cancelled() }}
-        shell: bash
-      - uses: actions/upload-artifact@v6
-        if: ${{ !cancelled() }}
-        with:
-          name: blank-windows
-          path: Blank-windows-setup.exe
-          if-no-files-found: error
-          retention-days: 14

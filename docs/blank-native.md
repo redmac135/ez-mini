@@ -21,11 +21,15 @@ Everything else is the same code. `NATIVE` (`src/lib/native/index.ts`) is a buil
 
 Closing hides the window at once, and the page saves what is still on its way out of sight. Starting Blank while it is running brings its window forward. Coming back to it reads only what was stored since.
 
+On GitHub's Windows machine the first paint comes about 0.65 s after starting the program. Blank's own code takes the first 35 ms of that and the page the last 140 ms; the rest is Windows starting WebView2, which only an app that is already running can skip. A minimized Blank is back in about 50 ms.
+
 ## Storage
 
 `LocalStore` (`src/lib/blank/local-store.ts`) is the contract, and `tests/support/store-contract.ts` says what it means. The same cases run on the store in memory in the unit tests, and on SQLite and IndexedDB inside the real app.
 
 Each operation is one command and one transaction in Rust. The page cannot send SQL or name a file. Page records are JSON and edits are bytes, so a new field on a record needs no migration. A change to the tables is a new step at the end of `MIGRATIONS` in `src/store.rs`, counted in the file's `user_version`; never change a released step. A file from a newer Blank is refused and left as it is.
+
+SQLite opens and reads 200 pages in 12 ms there, and IndexedDB in 71 ms. The first paint waits for neither, so the reason for the file is that notes don't go when the web view's data does.
 
 Photos stay in the web view's IndexedDB, as on the website.
 
@@ -62,7 +66,7 @@ The first run downloads the pinned Tauri CLI and makes the icons from Blank's PN
 | A note across a reload and a restart in WebKit                                                                                      | `scripts/native-smoke.mjs`    | Linux                         |
 | Start-up times, and SQLite beside IndexedDB                                                                                         | `e2e-native/startup.bench.ts` | Windows, in the run's summary |
 
-The Windows tests drive the release build through WebView2's debugging port. `blank-native.yml` runs all of this when a pull request touches Blank or a shared package, and also builds the Android and iOS simulator apps. Those two only have to build: nobody has used them on a phone yet.
+The Windows tests drive the app through WebView2's debugging port. CI first installs it from the installer people download. `blank-native.yml` runs all of this when a pull request touches Blank or a shared package, and also builds the Android and iOS simulator apps. Those two only have to build: nobody has used them on a phone yet.
 
 ## Releases
 

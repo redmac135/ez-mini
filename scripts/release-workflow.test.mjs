@@ -304,6 +304,7 @@ test('the tested Windows installer is what the release gets, and it holds nothin
 		build,
 		'pnpm install --frozen-lockfile',
 		'pnpm --filter @ez/apps-blank tauri build --bundles nsis -- --locked',
+		'Start-Process ./Blank-windows-setup.exe /S -Wait',
 		'pnpm --filter @ez/apps-blank test:native'
 	);
 	const artifact = build.steps.find((step) => step.uses?.startsWith('actions/upload-artifact@'));

@@ -8,7 +8,7 @@ Five workflows live in `.github/workflows/`.
 | `checks.yml`        | Called by `ci.yml` and `release.yml`                   | The whole test suite, once.                                       |
 | `release.yml`       | **Actions > Release > Run workflow** from `dev`        | Cuts, checks, approves, deploys, merges into `prod` and tags.     |
 | `blank-native.yml`  | Pull requests into `dev` that touch Blank or a package | Builds and tests Blank's installed app for each system.           |
-| `blank-windows.yml` | Called by `blank-native.yml` and `release.yml`         | Builds, tests and times the Windows app, and keeps its installer. |
+| `blank-windows.yml` | Called by `blank-native.yml` and `release.yml`         | Builds the Windows installer, then installs, tests and times it. |  
 
 [blank-native.md](blank-native.md) says what the installed app's tests cover.
 
