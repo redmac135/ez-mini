@@ -52,7 +52,7 @@ test('a damaged file is said to be unreadable, and is not written over', async (
 	const damaged = 'This is not a database. '.repeat(200);
 	await writeFile(file, damaged);
 	const { page } = await start(NOTHING);
-	await expect(page.getByText(/could not (read|load|open)/i).first()).toBeVisible();
+	await expect(page.getByRole('alert')).toContainText("Couldn't read your saved pages");
 	await expect(editorOf(page)).toHaveAttribute('aria-readonly', 'true');
 	expect(await readFile(file, 'utf8')).toBe(damaged);
 });

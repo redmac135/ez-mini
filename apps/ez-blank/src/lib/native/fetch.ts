@@ -37,6 +37,7 @@ async function readBody(body: RequestInit['body']) {
 function until<T>(request: Promise<T>, signal: AbortSignal): Promise<T> {
 	return new Promise((resolve, reject) => {
 		const abort = () => reject(signal.reason as Error);
+		if (signal.aborted) return abort();
 		signal.addEventListener('abort', abort, { once: true });
 		request.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
 	});

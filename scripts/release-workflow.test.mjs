@@ -13,6 +13,7 @@ async function readWorkflow(name) {
 const ci = await readWorkflow('ci.yml');
 const checksWorkflow = await readWorkflow('checks.yml');
 const release = await readWorkflow('release.yml');
+const windows = await readWorkflow('blank-windows.yml');
 const HEAD_SHA = '${{ needs.cut.outputs.sha }}';
 
 function job(workflow, name) {
@@ -192,6 +193,10 @@ test('every release job builds the cut commit; cut reads dev and rollback reads 
 	assert.equal(checks.uses, './.github/workflows/checks.yml');
 	assert.deepEqual(checks.with, { ref: HEAD_SHA, cache: false });
 	assert.deepEqual(needs(checks), ['cut']);
+	const installer = releaseJob('windows');
+	assert.equal(installer.uses, './.github/workflows/blank-windows.yml');
+	assert.deepEqual(installer.with, { ref: HEAD_SHA, cache: false });
+	assert.deepEqual(needs(installer), ['cut']);
 });
 
 test('the release jobs run in order, each waiting for what it depends on', () => {
@@ -201,6 +206,7 @@ test('the release jobs run in order, each waiting for what it depends on', () =>
 	assert.deepEqual(needs(releaseJob('verify-live')), ['cut', 'deploy']);
 	assert.deepEqual(needs(releaseJob('promote')), ['cut', 'verify-live']);
 	assert.deepEqual(needs(releaseJob('tag')), ['cut', 'promote']);
+	assert.deepEqual(needs(releaseJob('installers')), ['cut', 'windows', 'tag']);
 	assert.deepEqual(needs(releaseJob('migrate-contract')), ['cut', 'plan', 'promote']);
 	assert.deepEqual(needs(releaseJob('rollback')), ['cut', 'deploy', 'verify-live', 'promote']);
 });
@@ -247,8 +253,8 @@ test('verify-live polls /v1/version for up to ten minutes', () => {
 	assert.match(text, /DEADLINE=\$\(\(SECONDS \+ 600\)\)/);
 });
 
-test('only cut, promote, tag and rollback can write, and promote runs no code', () => {
-	assert.deepEqual(writers(release), ['cut', 'promote', 'tag', 'rollback']);
+test('only cut, promote, tag, installers and rollback can write, and promote runs no code', () => {
+	assert.deepEqual(writers(release), ['cut', 'promote', 'tag', 'installers', 'rollback']);
 	assert.deepEqual(releaseJob('rollback').permissions, {
 		contents: 'read',
 		'pull-requests': 'read',
@@ -284,6 +290,36 @@ test('the deployed commit is tagged without force, then published without creati
 	assert.doesNotMatch(push.line, /\s(--force|-f)(\s|$)|\s\+refs\//);
 	assert.match(create.line, /\s--verify-tag(\s|$)/);
 	assert.doesNotMatch(create.line, /\s--target(\s|=)/);
+});
+
+test('the tested Windows installer is what the release gets, and it holds nothing else up', () => {
+	const build = job(windows, 'windows');
+	assert.deepEqual(Object.keys(windows.on), ['workflow_call']);
+	assert.doesNotMatch(JSON.stringify(windows), /secrets\./);
+	assert.deepEqual(build.permissions, { contents: 'read' });
+	const [checkout] = checkouts(build);
+	assert.equal(checkout.with.ref, '${{ inputs.ref }}');
+	assert.equal(checkout.with['persist-credentials'], false);
+	assertCommandOrder(
+		build,
+		'pnpm install --frozen-lockfile',
+		'pnpm --filter @ez/apps-blank tauri build --bundles nsis -- --locked',
+		'pnpm --filter @ez/apps-blank test:native'
+	);
+	const artifact = build.steps.find((step) => step.uses?.startsWith('actions/upload-artifact@'));
+
+	const installers = releaseJob('installers');
+	assert.deepEqual(installers.permissions, { contents: 'write' });
+	assert.equal(checkouts(installers).length, 0);
+	const download = installers.steps.find((step) =>
+		step.uses?.startsWith('actions/download-artifact@')
+	);
+	assert.equal(download.with.name, artifact.with.name);
+	assertCommandOrder(installers, `gh release upload "v$VERSION" ${artifact.with.path}`);
+
+	for (const [name, value] of Object.entries(release.jobs)) {
+		if (name !== 'installers') assert.ok(!needs(value).includes('windows'), name);
+	}
 });
 
 test('contract migrations wait for promote and a second approval, and only when planned', () => {
