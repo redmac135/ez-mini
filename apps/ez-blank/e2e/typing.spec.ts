@@ -1,0 +1,245 @@
+import { devices, expect, test, type Page } from 'playwright/test';
+import { waitForLocalPages } from './support/local-ready';
+
+// Devices correct what is typed: they swap a word after a space, capitalise a sentence, revise a
+// dictated phrase. They find those words by the text they entered, so the editor must leave its
+// text in place while someone types. It also has to scroll to the caret for the edits it makes.
+
+const editorOf = (page: Page) => page.getByRole('textbox', { name: 'Markdown editor' });
+
+const text = (page: Page) =>
+	editorOf(page).evaluate((editor) =>
+		[...editor.querySelectorAll('.line')].map((line) => line.textContent).join('\n')
+	);
+
+async function openEditor(page: Page) {
+	await page.route('http://localhost:1350/v1/**', (route) =>
+		route.fulfill({
+			json: route.request().url().endsWith('/auth/session')
+				? { activeSession: null, sessions: [] }
+				: {}
+		})
+	);
+	await page.goto('/');
+	await expect(editorOf(page)).toBeVisible();
+	await waitForLocalPages(page);
+	await editorOf(page).click();
+}
+
+/** Selects the last `count` characters before the caret, as a device does to correct them. */
+const selectBefore = (page: Page, count: number) =>
+	page.evaluate((count) => {
+		const { focusNode, focusOffset } = getSelection()!;
+		getSelection()!.setBaseAndExtent(focusNode!, focusOffset - count, focusNode!, focusOffset);
+	}, count);
+
+/** The caret's line, and the part of the window it has to be in. */
+const caretPlace = (page: Page) =>
+	page.evaluate(() => {
+		const { focusNode, focusOffset } = getSelection()!;
+		const range = document.createRange();
+		range.setStart(focusNode!, focusOffset);
+		const line = (focusNode instanceof Element ? focusNode : focusNode!.parentElement!).closest(
+			'.line'
+		)!;
+		const rect = range.getClientRects()[0] ?? line.getBoundingClientRect();
+		const bar = document.querySelector('.photo-bar');
+		const view = window.visualViewport!;
+		return {
+			top: rect.top - view.offsetTop,
+			below: view.offsetTop + view.height - (bar?.clientHeight ?? 0) - rect.bottom
+		};
+	});
+
+async function expectCaretInView(page: Page) {
+	const { top, below } = await caretPlace(page);
+	expect(top).toBeGreaterThanOrEqual(0);
+	expect(below).toBeGreaterThanOrEqual(0);
+}
+
+test('typing leaves the text the device is working on in place', async ({ page }) => {
+	await openEditor(page);
+	await page.keyboard.type('# Some ');
+	await page.evaluate(() => {
+		const line = document.querySelector('.editable .line')!;
+		Object.assign(window, { typed: { line, node: line.firstChild } });
+	});
+	await page.keyboard.type('words in a heading');
+	await page.keyboard.press('Backspace');
+
+	expect(await text(page)).toBe('# Some words in a headin');
+	expect(
+		await page.evaluate(() => {
+			const { typed } = window as unknown as { typed: { line: Element; node: Node } };
+			const line = document.querySelector('.editable .line')!;
+			return line === typed.line && line.firstChild === typed.node && line.childNodes.length === 1;
+		})
+	).toBe(true);
+});
+
+test('a word the device corrects is replaced, and undo brings it back', async ({ page }) => {
+	await openEditor(page);
+	const device = await page.context().newCDPSession(page);
+	await page.keyboard.type('hes');
+	await selectBefore(page, 3);
+	await device.send('Input.insertText', { text: 'He’s' });
+	await page.keyboard.type(' here');
+	expect(await text(page)).toBe('He’s here');
+
+	await page.keyboard.press('Control+z');
+	await page.keyboard.press('Control+z');
+	expect(await text(page)).toMatch(/^(hes)?$/);
+});
+
+test('a phrase revised without a composition, as on iOS, appears once', async ({ page }) => {
+	await openEditor(page);
+	const device = await page.context().newCDPSession(page);
+	await page.keyboard.type('Note: ');
+	let phrase = '';
+	for (const next of ['hello', 'hello world', 'Hello, world. This', 'Hello, world. This is it.']) {
+		if (phrase) await selectBefore(page, phrase.length);
+		await device.send('Input.insertText', { text: next });
+		phrase = next;
+	}
+	expect(await text(page)).toBe('Note: Hello, world. This is it.');
+});
+
+test('Markdown is still drawn as it is typed', async ({ page }) => {
+	await openEditor(page);
+	await page.keyboard.type('a **bold** word and `code`!');
+	await page.keyboard.press('Enter');
+	await page.keyboard.type('- one');
+	await page.keyboard.press('Enter');
+	await page.keyboard.type('two');
+	await page.keyboard.press('Enter');
+	await page.keyboard.press('Enter');
+	await page.keyboard.type('## Title');
+
+	expect(await text(page)).toBe('a **bold** word and `code`!\n- one\n- two\n## Title');
+	await expect(editorOf(page).locator('strong')).toHaveText('bold');
+	await expect(editorOf(page).locator('code')).toHaveText('`code`');
+	await expect(editorOf(page).locator('.line.list')).toHaveCount(2);
+	await expect(editorOf(page).locator('.line.heading')).toHaveText('## Title');
+	await page.waitForTimeout(500);
+	await page.reload();
+	await expect.poll(() => text(page)).toBe('a **bold** word and `code`!\n- one\n- two\n## Title');
+});
+
+for (const viewport of [
+	{ width: 1280, height: 720 },
+	{ width: 390, height: 700 }
+]) {
+	test(`the page follows the caret while typing at ${viewport.width}px`, async ({ page }) => {
+		await page.setViewportSize(viewport);
+		await openEditor(page);
+		for (let line = 0; line < 40; line += 1) {
+			await page.keyboard.type(`line ${line}`);
+			await page.keyboard.press('Enter');
+			if (line % 5 === 4) await expectCaretInView(page);
+		}
+		// One long paragraph, which only wraps.
+		for (let part = 0; part < 12; part += 1) {
+			await page.keyboard.type('several words that wrap on to the next row of this line ');
+			await expectCaretInView(page);
+		}
+		expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+
+		// Undo far from where the page has been scrolled to comes back to its place.
+		await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+		await page.keyboard.press('Control+z');
+		await expectCaretInView(page);
+	});
+}
+
+test.describe('on a phone', () => {
+	// The user agent makes the editor treat the keyboard as iOS's; the engine is still Chromium.
+	test.use({
+		userAgent: devices['iPhone 15'].userAgent,
+		hasTouch: true,
+		isMobile: true,
+		viewport: { width: 390, height: 760 }
+	});
+
+	/** The on-screen keyboard: it covers the page, and only the visual viewport gets shorter. */
+	const fakeKeyboard = (page: Page) =>
+		page.addInitScript(() => {
+			const viewport = Object.assign(new EventTarget(), {
+				height: window.innerHeight,
+				width: window.innerWidth,
+				offsetTop: 0,
+				offsetLeft: 0,
+				pageTop: 0,
+				pageLeft: 0,
+				scale: 1
+			});
+			Object.defineProperty(window, 'visualViewport', { value: viewport });
+			Object.assign(window, {
+				openKeyboard(height: number) {
+					viewport.height = window.innerHeight - height;
+					viewport.dispatchEvent(new Event('resize'));
+				}
+			});
+		});
+	const openKeyboard = (page: Page, height: number) =>
+		page.evaluate(
+			(height) =>
+				(window as unknown as { openKeyboard(height: number): void }).openKeyboard(height),
+			height
+		);
+
+	test('the caret stays above the keyboard and the bar over it', async ({ page }) => {
+		await fakeKeyboard(page);
+		await openEditor(page);
+		for (let line = 0; line < 14; line += 1) {
+			await page.keyboard.type(`line ${line}`);
+			await page.keyboard.press('Enter');
+		}
+		await openKeyboard(page, 380);
+		await expectCaretInView(page);
+		for (let line = 0; line < 8; line += 1) {
+			await page.keyboard.type('a few words that wrap on a phone, then a new line');
+			await expectCaretInView(page);
+			await page.keyboard.press('Enter');
+			await expectCaretInView(page);
+		}
+	});
+
+	test('Enter and joining lines follow Markdown without cancelling the key', async ({ page }) => {
+		await openEditor(page);
+		await page.evaluate(() => {
+			const cancelled: string[] = [];
+			Object.assign(window, { cancelled });
+			document.addEventListener('beforeinput', (event) => {
+				if (event.defaultPrevented) cancelled.push(event.inputType);
+			});
+		});
+		await page.keyboard.type('1. one');
+		await page.keyboard.press('Enter');
+		await page.keyboard.type('two');
+		await page.keyboard.press('Enter');
+		await page.keyboard.press('Enter');
+		await page.keyboard.type('after the *list* here');
+		expect(await text(page)).toBe('1. one\n2. two\nafter the *list* here');
+
+		// Break the line in its emphasis, then join it again.
+		for (let step = 0; step < 8; step += 1) await page.keyboard.press('ArrowLeft');
+		await page.keyboard.press('Enter');
+		expect(await text(page)).toBe('1. one\n2. two\nafter the *li\nst* here');
+		await page.keyboard.press('Backspace');
+		expect(await text(page)).toBe('1. one\n2. two\nafter the *list* here');
+		await expect(editorOf(page).locator('em')).toHaveText('list');
+
+		// Type over a selection that crosses lines.
+		await page.keyboard.press('Control+Home');
+		for (let step = 0; step < 4; step += 1) await page.keyboard.press('ArrowRight');
+		await page.keyboard.press('Shift+ArrowDown');
+		await page.keyboard.type('X');
+		expect(await text(page)).toBe('1. oXwo\nafter the *list* here');
+		await page.keyboard.press('Control+z');
+		expect(await text(page)).toBe('1. one\n2. two\nafter the *list* here');
+		expect(await editorOf(page).evaluate((editor) => editor.childNodes.length)).toBe(3);
+		expect(
+			await page.evaluate(() => (window as unknown as { cancelled: string[] }).cancelled)
+		).toEqual([]);
+	});
+});

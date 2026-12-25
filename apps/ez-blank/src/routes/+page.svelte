@@ -3241,6 +3241,11 @@
 		pointer-events: none;
 	}
 
+	/* Scrolling to the caret stops below the top bar, which covers the text on a narrow screen. */
+	:global(html) {
+		scroll-padding-top: calc(max(var(--space-3), env(safe-area-inset-top)) + 2rem + var(--space-3));
+	}
+
 	:global(body) {
 		margin: 0;
 		background-color: var(--color-bg);

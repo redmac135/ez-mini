@@ -206,12 +206,71 @@ export class LiveDocument {
 	 */
 	readonly stale = new Set<DocLine>();
 
-	/** Draws the lines a native edit left as the browser made them. */
-	redrawStale() {
+	/**
+	 * Draws the lines a native edit left as the browser made them, changing only what is drawn
+	 * differently. Returns whether any text was drawn again, which moves the browser's caret.
+	 *
+	 * Plain typing changes nothing here. That matters beyond speed: a phone's keyboard follows the
+	 * word it may correct, and dictation the phrase it may revise, by the text node they are in.
+	 */
+	redrawStale(): boolean {
 		const lines = [...this.stale];
 		this.stale.clear();
 		this.created = [];
-		for (const line of lines) if (line.leaf) this.redraw(line);
+		let redrawn = false;
+		for (const line of lines) if (line.leaf && this.refresh(line)) redrawn = true;
+		return redrawn;
+	}
+
+	/** Brings a line's element up to date in place. Returns whether its text was drawn again. */
+	private refresh(line: DocLine): boolean {
+		const { element } = line;
+		if (!element?.parentNode) {
+			this.redraw(line);
+			return true;
+		}
+		const drawn = parseLine(line);
+		for (const { name } of [...element.attributes]) {
+			if (!drawn.hasAttribute(name)) element.removeAttribute(name);
+		}
+		for (const { name, value } of drawn.attributes) {
+			if (element.getAttribute(name) !== value) element.setAttribute(name, value);
+		}
+		if (sameContent(element, drawn)) return false;
+		element.replaceChildren(...drawn.childNodes);
+		this.created.push(element);
+		return true;
+	}
+
+	/**
+	 * Undoes what the browser did to the editor's elements, for an edit the editor makes itself
+	 * after letting the browser go first. Reads the lines it touched from its mutation records.
+	 */
+	discardNativeEdit(records: MutationRecord[]) {
+		const root = this.root;
+		if (!root) return;
+		const touched = new Set<DocLine>();
+		const note = (node: Node) => {
+			const element = node instanceof Element ? node : node.parentElement;
+			const line = this.lineOf(element?.closest('.line') ?? null);
+			if (line?.leaf) touched.add(line);
+		};
+		for (const record of records) {
+			if (record.target !== root) note(record.target);
+			for (const node of record.removedNodes) note(node);
+			for (const node of record.addedNodes) {
+				const line = node instanceof Element ? this.lineOf(node) : null;
+				// A line the browser added, such as the second half of one it split.
+				if (node.parentNode === root && line?.element !== node) root.removeChild(node);
+			}
+		}
+		// From the last line up, so the line below each one is in place to insert before.
+		const ordered = [...touched].sort(
+			(left, right) => this.tree.indexOf(right) - this.tree.indexOf(left)
+		);
+		this.created = [];
+		for (const line of ordered) this.redraw(line);
+		if (root.childNodes.length !== this.tree.count) this.mount(root);
 	}
 
 	/** Draws a line again in place, as after its text or its code state changed. */
@@ -328,12 +387,26 @@ function lineHtml(line: DocLine) {
 	return renderEditorLine(toEditorLine(`line-${line.id}`, line.text, line.info));
 }
 
-function drawLine(line: DocLine): HTMLElement {
+function parseLine(line: DocLine): HTMLElement {
 	const template = document.createElement('template');
 	template.innerHTML = lineHtml(line);
-	const element = template.content.firstElementChild as HTMLElement;
+	return template.content.firstElementChild as HTMLElement;
+}
+
+function drawLine(line: DocLine): HTMLElement {
+	const element = parseLine(line);
 	lineOfElement.set(element, line);
 	return element;
+}
+
+/** Whether two elements hold the same nodes, however the browser split their text. */
+function sameContent(element: HTMLElement, drawn: HTMLElement) {
+	const copy = element.cloneNode(true);
+	copy.normalize();
+	if (copy.childNodes.length !== drawn.childNodes.length) return false;
+	return Array.from(drawn.childNodes).every((node, index) =>
+		node.isEqualNode(copy.childNodes[index]!)
+	);
 }
 
 /** Draws many lines with one HTML parse, which is far cheaper than one parse per line. */

@@ -571,6 +571,37 @@ test('on a computer the photo button sits in the top bar, with no keyboard bar',
 	await expect(page.getByRole('toolbar', { name: 'Writing tools' })).toHaveCount(0);
 });
 
+for (const viewport of [
+	{ width: 1280, height: 720 },
+	{ width: 390, height: 700 }
+]) {
+	test(`the entry follows the caret while typing at ${viewport.width}px`, async ({ page }) => {
+		await page.setViewportSize(viewport);
+		const editor = await openNewEntry(page);
+		await editor.click();
+		const spareRoom = () =>
+			page.evaluate(() => {
+				const { focusNode } = getSelection()!;
+				const line = (focusNode instanceof Element ? focusNode : focusNode!.parentElement!).closest(
+					'.line'
+				)!;
+				const scroller = document.querySelector('.entry-scroll')!;
+				return scroller.getBoundingClientRect().bottom - line.getBoundingClientRect().bottom;
+			});
+		for (let line = 0; line < 30; line += 1) {
+			await page.keyboard.type(`line ${line}`);
+			await page.keyboard.press('Enter');
+			expect(await spareRoom()).toBeGreaterThanOrEqual(0);
+		}
+		for (let part = 0; part < 8; part += 1) {
+			await page.keyboard.type('several words that wrap on to the next row of this line ');
+			expect(await spareRoom()).toBeGreaterThanOrEqual(0);
+		}
+		// Only the entry scrolls, not the timeline behind it.
+		expect(await page.evaluate(() => window.scrollY)).toBe(0);
+	});
+}
+
 test.describe('on a phone', () => {
 	test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
 

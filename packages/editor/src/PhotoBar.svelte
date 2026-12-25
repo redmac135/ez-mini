@@ -8,6 +8,7 @@
 
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { bottomBars } from './basic/caret-view';
 
 	let {
 		visible = false,
@@ -24,8 +25,17 @@
 	let touch = $state(false);
 	let keyboardInset = $state(0);
 	let input = $state<HTMLInputElement>();
+	let bar = $state<HTMLElement>();
 	/** The picker briefly takes focus from the editor; keep the bar while it is open. */
 	let picking = $state(false);
+
+	// The editor keeps its caret above the bar.
+	$effect(() => {
+		const shown = bar;
+		if (!shown) return;
+		bottomBars.add(shown);
+		return () => bottomBars.delete(shown);
+	});
 
 	onMount(() => {
 		const media = window.matchMedia(TOUCH_QUERY);
@@ -52,6 +62,7 @@
 
 {#if touch && (visible || picking)}
 	<div
+		bind:this={bar}
 		class="photo-bar"
 		role="toolbar"
 		aria-label="Writing tools"
