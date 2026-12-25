@@ -9,15 +9,30 @@ const CACHE_NAME = `blank-${version}`;
 const APP_SHELL = '/';
 const ASSETS = [...build, ...files, ...prerendered];
 const CORE_ASSETS = Array.from(new Set([APP_SHELL, ...ASSETS]));
+/** Files named after their content. One never changes, so a stored copy is never asked for again. */
+const HASHED = '/_app/immutable/';
 
 worker.addEventListener('install', (event) => {
 	event.waitUntil(
 		caches.open(CACHE_NAME).then((cache) => {
-			return Promise.allSettled(CORE_ASSETS.map((asset) => cache.add(asset)));
+			return Promise.allSettled(CORE_ASSETS.map((asset) => store(cache, asset)));
 		})
 	);
 	worker.skipWaiting();
 });
+
+/** Stores a file for this version, taking a hashed one the previous version stored already. */
+async function store(cache: Cache, asset: string) {
+	if (!asset.startsWith(HASHED)) return cache.add(asset);
+	const stored = await caches.match(asset);
+	const response = stored && isAsset(stored) ? stored : await fetch(asset);
+	if (isAsset(response)) await cache.put(asset, response);
+}
+
+/** The host answers a file it does not have (yet) with the app's page, which is not the file. */
+function isAsset(response: Response) {
+	return response.ok && !response.headers.get('content-type')?.startsWith('text/html');
+}
 
 worker.addEventListener('activate', (event) => {
 	event.waitUntil(activate());
@@ -74,20 +89,16 @@ worker.addEventListener('fetch', (event) => {
 	}
 
 	if (ASSETS.includes(url.pathname)) {
+		// Every version stores its files again, so within one version the stored file is current.
 		event.respondWith(
-			caches.match(event.request).then((cachedAsset) => {
-				const refreshedAsset = fetch(event.request)
-					.then(async (response) => {
-						if (response.ok) {
-							const cache = await caches.open(CACHE_NAME);
-							await cache.put(event.request, response.clone());
-						}
-						return response;
-					})
-					.catch(() => null);
-
-				event.waitUntil(refreshedAsset);
-				return cachedAsset ?? refreshedAsset.then((response) => response ?? Response.error());
+			caches.match(event.request).then(async (stored) => {
+				if (stored && isAsset(stored)) return stored;
+				const response = await fetch(event.request);
+				if (isAsset(response)) {
+					const copy = response.clone();
+					event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(url.pathname, copy)));
+				}
+				return response;
 			})
 		);
 	}
