@@ -69,9 +69,6 @@ test('the next start is in the chosen theme from its first paint', async ({ star
 	await app.close();
 
 	app = await start(NOTHING);
-	expect(await app.page.evaluate(() => Reflect.get(window, '__BLANK_THEME__') as string)).toBe(
-		'dark'
-	);
 	await expect(app.page.locator('body')).toHaveAttribute('data-theme', 'dark');
 	expect(await app.page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe(
 		'rgb(18, 19, 20)'

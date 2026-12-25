@@ -2004,18 +2004,13 @@
 	function handleDocumentVisibilityChange() {
 		if (!browser) return;
 		if (document.visibilityState === 'visible') {
-			refreshFromDevice();
+			void workspace?.refresh();
 			device?.requestSync(currentScope(), 300);
 		} else {
 			void workspace?.flush();
 			writeShownSnapshot();
 		}
 		publishCursor();
-	}
-
-	/** Reads what other tabs may have saved. The installed app has one window, so nothing is new. */
-	function refreshFromDevice() {
-		if (!NATIVE || loadFailed) void workspace?.refresh();
 	}
 
 	/** Saves everything this tab holds, then says whether reloading now would lose any of it. */
@@ -2049,7 +2044,7 @@
 	function handleWindowOnline() {
 		networkOnline = true;
 		void account.connectionReturned();
-		refreshFromDevice();
+		void workspace?.refresh();
 		device?.requestSync(undefined, 0);
 		liveRoom.retry();
 		if (linkState === 'offline') retryPageLink();
@@ -2059,7 +2054,7 @@
 	}
 
 	function handleWindowFocus() {
-		refreshFromDevice();
+		void workspace?.refresh();
 		device?.requestSync(currentScope(), 300);
 		publishCursor();
 	}
@@ -2069,7 +2064,7 @@
 	}
 
 	function handleWindowPageShow() {
-		refreshFromDevice();
+		void workspace?.refresh();
 	}
 
 	function handleWindowBlur() {

@@ -33,6 +33,45 @@ export const storeContract: Record<string, (store: LocalStore, scope: string) =>
 		same(await store.loadScope(`${scope}-other`), []);
 	},
 
+	async 'a second read brings only what was stored since, and says what is unsent'(store, scope) {
+		const other = `${scope}-other`;
+		await store.addLocalUpdate(scope, 'one', edit('1'), meta(scope, 'one'));
+		await store.addLocalUpdate(scope, 'two', edit('2'), meta(scope, 'two'));
+		await store.addLocalUpdate(other, 'three', edit('3'), meta(other, 'three'));
+		const after = async (key?: number) =>
+			Object.fromEntries(
+				(await store.loadScope(scope, key)).map(({ meta: { id }, updates, pending }) => [
+					id,
+					[updates.map(({ update }) => new TextDecoder().decode(update)).join(), pending]
+				])
+			);
+		const last = async () =>
+			Math.max(
+				...(await store.loadScope(scope)).flatMap((page) => page.updates.map(({ key }) => key))
+			);
+		same(await after(), { one: ['1', true], two: ['2', true] });
+		const read = await last();
+		same(await after(read), { one: ['', true], two: ['', true] });
+
+		await store.markPushed(scope, 'one', (await store.readPending(scope, 'one')).keys);
+		await store.addRemoteUpdates(scope, 'one', [edit('4')], '1');
+		same(await after(read), { one: ['4', false], two: ['', true] });
+		same((await store.getStatus(scope, 'one'))!.pending, false);
+		same((await store.getStatus(scope, 'two'))!.pending, true);
+		same((await store.getStatus(scope, 'two'))!.meta, await store.getMeta(scope, 'two'));
+		same(await store.getStatus(scope, 'none'), null);
+
+		// A page moved here is new here, however long ago it was written.
+		const moved = await last();
+		await store.addLocalUpdate(other, 'four', edit('5'), meta(other, 'four'));
+		await store.removePage(scope, 'two');
+		await store.addLocalUpdate(scope, 'one', edit('6'));
+		const later = await last();
+		same(later > moved, true);
+		await store.movePages(other, scope, ['four']);
+		same(await after(later), { one: ['', true], four: ['5', true] });
+	},
+
 	async 'a first save keeps the record it is given, and later ones move its time'(store, scope) {
 		const created = { ...meta(scope, 'page'), title: 'Título', awaitingText: false };
 		await store.addLocalUpdate(scope, 'page', edit(), created);

@@ -36,9 +36,8 @@ fn write(app: &AppHandle, key: &str, value: &impl Serialize) {
 
 pub fn open(app: &App) -> tauri::Result<()> {
     let theme: Theme = read(app.handle(), "theme").unwrap_or(Theme::Light);
-    let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::default())
-        .use_https_scheme(true)
-        .initialization_script(format!("window.__BLANK_THEME__ = '{theme}';"));
+    let window =
+        WebviewWindowBuilder::new(app, LABEL, WebviewUrl::default()).use_https_scheme(true);
     #[cfg(desktop)]
     let window = desktop::place(app, window, theme);
     window.build()?;

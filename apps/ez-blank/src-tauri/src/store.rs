@@ -58,6 +58,7 @@ pub struct Patch {
 pub enum Operation {
     LoadScope {
         scope: String,
+        after_key: Option<i64>,
     },
     LoadPage {
         scope: String,
@@ -67,6 +68,10 @@ pub enum Operation {
         scope: String,
     },
     GetMeta {
+        scope: String,
+        id: String,
+    },
+    GetStatus {
         scope: String,
         id: String,
     },
@@ -200,16 +205,29 @@ fn only(value: Value) -> Answer {
 
 fn perform(db: &Transaction, operation: Operation, blobs: &[&[u8]]) -> rusqlite::Result<Answer> {
     match operation {
-        Operation::LoadScope { scope } => load_scope(db, &scope),
+        Operation::LoadScope { scope, after_key } => load_scope(db, &scope, after_key.unwrap_or(0)),
         Operation::LoadPage { scope, id } => {
             let Some(meta) = read_meta(db, &scope, &id)? else {
                 return Ok(only(Value::Null));
             };
             let (updates, bytes) = page_updates(db, &scope, &id, false)?;
-            Ok((json!({ "meta": meta, "updates": updates }), bytes))
+            let pending = updates
+                .iter()
+                .any(|update| update["pending"] == json!(true));
+            Ok((
+                json!({ "meta": meta, "updates": updates, "pending": pending }),
+                bytes,
+            ))
         }
         Operation::ListPages { scope } => Ok(only(Value::Array(list_metas(db, &scope)?))),
         Operation::GetMeta { scope, id } => Ok(only(json!(read_meta(db, &scope, &id)?))),
+        Operation::GetStatus { scope, id } => {
+            let Some(meta) = read_meta(db, &scope, &id)? else {
+                return Ok(only(Value::Null));
+            };
+            let pending = pending_page_ids(db, &scope)?.contains(&id);
+            Ok(only(json!({ "meta": meta, "pending": pending })))
+        }
         Operation::AddLocalUpdate {
             scope,
             id,
@@ -302,15 +320,7 @@ fn perform(db: &Transaction, operation: Operation, blobs: &[&[u8]]) -> rusqlite:
             }
             Ok(only(Value::Null))
         }
-        Operation::PendingPageIds { scope } => {
-            let ids = db
-                .prepare_cached(
-                    "SELECT DISTINCT page_id FROM updates WHERE scope = ?1 AND pending = 1",
-                )?
-                .query_map([&scope], |row| row.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok(only(json!(ids)))
-        }
+        Operation::PendingPageIds { scope } => Ok(only(json!(pending_page_ids(db, &scope)?))),
         Operation::ReadPending { scope, id } => {
             let (updates, bytes) = page_updates(db, &scope, &id, true)?;
             let keys: Vec<&Value> = updates.iter().map(|update| &update["key"]).collect();
@@ -371,10 +381,15 @@ fn perform(db: &Transaction, operation: Operation, blobs: &[&[u8]]) -> rusqlite:
                     [&from, &id],
                 )?;
                 write_meta(db, &to, &id, &meta)?;
+                // Stored again rather than changed: whoever read the other account up to some key
+                // finds them after it.
                 db.execute(
-                    "UPDATE updates SET scope = ?1, pending = 1 WHERE scope = ?2 AND page_id = ?3",
+                    "INSERT INTO updates (scope, page_id, pending, bytes)
+                     SELECT ?1, page_id, 1, bytes FROM updates
+                     WHERE scope = ?2 AND page_id = ?3 ORDER BY key",
                     [&to, &from, &id],
                 )?;
+                delete_updates(db, &from, &id)?;
             }
             Ok(only(Value::Null))
         }
@@ -402,22 +417,31 @@ fn perform(db: &Transaction, operation: Operation, blobs: &[&[u8]]) -> rusqlite:
     }
 }
 
-/// Every page of an account with its updates, read in one pass over each table.
-fn load_scope(db: &Connection, scope: &str) -> rusqlite::Result<Answer> {
+/// The pages with edits the server does not have.
+fn pending_page_ids(db: &Connection, scope: &str) -> rusqlite::Result<Vec<String>> {
+    db.prepare_cached("SELECT DISTINCT page_id FROM updates WHERE scope = ?1 AND pending = 1")?
+        .query_map([scope], |row| row.get(0))?
+        .collect()
+}
+
+/// Every page of an account with its updates stored after `after_key`, in one pass over each table.
+fn load_scope(db: &Connection, scope: &str, after_key: i64) -> rusqlite::Result<Answer> {
+    let unsent = pending_page_ids(db, scope)?;
     let mut pages: Vec<Value> = Vec::new();
     let mut position = std::collections::HashMap::new();
     for meta in list_metas(db, scope)? {
-        position.insert(
-            meta["id"].as_str().unwrap_or_default().to_string(),
-            pages.len(),
-        );
-        pages.push(json!({ "meta": meta, "updates": [] }));
+        let id = meta["id"].as_str().unwrap_or_default().to_string();
+        let pending = unsent.contains(&id);
+        position.insert(id, pages.len());
+        pages.push(json!({ "meta": meta, "updates": [], "pending": pending }));
     }
     let mut bytes = Vec::new();
+    // The + keeps SQLite on the table itself, which it can enter right after `after_key`.
     let mut query = db.prepare_cached(
-        "SELECT page_id, key, pending, bytes FROM updates WHERE scope = ?1 ORDER BY key",
+        "SELECT page_id, key, pending, bytes FROM updates
+         WHERE key > ?1 AND +scope = ?2 ORDER BY key",
     )?;
-    let mut rows = query.query([scope])?;
+    let mut rows = query.query(params![after_key, scope])?;
     while let Some(row) = rows.next()? {
         let page_id: String = row.get(0)?;
         let Some(&index) = position.get(&page_id) else {
@@ -676,12 +700,14 @@ mod tests {
             json!({ "op": "movePages", "from": "a", "to": "c", "ids": ["1"] }),
             &[],
         );
+        let moved = json!({ "op": "loadPage", "scope": "c", "id": "1" });
+        let page = run(&mut store, moved.clone(), &[]).0;
+        let keys = [0, 1].map(|at| page["updates"][at]["key"].clone());
         let merge = json!({
             "op": "replaceUpdates", "scope": "c", "id": "1",
             "merged": [{ "keys": keys, "pending": true }]
         });
         assert_eq!(run(&mut store, merge, &[b"ab"]).0, true);
-        let moved = json!({ "op": "loadPage", "scope": "c", "id": "1" });
         assert_eq!(run(&mut store, moved, &[]).1, [b"ab"]);
         assert_eq!(run(&mut store, load, &[]).0, Value::Null);
     }

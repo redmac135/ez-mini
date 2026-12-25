@@ -20,6 +20,7 @@ interface UpdateRow {
 interface PageRow {
 	meta: PageMeta;
 	updates: UpdateRow[];
+	pending: boolean;
 }
 
 /**
@@ -39,9 +40,10 @@ export function createNativeStore(
 	const ask = async <T>(operation: unknown, blobs?: readonly Uint8Array[]) =>
 		(await run<T>(operation, blobs)).head;
 
-	const page = ({ meta, updates }: PageRow, blobs: Uint8Array[]): StoredPage => ({
+	const page = ({ meta, updates, pending }: PageRow, blobs: Uint8Array[]): StoredPage => ({
 		meta,
-		updates: updates.map(({ key, pending, blob }) => ({ key, pending, update: blobs[blob]! }))
+		updates: updates.map(({ key, pending, blob }) => ({ key, pending, update: blobs[blob]! })),
+		pending
 	});
 
 	async function loadPage(scope: string, id: string) {
@@ -51,13 +53,14 @@ export function createNativeStore(
 
 	return {
 		durable: true,
-		async loadScope(scope) {
-			const { head, blobs } = await run<PageRow[]>({ op: 'loadScope', scope });
+		async loadScope(scope, afterKey) {
+			const { head, blobs } = await run<PageRow[]>({ op: 'loadScope', scope, afterKey });
 			return head.map((row) => page(row, blobs));
 		},
 		loadPage,
 		listPages: (scope) => ask({ op: 'listPages', scope }),
 		getMeta: (scope, id) => ask({ op: 'getMeta', scope, id }),
+		getStatus: (scope, id) => ask({ op: 'getStatus', scope, id }),
 		addLocalUpdate: (scope, id, update, create) =>
 			ask({ op: 'addLocalUpdate', scope, id, now: new Date().toISOString(), create }, [update]),
 		addRemoteUpdates: (scope, id, updates, headSeq, { afterSeq, patch } = {}) =>

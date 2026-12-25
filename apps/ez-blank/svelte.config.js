@@ -5,7 +5,6 @@ const native = process.env.VITE_BLANK_NATIVE === '1';
 /** @type {import('@sveltejs/kit').Config} */
 const config = {
 	kit: {
-		files: { appTemplate: native ? 'src/app.native.html' : 'src/app.html' },
 		serviceWorker: { register: !native },
 		// The root shell can be served at any public or unlisted page URL.
 		paths: { relative: false },
