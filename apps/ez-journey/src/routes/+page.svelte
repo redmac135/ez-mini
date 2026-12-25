@@ -72,8 +72,7 @@
 		type StoredJourneyEntry
 	} from '../lib/journey';
 	import { JourneyStorage, type EntryCursor, type EntryPage } from '../lib/journey/storage';
-	import { photoMoments } from '../lib/journey/entry-details';
-	import { chosenTime, entryMoments } from '../lib/journey/entry-time';
+	import { chosenTime, entryMoments, startingTime } from '../lib/journey/entry-time';
 	import { seedJourneyDemoData } from '../lib/journey/demo-data';
 	import { syncJourneyEntries } from '../lib/journey/sync';
 	import {
@@ -158,8 +157,15 @@
 	let entryEditorState = $state<EditorState>(EMPTY_STATE);
 	let entryEditorClosing = $state(false);
 	let entryDay = $state(journeyDateKey(new Date()));
-	/** `HH:MM` chosen for the entry, or null when it only has the time it is written. */
-	let entryTime = $state<string | null>(null);
+	/** When the entry screen opened. */
+	let entryStarted = $state(new Date());
+	/** Undefined until the time is changed; null once it is taken off. */
+	let pickedTime = $state<string | null | undefined>(undefined);
+	/** The entry's `HH:MM`, or null when it has none. A new one starts with now. */
+	let entryTime = $derived.by(() => {
+		if (pickedTime !== undefined) return pickedTime;
+		return entryBeingEdited ? chosenTime(entryBeingEdited) : startingTime(entryDay, entryStarted);
+	});
 	let entryPlace = $state<EntryPlace | null>(null);
 	let entryPlaceAuto = $state(false);
 	/** Photo ids added on the entry screen, so any left out of the saved text can be binned. */
@@ -398,7 +404,8 @@
 		entryEditorClosing = false;
 		entrySaveError = '';
 		entryDay = day > todayKey ? todayKey : day;
-		entryTime = null;
+		entryStarted = new Date();
+		pickedTime = undefined;
 		entryPlace = null;
 		entryPlaceAuto = false;
 		screenPhotos = [];
@@ -470,7 +477,9 @@
 				id: crypto.randomUUID(),
 				userId: accountState.user?.userId ?? 'anonymous',
 				text: photoMarkdown(photo.id, details.caption),
-				...photoMoments(details.createdAt, details.timeSet, current),
+				createdAt: details.createdAt.toISOString(),
+				writtenAt: current.toISOString(),
+				updatedAt: current.toISOString(),
 				deletedAt: null,
 				place: place?.name ?? null,
 				placeId: place?.placeId ?? null,
@@ -524,7 +533,7 @@
 		entryEditorClosing = false;
 		entrySaveError = '';
 		entryDay = journeyEntryDateKey(entry.createdAt);
-		entryTime = chosenTime(entry);
+		pickedTime = undefined;
 		entryPlace = entry.place ? { name: entry.place, placeId: entry.placeId ?? null } : null;
 		entryPlaceAuto = false;
 		entryPlaceTouched = false;
@@ -613,7 +622,7 @@
 					id: crypto.randomUUID(),
 					userId,
 					text,
-					...entryMoments(entryDay, entryTime, current),
+					...entryMoments(entryDay, entryTime, current, null, entryStarted),
 					updatedAt: current.toISOString(),
 					deletedAt: null,
 					place: place?.name ?? null,
@@ -1259,7 +1268,7 @@
 			onRequestClose={requestCloseEntry}
 			onChange={(state) => (entryEditorState = state)}
 			onDayChange={(day) => (entryDay = day)}
-			onTimeChange={(time) => (entryTime = time)}
+			onTimeChange={(time) => (pickedTime = time)}
 			onPlaceChange={changeEntryPlace}
 			onPhotosAdded={(ids) => (screenPhotos = [...screenPhotos, ...ids])}
 			onPhotoError={showStatusNotice}

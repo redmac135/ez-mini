@@ -5,13 +5,14 @@
 	import JourneyDayChip from './JourneyDayChip.svelte';
 	import JourneyPlaceChip from './JourneyPlaceChip.svelte';
 	import JourneyTimeChip from './JourneyTimeChip.svelte';
-	import { atTime, timeOfDay, timeOnDay } from './journey/entry-time';
+	import { pickedMoment, startingTime, timeOfDay, timeOnDay } from './journey/entry-time';
 	import { journeyDateKey } from './journey/navigation';
 	import type { EntryPlace, FindMyCity, Position } from './journey/places';
 
 	/**
 	 * A photo with a caption, saved as its own entry. It goes on the day and time the camera
-	 * recorded; the place starts as where you are, and the x takes it off.
+	 * recorded, or now when it recorded none; the place starts as where you are. An x takes the
+	 * time or the place off.
 	 */
 	let {
 		file,
@@ -56,6 +57,7 @@
 	/** Undefined until the time is changed; null once it is taken off. */
 	let pickedTime = $state<string | null | undefined>(undefined);
 	let captionInput = $state<HTMLInputElement>();
+	const started = new Date();
 
 	onMount(() => {
 		preview = URL.createObjectURL(file);
@@ -79,8 +81,10 @@
 	});
 
 	const day = $derived(pickedDay ?? (takenAt ? journeyDateKey(takenAt) : today));
-	const photoTime = $derived(takenAt ? timeOfDay(takenAt) : null);
-	const time = $derived(pickedTime === undefined ? photoTime : pickedTime);
+	const time = $derived.by(() => {
+		if (pickedTime !== undefined) return pickedTime;
+		return takenAt ? timeOfDay(takenAt) : startingTime(day, started);
+	});
 	const fromPhoto = $derived.by(() => {
 		const parts = [pickedDay === null && 'day', pickedTime === undefined && 'time'].filter(Boolean);
 		if (!takenAt || parts.length === 0) return '';
@@ -90,9 +94,7 @@
 	});
 
 	function when() {
-		if (time === null) return timeOnDay(day, new Date());
-		// The photo's own time keeps its seconds, so photos from the same minute stay in order.
-		return takenAt && time === photoTime ? timeOnDay(day, takenAt) : atTime(day, time);
+		return time === null ? timeOnDay(day, new Date()) : pickedMoment(day, time, takenAt ?? started);
 	}
 </script>
 

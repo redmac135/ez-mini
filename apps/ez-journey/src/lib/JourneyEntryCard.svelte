@@ -21,11 +21,12 @@
 	let source: HTMLButtonElement;
 	let createdAt = $derived(new Date(entry.createdAt));
 	let writtenAt = $derived(entry.writtenAt ? new Date(entry.writtenAt) : null);
-	/** Its time, unless that is only when it was written on some other day; then the day it was. */
+	/** Empty when it has no time: it was taken off, or it is for a day it wasn't written on. */
+	let time = $derived(entry.timeSet || !writtenAt ? timeFormat.format(createdAt) : '');
 	let meta = $derived(
 		[
-			entry.timeSet || !writtenAt ? timeFormat.format(createdAt) : '',
-			writtenAt && !(entry.timeSet && journeyDateKey(writtenAt) === journeyDateKey(createdAt))
+			time,
+			writtenAt && journeyDateKey(writtenAt) !== journeyDateKey(createdAt)
 				? `written ${writtenFormat.format(writtenAt)}`
 				: '',
 			entry.place ?? ''
@@ -53,10 +54,10 @@
 	type="button"
 	class="entry-card"
 	data-entry-id={entry.id}
-	aria-label={`Open journal entry from ${timeFormat.format(createdAt)}`}
+	aria-label={time ? `Open journal entry from ${time}` : 'Open journal entry'}
 	onclick={() => onOpen(entry, source)}
 >
-	<time class="entry-time" datetime={entry.createdAt}>{meta}</time>
+	{#if meta}<time class="entry-time" datetime={entry.createdAt}>{meta}</time>{/if}
 	{#each blocks as block, index (index)}
 		{#if block.type === 'text'}
 			<span class="entry-text">{block.text}</span>
