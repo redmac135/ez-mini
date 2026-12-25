@@ -22,5 +22,22 @@
 			}
 		</script>
 		<div style="display: contents">%sveltekit.body%</div>
+		<script>
+			// Shows the start of the page this browser showed last (snapshot.ts) in the first paint,
+			// before the app's code has run. The editor then takes its place, in the same place.
+			try {
+				const account = JSON.parse(localStorage.getItem('blank-last-auth-session'))?.userId;
+				const key = 'blank:last-page:' + (account ?? 'anonymous');
+				const page = location.pathname === '/' && JSON.parse(localStorage.getItem(key));
+				for (const text of page ? page.content.slice(0, 8000).split('\n', 80) : []) {
+					const line = document.createElement('div');
+					line.textContent = text;
+					if (/^#{1,6}\s/.test(text)) line.style.fontWeight = 'bold';
+					document.getElementById('last-page').append(line);
+				}
+			} catch {
+				// The text shows once the app has started.
+			}
+		</script>
 	</body>
 </html>
