@@ -630,9 +630,9 @@ test.describe('on a phone', () => {
 		const spareRoom = () =>
 			page.evaluate(() => {
 				const { focusNode } = getSelection()!;
-				const line = (
-					focusNode instanceof Element ? focusNode : focusNode!.parentElement!
-				).closest('.line')!;
+				const line = (focusNode instanceof Element ? focusNode : focusNode!.parentElement!).closest(
+					'.line'
+				)!;
 				return window.visualViewport!.height - line.getBoundingClientRect().bottom;
 			});
 		for (let line = 0; line < 14; line += 1) {
