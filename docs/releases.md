@@ -16,7 +16,8 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 | Database migration | `20261227000000_journey_entry_time_set`                   |
 | Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1, ez-distance 1 |
 
-- blank and journey: typing works as it does in any other app. The browser types and the editor follows, so a phone's autocorrect and dictation are no longer overwritten or repeated, a new line starts with a capital, and the page scrolls to keep the line you are writing in view ([#184](https://github.com/redmac135/ez-mini/pull/184)).
+- blank and journey: autocorrect, automatic capitals and dictation keep what the device writes. In Edge on an iPhone the editor put the old text back, and dictation could repeat or lose its phrase. A new line after Enter starts with a capital on an iPhone, and undo from a phone's gesture or the browser's menu uses the editor's own history ([#184](https://github.com/redmac135/ez-mini/pull/184)).
+- blank and journey: the page follows the caret while you type, press Enter, paste or undo, also above a phone's keyboard ([#184](https://github.com/redmac135/ez-mini/pull/184)).
 - blank and journey: a rendered view for reading, beside the source view. The book and pencil button at the top right switches between them, and so does Ctrl+E or Cmd+E. It hides the Markdown marks and draws headings, quotes, code, links, photos, tables and dividers ([#187](https://github.com/redmac135/ez-mini/pull/187)).
 - blank and journey: a line that starts with `> ` is a quote. Its `>` goes grey, and Enter starts the next line with one; Enter on an empty quote line leaves the quote ([#186](https://github.com/redmac135/ez-mini/pull/186)).
 - blank and journey: Enter after a row like `| a | b |` starts a table, and Tab, Shift+Tab and Enter move through it and keep its columns lined up ([#192](https://github.com/redmac135/ez-mini/pull/192)).
