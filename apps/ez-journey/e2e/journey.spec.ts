@@ -1,11 +1,12 @@
 import { expect, test, type Page } from 'playwright/test';
-import { expectReadableText } from '../../../e2e-contrast';
+import { expectReadableText, findLowContrastText } from '../../../e2e-contrast';
 
 test.use({ baseURL: 'http://127.0.0.1:1353' });
 
 // Intent: journey has one way to add something, the Add button, with Entry and Photo. Entries are
-// written on a full screen with its own scroller; only the timeline page scrolls as a whole; the
-// calendar only moves the timeline.
+// written on a full screen with its own scroller. The timeline and Photos are pages the drawer
+// switches between; each scrolls as a whole under a top bar that stays, with the date stuck to it;
+// the calendar only moves the page that is open.
 
 /**
  * The page is prerendered, so the Add button shows before the app has started. Wait for the app
@@ -21,6 +22,33 @@ async function waitForJourney(page: Page) {
 			)
 		)
 		.toBe(true);
+}
+
+/** Writes signed-out entries straight into the app's store; reload to see them. */
+async function putEntries(page: Page, entries: { id: string; text: string; createdAt: string }[]) {
+	await page.evaluate(async (entries) => {
+		const db = await new Promise<IDBDatabase>((resolve, reject) => {
+			const request = indexedDB.open('journey', 3);
+			request.onsuccess = () => resolve(request.result);
+			request.onerror = () => reject(request.error);
+		});
+		const tx = db.transaction('entries', 'readwrite');
+		for (const entry of entries) {
+			tx.objectStore('entries').put({
+				...entry,
+				userId: 'anonymous',
+				updatedAt: entry.createdAt,
+				deletedAt: null,
+				lastSyncedAt: null,
+				lastRemoteChangeAt: null
+			});
+		}
+		await new Promise<void>((resolve, reject) => {
+			tx.oncomplete = () => resolve();
+			tx.onerror = () => reject(tx.error);
+		});
+		db.close();
+	}, entries);
 }
 
 async function startWithAnonymousEntry(page: import('playwright/test').Page) {
@@ -58,29 +86,13 @@ async function startWithAnonymousEntry(page: import('playwright/test').Page) {
 
 	await page.goto('/');
 	await waitForJourney(page);
-	await page.evaluate(async () => {
-		const db = await new Promise<IDBDatabase>((resolve, reject) => {
-			const request = indexedDB.open('journey', 3);
-			request.onsuccess = () => resolve(request.result);
-			request.onerror = () => reject(request.error);
-		});
-		const tx = db.transaction('entries', 'readwrite');
-		tx.objectStore('entries').put({
+	await putEntries(page, [
+		{
 			id: 'offline-before-login',
-			userId: 'anonymous',
 			text: 'Saved before signing in',
-			createdAt: '2026-10-14T12:00:00.000Z',
-			updatedAt: '2026-10-14T12:00:00.000Z',
-			deletedAt: null,
-			lastSyncedAt: null,
-			lastRemoteChangeAt: null
-		});
-		await new Promise<void>((resolve, reject) => {
-			tx.oncomplete = () => resolve();
-			tx.onerror = () => reject(tx.error);
-		});
-		db.close();
-	});
+			createdAt: '2026-10-14T12:00:00.000Z'
+		}
+	]);
 	authenticated = true;
 	await page.reload();
 	await waitForJourney(page);
@@ -102,6 +114,12 @@ async function openNewEntry(page: Page) {
 	return screen.getByRole('textbox', { name: 'Markdown editor' });
 }
 
+async function openSettings(page: Page) {
+	await page.getByRole('button', { name: 'Open app menu' }).click();
+	await page.getByRole('menuitem', { name: 'Settings' }).click();
+	await expect(page.getByRole('dialog', { name: 'Settings' })).toBeVisible();
+}
+
 async function writeEntry(page: Page, text: string) {
 	const editor = await openNewEntry(page);
 	await editor.click();
@@ -121,7 +139,8 @@ async function localDateAtOffset(page: import('playwright/test').Page, offset: n
 test('Add offers Entry and Photo, and Entry opens the writer for today', async ({ page }) => {
 	await page.getByRole('button', { name: 'Add', exact: true }).click();
 	const menu = page.getByRole('menu', { name: 'Add' });
-	await expect(menu.getByRole('menuitem')).toHaveText(['Entry', 'Photo']);
+	// Entry is used most, so it is the one next to the button.
+	await expect(menu.getByRole('menuitem')).toHaveText(['Photo', 'Entry']);
 	await page.getByRole('menuitem', { name: 'Entry' }).click();
 	const editor = page.locator('.entry-editor').getByRole('textbox', { name: 'Markdown editor' });
 	await expect(editor).toBeFocused();
@@ -181,7 +200,7 @@ test('a typed place can be picked, removed and saved', async ({ page }) => {
 		'Harbourfront'
 	);
 
-	// The place is now a recent one, offered first next time.
+	// The place is now one you use, offered next time and found by typing.
 	await openNewEntry(page);
 	await page.getByRole('button', { name: 'Place', exact: true }).click();
 	await expect(
@@ -210,24 +229,25 @@ const PNG = Buffer.from(
 
 type PromptWindow = Window & {
 	answerPrompt: (allow: boolean) => void;
-	nextRequests: Array<'position' | 'timeout' | 'wait'>;
+	nextRequests: Array<'position' | 'unavailable' | 'wait'>;
 	givePosition: () => void;
 };
 
 /**
  * A browser whose location prompt stays open until the test answers it. Once allowed, each request
- * takes the next of `requests`: a position, the browser's timeout, or a wait until the test gives
- * the position.
+ * takes the next of `requests`: a position, no position, or a wait until the test gives it.
  */
 async function holdLocationPrompt(page: Page, requests: PromptWindow['nextRequests'] = []) {
 	await page.addInitScript((planned) => {
 		const view = window as unknown as PromptWindow;
-		let permission: PermissionState = 'prompt';
+		const permission = new EventTarget() as PermissionStatus & { state: PermissionState };
+		Object.assign(permission, { state: 'prompt', onchange: null });
 		let atPrompt: Array<() => void> = [];
 		let waiting: Array<() => void> = [];
 		view.nextRequests = planned;
 		view.answerPrompt = (allow) => {
-			permission = allow ? 'granted' : 'denied';
+			Object.assign(permission, { state: allow ? 'granted' : 'denied' });
+			permission.onchange?.(new Event('change'));
 			const requests = atPrompt;
 			atPrompt = [];
 			for (const request of requests) request();
@@ -238,21 +258,21 @@ async function holdLocationPrompt(page: Page, requests: PromptWindow['nextReques
 		};
 		Object.defineProperty(navigator, 'permissions', {
 			configurable: true,
-			value: { query: async () => ({ state: permission }) }
+			value: { query: async () => permission }
 		});
 		Object.defineProperty(navigator, 'geolocation', {
 			configurable: true,
 			value: {
 				getCurrentPosition(success: (value: unknown) => void, failure: (error: unknown) => void) {
 					const answer = () => {
-						if (permission === 'denied') return failure({ code: 1, message: 'denied' });
+						if (permission.state === 'denied') return failure({ code: 1, message: 'denied' });
 						const give = () => success({ coords: { latitude: 43.6475, longitude: -79.4135 } });
 						const next = view.nextRequests.shift() ?? 'position';
-						if (next === 'timeout') failure({ code: 3, message: 'timeout' });
+						if (next === 'unavailable') failure({ code: 2, message: 'unavailable' });
 						else if (next === 'wait') waiting.push(give);
 						else give();
 					};
-					if (permission === 'prompt') atPrompt.push(answer);
+					if (permission.state === 'prompt') atPrompt.push(answer);
 					else setTimeout(answer, 0);
 				}
 			}
@@ -281,8 +301,8 @@ test('allowing location with the entry already open fills in the city', async ({
 	await expect(page.getByRole('button', { name: /open journal entry/i })).toContainText('Toronto');
 });
 
-test('a first location request that times out is made again', async ({ page }) => {
-	await holdLocationPrompt(page, ['timeout', 'position']);
+test('a first location request that fails is made again', async ({ page }) => {
+	await holdLocationPrompt(page, ['unavailable', 'position']);
 	await openNewEntry(page);
 	await answerPrompt(page, true);
 	await expect(
@@ -302,29 +322,214 @@ test('a late location never replaces a place you picked or removed', async ({ pa
 	await expect(picked).toBeVisible();
 	await page.getByRole('button', { name: 'Remove place' }).click();
 	await givePosition(page);
-	// The picker offers the city once it is known, so by then the answer has been handled.
+	// The picker names the city once it is known, so by then the answer has been handled.
 	await page.getByRole('button', { name: 'Place', exact: true }).click();
-	await expect(picker.getByRole('button', { name: /^Toronto/ })).toBeVisible();
+	await expect(picker.getByRole('button', { name: /Use my location\s+Toronto/ })).toBeVisible();
 	await picker.getByRole('button', { name: 'Close' }).click();
 	await expect(page.getByRole('button', { name: 'Place', exact: true })).toBeVisible();
 });
 
-test('when location is refused the entry says so, and can try again', async ({ page }) => {
+test('one failure turns the automatic location off until the switch turns it on', async ({
+	page
+}) => {
 	await holdLocationPrompt(page);
 	await openNewEntry(page);
+	await expect(page.getByRole('button', { name: 'Finding you…' })).toBeVisible();
 	await answerPrompt(page, false);
-	const screen = page.locator('.entry-editor');
-	await expect(screen.getByRole('status')).toHaveText('Your location is off for this browser.');
+	const chip = page.getByRole('button', { name: 'Place', exact: true });
+	await expect(chip).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Automatic location off' })).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Failed to get location.' })).toHaveCount(0);
+
+	// Also after a reload, a new entry doesn't look again: here the prompt is open once more, so
+	// looking would show.
+	await page.reload();
+	await waitForJourney(page);
+	await openNewEntry(page);
+	await page.waitForTimeout(700);
+	await expect(chip).toBeVisible();
+	await page.getByRole('button', { name: 'Close new entry' }).click();
+	await expect(page.locator('.entry-editor')).toHaveCount(0);
+
+	const setting = page.getByRole('switch', { name: 'Automatically set location' });
+	await openSettings(page);
+	await expect(setting).not.toBeChecked();
+	await setting.check();
+	await page.getByRole('button', { name: 'Done' }).click();
+	await openNewEntry(page);
 	await answerPrompt(page, true);
-	await screen.getByRole('button', { name: 'Try again' }).click();
-	await expect(
-		page.getByRole('button', { name: /^Place: Toronto, where you are now/ })
-	).toBeVisible();
-	await expect(screen.getByRole('status')).toHaveCount(0);
+	await expect(page.getByRole('button', { name: /^Place: Toronto/ })).toBeVisible();
+});
+
+test('Use my location says when it fails, and picks the city when it works', async ({ page }) => {
+	await page.evaluate(() => localStorage.setItem('ez-journey-auto-location', 'off'));
+	await holdLocationPrompt(page);
+	await openNewEntry(page);
+	await page.getByRole('button', { name: 'Place', exact: true }).click();
+	const picker = page.getByRole('dialog', { name: 'Where was this?' });
+	const mine = picker.getByRole('button', { name: 'Use my location' });
+	await mine.click();
+	await expect(picker.getByRole('button', { name: 'Finding you…' })).toBeVisible();
+	await answerPrompt(page, false);
+	await expect(page.getByRole('button', { name: 'Failed to get location.' })).toBeVisible();
+	await expect(mine).toBeVisible();
+
+	await answerPrompt(page, true);
+	await mine.click();
+	await expect(picker).toHaveCount(0);
+	await expect(page.getByRole('button', { name: /^Place: Toronto/ })).toBeVisible();
+
+	// It works, and still leaves the automatic location off.
+	expect(await page.evaluate(() => localStorage.getItem('ez-journey-auto-location'))).toBe('off');
+});
+
+test('signed out, the picker finds cities on the device and more from the API', async ({
+	page
+}) => {
+	const town = { label: 'Mississauga, Canada', lat: 43.58, lon: -79.65, zone: 'America/Toronto' };
+	await page.route('**/places/cities?**', (route) => {
+		const query = new URL(route.request().url()).searchParams.get('q') ?? '';
+		return query.startsWith('Missi') ? route.fulfill({ json: { places: [town] } }) : route.abort();
+	});
+	await openNewEntry(page);
+	await page.getByRole('button', { name: 'Place', exact: true }).click();
+	const picker = page.getByRole('dialog', { name: 'Where was this?' });
+	await expect(picker).toContainText('Sign in for more specific locations.');
+	const search = picker.getByRole('textbox', { name: 'Search places' });
+	await search.fill('Lisb');
+	await expect(picker.getByRole('button', { name: /^Lisbon\s+Portugal$/ })).toBeVisible();
+	await search.fill('Missi');
+	await picker.getByRole('button', { name: /^Mississauga\s+Canada$/ }).click();
+	await expect(page.getByRole('button', { name: /^Place: Mississauga/ })).toBeVisible();
+});
+
+test.describe('near you first', () => {
+	test.use({ timezoneId: 'America/Toronto' });
+
+	/** Types in the place search, with only the device's own cities to answer. */
+	async function searchPlace(page: Page, text: string) {
+		await page.route('**/places/cities?**', (route) => route.abort());
+		await openNewEntry(page);
+		await page.getByRole('button', { name: /^Place/ }).click();
+		const picker = page.getByRole('dialog', { name: 'Where was this?' });
+		await picker.getByRole('textbox', { name: 'Search places' }).fill(text);
+		return picker.getByRole('button', { name: /^London\s/ });
+	}
+
+	test('without a position, London is the one in your country', async ({ page }) => {
+		const found = await searchPlace(page, 'London');
+		await expect(found.first()).toHaveText(/^\s*London\s+Canada\s*$/);
+		await expect(found.nth(1)).toHaveText(/^\s*London\s+UK\s*$/);
+		await page.keyboard.press('Enter');
+		await expect(page.getByRole('button', { name: /^Place: London/ })).toBeVisible();
+	});
+
+	test('typing the country finds the far one', async ({ page }) => {
+		const found = await searchPlace(page, 'London, UK');
+		await expect(found).toHaveCount(1);
+		await expect(found).toHaveText(/^\s*London\s+UK\s*$/);
+	});
+
+	test('your position counts for more than your time zone', async ({ page, context }) => {
+		await context.grantPermissions(['geolocation']);
+		await context.setGeolocation({ latitude: 51.5074, longitude: -0.1278 });
+		await openNewEntry(page);
+		await page.getByRole('button', { name: /^Place: London, where you are now/ }).click();
+		const picker = page.getByRole('dialog', { name: 'Where was this?' });
+		await picker.getByRole('textbox', { name: 'Search places' }).fill('London');
+		await expect(picker.getByRole('button', { name: /^London\s/ }).first()).toHaveText(
+			/^\s*London\s+UK\s*$/
+		);
+	});
+});
+
+/** Opens the place picker signed in, where Google's places join the cities. */
+async function openPickerSignedIn(page: Page) {
+	const user = {
+		sessionId: 'session-a',
+		userId: 'user-a',
+		email: 'journey@example.com',
+		username: 'journey-user',
+		createdAt: 1,
+		lastUsedAt: 1,
+		active: true
+	};
+	const answers: Record<string, unknown> = {
+		'/auth/session': { activeSession: user, sessions: [user] },
+		'/journey/entries': { entries: [], nextCursor: null },
+		'/places/cities': { places: [{ label: 'Toronto, Canada', lat: 43.7, lon: -79.4, zone: null }] },
+		'/places/autocomplete': {
+			suggestions: [
+				{ placeId: 'city', name: 'Toronto', detail: 'ON, Canada' },
+				{ placeId: 'zoo', name: 'Toronto Zoo', detail: 'Meadowvale Road, Toronto, ON, Canada' }
+			]
+		}
+	};
+	await page.route('**/v1/**', (route) => {
+		const { pathname } = new URL(route.request().url());
+		const path = Object.keys(answers).find((end) => pathname.endsWith(end));
+		return route.fulfill({ json: path ? answers[path] : {} });
+	});
+	await page.evaluate(() => localStorage.setItem('ez-journey-auto-location', 'off'));
+	await page.reload();
+	await waitForJourney(page);
+	await openNewEntry(page);
+	const picker = page.getByRole('dialog', { name: 'Where was this?' });
+	const search = picker.getByRole('textbox', { name: 'Search places' });
+	// The picker reads whether you are signed in as it opens, so open it until the account is there.
+	await expect(async () => {
+		if (await picker.isVisible()) await picker.getByRole('button', { name: 'Close' }).click();
+		await page.getByRole('button', { name: 'Place', exact: true }).click();
+		await expect(search).toHaveAttribute('placeholder', 'Search places', { timeout: 500 });
+	}).toPass();
+	return { picker, search };
+}
+
+for (const scheme of ['light', 'dark'] as const) {
+	test(`Google's results name their source, readably and with no link, in ${scheme} mode`, async ({
+		page
+	}) => {
+		await page.evaluate((scheme) => localStorage.setItem('ez-journey-theme', scheme), scheme);
+		const { picker, search } = await openPickerSignedIn(page);
+		await expect(picker).not.toContainText('Google Maps');
+		await search.fill('Toronto');
+		await expect(picker.getByRole('button', { name: /^Toronto Zoo/ })).toBeVisible();
+		// The city is on both lists and shows once.
+		await expect(
+			picker.getByRole('button', { name: /^Toronto\s+(Canada|ON, Canada)$/ })
+		).toHaveCount(1);
+		await expect(picker).not.toContainText('GeoNames');
+		const google = picker.getByText('locations by Google Maps');
+		await expect(google).toBeVisible();
+		await expect(picker.getByRole('link')).toHaveCount(0);
+		const size = await google.evaluate((element) => parseFloat(getComputedStyle(element).fontSize));
+		expect(size).toBeGreaterThanOrEqual(12);
+		const faint = await findLowContrastText(page, 4.5);
+		expect(faint.filter(({ text }) => /Google Maps|locations by/.test(text))).toEqual([]);
+	});
+}
+
+test('typing a place calls off Use my location', async ({ page }) => {
+	await holdLocationPrompt(page, ['unavailable', 'wait']);
+	await openNewEntry(page);
+	await answerPrompt(page, true);
+	await page.getByRole('button', { name: /^(Place|Finding you…)$/ }).click();
+	const picker = page.getByRole('dialog', { name: 'Where was this?' });
+	await picker.getByRole('button', { name: 'Use my location' }).click();
+	await expect(picker.getByRole('button', { name: 'Finding you…' })).toBeVisible();
+	// The second request, made a second after the first one failed, is the one that waits.
+	await expect
+		.poll(() => page.evaluate(() => (window as unknown as PromptWindow).nextRequests.length))
+		.toBe(0);
+	const search = picker.getByRole('textbox', { name: 'Search places' });
+	await search.fill('Harbourfront');
+	await givePosition(page);
+	await search.press('Enter');
+	await expect(page.getByRole('button', { name: /^Place: Harbourfront/ })).toBeVisible();
 });
 
 test('a quick photo also fills in the city once location is allowed', async ({ page }) => {
-	await holdLocationPrompt(page, ['timeout', 'position']);
+	await holdLocationPrompt(page, ['unavailable', 'position']);
 	const chooserPromise = page.waitForEvent('filechooser');
 	await page.getByRole('button', { name: 'Add', exact: true }).click();
 	await page.getByRole('menuitem', { name: 'Photo' }).click();
@@ -632,25 +837,76 @@ test('distant calendar jumps can load continuously toward newer entries', async 
 	await expect(entryCards).toHaveCount(90);
 });
 
-test('the whole page scrolls, top bar included, and stays inside the viewport', async ({
-	page
-}) => {
-	await page.setViewportSize({ width: 1280, height: 800 });
-	await page.goto('/?demo=journey');
-	await expect(page.getByRole('button', { name: /open journal entry/i })).toHaveCount(30);
-	await expect
-		.poll(() => page.evaluate(() => document.documentElement.scrollHeight > window.innerHeight))
-		.toBe(true);
-	const before = (await page.getByRole('button', { name: 'Open calendar' }).boundingBox())!.y;
-	await page.evaluate(() => window.scrollTo(0, 400));
-	await expect
-		.poll(async () => (await page.getByRole('button', { name: 'Open calendar' }).boundingBox())!.y)
-		.toBeLessThan(before - 300);
-	await expect
-		.poll(() => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth))
-		.toBeLessThanOrEqual(0);
-	await expect(page.getByRole('button', { name: 'Add', exact: true })).toBeInViewport();
-});
+/** One photo entry a day, newest first; the photos themselves aren't on the device. */
+async function photoDays(page: Page, count: number) {
+	const days = await Promise.all(
+		Array.from({ length: count }, (_, index) => localDateAtOffset(page, -index))
+	);
+	await putEntries(
+		page,
+		days.map((day, index) => ({
+			id: `photo-day-${index}`,
+			text: `![Photo ${index}](photo:${String(index).padStart(20, 'a')})`,
+			createdAt: new Date(`${day}T12:00:00`).toISOString()
+		}))
+	);
+	await page.reload();
+	await waitForJourney(page);
+	// Their boxes settle once each photo is known to be missing.
+	await expect(page.locator('.timeline .photo.missing')).toHaveCount(Math.min(count, 30));
+	return days;
+}
+
+async function openPage(page: Page, name: 'Timeline' | 'Photos') {
+	await page.getByRole('button', { name: 'Open pages' }).click();
+	await page
+		.getByRole('complementary', { name: 'Pages' })
+		.getByRole('button', { name, exact: true })
+		.click();
+}
+
+for (const width of [1440, 390]) {
+	test(`the top bar stays while a page scrolls, with the date stuck under it, at ${width}px`, async ({
+		page
+	}) => {
+		await page.setViewportSize({ width, height: 800 });
+		await photoDays(page, 20);
+		const bar = page.locator('.navbar-shell');
+		for (const name of ['Timeline', 'Photos'] as const) {
+			await openPage(page, name);
+			const day = page.locator(
+				name === 'Photos' ? '.gallery [data-date]' : '.timeline [data-date]'
+			);
+			await expect(day).toHaveCount(20);
+			const group = day.nth(9);
+			const heading = group.locator('h2');
+			const barBox = (await bar.boundingBox())!;
+			expect(barBox.y).toBe(0);
+			// Into the middle of a day, where its date would have scrolled away.
+			await group.evaluate((element, barHeight) => {
+				window.scrollTo(0, element.getBoundingClientRect().top + window.scrollY - barHeight + 45);
+			}, barBox.height);
+			await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(300);
+			expect((await bar.boundingBox())!.y).toBe(0);
+			await expect
+				.poll(async () => Math.abs((await heading.boundingBox())!.y - barBox.height))
+				.toBeLessThanOrEqual(1.5);
+			// Solid, so nothing scrolls past behind the buttons.
+			await expect(bar).toHaveCSS('background-color', /^rgb\(/);
+			await expect
+				.poll(() => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth))
+				.toBeLessThanOrEqual(0);
+			await expect(page.getByRole('button', { name: 'Add', exact: true })).toBeInViewport();
+			// Still usable from here.
+			await page.getByRole('button', { name: 'Search Journey entries' }).click();
+			await expect(page.getByRole('textbox', { name: 'Search Journey entries' })).toBeFocused();
+			await page.keyboard.press('Escape');
+			await page.getByRole('button', { name: 'Open app menu' }).click();
+			await expect(page.getByRole('menuitem', { name: 'Settings' })).toBeInViewport();
+			await page.keyboard.press('Escape');
+		}
+	});
+}
 
 test('backing out of a changed journal entry asks before discarding edits', async ({ page }) => {
 	await writeEntry(page, 'A saved moment');
@@ -708,20 +964,13 @@ test('development demo data loads more timeline pages on scroll', async ({ page 
 	await expect(entryCards.first()).toContainText('I took the longer route home');
 });
 
-test.describe('the photos drawer on a phone', () => {
-	test.use({ viewport: { width: 390, height: 844 } });
-
-	test('stays in the page and slides open and shut, closing on the scrim or Escape', async ({
+for (const width of [1440, 390]) {
+	test(`the drawer slides open and shut, closing on its button, the scrim or Escape, at ${width}px`, async ({
 		page
 	}) => {
-		await page.goto('/');
-		await waitForJourney(page);
-		const drawer = page.getByRole('complementary', {
-			name: 'Photos',
-			exact: true,
-			includeHidden: true
-		});
-		const scrim = page.getByRole('button', { name: 'Close photos', includeHidden: true });
+		await page.setViewportSize({ width, height: 844 });
+		const drawer = page.getByRole('complementary', { name: 'Pages', includeHidden: true });
+		const scrim = page.locator('.sidebar-scrim');
 		// Closed, it is still there, off to the left, so opening it can slide.
 		await expect(drawer).toHaveCount(1);
 		await expect(drawer).toHaveAttribute('aria-hidden', 'true');
@@ -731,21 +980,138 @@ test.describe('the photos drawer on a phone', () => {
 		const closedX = await drawer.evaluate((element) => element.getBoundingClientRect().right);
 		expect(closedX).toBeLessThanOrEqual(1);
 
-		await page.getByRole('button', { name: 'Open photos' }).click();
-		await expect(drawer).toHaveAttribute('aria-hidden', 'false');
-		await expect
-			.poll(() => drawer.evaluate((element) => element.getBoundingClientRect().left))
-			.toBe(0);
-		await expect(scrim).toHaveCSS('opacity', '1');
-		await scrim.click({ position: { x: 370, y: 400 } });
-		await expect(drawer).toHaveAttribute('aria-hidden', 'true');
-		await expect(scrim).toHaveCSS('opacity', '0');
-
-		await page.getByRole('button', { name: 'Open photos' }).click();
-		await expect(drawer).toHaveAttribute('aria-hidden', 'false');
-		await page.keyboard.press('Escape');
-		await expect(drawer).toHaveAttribute('aria-hidden', 'true');
+		for (const close of [
+			() => drawer.getByRole('button', { name: 'Close pages' }).click(),
+			() => scrim.click({ position: { x: width - 20, y: 400 } }),
+			() => page.keyboard.press('Escape')
+		]) {
+			await page.getByRole('button', { name: 'Open pages' }).click();
+			await expect(drawer).toHaveAttribute('aria-hidden', 'false');
+			await expect
+				.poll(() => drawer.evaluate((element) => element.getBoundingClientRect().left))
+				.toBe(0);
+			await expect(scrim).toHaveCSS('opacity', '1');
+			await close();
+			await expect(drawer).toHaveAttribute('aria-hidden', 'true');
+			await expect(scrim).toHaveCSS('opacity', '0');
+		}
 	});
+}
+
+test('the drawer switches between Timeline and Photos, and each keeps its place', async ({
+	page
+}) => {
+	const days = await photoDays(page, 20);
+	const timeline = page.locator('.timeline');
+	const photos = page.getByRole('region', { name: 'Photos', exact: true });
+	const drawer = page.getByRole('complementary', { name: 'Pages', includeHidden: true });
+	await expect(photos).toHaveCount(0);
+	await page.evaluate(() => window.scrollTo(0, 700));
+
+	await page.getByRole('button', { name: 'Open pages' }).click();
+	await expect(drawer.getByRole('button', { name: 'Timeline' })).toHaveAttribute(
+		'aria-current',
+		'page'
+	);
+	await drawer.getByRole('button', { name: 'Photos' }).click();
+	await expect(drawer).toHaveAttribute('aria-hidden', 'true');
+	await expect(photos.getByRole('heading', { name: 'Photos', exact: true })).toBeInViewport();
+	await expect(photos.locator('.gallery-photo')).toHaveCount(20);
+	await expect(timeline).toBeHidden();
+	expect(await page.evaluate(() => window.scrollY)).toBe(0);
+	await page.evaluate(() => window.scrollTo(0, 500));
+
+	// Back is the way out on a phone, and Forward the way in again.
+	await page.goBack();
+	await expect(photos).toHaveCount(0);
+	await expect(timeline).toBeVisible();
+	await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(700);
+	await page.goForward();
+	await expect(photos).toBeVisible();
+	await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(500);
+
+	// A photo opens its entry over the page it is on.
+	await photos.locator(`[data-date="${days[0]}"]`).getByRole('button').click();
+	await expect(page.locator('.entry-editor')).toBeVisible();
+	await page.getByRole('button', { name: 'Close journal entry' }).click();
+	await expect(page.locator('.entry-editor')).toHaveCount(0);
+	await expect(photos).toBeVisible();
+
+	await openPage(page, 'Timeline');
+	await expect(timeline).toBeVisible();
+	await expect(photos).toHaveCount(0);
+	await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(700);
+});
+
+test('a calendar jump lands on the day, though photos on the way push it down', async ({
+	page
+}) => {
+	await page.setViewportSize({ width: 390, height: 800 });
+	await page.clock.setFixedTime(new Date('2026-10-31T15:00:00'));
+	// The day is past the first page of entries, so its photos load while the timeline scrolls.
+	await photoDays(page, 58);
+	await page.getByRole('button', { name: 'Open calendar' }).click();
+	await page.getByRole('button', { name: 'Previous' }).click();
+	await page.getByRole('button', { name: '2026-09-20', exact: true }).click();
+	const day = page.locator('.timeline [data-date="2026-09-20"]');
+	const bar = (await page.locator('.navbar-shell').boundingBox())!.height;
+	await expect
+		.poll(async () => Math.abs(((await day.boundingBox())?.y ?? -9999) - bar))
+		.toBeLessThanOrEqual(1.5);
+	await expect(page.locator('.timeline .photo.missing')).toHaveCount(58);
+	await expect
+		.poll(async () => Math.abs((await day.boundingBox())!.y - bar))
+		.toBeLessThanOrEqual(1.5);
+});
+
+test('the calendar on Photos moves the photos to that day, or the nearest one before it', async ({
+	page
+}) => {
+	const days = await photoDays(page, 20);
+	await openPage(page, 'Photos');
+	// The month before may be the one with the day in it.
+	const pick = async (date: string) => {
+		await page.getByRole('button', { name: 'Open calendar' }).click();
+		const day = page.locator('.picker').getByRole('button', { name: date, exact: true });
+		if (!(await day.count())) await page.getByRole('button', { name: 'Previous' }).click();
+		await day.click();
+	};
+	await pick(days[8]);
+	const bar = await page
+		.locator('.navbar-shell')
+		.evaluate((element) => element.getBoundingClientRect().bottom);
+	await expect
+		.poll(() =>
+			page
+				.locator(`.gallery [data-date="${days[8]}"]`)
+				.evaluate((element) => element.getBoundingClientRect().top)
+		)
+		.toBeCloseTo(bar, 0);
+	await expect(page.locator('.gallery')).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Back to today' })).toHaveCount(0);
+});
+
+test('a calendar day has a dot per 200 words written for it, three at most', async ({ page }) => {
+	await page.clock.setFixedTime(new Date('2026-10-20T15:00:00'));
+	const words = (count: number) => Array.from({ length: count }, () => 'word').join(' ');
+	const at = (day: number, hour = 12) => new Date(2026, 9, day, hour).toISOString();
+	await putEntries(page, [
+		{ id: 'short', text: 'Three words only', createdAt: at(5) },
+		{ id: 'photo', text: `![](photo:${'a'.repeat(20)})`, createdAt: at(6) },
+		{ id: 'two-a', text: words(150), createdAt: at(7, 9) },
+		{ id: 'two-b', text: words(100), createdAt: at(7, 20) },
+		{ id: 'three', text: words(1200), createdAt: at(8) }
+	]);
+	await page.reload();
+	await waitForJourney(page);
+	await page.getByRole('button', { name: 'Open calendar' }).click();
+	const dots = (day: string) =>
+		page.getByRole('button', { name: `2026-10-${day}`, exact: true }).locator('.dots i');
+	await expect(dots('08')).toHaveCount(3);
+	await expect(dots('07')).toHaveCount(2);
+	await expect(dots('06')).toHaveCount(0);
+	await expect(dots('05')).toHaveCount(1);
+	await expect(dots('04')).toHaveCount(0);
 });
 
 test('the app menu opens Settings, where the timeline sources live', async ({ page }) => {
@@ -756,7 +1122,9 @@ test('the app menu opens Settings, where the timeline sources live', async ({ pa
 	await page.getByRole('menuitem', { name: 'Settings' }).click();
 	const settings = page.getByRole('dialog', { name: 'Settings' });
 	await expect(settings).toBeVisible();
-	await expect(settings).toContainText('Pick what shows on your timeline.');
+	await expect(settings.getByRole('switch', { name: 'Meetups' })).toBeChecked();
+	await expect(settings).not.toContainText('Pick what shows on your timeline');
+	await expect(settings).not.toContainText('Turning one off only hides it here');
 });
 
 for (const scheme of ['light', 'dark'] as const) {
@@ -809,6 +1177,16 @@ for (const scheme of ['dark', 'light'] as const) {
 		await expect(page.locator('.entry-editor')).not.toHaveClass(/waiting|moving/);
 		await expectReadableText(page, 'writer');
 	});
+
+	test(`the drawer and the Photos page have readable text in ${scheme} mode`, async ({ page }) => {
+		await page.evaluate((value) => localStorage.setItem('ez-journey-theme', value), scheme);
+		await photoDays(page, 3);
+		await page.getByRole('button', { name: 'Open pages' }).click();
+		await expectReadableText(page, 'drawer');
+		await page.keyboard.press('Escape');
+		await openPage(page, 'Photos');
+		await expectReadableText(page, 'Photos');
+	});
 }
 
 /** A 900 x 1200 photo, taller than a card shows, so the card crops it and the open entry doesn't. */
@@ -829,6 +1207,30 @@ async function tallPhoto(page: Page) {
 		return btoa(text);
 	});
 	return Buffer.from(base64, 'base64');
+}
+
+/** A small photo whose camera recorded `taken`, as `YYYY:MM:DD HH:MM:SS`. */
+async function datedPhoto(page: Page, taken: string) {
+	const base64 = await page.evaluate(() => {
+		const canvas = document.createElement('canvas');
+		canvas.width = 60;
+		canvas.height = 40;
+		canvas.getContext('2d')!.fillRect(0, 0, 60, 40);
+		return canvas.toDataURL('image/jpeg').split(',')[1];
+	});
+	const jpeg = Buffer.from(base64, 'base64');
+	// Big-endian TIFF: the first directory points at the Exif one, which holds DateTimeOriginal.
+	const tiff = [0x4d, 0x4d, 0, 42, 0, 0, 0, 8];
+	tiff.push(0, 1, 0x87, 0x69, 0, 4, 0, 0, 0, 1, 0, 0, 0, 26, 0, 0, 0, 0);
+	tiff.push(0, 1, 0x90, 0x03, 0, 2, 0, 0, 0, 20, 0, 0, 0, 44, 0, 0, 0, 0);
+	const exif = Buffer.concat([
+		Buffer.from('Exif\0\0', 'latin1'),
+		Buffer.from(tiff),
+		Buffer.from(`${taken}\0`, 'latin1')
+	]);
+	const size = exif.length + 2;
+	const marker = Buffer.from([0xff, 0xe1, size >> 8, size & 0xff]);
+	return Buffer.concat([jpeg.subarray(0, 2), marker, exif, jpeg.subarray(2)]);
 }
 
 async function writePhotoEntry(page: Page, text: string) {
@@ -997,8 +1399,15 @@ test('closing an entry while it is still opening turns it round', async ({ page 
 	await expect(cardPhoto).toBeVisible();
 });
 
-// Intent: an entry can have a time of its own, set from a chip that stays an outline until used.
-// It is apart from when the entry was written, and from its day and place.
+// Intent: a new entry starts with the time it is now, and the x takes it off for good. The time is
+// apart from when the entry was written, and from its day and place.
+
+/** Opens journey at 3:07:30 PM on October 20. */
+async function startAtThree(page: Page) {
+	await page.clock.setFixedTime(new Date('2026-10-20T15:07:30'));
+	await page.reload();
+	await waitForJourney(page);
+}
 
 async function setTime(page: Page, time: string) {
 	await page.getByRole('button', { name: /^Time/ }).click();
@@ -1026,7 +1435,9 @@ test('a time can be set, changed and taken off, keeping when the entry was writt
 	const editor = await openNewEntry(page);
 	const empty = page.getByRole('button', { name: 'Time', exact: true });
 	const chip = page.getByRole('button', { name: /^Time: / });
-	await expect(empty).toBeVisible();
+	await expect(chip).toBeVisible();
+	await page.getByRole('button', { name: 'Remove time' }).click();
+	await expect(empty).toBeFocused();
 
 	// Opening it and backing out sets nothing, and the keyboard goes back to the chip.
 	await empty.click();
@@ -1061,9 +1472,75 @@ test('a time can be set, changed and taken off, keeping when the entry was writt
 	await confirmation.getByRole('button', { name: 'Cancel' }).click();
 	await page.getByRole('button', { name: 'Save journal entry' }).click();
 	await expect(screen).toHaveCount(0);
+	await expect(card.locator('time')).toHaveCount(0);
 	await card.click();
 	await expect(empty).toBeVisible();
 	expect(await createdLabel(page)).toBe(written);
+});
+
+test('a new entry starts with the time it is now, and taking it off sticks', async ({ page }) => {
+	await startAtThree(page);
+	const cards = page.getByRole('button', { name: /open journal entry/i });
+	const chip = page.getByRole('button', { name: /^Time: 3:07\sPM/ });
+	const empty = page.getByRole('button', { name: 'Time', exact: true });
+	const editor = await openNewEntry(page);
+	await expect(chip).toBeVisible();
+	// The time is not a reason to ask about an entry with nothing in it.
+	await page.getByRole('button', { name: 'Close new entry' }).click();
+	await expect(page.locator('.entry-editor')).toHaveCount(0);
+
+	// It is when the entry was opened, however long the writing takes.
+	await openNewEntry(page);
+	await page.clock.setFixedTime(new Date('2026-10-20T15:31:00'));
+	await editor.click();
+	await editor.pressSequentially('A walk');
+	await page.getByRole('button', { name: 'Save journal entry' }).click();
+	await expect(page.locator('.entry-editor')).toHaveCount(0);
+	await expect(cards.locator('time')).toHaveText(/^3:07\sPM$/);
+	await cards.click();
+	await expect(chip).toBeVisible();
+	await page.getByRole('button', { name: 'Close journal entry' }).click();
+	await expect(page.locator('.entry-editor')).toHaveCount(0);
+
+	await openNewEntry(page);
+	await page.getByRole('button', { name: 'Remove time' }).click();
+	await expect(empty).toBeVisible();
+	await editor.click();
+	await editor.pressSequentially('No time');
+	await page.getByRole('button', { name: 'Save journal entry' }).click();
+	await expect(page.locator('.entry-editor')).toHaveCount(0);
+	await page.reload();
+	await waitForJourney(page);
+	const untimed = cards.filter({ hasText: 'No time' });
+	await expect(untimed).toHaveAccessibleName(/open journal entry/i);
+	await expect(untimed.locator('time')).toHaveCount(0);
+	await untimed.click();
+	await expect(empty).toBeVisible();
+});
+
+test('an entry for an earlier day starts with no time, and one you set stays', async ({ page }) => {
+	await startAtThree(page);
+	const now = page.getByRole('button', { name: /^Time: 3:07\sPM/ });
+	const empty = page.getByRole('button', { name: 'Time', exact: true });
+	async function pickDay(day: string) {
+		await page.getByRole('button', { name: /^For / }).click();
+		await page
+			.getByRole('dialog', { name: 'Pick the day' })
+			.getByRole('button', { name: day })
+			.click();
+	}
+	await openNewEntry(page);
+	await expect(now).toBeVisible();
+	await pickDay('Yesterday');
+	await expect(empty).toBeVisible();
+	await pickDay('Today');
+	await expect(now).toBeVisible();
+	await setTime(page, '09:15');
+	await pickDay('Yesterday');
+	await expect(page.getByRole('button', { name: /^Time: 9:15\sAM/ })).toBeVisible();
+	await page.getByRole('button', { name: 'Remove time' }).click();
+	await pickDay('Today');
+	await expect(empty).toBeVisible();
 });
 
 test('a time, a day and a place are set apart, and the timeline sorts by the time', async ({
@@ -1127,6 +1604,35 @@ test('a quick photo has the time chip, and Enter in it doesn’t save the photo'
 	).toHaveText(/^6:20\sPM$/);
 });
 
+test('a quick photo starts with the time its camera recorded, or now when it recorded none', async ({
+	page
+}) => {
+	await startAtThree(page);
+	const dialog = page.getByRole('dialog', { name: 'New photo' });
+	async function pickPhoto(file: { name: string; mimeType: string; buffer: Buffer }) {
+		const chooserPromise = page.waitForEvent('filechooser');
+		await page.getByRole('button', { name: 'Add', exact: true }).click();
+		await page.getByRole('menuitem', { name: 'Photo' }).click();
+		await (await chooserPromise).setFiles(file);
+		await expect(dialog).toBeVisible();
+	}
+	await pickPhoto({ name: 'plain.png', mimeType: 'image/png', buffer: await tallPhoto(page) });
+	await expect(dialog.getByRole('button', { name: /^Time: 3:07\sPM/ })).toBeVisible();
+	await dialog.getByRole('button', { name: 'Cancel' }).click();
+	await expect(dialog).toHaveCount(0);
+
+	await pickPhoto({
+		name: 'dated.jpg',
+		mimeType: 'image/jpeg',
+		buffer: await datedPhoto(page, '2026:10:18 08:42:11')
+	});
+	await expect(dialog.getByRole('button', { name: /^Time: 8:42\sAM/ })).toBeVisible();
+	await dialog.getByRole('button', { name: 'Save' }).click();
+	await expect(dialog).toHaveCount(0);
+	const card = page.locator('.day-group[data-date="2026-10-18"] .entry-card');
+	await expect(card.locator('time')).toHaveText(/^8:42\sAM · written Oct 20$/);
+});
+
 for (const scheme of ['light', 'dark'] as const) {
 	test(`the time picker is the shared menu, with readable text, in ${scheme} mode on a phone`, async ({
 		page
@@ -1137,7 +1643,7 @@ for (const scheme of ['light', 'dark'] as const) {
 		await waitForJourney(page);
 		await openNewEntry(page);
 		await expect(page.locator('.entry-editor')).not.toHaveClass(/waiting|moving/);
-		await page.getByRole('button', { name: 'Time', exact: true }).click();
+		await page.getByRole('button', { name: /^Time: / }).click();
 		const picker = page.getByRole('dialog', { name: 'Set the time' });
 		await expect(picker).toHaveClass(/floating-menu/);
 		await expect(picker).toBeInViewport({ ratio: 1 });

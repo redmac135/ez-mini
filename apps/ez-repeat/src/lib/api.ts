@@ -24,7 +24,8 @@ export const repeatApi: RepeatApi | null = auth
 					await auth.authFetch('/repeat/habits', {
 						method: 'POST',
 						body: JSON.stringify(habit),
-						signal: options.signal
+						signal: options.signal,
+						keepalive: options.keepalive
 					})
 				);
 			},
@@ -40,7 +41,8 @@ export const repeatApi: RepeatApi | null = auth
 					await auth.authFetch('/repeat/completions', {
 						method: 'POST',
 						body: JSON.stringify(completion),
-						signal: options.signal
+						signal: options.signal,
+						keepalive: options.keepalive
 					})
 				);
 			}

@@ -5,13 +5,14 @@
 	import JourneyDayChip from './JourneyDayChip.svelte';
 	import JourneyPlaceChip from './JourneyPlaceChip.svelte';
 	import JourneyTimeChip from './JourneyTimeChip.svelte';
-	import { atTime, timeOfDay, timeOnDay } from './journey/entry-time';
+	import { pickedMoment, startingTime, timeOfDay, timeOnDay } from './journey/entry-time';
 	import { journeyDateKey } from './journey/navigation';
-	import type { EntryPlace, LocateStatus, Position } from './journey/places';
+	import type { EntryPlace, FindMyCity, Position } from './journey/places';
 
 	/**
 	 * A photo with a caption, saved as its own entry. It goes on the day and time the camera
-	 * recorded; the place starts as where you are, and the x takes it off.
+	 * recorded, or now when it recorded none; the place starts as where you are. An x takes the
+	 * time or the place off.
 	 */
 	let {
 		file,
@@ -20,11 +21,12 @@
 		placeAuto = false,
 		position = null,
 		city = null,
-		locateStatus = 'idle',
+		common = [],
+		locating = false,
 		busy = false,
 		error = '',
 		onPlaceChange = () => {},
-		onLocate = () => {},
+		onLocate = async () => null,
 		onSave = () => {},
 		onCancel = () => {}
 	}: {
@@ -34,13 +36,15 @@
 		placeAuto?: boolean;
 		position?: Position | null;
 		city?: EntryPlace | null;
-		/** How finding where you are is going, shown while there is no place. */
-		locateStatus?: LocateStatus;
+		/** The places you write about most, offered in the picker. */
+		common?: EntryPlace[];
+		/** Looking for where you are, to fill the place in. */
+		locating?: boolean;
 		busy?: boolean;
 		error?: string;
 		onPlaceChange?: (place: EntryPlace | null) => void;
-		/** Looks for where you are again. */
-		onLocate?: () => void;
+		/** "Use my location" in the place picker. */
+		onLocate?: FindMyCity;
 		/** `createdAt` is when the photo was taken, or now, moved to the day and time picked. */
 		onSave?: (details: { caption: string; createdAt: Date; timeSet: boolean }) => void;
 		onCancel?: () => void;
@@ -53,6 +57,7 @@
 	/** Undefined until the time is changed; null once it is taken off. */
 	let pickedTime = $state<string | null | undefined>(undefined);
 	let captionInput = $state<HTMLInputElement>();
+	const started = new Date();
 
 	onMount(() => {
 		preview = URL.createObjectURL(file);
@@ -76,8 +81,10 @@
 	});
 
 	const day = $derived(pickedDay ?? (takenAt ? journeyDateKey(takenAt) : today));
-	const photoTime = $derived(takenAt ? timeOfDay(takenAt) : null);
-	const time = $derived(pickedTime === undefined ? photoTime : pickedTime);
+	const time = $derived.by(() => {
+		if (pickedTime !== undefined) return pickedTime;
+		return takenAt ? timeOfDay(takenAt) : startingTime(day, started);
+	});
 	const fromPhoto = $derived.by(() => {
 		const parts = [pickedDay === null && 'day', pickedTime === undefined && 'time'].filter(Boolean);
 		if (!takenAt || parts.length === 0) return '';
@@ -87,9 +94,7 @@
 	});
 
 	function when() {
-		if (time === null) return timeOnDay(day, new Date());
-		// The photo's own time keeps its seconds, so photos from the same minute stay in order.
-		return takenAt && time === photoTime ? timeOnDay(day, takenAt) : atTime(day, time);
+		return time === null ? timeOnDay(day, new Date()) : pickedMoment(day, time, takenAt ?? started);
 	}
 </script>
 
@@ -119,7 +124,8 @@
 				auto={placeAuto}
 				{position}
 				{city}
-				{locateStatus}
+				{common}
+				{locating}
 				{onLocate}
 				onChange={onPlaceChange}
 			/>

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { replaceState } from '$app/navigation';
+	import { pushState, replaceState } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page as appPage } from '$app/state';
 	import { createAccountDataController } from '@ez/account';
@@ -25,13 +25,13 @@
 		Icon,
 		Modal,
 		Navbar,
-		Sidebar,
 		Workspace,
 		ToastStack,
 		createToastController
 	} from '@ez/ui';
 	import { auth, fetchLifeLog, journeyApi, photoLibrary, setPhotoUploadsAllowed } from '$lib/api';
 	import { findPhotoRefs, photoMarkdown, PHOTO_SCHEME } from '@ez/media';
+	import JourneyDrawer from '../lib/JourneyDrawer.svelte';
 	import JourneyGallery from '../lib/JourneyGallery.svelte';
 	import JourneyMemory from '../lib/JourneyMemory.svelte';
 	import JourneyQuickPhoto from '../lib/JourneyQuickPhoto.svelte';
@@ -49,13 +49,17 @@
 		writeLifeLogSnapshot,
 		writeTimelineSources
 	} from '../lib/journey/life-log-store';
+	import { createLifeLogRefresher } from '../lib/journey/life-log-refresh';
 	import { onThisDay } from '../lib/journey/memories';
 	import {
+		commonPlaces,
 		currentCity,
 		currentPosition,
-		rememberPlace,
+		LOCATE_LIMIT_MS,
+		readAutoLocation,
+		writeAutoLocation,
 		type EntryPlace,
-		type LocateStatus,
+		type FindMyCity,
 		type Position
 	} from '../lib/journey/places';
 	import JourneyEntryEditor from '../lib/JourneyEntryEditor.svelte';
@@ -65,11 +69,11 @@
 		readBounds,
 		type ElementBounds,
 		type JourneyEntry,
+		type JourneyView,
 		type StoredJourneyEntry
 	} from '../lib/journey';
 	import { JourneyStorage, type EntryCursor, type EntryPage } from '../lib/journey/storage';
-	import { photoMoments } from '../lib/journey/entry-details';
-	import { chosenTime, entryMoments } from '../lib/journey/entry-time';
+	import { chosenTime, entryMoments, startingTime } from '../lib/journey/entry-time';
 	import { seedJourneyDemoData } from '../lib/journey/demo-data';
 	import { syncJourneyEntries } from '../lib/journey/sync';
 	import {
@@ -123,7 +127,7 @@
 				if (user && !data.initialSyncCompleted) queueMicrotask(requestImmediateSync);
 				setPhotoUploadsAllowed(Boolean(user));
 				lifeLog = user ? readLifeLogSnapshot(user.userId) : null;
-				if (user) queueMicrotask(() => void refreshLifeLog());
+				if (user) queueMicrotask(() => void lifeLogRefresher.refresh());
 				queueMicrotask(() => void refreshSavedEntries());
 			}
 		},
@@ -154,8 +158,15 @@
 	let entryEditorState = $state<EditorState>(EMPTY_STATE);
 	let entryEditorClosing = $state(false);
 	let entryDay = $state(journeyDateKey(new Date()));
-	/** `HH:MM` chosen for the entry, or null when it only has the time it is written. */
-	let entryTime = $state<string | null>(null);
+	/** When the entry screen opened. */
+	let entryStarted = $state(new Date());
+	/** Undefined until the time is changed; null once it is taken off. */
+	let pickedTime = $state<string | null | undefined>(undefined);
+	/** The entry's `HH:MM`, or null when it has none. A new one starts with now. */
+	let entryTime = $derived.by(() => {
+		if (pickedTime !== undefined) return pickedTime;
+		return entryBeingEdited ? chosenTime(entryBeingEdited) : startingTime(entryDay, entryStarted);
+	});
 	let entryPlace = $state<EntryPlace | null>(null);
 	let entryPlaceAuto = $state(false);
 	/** Photo ids added on the entry screen, so any left out of the saved text can be binned. */
@@ -164,8 +175,9 @@
 	let city = $state<EntryPlace | null>(null);
 	/** Bumps each time a screen opens, so a slow location answer can't fill a later one. */
 	let placeRequest = 0;
-	/** How finding you is going, for the place chip. */
-	let locateStatus = $state<LocateStatus>('idle');
+	/** Looking for where you are, long enough for the place chip to show it. */
+	let locating = $state(false);
+	let autoLocation = $state(readAutoLocation());
 	let discardEntryConfirmationOpen = $state(false);
 	let menuOpen = $state(false);
 	let calendarOpen = $state(false);
@@ -195,8 +207,13 @@
 	let syncStatus = $state<AppSyncStatus>('synced');
 	let now = $state(new Date());
 	let todayKey = $derived(journeyDateKey(now));
-	let galleryOpen = $state(false);
+	let drawerOpen = $state(false);
 	let sourcesOpen = $state(false);
+	/** The drawer's page. It lives in history, so Back from Photos returns to the timeline. */
+	let view = $derived<JourneyView>(appPage.state.view ?? 'timeline');
+	let shownView: JourneyView = 'timeline';
+	/** How far down each page was, so coming back to one finds it where it was left. */
+	const viewScroll: Record<JourneyView, number> = { timeline: 0, photos: 0 };
 	let quickPhotoFile = $state<File | null>(null);
 	let quickPhotoBusy = $state(false);
 	let quickPhotoError = $state('');
@@ -205,7 +222,15 @@
 	let lifeLog = $state<LifeLogSnapshot | null>(null);
 	let timelineSources = $state<TimelineSources>(readTimelineSources());
 	let photoPickInput = $state<HTMLInputElement>();
-	let lifeLogRequest = 0;
+	const lifeLogRefresher = createLifeLogRefresher({
+		read: fetchLifeLog,
+		getUserId: () => (navigator.onLine ? (accountState.user?.userId ?? null) : null),
+		getShown: () => lifeLog,
+		show(snapshot, userId) {
+			lifeLog = snapshot;
+			writeLifeLogSnapshot(userId, snapshot);
+		}
+	});
 
 	let lifeLogItems = $derived(lifeLog ? buildLifeLog(lifeLog, timelineSources) : []);
 	/** Rows from repeat and connect, kept to the stretch of days the loaded entries cover. */
@@ -222,6 +247,7 @@
 			now
 		)
 	);
+	let usedPlaces = $derived(commonPlaces(savedEntries.filter((entry) => !entry.deletedAt)));
 	let todayHabits = $derived.by(() => {
 		if (!lifeLog) return [];
 		const counts = new Map(
@@ -239,6 +265,13 @@
 		lifeLogItems.filter((item) => item.date === todayKey && item.kind !== 'habit')
 	);
 	let syncStatusLabel = $derived(getSyncStatusLabel(syncStatus));
+	let writtenEntries = $derived(savedEntries.filter((entry) => !entry.deletedAt));
+
+	$effect(() => {
+		if (view === shownView) return;
+		shownView = view;
+		window.scrollTo({ top: viewScroll[view], behavior: 'instant' });
+	});
 
 	onMount(() => {
 		const savedTheme = window.localStorage.getItem('ez-journey-theme');
@@ -266,12 +299,17 @@
 		if (newerLoadSentinel) pageObserver.observe(newerLoadSentinel);
 		window.addEventListener('online', handleOnline);
 		window.addEventListener('offline', handleOffline);
+		// Before SvelteKit's own handler, which scrolls for the page being returned to.
+		window.addEventListener('popstate', rememberScroll, true);
 		const clock = window.setInterval(() => (now = new Date()), 60_000);
+		const stopLifeLog = lifeLogRefresher.watch();
 
 		return () => {
 			window.removeEventListener('online', handleOnline);
 			window.removeEventListener('offline', handleOffline);
+			window.removeEventListener('popstate', rememberScroll, true);
 			window.clearInterval(clock);
+			stopLifeLog();
 			pageObserver.disconnect();
 			unsubscribeAccount();
 			account.destroy();
@@ -289,28 +327,69 @@
 		}
 	}
 
+	function rememberScroll() {
+		viewScroll[shownView] = window.scrollY;
+	}
+
+	function openView(next: JourneyView) {
+		drawerOpen = false;
+		if (next === view) return;
+		rememberScroll();
+		pushState('', { view: next });
+		if (next === 'photos') void refreshSavedEntries();
+	}
+
 	function applyTheme() {
 		document.body.dataset.theme = theme;
 		window.localStorage.setItem('ez-journey-theme', theme);
 	}
 
-	/** Fills in the city you're in, unless a place was picked or removed meanwhile. */
+	/** The city you're in, or null when it can't be found. */
+	async function findCity() {
+		const found = await currentPosition();
+		const foundCity = await currentCity(found);
+		position = found;
+		city = foundCity;
+		return foundCity;
+	}
+
+	/**
+	 * Fills in the city you're in, unless a place was picked or removed meanwhile. One failure and
+	 * it doesn't try by itself again on this device; only the switch in Settings turns it back on.
+	 */
 	async function locate(apply: (place: EntryPlace) => void) {
 		const request = ++placeRequest;
-		locateStatus = 'idle';
-		// Usually there in a moment; only a longer wait is worth showing.
-		const waiting = setTimeout(() => {
-			if (request === placeRequest) locateStatus = 'finding';
-		}, 400);
-		const found = await currentPosition();
-		const foundCity = await currentCity(found.position);
-		clearTimeout(waiting);
-		if (request !== placeRequest) return;
-		position = found.position;
-		city = foundCity;
-		locateStatus = found.problem ?? (foundCity ? 'idle' : 'no-city');
-		if (foundCity) apply(foundCity);
+		locating = false;
+		if (!autoLocation) return;
+		const show = (looking: boolean) => {
+			if (request === placeRequest) locating = looking;
+		};
+		// Usually there in a moment; only a longer wait is worth showing, and not for ever while
+		// the browser's prompt goes unanswered. That is no failure yet.
+		const started = setTimeout(() => show(true), 400);
+		const stopped = setTimeout(() => show(false), LOCATE_LIMIT_MS);
+		const found = await findCity();
+		clearTimeout(started);
+		clearTimeout(stopped);
+		show(false);
+		if (!found && autoLocation) {
+			setAutoLocation(false);
+			showStatusNotice('Automatic location off');
+		}
+		if (request === placeRequest && found) apply(found);
 	}
+
+	function setAutoLocation(on: boolean) {
+		autoLocation = on;
+		writeAutoLocation(on);
+	}
+
+	/** "Use my location" in the place picker: the same look-up, but asked for, so it says when it fails. */
+	const useMyLocation: FindMyCity = async (wanted) => {
+		const found = await findCity();
+		if (!found && wanted()) showStatusNotice('Failed to get location.');
+		return found;
+	};
 
 	/**
 	 * The page stops scrolling behind an open entry. Where scrollbars take up room, that room is
@@ -336,24 +415,17 @@
 		entryEditorClosing = false;
 		entrySaveError = '';
 		entryDay = day > todayKey ? todayKey : day;
-		entryTime = null;
+		entryStarted = new Date();
+		pickedTime = undefined;
 		entryPlace = null;
 		entryPlaceAuto = false;
 		screenPhotos = [];
 		holdPage(true);
 		screenOpen = true;
 		menuOpen = false;
-		galleryOpen = false;
+		drawerOpen = false;
 		calendarOpen = false;
 		searchOpen = false;
-		locateEntry();
-	}
-
-	let entryPlaceTouched = $state(false);
-
-	/** Starts a new entry at the city you're in. */
-	function locateEntry() {
-		entryPlaceTouched = false;
 		void locate((place) => {
 			if (screenOpen && !entryBeingEdited && entryPlace === null && !entryPlaceTouched) {
 				entryPlace = place;
@@ -361,6 +433,8 @@
 			}
 		});
 	}
+
+	let entryPlaceTouched = $state(false);
 
 	function changeEntryPlace(next: EntryPlace | null) {
 		entryPlaceTouched = true;
@@ -391,15 +465,6 @@
 		quickPlace = null;
 		quickPlaceAuto = false;
 		quickPhotoFile = file;
-		locateQuickPhoto();
-	}
-
-	let quickPlaceTouched = $state(false);
-
-	/** Starts a quick photo at the city you're in. */
-	function locateQuickPhoto() {
-		const file = quickPhotoFile;
-		quickPlaceTouched = false;
 		void locate((place) => {
 			if (quickPhotoFile === file && quickPlace === null && !quickPlaceTouched) {
 				quickPlace = place;
@@ -407,6 +472,8 @@
 			}
 		});
 	}
+
+	let quickPlaceTouched = $state(false);
 
 	async function saveQuickPhoto(details: { caption: string; createdAt: Date; timeSet: boolean }) {
 		const file = quickPhotoFile;
@@ -421,7 +488,9 @@
 				id: crypto.randomUUID(),
 				userId: accountState.user?.userId ?? 'anonymous',
 				text: photoMarkdown(photo.id, details.caption),
-				...photoMoments(details.createdAt, details.timeSet, current),
+				createdAt: details.createdAt.toISOString(),
+				writtenAt: current.toISOString(),
+				updatedAt: current.toISOString(),
 				deletedAt: null,
 				place: place?.name ?? null,
 				placeId: place?.placeId ?? null,
@@ -430,7 +499,6 @@
 				lastRemoteChangeAt: null
 			};
 			await JourneyStorage.saveEntries([entry]);
-			if (place && !quickPlaceAuto) rememberPlace(place);
 			submittedEntries = [entry, ...submittedEntries].sort(
 				(a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)
 			);
@@ -442,20 +510,6 @@
 			quickPhotoError = error instanceof Error ? error.message : 'Could not save this photo.';
 		} finally {
 			quickPhotoBusy = false;
-		}
-	}
-
-	async function refreshLifeLog() {
-		const userId = accountState.user?.userId;
-		if (!userId || !navigator.onLine) return;
-		const request = ++lifeLogRequest;
-		try {
-			const snapshot = await fetchLifeLog();
-			if (!snapshot || request !== lifeLogRequest || accountState.user?.userId !== userId) return;
-			lifeLog = snapshot;
-			writeLifeLogSnapshot(userId, snapshot);
-		} catch {
-			// Keep the last rows; they refresh on the next sync.
 		}
 	}
 
@@ -476,7 +530,7 @@
 		entryEditorClosing = false;
 		entrySaveError = '';
 		entryDay = journeyEntryDateKey(entry.createdAt);
-		entryTime = chosenTime(entry);
+		pickedTime = undefined;
 		entryPlace = entry.place ? { name: entry.place, placeId: entry.placeId ?? null } : null;
 		entryPlaceAuto = false;
 		entryPlaceTouched = false;
@@ -484,7 +538,7 @@
 		holdPage(true);
 		screenOpen = true;
 		menuOpen = false;
-		galleryOpen = false;
+		drawerOpen = false;
 		calendarOpen = false;
 		searchOpen = false;
 	}
@@ -565,7 +619,7 @@
 					id: crypto.randomUUID(),
 					userId,
 					text,
-					...entryMoments(entryDay, entryTime, current),
+					...entryMoments(entryDay, entryTime, current, null, entryStarted),
 					updatedAt: current.toISOString(),
 					deletedAt: null,
 					place: place?.name ?? null,
@@ -576,7 +630,6 @@
 			}
 			await JourneyStorage.saveEntries([saved]);
 			binDroppedPhotos(before, text);
-			if (place && !entryPlaceAuto) rememberPlace(place);
 			submittedEntries = [saved, ...submittedEntries.filter((entry) => entry.id !== saved.id)].sort(
 				(a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)
 			);
@@ -654,7 +707,7 @@
 					: null;
 			syncStatus = navigator.onLine ? 'synced' : 'offline';
 			savedEntries = result.items;
-			void refreshLifeLog();
+			void lifeLogRefresher.refresh();
 			// Only now does the server hold the texts that dropped these photos.
 			void photoLibrary
 				.flushRemovals((id) =>
@@ -834,11 +887,46 @@
 		toastController.dismiss(id);
 	}
 
-	/** The calendar: scrolls the timeline to a day. It never starts an entry; the day chip does. */
+	/** Keeps a calendar jump on its day until the photos around it have loaded. */
+	let settlingJump: AbortController | null = null;
+
+	/** Scrolls the page showing now to a day, or to the nearest one before it. */
+	function scrollToDay(date: string) {
+		const page = view === 'photos' ? '.gallery' : '.timeline';
+		const days = [...document.querySelectorAll<HTMLElement>(`${page} [data-date]`)];
+		const target = days.find((day) => (day.dataset.date ?? '') <= date) ?? days.at(-1);
+		if (!target) return;
+		settlingJump?.abort();
+		const settling = (settlingJump = new AbortController());
+		const { signal } = settling;
+		const stop = () => settling.abort();
+		// Photos above the day load as they come near and push it down, so for a moment after the
+		// scroll ends, stay with it. Scrolling elsewhere or tapping meanwhile leaves the page there.
+		let place = window.scrollY + target.getBoundingClientRect().top;
+		const growth = new ResizeObserver(() => {
+			if (Math.abs(window.scrollY - place) > window.innerHeight) return stop();
+			target.scrollIntoView({ behavior: 'instant' });
+			place = window.scrollY;
+		});
+		signal.addEventListener('abort', () => growth.disconnect());
+		window.addEventListener('scrollend', () => growth.observe(target.parentElement!), { signal });
+		for (const type of ['wheel', 'touchstart', 'pointerdown', 'keydown']) {
+			window.addEventListener(type, stop, { signal, passive: true });
+		}
+		setTimeout(stop, 3000);
+		target.scrollIntoView({ behavior: 'smooth' });
+	}
+
+	/** The calendar moves whichever page is open to a day. It never starts an entry; the day chip does. */
+	function pickDate(date: string) {
+		calendarOpen = false;
+		if (view === 'photos') scrollToDay(date);
+		else void jumpToDate(date);
+	}
+
 	async function jumpToDate(date: string) {
 		const selectionToken = ++dateSelectionToken;
 		const isCurrent = () => selectionToken === dateSelectionToken;
-		calendarOpen = false;
 		jumpedDay = date === todayKey ? null : date;
 		const userId = accountState.user?.userId ?? null;
 		if (timelinePageLoad) await timelinePageLoad;
@@ -861,17 +949,7 @@
 		});
 		if ((accountState.user?.userId ?? null) !== userId || !isCurrent()) return;
 		requestAnimationFrame(() => {
-			if (!isCurrent()) return;
-			const groups = [...document.querySelectorAll<HTMLElement>('.timeline .day-group')];
-			const target =
-				groups.find((group) => group.dataset.date === date) ??
-				groups.find((group) => (group.dataset.date ?? '') < date);
-			if (target) {
-				window.scrollTo({
-					top: target.getBoundingClientRect().top + window.scrollY - 72,
-					behavior: 'smooth'
-				});
-			}
+			if (isCurrent()) scrollToDay(date);
 		});
 	}
 
@@ -899,30 +977,22 @@
 
 <AppShell>
 	<div class="journey-background" inert={screenOpen}>
-		<Navbar visible>
+		<Navbar visible pinned>
 			<div class="navbar-content">
 				<div class="navbar-start">
-					<span class="narrow-only" in:fade={{ duration: 160 }}>
-						<Button
-							size="icon"
-							ariaLabel="Open photos"
-							ariaExpanded={galleryOpen}
-							onclick={() => {
-								galleryOpen = !galleryOpen;
-								if (galleryOpen) void refreshSavedEntries();
-							}}
-							><svg viewBox="0 0 24 24" aria-hidden="true"
-								><path
-									d="M4 7h16M4 12h16M4 17h16"
-									fill="none"
-									stroke="currentColor"
-									stroke-width="1.7"
-									stroke-linecap="round"
-								/></svg
-							></Button
-						>
-					</span>
+					<Button
+						size="icon"
+						ariaLabel="Open pages"
+						ariaExpanded={drawerOpen}
+						onclick={() => (drawerOpen = true)}><Icon name="bars-3" /></Button
+					>
 				</div>
+
+				{#if jumpedDay && view === 'timeline'}
+					<button type="button" class="back-today" onclick={() => void backToToday()}
+						>Back to today</button
+					>
+				{/if}
 
 				<div class="navbar-actions">
 					<div class="navbar-tools" in:fade={{ duration: 160 }}>
@@ -1027,9 +1097,9 @@
 			</div>
 		</Navbar>
 		{#if calendarOpen}<JourneyCalendar
-				selectedDate={jumpedDay ?? todayKey}
-				entries={savedEntries.filter((entry) => !entry.deletedAt)}
-				onSelect={jumpToDate}
+				selectedDate={(view === 'timeline' && jumpedDay) || todayKey}
+				entries={writtenEntries}
+				onSelect={pickDate}
 				onClose={() => (calendarOpen = false)}
 			/>{/if}
 		{#if searchOpen}
@@ -1062,7 +1132,8 @@
 		{/if}
 
 		<Workspace maxWidth="calc(680px + var(--space-5) + var(--space-5))">
-			<div class="timeline-page">
+			<!-- Kept in the page behind Photos, so going back finds it as it was. -->
+			<div class="view" hidden={view !== 'timeline'}>
 				<div class="timeline-sentinel" bind:this={newerLoadSentinel} aria-hidden="true"></div>
 				{#if memories.length && !newerEntryCursor}
 					<div class="memory-slot narrow-only">
@@ -1081,53 +1152,40 @@
 						Loading entries…
 					</p>{/if}
 			</div>
+			{#if view === 'photos'}
+				<div class="view">
+					<JourneyGallery entries={writtenEntries} onOpen={openEntry} />
+				</div>
+			{/if}
 		</Workspace>
 
-		<!-- Wide windows: one line across the top marks off the side panels, in place of two side lines. -->
+		<!-- Wide windows: one line under the top bar marks off the side panel, in place of a side line. -->
 		<div class="top-rule" aria-hidden="true"></div>
-		<aside class="side-gallery" aria-label="Photos sidebar">
-			<JourneyGallery
-				entries={savedEntries.filter((entry) => !entry.deletedAt)}
-				onOpen={openEntry}
-			/>
-		</aside>
-		<aside class="side-today">
-			<JourneyTodayPanel
-				habits={todayHabits}
-				people={todayPeople}
-				{memories}
-				signedIn={Boolean(accountState.user)}
-				today={now}
-				onOpen={openEntry}
-			/>
-		</aside>
-		<!-- The shared drawer: it stays in the page and slides, so opening and closing animate. -->
-		<Sidebar
-			open={galleryOpen}
-			label="Photos"
-			ariaHidden={!galleryOpen}
-			inert={!galleryOpen}
-			closeLabel="Close photos"
-			onClose={() => (galleryOpen = false)}
-		>
-			<div class="gallery-drawer">
-				<JourneyGallery
-					entries={savedEntries.filter((entry) => !entry.deletedAt)}
+		{#if view === 'timeline'}
+			<aside class="side-today">
+				<JourneyTodayPanel
+					habits={todayHabits}
+					people={todayPeople}
+					{memories}
+					signedIn={Boolean(accountState.user)}
+					today={now}
 					onOpen={openEntry}
 				/>
-			</div>
-		</Sidebar>
-
-		{#if jumpedDay && !screenOpen}
-			<div class="back-today">
-				<button type="button" onclick={() => void backToToday()}>Back to today</button>
-			</div>
+			</aside>
 		{/if}
+		<JourneyDrawer
+			open={drawerOpen}
+			{view}
+			onPick={openView}
+			onClose={() => (drawerOpen = false)}
+		/>
+
 		{#if !screenOpen && !quickPhotoFile}
+			<!-- The menu opens upwards, so the last choice is nearest the button. -->
 			<AddButton
 				options={[
-					{ id: 'entry', label: 'Entry' },
-					{ id: 'photo', label: 'Photo' }
+					{ id: 'photo', label: 'Photo' },
+					{ id: 'entry', label: 'Entry' }
 				]}
 				onPick={(choice) => (choice === 'entry' ? openNewEntry() : openPhotoPicker())}
 			>
@@ -1155,8 +1213,9 @@
 				placeAuto={quickPlaceAuto}
 				{position}
 				{city}
-				locateStatus={quickPlaceTouched ? 'idle' : locateStatus}
-				onLocate={locateQuickPhoto}
+				common={usedPlaces}
+				locating={locating && !quickPlaceTouched}
+				onLocate={useMyLocation}
 				busy={quickPhotoBusy}
 				error={quickPhotoError}
 				onPlaceChange={(next) => {
@@ -1176,7 +1235,9 @@
 				sources={timelineSources}
 				habits={lifeLog ? habitChoices(lifeLog.habits) : []}
 				signedIn={Boolean(accountState.user)}
+				{autoLocation}
 				onChange={updateTimelineSources}
+				onAutoLocation={setAutoLocation}
 				onClose={() => (sourcesOpen = false)}
 			/>
 		{/if}
@@ -1194,8 +1255,9 @@
 			placeAuto={entryPlaceAuto}
 			{position}
 			{city}
-			locateStatus={entryBeingEdited || entryPlaceTouched ? 'idle' : locateStatus}
-			onLocate={locateEntry}
+			common={usedPlaces}
+			locating={locating && !entryBeingEdited && !entryPlaceTouched}
+			onLocate={useMyLocation}
 			closing={entryEditorClosing}
 			saving={entrySaving}
 			saveError={entrySaveError}
@@ -1203,7 +1265,7 @@
 			onRequestClose={requestCloseEntry}
 			onChange={(state) => (entryEditorState = state)}
 			onDayChange={(day) => (entryDay = day)}
-			onTimeChange={(time) => (entryTime = time)}
+			onTimeChange={(time) => (pickedTime = time)}
 			onPlaceChange={changeEntryPlace}
 			onPhotosAdded={(ids) => (screenPhotos = [...screenPhotos, ...ids])}
 			onPhotoError={showStatusNotice}
@@ -1259,6 +1321,8 @@
 <style>
 	/* Keep the timeline mounted at its old scroll position, but never interactive while writing. */
 	.journey-background {
+		/* The pinned top bar's height: what stays in place under it starts here. */
+		--bar-height: calc(max(var(--space-3), env(safe-area-inset-top)) + 2rem + var(--space-3));
 		display: contents;
 	}
 	:global(html:has(.entry-editor)),
@@ -1268,9 +1332,10 @@
 	.navbar-content {
 		width: 100%;
 		min-height: 2rem;
-		display: flex;
+		display: grid;
+		/* The sides share what's left, so Back to today sits in the middle. */
+		grid-template-columns: 1fr auto 1fr;
 		align-items: center;
-		justify-content: space-between;
 	}
 
 	.navbar-start,
@@ -1282,9 +1347,15 @@
 		align-items: center;
 	}
 
+	.navbar-actions {
+		grid-column: 3;
+		justify-self: end;
+	}
+
 	.navbar-tools {
 		gap: var(--space-1);
 	}
+	.navbar-start :global(svg),
 	.navbar-tools :global(svg) {
 		width: 1.25rem;
 		height: 1.25rem;
@@ -1335,7 +1406,7 @@
 		margin-top: 3px;
 	}
 
-	.timeline-page {
+	.view {
 		/* Room for the Add button at the bottom. */
 		padding-bottom: calc(5.5rem + env(safe-area-inset-bottom));
 	}
@@ -1351,18 +1422,7 @@
 	}
 
 	.back-today {
-		position: fixed;
-		top: calc(max(var(--space-3), env(safe-area-inset-top)) + var(--space-1));
-		right: 0;
-		left: 0;
-		z-index: 21;
-		display: flex;
-		justify-content: center;
-		pointer-events: none;
-	}
-
-	.back-today button {
-		height: 2.1rem;
+		height: 2rem;
 		padding: 0 var(--space-4);
 		border: 1px solid var(--color-border);
 		border-radius: var(--radius-round);
@@ -1370,49 +1430,40 @@
 		color: var(--color-fg);
 		font: inherit;
 		font-size: var(--font-size-xs);
-		box-shadow: 0 4px 14px var(--color-shadow);
+		white-space: nowrap;
 		cursor: pointer;
-		pointer-events: auto;
 	}
 
 	.memory-slot {
 		margin: var(--space-3) 0 var(--space-2);
 	}
 
-	.side-gallery,
 	.side-today {
 		position: fixed;
-		top: calc(max(var(--space-3), env(safe-area-inset-top)) + 2rem + var(--space-3));
+		top: var(--bar-height);
+		right: 0;
 		bottom: 0;
 		z-index: 1;
 		display: none;
 		box-sizing: border-box;
+		width: 17rem;
 		overflow-y: auto;
 		padding: var(--space-3) var(--space-5) var(--space-6);
 	}
 
-	.side-gallery {
-		left: 0;
-		width: 18rem;
-	}
-
-	.side-today {
-		right: 0;
-		width: 17rem;
-	}
-
 	.top-rule {
-		position: absolute;
-		top: calc(max(var(--space-3), env(safe-area-inset-top)) + 2rem + var(--space-3));
+		position: fixed;
+		top: var(--bar-height);
 		right: 0;
 		left: 0;
+		/* Over the dates that stick to the same place. */
+		z-index: 2;
 		display: none;
 		height: 1px;
 		background: var(--color-border);
 	}
 
 	@media (min-width: 1320px) {
-		.side-gallery,
 		.side-today,
 		.top-rule {
 			display: block;
@@ -1421,11 +1472,5 @@
 		.narrow-only {
 			display: none;
 		}
-	}
-
-	/* Scrolls inside the shared drawer, which keeps its own padding and slide. */
-	.gallery-drawer {
-		height: 100%;
-		overflow-y: auto;
 	}
 </style>

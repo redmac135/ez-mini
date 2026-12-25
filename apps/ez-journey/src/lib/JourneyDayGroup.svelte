@@ -66,11 +66,14 @@
 	.day-group {
 		position: relative;
 		padding-bottom: var(--space-5);
+		/* Jumping to a day puts it right under the top bar. */
+		scroll-margin-top: var(--bar-height, 0px);
 	}
 
 	.day-heading {
 		position: sticky;
-		top: 0;
+		/* A pixel under the bar, so nothing shows between the two on a zoomed screen. */
+		top: calc(var(--bar-height, 1px) - 1px);
 		z-index: 1;
 		display: flex;
 		align-items: center;

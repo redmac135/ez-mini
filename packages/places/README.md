@@ -15,3 +15,7 @@ Two city lists, each place with its position and time zone.
   `scripts/generate-places.py` rebuilds it; its header says where the inputs come from.
 
 City data © GeoNames (geonames.org), licensed under CC BY 4.0.
+
+`searchPlaces` lists the biggest match first. Given a position it lists places within 300 km first,
+then the same country, then the rest, and always keeps the biggest match. Journey searches that way;
+connect doesn't, since its cities are where other people live.

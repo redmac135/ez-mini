@@ -1,11 +1,9 @@
 // The city list lives in @ez/places so journey can share it.
-import { findPlace, type Place } from '@ez/places';
+import { findPlace, type CitySearch, type Place } from '@ez/places';
 
 export * from '@ez/places';
 
-/** Searches the API's fuller city list; null with no API, and it fails offline. */
-export type CitySearch = (query: string, signal?: AbortSignal) => Promise<Place[]>;
-
+/** Null with no API set up. */
 let search: CitySearch | null = null;
 
 /** `api.ts` plugs the API in, so components never need the app env. */

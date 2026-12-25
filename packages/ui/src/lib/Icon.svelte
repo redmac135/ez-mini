@@ -25,7 +25,9 @@
 		| 'search'
 		| 'magnifying-glass'
 		| 'map-pin'
+		| 'photo'
 		| 'photo-plus'
+		| 'timeline'
 		| 'x-mark';
 </script>
 
@@ -76,6 +78,28 @@
 	<svg viewBox="0 0 24 24" aria-hidden="true">
 		<path
 			d="M12 21s-6.5-5.9-6.5-11.2a6.5 6.5 0 0113 0C18.5 15.1 12 21 12 21zm0-8.7a2.4 2.4 0 100-4.8 2.4 2.4 0 000 4.8z"
+			fill="none"
+			stroke="currentColor"
+			stroke-linecap="round"
+			stroke-linejoin="round"
+			stroke-width="1.7"
+		></path>
+	</svg>
+{:else if name === 'photo'}
+	<svg viewBox="0 0 24 24" aria-hidden="true">
+		<path
+			d="M6 5h12a2 2 0 012 2v10a2 2 0 01-2 2H6a2 2 0 01-2-2V7a2 2 0 012-2zM20 16l-4-4-8 7M9 11.5a1.5 1.5 0 100-3 1.5 1.5 0 000 3z"
+			fill="none"
+			stroke="currentColor"
+			stroke-linecap="round"
+			stroke-linejoin="round"
+			stroke-width="1.7"
+		></path>
+	</svg>
+{:else if name === 'timeline'}
+	<svg viewBox="0 0 24 24" aria-hidden="true">
+		<path
+			d="M10 6.5h10M10 12h10M10 17.5h10M5 7.5a1 1 0 100-2 1 1 0 000 2zM5 13a1 1 0 100-2 1 1 0 000 2zM5 18.5a1 1 0 100-2 1 1 0 000 2z"
 			fill="none"
 			stroke="currentColor"
 			stroke-linecap="round"

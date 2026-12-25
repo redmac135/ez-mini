@@ -2,9 +2,11 @@ import { env } from '$env/dynamic/public';
 import { createApiError, createAuthClient, type AuthClient } from '@ez/auth';
 import { createApiPhotoTransport } from '@ez/media';
 import { photoLibrary, setPhotoTransport } from '$lib/journey/photos';
-import { readPlace } from '@ez/places';
+import { createCitySearch, readPlace } from '@ez/places';
 import {
 	setCityLookup,
+	CITIES_SHOWN,
+	setCitySearch,
 	setPlaceSearch,
 	type NearbyPlace,
 	type PlaceSuggestion,
@@ -115,6 +117,16 @@ setCityLookup(
 		: null
 );
 
+setCitySearch(
+	apiUrl
+		? createCitySearch(
+				apiUrl,
+				async (url, signal) => readJson<unknown>(await fetchWithTimeout(url, { signal })),
+				CITIES_SHOWN
+			)
+		: null
+);
+
 setPhotoTransport(() =>
 	auth && photoUploadsAllowed && typeof navigator !== 'undefined' && navigator.onLine
 		? createApiPhotoTransport(auth.authFetch)
@@ -126,9 +138,10 @@ export { addJourneyPhotos, photoLibrary, resolveJourneyImage } from '$lib/journe
 /** What repeat and connect recorded, for the timeline's rows. Read-only. */
 export async function fetchLifeLog(signal?: AbortSignal): Promise<LifeLogSnapshot | null> {
 	if (!auth) return null;
+	// Without an await in between, so the reads run side by side.
 	const [habits, completions, records] = await Promise.all([
-		readJson<RemoteHabit[]>(await auth.authFetch('/repeat/habits', { signal })),
-		readJson<RemoteCompletion[]>(await auth.authFetch('/repeat/completions', { signal })),
+		auth.authFetch('/repeat/habits', { signal }).then(readJson<RemoteHabit[]>),
+		auth.authFetch('/repeat/completions', { signal }).then(readJson<RemoteCompletion[]>),
 		listConnectRecords(signal)
 	]);
 	return { habits, completions, records, fetchedAt: new Date().toISOString() };

@@ -38,6 +38,7 @@ const env = {
 	GOOGLE_PLACES_API_KEY: 'places-key'
 } as unknown as Env;
 
+let googleSuggestions: unknown[] | null = null;
 let googleCalls: Array<{ url: string; headers: Headers; body: Record<string, unknown> }> = [];
 const realFetch = globalThis.fetch;
 test.after(() => {
@@ -46,6 +47,7 @@ test.after(() => {
 
 test.beforeEach(async () => {
 	googleCalls = [];
+	googleSuggestions = null;
 	env.GOOGLE_PLACES_API_KEY = 'places-key';
 	globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 		const url = input instanceof Request ? input.url : String(input);
@@ -56,7 +58,7 @@ test.beforeEach(async () => {
 		});
 		if (url.endsWith(':autocomplete')) {
 			return Response.json({
-				suggestions: [
+				suggestions: googleSuggestions ?? [
 					{
 						placePrediction: {
 							placeId: 'place-tati',
@@ -126,6 +128,56 @@ test('suggestions come back as name and detail, near the position sent', async (
 		latitude: 43.65,
 		longitude: -79.41
 	});
+});
+
+const prediction = (name: string, detail: string, distanceMeters?: number) => ({
+	placePrediction: {
+		placeId: `${name}, ${detail}`,
+		distanceMeters,
+		structuredFormat: { mainText: { text: name }, secondaryText: { text: detail } }
+	}
+});
+
+test('places near you are listed before far ones, in the order Google gave', async () => {
+	googleSuggestions = [
+		prediction('London', 'UK', 5_700_000),
+		prediction('London', 'ON, Canada', 170_000),
+		prediction('London Drugs', 'Vancouver, BC, Canada', 3_360_000),
+		prediction('London Road', 'Toronto, ON, Canada', 4_000),
+		prediction('Londonderry', 'UK')
+	];
+	const response = await handleRequest(
+		placesRequest('/places/autocomplete?q=london&lat=43.65&lng=-79.41'),
+		env
+	);
+	const { suggestions } = (await response.json()) as {
+		suggestions: Array<{ name: string; detail: string }>;
+	};
+	assert.deepEqual(
+		suggestions.map(({ name, detail }) => `${name}, ${detail}`),
+		[
+			'London, ON, Canada',
+			'London Road, Toronto, ON, Canada',
+			'London, UK',
+			'London Drugs, Vancouver, BC, Canada',
+			'Londonderry, UK'
+		]
+	);
+	assert.deepEqual(googleCalls[0].body.origin, { latitude: 43.65, longitude: -79.41 });
+});
+
+test('with no position sent, the search is around where the request came from', async () => {
+	const request = placesRequest('/places/autocomplete?q=london');
+	Object.defineProperty(request, 'cf', { value: { latitude: '43.70', longitude: '-79.42' } });
+	await handleRequest(request, env);
+	const center = { latitude: 43.7, longitude: -79.42 };
+	assert.deepEqual(googleCalls[0].body.origin, center);
+	assert.deepEqual((googleCalls[0].body.locationBias as { circle: object }).circle, {
+		center,
+		radius: 30_000
+	});
+	await handleRequest(placesRequest('/places/autocomplete?q=london'), env);
+	assert.ok(!('locationBias' in googleCalls[1].body) && !('origin' in googleCalls[1].body));
 });
 
 test('nearby places give a distance but no position', async () => {
