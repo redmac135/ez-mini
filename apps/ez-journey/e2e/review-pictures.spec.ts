@@ -122,7 +122,10 @@ for (const [name, width, height, theme, touch] of [
 
 		test.beforeEach(async ({ page }) => {
 			await page.clock.setFixedTime(new Date('2026-12-24T14:05:00-05:00'));
-			await page.addInitScript((value) => localStorage.setItem('ez-journey-theme', value), theme);
+			await page.addInitScript((value) => {
+				localStorage.setItem('ez-journey-theme', value);
+				localStorage.setItem('ez-journey-auto-location', 'off');
+			}, theme);
 			await page.goto('/');
 			await waitForJourney(page);
 		});
@@ -144,6 +147,13 @@ for (const [name, width, height, theme, touch] of [
 			await page.getByRole('button', { name: 'Place', exact: true }).click();
 			await print(page, `${name}-place`);
 			await page.keyboard.press('Escape');
+			if (!touch) {
+				await page.setViewportSize({ width, height: 420 });
+				await page
+					.locator('.entry-scroll')
+					.evaluate((element) => (element.scrollTop = element.scrollHeight));
+				await print(page, `${name}-typing`);
+			}
 			if (touch) {
 				// What a phone's keyboard leaves.
 				await page.setViewportSize({ width, height: 400 });
@@ -228,7 +238,10 @@ async function sample(page: Page, signedIn: boolean, theme: string) {
 		await route.fulfill({ json });
 	});
 	await page.clock.setFixedTime(new Date('2026-12-24T14:05:00-05:00'));
-	await page.addInitScript((value) => localStorage.setItem('ez-journey-theme', value), theme);
+	await page.addInitScript((value) => {
+		localStorage.setItem('ez-journey-theme', value);
+		localStorage.setItem('ez-journey-auto-location', 'off');
+	}, theme);
 	await page.goto('/');
 	await waitForJourney(page);
 	await page.evaluate(
@@ -343,7 +356,10 @@ test.describe('ideas on a phone', () => {
 		await page.getByRole('button', { name: '2026-12-20', exact: true }).click();
 		await expect(page.locator('.day-empty')).toBeVisible();
 		await print(page, 'idea-empty-before');
-		await page.locator('.day-empty span').evaluate((element) => element.remove());
+		await page.locator('.day-empty').evaluate((element) => {
+			element.querySelector('span')!.remove();
+			Object.assign((element as HTMLElement).style, { border: '0', padding: '0' });
+		});
 		await print(page, 'idea-empty-after');
 		await page.reload();
 		await waitForJourney(page);
