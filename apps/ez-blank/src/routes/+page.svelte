@@ -1,13 +1,14 @@
 <script lang="ts">
 	import { browser } from '$app/environment';
 	import { getSearchPreview, splitSearchMatch } from '$lib/search-preview';
-	import { replaceState } from '$app/navigation';
+	import { pushState, replaceState } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page as appPage } from '$app/state';
 	import type { AuthSessionSummary } from '@ez/auth';
 	import { createAccountDataController, type SignOutRequest } from '@ez/account';
 	import { createOfflineAuthStore } from '$lib/auth/offline-auth-store';
 	import { onDestroy, onMount, tick } from 'svelte';
+	import { toStore } from 'svelte/store';
 	import { fade } from 'svelte/transition';
 	import {
 		Editor,
@@ -958,7 +959,7 @@
 		const pageId = pageIdFromLinkTarget(target);
 		if (pageId && workspace?.has(pageId)) {
 			if (editingPageId) cancelTitleEdit();
-			selectPage(pageId);
+			openPage(pageId);
 			return;
 		}
 		showStatusNotice(
@@ -970,7 +971,7 @@
 
 	function selectSearchResult(pageId: string) {
 		if (editingPageId) cancelTitleEdit();
-		selectPage(pageId);
+		openPage(pageId);
 		searchOpen = false;
 		searchQuery = '';
 	}
@@ -1044,19 +1045,90 @@
 		const address = managedPageAddress;
 		managedPageAddress = null;
 		if (!browser || !address || window.location.pathname !== address.path) return;
-		replaceState(resolve(appRouteFor(new URL(window.location.href))), appPage.state);
+		replaceState(resolve(plainAddress()), appPage.state);
 	}
 
-	function selectPage(pageId: string, options: { quiet?: boolean } = {}) {
+	/** The address of a page that has none of its own, which is most of them. */
+	function plainAddress(): `/${string}` {
+		return `/${window.location.search}`;
+	}
+
+	function selectPage(pageId: string, options: { quiet?: boolean; keepDrafts?: boolean } = {}) {
 		if (editingPageId && !options.quiet) return;
 		if (!workspace?.has(pageId)) return;
 		suppressEditorFocus = options.quiet === true;
 		activePageId = pageId;
 		writeActivePage(currentScope(), pageId);
-		workspace.discardEmptyDrafts(pageId);
+		if (!options.keepDrafts) workspace.discardEmptyDrafts(pageId);
 		menuPageId = null;
 		if (!options.quiet) drawerOpen = false;
 		publishCursor();
+	}
+
+	// Back and forward: each page someone opens is an entry in the tab's history, and the entry
+	// names the page. Pages the app picks by itself only change the name on the entry it is at.
+	const entryPageId = toStore(() => appPage.state.pageId);
+	let followedPageId: string | undefined;
+	/** How far down each page was when it was left. */
+	const leftAt: Record<string, number> = {};
+
+	$: if (hydrated) void followHistory($entryPageId);
+	$: if (hydrated) nameHistoryEntry(activePageId);
+
+	/** Opens a page someone chose, so that back returns to the page on screen now. */
+	function openPage(pageId: string) {
+		const left = workspace?.page(activePageId);
+		if (left?.id !== pageId) noteScroll();
+		selectPage(pageId);
+		if (left?.id === pageId || activePageId !== pageId) return;
+		// A new page left with nothing on it is not kept, so there is nothing to go back to.
+		if (left?.draft && left.content === '') replaceState(resolve(plainAddress()), { pageId });
+		else pushState(resolve(plainAddress()), { pageId });
+	}
+
+	function noteScroll() {
+		leftAt[activePageId] = window.scrollY;
+	}
+
+	/** Shows the page of the entry that back or forward went to. */
+	async function followHistory(pageId: string | undefined) {
+		if (pageId === followedPageId) return;
+		followedPageId = pageId;
+		if (!pageId || pageId === activePageId || !workspace) return;
+		// Windows and menus are about the page that is leaving.
+		if (shareContext) closeShare(false);
+		if (exportOpen) closeExport();
+		if (editingPageId) cancelTitleEdit();
+		searchOpen = false;
+		searchQuery = '';
+		countMenuOpen = false;
+		settingsMenuOpen = false;
+		deletePageId = null;
+		deleteFolderId = null;
+		movePageId = null;
+		if (!workspace.has(pageId)) {
+			// Deleted, or no longer shared: the page on screen stays and takes the entry over.
+			showStatusNotice("That page isn't on this device anymore.");
+			replaceState(resolve(plainAddress()), { pageId: activePageId });
+			void updatePageAddress(activePageId);
+			return;
+		}
+		const path = window.location.pathname;
+		if (readPageAddress(currentScope(), path) === pageId) {
+			managedPageAddress = { path, pageId, scope: currentScope() };
+		}
+		// An empty new page stays until another is opened, as forward can still lead to it.
+		selectPage(pageId, { keepDrafts: true });
+		const top = leftAt[pageId];
+		await tick();
+		if (top !== undefined) window.scrollTo(0, top);
+	}
+
+	function nameHistoryEntry(pageId: string) {
+		if (!pageId || appPage.state.pageId === pageId) return;
+		const { pathname, search, hash } = window.location;
+		const address = `${pathname}${search}${hash}` as `/${string}`;
+		replaceState(resolve(address), { pageId });
 	}
 
 	function addPage() {
@@ -1064,7 +1136,7 @@
 		const id = workspace.createDraft();
 		// A page made inside a folder is filed there.
 		if (openFolder && openFolder !== SHARED_FOLDER) fileOpenPage(id, openFolder);
-		selectPage(id);
+		openPage(id);
 		menuPageId = null;
 		drawerOpen = false;
 	}
@@ -1519,7 +1591,7 @@
 		if (key) {
 			// An unlisted link's key has no place in the address of an ordinary page.
 			managedPageAddress = null;
-			replaceState(resolve(`/${window.location.search}` as `/${string}`), appPage.state);
+			replaceState(resolve(plainAddress()), appPage.state);
 		} else if (activePageId !== page.id) clearPageAddress();
 	}
 
@@ -2331,6 +2403,7 @@
 <svelte:window
 	on:resize={() => void measureSettingsMenu(settingsMenuOpen)}
 	on:pageshow={handleWindowPageShow}
+	on:popstate={noteScroll}
 	on:pagehide={handleWindowPageHide}
 	on:blur={handleWindowBlur}
 	on:focus={handleWindowFocus}
@@ -2949,7 +3022,7 @@
 								</button>
 							</div>
 						{:else}
-							<button type="button" class="page-tab" on:click={() => selectPage(page.id)}>
+							<button type="button" class="page-tab" on:click={() => openPage(page.id)}>
 								<span class="page-title">{page.title}</span>
 								{#if page.access !== 'owner'}<span class="shared-label"
 										>{page.access === 'view' ? 'View only' : 'Shared'}</span

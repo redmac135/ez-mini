@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { expect, type Page } from 'playwright/test';
 import { FakeServer, accountA } from '../e2e/support/fake-server';
 import { editorOf, startAgain, test } from './app';
-import { moveWindow, windowOf } from './windows';
+import { clickSideButton, moveWindow, pressAltArrow, windowOf } from './windows';
 import { startFakeApi } from './fake-api';
 import { addPageTools } from './page-tools';
 
@@ -99,6 +99,28 @@ test('starting Blank again brings the running one forward instead', async ({
 	expect(await startAgain(dataDirectory)).toBe(0);
 	expect(app.process.exitCode).toBeNull();
 	await expect(editorOf(app.page)).toHaveText('One window');
+});
+
+test('Alt+arrow keys and the side buttons of a mouse go back and forward between pages', async ({
+	start
+}) => {
+	const { page, process } = await start(NOTHING);
+	const pid = process.pid!;
+	await expect(editorOf(page)).toBeFocused();
+	await page.keyboard.insertText('First');
+	await page.keyboard.press('Control+Shift+N');
+	await expect(editorOf(page)).toHaveText('');
+	await page.keyboard.insertText('Second');
+	await expect(editorOf(page)).toHaveText('Second');
+
+	pressAltArrow(pid, 'left');
+	await expect(editorOf(page)).toHaveText('First');
+	pressAltArrow(pid, 'right');
+	await expect(editorOf(page)).toHaveText('Second');
+	clickSideButton(pid, 'back');
+	await expect(editorOf(page)).toHaveText('First');
+	clickSideButton(pid, 'forward');
+	await expect(editorOf(page)).toHaveText('Second');
 });
 
 test('signing in with an emailed code syncs both ways, and lasts', async ({
