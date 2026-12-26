@@ -19,6 +19,7 @@
 		AccountLoading,
 		AddButton,
 		AppShell,
+		AppUpdate,
 		Button,
 		ConfirmModal,
 		FloatingMenu,
@@ -734,6 +735,7 @@
 
 	function handleOnline() {
 		syncStatus = 'saved_locally';
+		void account.connectionReturned();
 		requestImmediateSync();
 		void photoLibrary.uploadPending().catch(() => {});
 	}
@@ -1283,7 +1285,9 @@
 	{/if}
 
 	<AccountDialogs controller={account} {syncBusy} />
-	<ToastStack notices={toastNotices} onDismiss={dismissToast} />
+	<ToastStack notices={toastNotices} onDismiss={dismissToast}>
+		<AppUpdate app="journey" required={syncStatus === 'update_required'} />
+	</ToastStack>
 	{#if discardEntryConfirmationOpen}
 		<ConfirmModal
 			title={entryBeingEdited ? 'Discard changes?' : 'Discard this entry?'}

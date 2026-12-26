@@ -15,6 +15,7 @@
 		AccountLoading,
 		AccountDialogs,
 		AppShell,
+		AppUpdate,
 		Button,
 		ConfirmModal,
 		FloatingMenu,
@@ -25,11 +26,6 @@
 		createToastController
 	} from '@ez/ui';
 	import { auth, repeatApi } from '$lib/api';
-	import {
-		APP_UPDATED_NOTICE,
-		APP_UPDATED_NOTICE_EVENT,
-		consumeQueuedAppUpdatedNotice
-	} from '$lib/pwa-update-notice';
 	import CalendarDrawer from '$lib/components/CalendarDrawer.svelte';
 	import DateNavigator from '$lib/components/DateNavigator.svelte';
 	import HabitCreateModal from '$lib/components/HabitCreateModal.svelte';
@@ -131,7 +127,6 @@
 	onMount(() => {
 		const initialUser = readCachedAuthSession(window.localStorage, AUTH_SESSION_CACHE_KEY);
 		setTimeout(() => void account.initialize({ initialUser }), 0);
-		showQueuedAppUpdatedNotice();
 		const unsubscribeStorage = repeat.subscribeToExternalChanges();
 
 		function handlePointerDown(event: PointerEvent) {
@@ -152,10 +147,8 @@
 		}
 
 		window.addEventListener('pointerdown', handlePointerDown);
-		window.addEventListener(APP_UPDATED_NOTICE_EVENT, handleAppUpdatedNotice);
 		return () => {
 			window.removeEventListener('pointerdown', handlePointerDown);
-			window.removeEventListener(APP_UPDATED_NOTICE_EVENT, handleAppUpdatedNotice);
 			unsubscribeStorage();
 			account.destroy();
 			syncController.cancel();
@@ -320,6 +313,7 @@
 
 	function handleWindowOnline() {
 		appSyncStatus = getSettledAppSyncStatus();
+		void account.connectionReturned();
 		requestImmediateSync();
 	}
 
@@ -337,28 +331,6 @@
 
 	function clearAllToasts() {
 		toastController.clear();
-	}
-
-	function showQueuedAppUpdatedNotice() {
-		if (typeof window === 'undefined') {
-			return;
-		}
-
-		try {
-			const message = consumeQueuedAppUpdatedNotice();
-			if (message) {
-				showStatusNotice(message);
-			}
-		} catch (error) {
-			void error;
-		}
-	}
-
-	function handleAppUpdatedNotice() {
-		showQueuedAppUpdatedNotice();
-		if (toastNotices.length === 0) {
-			showStatusNotice(APP_UPDATED_NOTICE);
-		}
 	}
 
 	function getErrorMessage(error: unknown, fallback: string) {
@@ -551,7 +523,9 @@
 		{/if}
 	{/if}
 
-	<ToastStack notices={toastNotices} onDismiss={dismissToast} />
+	<ToastStack notices={toastNotices} onDismiss={dismissToast}>
+		<AppUpdate app="repeat" required={appSyncStatus === 'update_required'} />
+	</ToastStack>
 </AppShell>
 
 <style>

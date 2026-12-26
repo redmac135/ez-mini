@@ -1,4 +1,4 @@
-import { env } from '$env/dynamic/public';
+import { PUBLIC_EZ_API_URL } from '$env/static/public';
 import { createApiError, createAuthClient, type AuthClient } from '@ez/auth';
 import { createApiPhotoTransport } from '@ez/media';
 import { photoLibrary, setPhotoTransport } from '$lib/journey/photos';
@@ -22,7 +22,7 @@ import type {
 } from '$lib/journey/life-log';
 
 const API_FETCH_TIMEOUT_MS = 8000;
-const apiUrl = env.PUBLIC_EZ_API_URL?.trim() ?? '';
+const apiUrl = PUBLIC_EZ_API_URL.trim();
 
 export const auth: AuthClient | null = apiUrl
 	? createAuthClient({ apiUrl, fetch: fetchWithTimeout, headers: clientVersionHeaders('journey') })

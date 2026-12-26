@@ -25,11 +25,6 @@
 		type LiveDocument,
 		type TextEdit
 	} from '@ez/editor';
-	import {
-		APP_UPDATED_NOTICE,
-		APP_UPDATED_NOTICE_EVENT,
-		consumeQueuedAppUpdatedNotice
-	} from '$lib/pwa-update-notice';
 	import { GLOBAL_SHORTCUTS, appShortcutFor } from '$lib/editor/shortcuts';
 	import {
 		clearCachedAuthSessionForUser as clearCachedAuthSessionForUserInStorage,
@@ -40,6 +35,7 @@
 		AccountLoading,
 		AccountDialogs,
 		AppShell,
+		AppUpdate,
 		Button,
 		ConfirmModal,
 		FloatingMenu,
@@ -80,7 +76,6 @@
 	} from '$lib/api';
 	import { findPhotoRefs, photoMarkdown, PHOTO_SCHEME, removedPhotoIds } from '@ez/media';
 	import { PUBLIC_SUPABASE_PUBLISHABLE_KEY, PUBLIC_SUPABASE_URL } from '$env/static/public';
-	import { listenForUpdate, safeToReload } from '$lib/pwa/update-listener';
 	import ShareModal from '$lib/ShareModal.svelte';
 	import SyncStatus, { type SyncIndicator } from '$lib/SyncStatus.svelte';
 	import { ANONYMOUS_SCOPE, BlankDevice } from '$lib/blank/device';
@@ -241,7 +236,6 @@
 	let editorDocumentPageId = '';
 	let hideChromeTimeout: ReturnType<typeof setTimeout> | null = null;
 	let preferences: EditorPreferences = DEFAULT_PREFERENCES;
-	let updateAvailable = false;
 	let suppressEditorFocus = false;
 	let sidebarSwipeStart: { x: number; y: number } | null = null;
 	let sidebarSwipeTracking = false;
@@ -2040,24 +2034,7 @@
 	/** Saves everything this tab holds, then says whether reloading now would lose any of it. */
 	async function readyToReload() {
 		await workspace?.flush();
-		return safeToReload({
-			loaded: hydrated,
-			localSaveFailed,
-			savingBlocked,
-			promptOpen: signOutPrompt !== null
-		});
-	}
-
-	function markUpdateAvailable() {
-		updateAvailable = true;
-	}
-
-	async function reloadToUpdate() {
-		if (!(await readyToReload())) {
-			showStatusNotice('Blank has changes it could not save yet. Fix that before reloading.');
-			return;
-		}
-		location.reload();
+		return hydrated && !localSaveFailed && !savingBlocked;
 	}
 
 	function handleWindowOffline() {
@@ -2192,17 +2169,8 @@
 		if (invite && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(invite)) {
 			invitedPageId = invite.toLowerCase();
 		}
-		showQueuedAppUpdatedNotice();
-		const stopListeningForUpdate =
-			!NATIVE && navigator.serviceWorker
-				? listenForUpdate(navigator.serviceWorker, {
-						readyToReload,
-						updateReady: markUpdateAvailable
-					})
-				: () => {};
 		setupTabCursors();
 		setTimeout(() => void account.initialize({ initialUser: cachedAuthSession }), 0);
-		window.addEventListener(APP_UPDATED_NOTICE_EVENT, handleAppUpdatedNotice);
 		const stopListeningForClose = NATIVE
 			? onWindowClose(async () => {
 					writeShownSnapshot();
@@ -2211,7 +2179,6 @@
 			: () => {};
 
 		return () => {
-			stopListeningForUpdate();
 			stopListeningForClose();
 			mobileViewportMedia.removeEventListener('change', syncMobileViewport);
 		};
@@ -2226,7 +2193,6 @@
 		if (cursorTimer) clearTimeout(cursorTimer);
 		if (browser) {
 			document.removeEventListener('visibilitychange', handleDocumentVisibilityChange);
-			window.removeEventListener(APP_UPDATED_NOTICE_EVENT, handleAppUpdatedNotice);
 		}
 		tabCursors?.close();
 		tabCursors = null;
@@ -2253,16 +2219,6 @@
 		return !browser || navigator.onLine;
 	}
 
-	function showQueuedAppUpdatedNotice() {
-		if (!browser) return;
-		try {
-			const message = consumeQueuedAppUpdatedNotice();
-			if (message) showStatusNotice(message);
-		} catch {
-			// No notice to show.
-		}
-	}
-
 	function readCachedAuthSession(): AuthSessionSummary | null {
 		return browser ? readCachedAuthSessionFromStorage(window.localStorage) : null;
 	}
@@ -2273,11 +2229,6 @@
 
 	function clearCachedAuthSessionForUser(userId: string) {
 		if (browser) clearCachedAuthSessionForUserInStorage(window.localStorage, userId);
-	}
-
-	function handleAppUpdatedNotice() {
-		showQueuedAppUpdatedNotice();
-		if (toastNotices.length === 0) showStatusNotice(APP_UPDATED_NOTICE);
 	}
 
 	function showStatusNotice(message: string) {
@@ -2481,53 +2432,47 @@
 		</Navbar>
 	</div>
 
-	{#if localSaveFailed || savingBlocked || inactiveUnsynced.length > 0 || updateAvailable || !storeDurable}
-		<div class="save-warnings">
-			{#if localSaveFailed}
-				<div class="save-warning" role="alert">
-					<span
-						>This device could not save your latest changes, so they exist only in this tab. Keep it
-						open and copy anything important.</span
-					>
-					<Button size="sm" onclick={retryLocalSave}>Retry saving</Button>
-				</div>
-			{:else if savingBlocked}
-				<div class="save-warning" role="alert">
-					Your saved pages are still loading. What you type now is not saved yet.
-				</div>
-			{/if}
-			{#if !storeDurable}
-				<div class="save-warning" role="alert">
-					This browser is not letting Blank keep pages on this device, so what you write is lost
-					when this tab closes.
-				</div>
-			{/if}
-			{#if updateAvailable}
-				<!-- A status, not an alert: nothing is wrong, and nothing is lost by waiting. -->
-				<div class="save-warning" role="status">
-					<span>A newer version of the app is available.</span>
-					<Button size="sm" onclick={() => void reloadToUpdate()}>Reload</Button>
-				</div>
-			{/if}
-			{#if inactiveUnsynced.length > 0}
-				<div class="save-warning" role="alert">
-					<span>
-						{inactiveUnsynced
-							.map((entry) => `${entry.label} (${describeUnsynced(entry.pages)})`)
-							.join(', ')}
-						{inactiveUnsynced.length === 1 ? 'has' : 'have'} changes that are not saved to
-						{inactiveUnsynced.length === 1 ? 'that account' : 'those accounts'} yet. They are kept on
-						this device and nothing is being sent while
-						{networkOnline ? 'the server cannot be reached' : "you're offline"}; they sync as soon
-						as that changes.
-					</span>
-					{#if networkOnline}
-						<Button size="sm" onclick={retryInactiveSync}>Try now</Button>
-					{/if}
-				</div>
-			{/if}
-		</div>
-	{/if}
+	<div class="save-warnings">
+		{#if localSaveFailed}
+			<div class="save-warning" role="alert">
+				<span
+					>This device could not save your latest changes, so they exist only in this tab. Keep it
+					open and copy anything important.</span
+				>
+				<Button size="sm" onclick={retryLocalSave}>Retry saving</Button>
+			</div>
+		{:else if savingBlocked}
+			<div class="save-warning" role="alert">
+				Your saved pages are still loading. What you type now is not saved yet.
+			</div>
+		{/if}
+		{#if !storeDurable}
+			<div class="save-warning" role="alert">
+				This browser is not letting Blank keep pages on this device, so what you write is lost when
+				this tab closes.
+			</div>
+		{/if}
+		{#if !NATIVE}
+			<AppUpdate app="blank" {readyToReload} required={appSyncStatus === 'update_required'} />
+		{/if}
+		{#if inactiveUnsynced.length > 0}
+			<div class="save-warning" role="alert">
+				<span>
+					{inactiveUnsynced
+						.map((entry) => `${entry.label} (${describeUnsynced(entry.pages)})`)
+						.join(', ')}
+					{inactiveUnsynced.length === 1 ? 'has' : 'have'} changes that are not saved to
+					{inactiveUnsynced.length === 1 ? 'that account' : 'those accounts'} yet. They are kept on this
+					device and nothing is being sent while
+					{networkOnline ? 'the server cannot be reached' : "you're offline"}; they sync as soon as
+					that changes.
+				</span>
+				{#if networkOnline}
+					<Button size="sm" onclick={retryInactiveSync}>Try now</Button>
+				{/if}
+			</div>
+		{/if}
+	</div>
 
 	{#if signOutPrompt}
 		<ConfirmModal

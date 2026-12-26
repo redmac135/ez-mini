@@ -56,7 +56,7 @@ The whole-collection `/pages` endpoint of earlier Blank clients is already rejec
 
 ### What a minimum does not do
 
-A minimum is a rule about the server's data. It does not reach a tab that is already open: that tab keeps running the old code, keeps editing and saving to the device's IndexedDB, and can still overwrite a stored page with plain text or, at sign-out, delete local pages that were never synced. Refusing sync stops only the sync. See [local-first-sync.md](local-first-sync.md) for what a newer tab does about an older one, and for how a new service worker brings the tabs it replaces forward.
+A minimum is a rule about the server's data. It does not reach a tab that is already open: that tab keeps running the old code, keeps editing and saving to the device's IndexedDB, and can still overwrite a stored page with plain text or, at sign-out, delete local pages that were never synced. Refusing sync stops only the sync. The refusal makes the tab look for the new version at once and offer **Reload** ([offline-and-updates.md](offline-and-updates.md)). See [local-first-sync.md](local-first-sync.md) for what a newer tab does about an older one.
 
 ## Local data migrations
 
