@@ -17,6 +17,8 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 | Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1, ez-distance 1 |
 
 - blank: the back and forward buttons go through the pages you opened, also in the Windows app and after a reload. Back returns to the page before it, at the caret and scroll position you left; until now it left blank ([#207](https://github.com/redmac135/ez-mini/pull/207)).
+- blank: a new page no longer drops out of the list when you open another page right after typing in it ([#207](https://github.com/redmac135/ez-mini/pull/207)).
+- blank: opening another page from a share link gives the tab a plain address, so a reload keeps the page you were on ([#207](https://github.com/redmac135/ez-mini/pull/207)).
 - journey: the day chip opens journey's own calendar, the same one as in the top bar, instead of the browser's. Today, Yesterday and the date field are gone, and it works by keyboard ([#208](https://github.com/redmac135/ez-mini/pull/208)).
 - journey: Esc closes an entry without saving, and Ctrl+Enter or Cmd+Enter saves and closes it ([#206](https://github.com/redmac135/ez-mini/pull/206)).
 
