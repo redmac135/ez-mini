@@ -74,3 +74,8 @@ compacted page's snapshot only to a device behind the compaction; reports a curs
 repeated id once; defers pages past its byte budget while always serving the first; refuses bad ids and more than
 100 pages; makes a share recipient read through the Worker's key and from the start; lists pages the caller cannot
 read as missing; and that both page feeds now carry titles.
+
+`blank_page_access.sql` covers `20261228000000_blank_page_access.sql`, run the same way. It checks that `get_page_access`
+answers only through the Worker's key, gives the best of an account's share and a link's grant, names the owner without
+any page text, says whether the page shows a photo, and treats a missing link, a wrong, other-page or revoked key and a
+deleted page alike.

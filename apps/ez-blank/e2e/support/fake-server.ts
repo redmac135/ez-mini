@@ -107,8 +107,16 @@ interface LivePeer {
 	name: string;
 	color: string;
 	role: 'owner' | 'edit' | 'view';
+	/** Came by link. */
+	guest: boolean;
 	cursor: unknown;
 }
+
+/** One red pixel, a picture every browser can decode. */
+export const PIXEL = Buffer.from(
+	'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+	'base64'
+);
 
 export class FakeServer {
 	readonly pages = new Map<string, ServerPage>();
@@ -116,6 +124,12 @@ export class FakeServer {
 	readonly shares = new Map<string, Map<string, 'view' | 'edit'>>();
 	readonly accounts = new Map<string, FakeAccount>();
 	readonly devices: FakeDevice[] = [];
+	/** `account/page` of a public address → the page it opens, and for what. */
+	readonly addresses = new Map<string, { pageId: string; role: 'view' | 'edit' }>();
+	/** `owner id/photo id` → the picture. A page's photos are its owner's. */
+	readonly photos = new Map<string, Buffer>();
+	/** Photo storage is down; everything else works. */
+	photosBlocked = false;
 	/** Page data cannot be reached, as when the server is down; sign-in still answers. */
 	pagesBlocked = false;
 	/** Invitation mail the server would have sent. */
@@ -200,6 +214,11 @@ export class FakeServer {
 		this.reauthorize(id, 'shared');
 	}
 
+	/** Opens a page to anyone with its address, such as `ann/recipes`. */
+	publish(id: string, address: string, role: 'view' | 'edit') {
+		this.addresses.set(address, { pageId: id, role });
+	}
+
 	unshare(id: string, account: FakeAccount) {
 		this.shares.get(id)?.delete(account.email);
 		this.reauthorize(id, 'shared');
@@ -255,6 +274,78 @@ export class FakeServer {
 		};
 	}
 
+	/** What a link visitor may do with the page their request's address names. */
+	private visitorAccess(url: URL) {
+		const address = `${url.searchParams.get('username')}/${url.searchParams.get('page')}`;
+		const access = this.addresses.get(address);
+		return access && this.pages.get(access.pageId)?.deletedAt === null ? access : null;
+	}
+
+	/** Stores or answers one photo, once the caller's access to its page is known. */
+	private async photo(route: Route, owner: string, id: string, allowed: boolean) {
+		const request = route.request();
+		if (this.photosBlocked) return route.fulfill({ status: 503, json: { error: 'Down.' } });
+		if (!allowed) return route.fulfill({ status: 404, json: { error: 'Photo not found.' } });
+		const key = `${owner}/${id}`;
+		if (request.method() === 'PUT') {
+			// Chromium does not show a test the bytes of a Blob it uploads.
+			this.photos.set(key, request.postDataBuffer() ?? PIXEL);
+			return route.fulfill({ status: 201, json: { id } });
+		}
+		const body = this.photos.get(key);
+		if (!body) return route.fulfill({ status: 404, json: { error: 'Photo not found.' } });
+		return route.fulfill({ body, contentType: 'image/png' });
+	}
+
+	/** The routes of someone who came by link, who may have no account. */
+	private async handleVisitor(route: Route, url: URL, path: string) {
+		const request = route.request();
+		const access = this.visitorAccess(url);
+		if (!access) return route.fulfill({ status: 404, json: { error: 'Page link not found.' } });
+		const { pageId, role } = access;
+		const page = this.pages.get(pageId)!;
+		if (path === '/links/resolve') {
+			return route.fulfill({
+				json: {
+					page_id: pageId,
+					role,
+					title: this.titleOf(pageId),
+					content: this.text(pageId),
+					revision: 1,
+					updated_at: page.updatedAt,
+					crdt_enabled: true,
+					username_slug: url.searchParams.get('username'),
+					page_slug: url.searchParams.get('page')
+				}
+			});
+		}
+		const photo = /\/photos\/([a-z0-9]{20})$/.exec(path);
+		if (photo) {
+			const allowed =
+				request.method() === 'PUT'
+					? role === 'edit'
+					: this.text(pageId)!.includes(`photo:${photo[1]}`);
+			return this.photo(route, page.owner, photo[1]!, allowed);
+		}
+		if (request.method() === 'POST') {
+			if (role !== 'edit') return route.fulfill({ status: 403, json: { error: 'View only.' } });
+			const seq = this.append(pageId, unb64(request.postDataJSON().update));
+			return route.fulfill({ json: { seq, revision: 1 } });
+		}
+		return route.fulfill({
+			json: {
+				page_id: pageId,
+				role,
+				enabled: true,
+				revision: 1,
+				head_seq: String(page.log.length),
+				compacted_seq: '0',
+				snapshot: b64(Y.mergeUpdates(page.log)),
+				updates: []
+			}
+		});
+	}
+
 	/** Who is in a page's live room. */
 	livePeers(id: string) {
 		return [...this.peers].filter((peer) => peer.pageId === id);
@@ -288,28 +379,35 @@ export class FakeServer {
 	}
 
 	private connectLive(device: FakeDevice, socket: WebSocketRoute) {
-		const match = /\/v1\/pages\/([^/]+)\/live$/.exec(new URL(socket.url()).pathname);
-		const account = device.active();
-		const role = match && account ? this.roleOf(match[1]!, account.userId) : null;
-		if (!match || !account || !role) {
+		const url = new URL(socket.url());
+		const match = /\/v1\/(pages|links)\/([^/]+)\/live$/.exec(url.pathname);
+		const guest = match?.[1] === 'links';
+		const account = guest ? null : device.active();
+		const role = guest
+			? this.visitorAccess(url)?.role
+			: match && account
+				? this.roleOf(match[2]!, account.userId)
+				: null;
+		if (!match || !role || (guest && role !== 'edit')) {
 			socket.close({ code: 4404, reason: 'No access.' });
 			return;
 		}
 		const peer: LivePeer = {
 			socket,
 			id: `peer-${++this.nextPeer}`,
-			pageId: match[1]!,
-			userId: account.userId,
-			name: account.displayName,
-			color: '#2f7fd1',
+			pageId: match[2]!,
+			userId: account?.userId ?? 'guest',
+			name: account?.displayName ?? `Anonymous ${url.searchParams.get('name')}`,
+			color: guest ? '#b5651d' : '#2f7fd1',
 			role,
+			guest,
 			cursor: null
 		};
 		const others = this.livePeers(peer.pageId);
 		this.peers.add(peer);
-		const publicPeer = (entry: LivePeer) => ({
+		const publicPeer = (entry: LivePeer, viewer: LivePeer) => ({
 			id: entry.id,
-			name: entry.name,
+			name: viewer.guest && !entry.guest ? 'Page owner' : entry.name,
 			color: entry.color,
 			role: entry.role,
 			cursor: entry.cursor
@@ -321,11 +419,11 @@ export class FakeServer {
 				role,
 				ownerId: this.pages.get(peer.pageId)!.owner,
 				head: String(this.pages.get(peer.pageId)!.log.length),
-				peers: others.map(publicPeer)
+				peers: others.map((other) => publicPeer(other, peer))
 			})
 		);
 		for (const other of others)
-			other.socket.send(JSON.stringify({ type: 'join', peer: publicPeer(peer) }));
+			other.socket.send(JSON.stringify({ type: 'join', peer: publicPeer(peer, other) }));
 		socket.onMessage((raw) => {
 			if (typeof raw !== 'string' || raw === 'ping') return;
 			let message: Record<string, unknown>;
@@ -380,11 +478,20 @@ export class FakeServer {
 		const sessionId = request.headers()['x-ez-session'] ?? device.activeSessionId;
 		this.requests.push({ sessionId, method, path });
 		if (this.pagesBlocked) return route.abort('internetdisconnected');
+		if (path.startsWith('/links/')) return this.handleVisitor(route, url, path);
 		const account = sessionId ? this.accounts.get(sessionId) : undefined;
 		if (!account || !device.signedIn.includes(account)) {
 			return json({ error: 'No active session.' }, 401);
 		}
 		const user = account.userId;
+
+		const photo = /^(?:\/pages\/([^/]+))?\/photos\/([a-z0-9]{20})$/.exec(path);
+		if (photo && method !== 'DELETE') {
+			const role = photo[1] ? this.roleOf(photo[1], user) : 'owner';
+			const owner = photo[1] ? (this.pages.get(photo[1])?.owner ?? '') : user;
+			const allowed = !!role && (method !== 'PUT' || role !== 'view');
+			return this.photo(route, owner, photo[2]!, allowed);
+		}
 
 		if (path === '/pages/feed' && method === 'GET') {
 			const since = Number(url.searchParams.get('since') ?? 0);

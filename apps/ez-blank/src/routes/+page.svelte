@@ -72,7 +72,8 @@
 		pageLiveUrl,
 		pageSharingApi,
 		photoLibrary,
-		setActiveSession
+		setActiveSession,
+		setPhotoPages
 	} from '$lib/api';
 	import { findPhotoRefs, photoMarkdown, PHOTO_SCHEME, removedPhotoIds } from '@ez/media';
 	import { PUBLIC_SUPABASE_PUBLISHABLE_KEY, PUBLIC_SUPABASE_URL } from '$env/static/public';
@@ -262,7 +263,7 @@
 	let liveJoin: (LiveJoin & { pageId: string }) | null = null;
 	let livePeers: LivePeer[] = [];
 	const liveRoom = createLiveRoom({
-		url: pageLiveUrl,
+		url: (target) => pageLiveUrl(target, visitorName),
 		onJoined(pageId, join) {
 			liveJoin = { ...join, pageId };
 			const page = workspace?.page(pageId);
@@ -561,7 +562,7 @@
 	// show only once they have lasted a moment; anything else shows at once.
 	$: syncIndicatorTarget = ((): SyncIndicator => {
 		if (!authUser && !shownPage.link) return 'local';
-		const live = !!authUser && liveJoin?.pageId === shownPage.id;
+		const live = liveJoin?.pageId === shownPage.id;
 		const healthy = ['synced', 'syncing', 'saved_locally'].includes(appSyncStatus);
 		return live && healthy ? 'live' : appSyncStatus;
 	})();
@@ -659,19 +660,28 @@
 
 	$: if (hydrated) applyTheme(pageTheme);
 
-	// The live room for the open page while online and signed in; nothing ever waits on it.
+	// The live room for the open page while online, for an account or an edit link; nothing ever
+	// waits on it.
 	// The API lets only its web apps into the room, so the installed app has the doorbell alone.
 	$: liveRoom.watch(
 		!NATIVE &&
 			hydrated &&
-			authUser &&
 			networkOnline &&
 			!accountState.contextTransition &&
 			activePage &&
 			activePage.remote &&
 			!activePage.draft &&
-			!activePage.link
-			? { key: `${authUser.sessionId}:${activePage.id}`, pageId: activePage.id }
+			(activePage.link ? activePage.link.role === 'edit' : authUser)
+			? {
+					key: JSON.stringify([
+						authUser?.sessionId,
+						activePage.id,
+						activePage.link?.path,
+						activePage.link?.key
+					]),
+					pageId: activePage.id,
+					link: activePage.link
+				}
 			: null
 	);
 	// The live room already delivers each change; the doorbell covers the page without it.
@@ -1397,9 +1407,13 @@
 			: UNLISTED_LINK_PATH;
 	}
 
-	function linkAuthorLabel() {
-		if (authUser) return 'Account user';
+	/** The fruit others see for this browser on a page it opened by link. */
+	function visitorName() {
 		return linkAuthorName || getAnonymousFruitName(window.localStorage);
+	}
+
+	function linkAuthorLabel() {
+		return authUser ? 'Account user' : visitorName();
 	}
 
 	async function openPageLink(route: PublicLinkRoute) {
@@ -1700,16 +1714,55 @@
 	let pageEditor: { insertLines(lines: string[]): void } | undefined;
 	let photoInput: HTMLInputElement | undefined;
 
-	function resolvePageImage(src: string) {
-		return src.startsWith(PHOTO_SCHEME) ? photoLibrary.url(src.slice(PHOTO_SCHEME.length)) : null;
+	/**
+	 * A photo someone else just added can reach this page before it reaches the server, so one
+	 * that isn't there is asked for again, in the end once a minute, while the page shows it.
+	 */
+	async function resolvePageImage(src: string) {
+		if (!src.startsWith(PHOTO_SCHEME)) return null;
+		const pageId = activePageId;
+		for (let wait = 1000; ; wait = Math.min(wait * 2, 60_000)) {
+			const url = await photoLibrary.url(src.slice(PHOTO_SCHEME.length));
+			if (url) return url;
+			await new Promise((resume) => setTimeout(resume, wait));
+			if (activePageId !== pageId || !shownPage.content.includes(src)) return null;
+		}
+	}
+
+	/** The page a photo is on, the one on screen first. */
+	function pageShowing(photoId: string) {
+		const shows = (page: PageView | null | undefined) =>
+			!!page?.content.includes(`${PHOTO_SCHEME}${photoId}`);
+		const shown = workspace?.page(activePageId);
+		return (shows(shown) ? shown : workspace?.pages().find(shows)) ?? null;
+	}
+
+	let photoUploadTimer: ReturnType<typeof setTimeout> | undefined;
+	/** Uploads the photos only this device has, and tries again later when one fails. */
+	function uploadPhotos(wait = 0, retry = 5000) {
+		clearTimeout(photoUploadTimer);
+		photoUploadTimer = setTimeout(() => {
+			void photoLibrary.uploadPending().catch(() => uploadPhotos(retry, retry * 2));
+		}, wait);
+	}
+	// A photo waits for its page and for a way to send it, so each new one of either is a reason
+	// to look. Not at once: opening the page comes first.
+	$: photosMayGo(hydrated && networkOnline, activePageId, authUser?.sessionId);
+	function photosMayGo(ready: boolean, _pageId: string, _sessionId: string | undefined) {
+		if (ready) uploadPhotos(2000);
 	}
 
 	async function addPagePhotos(files: File[]) {
 		if (readOnly || files.length === 0) return;
 		try {
 			const lines: string[] = [];
-			for (const file of files) lines.push(photoMarkdown((await photoLibrary.add(file)).id));
+			for (const file of files) {
+				lines.push(photoMarkdown((await photoLibrary.add(file, { upload: false })).id));
+			}
 			pageEditor?.insertLines(lines);
+			// Where a photo goes depends on the page it is on.
+			await tick();
+			uploadPhotos();
 		} catch (error) {
 			showStatusNotice(getErrorMessage(error, 'Could not add that photo.'));
 		}
@@ -2049,7 +2102,6 @@
 		device?.requestSync(undefined, 0);
 		liveRoom.retry();
 		if (linkState === 'offline') retryPageLink();
-		void photoLibrary.uploadPending().catch(() => {});
 		scheduleRemovalFlush(2_000);
 		updateSyncStatus();
 	}
@@ -2148,6 +2200,7 @@
 			cachedAuthSession?.userId ?? ANONYMOUS_SCOPE
 		);
 		setActiveSession(cachedAuthSession?.sessionId ?? null);
+		setPhotoPages(pageShowing);
 		workspace = null;
 		showScope(cachedAuthSession?.userId ?? ANONYMOUS_SCOPE);
 
@@ -2191,6 +2244,7 @@
 		if (snapshotTimer) clearTimeout(snapshotTimer);
 		if (sidebarTimer) clearTimeout(sidebarTimer);
 		if (cursorTimer) clearTimeout(cursorTimer);
+		clearTimeout(photoUploadTimer);
 		if (browser) {
 			document.removeEventListener('visibilitychange', handleDocumentVisibilityChange);
 		}

@@ -1,5 +1,6 @@
 import * as Y from 'yjs';
 import type { EncodedCursor as LiveCursor } from './doc';
+import type { PageLink } from './local-store';
 
 /**
  * The open page's live room: a WebSocket to the API that relays collaborators' cursors, the
@@ -32,6 +33,8 @@ export interface LiveTarget {
 	/** Changes whenever the connection must be made again, such as an account switch. */
 	key: string;
 	pageId: string;
+	/** Set for a page opened by link; joining needs no account then. */
+	link?: PageLink;
 }
 
 export interface LiveSocketLike {
@@ -45,8 +48,8 @@ export interface LiveSocketLike {
 }
 
 export interface LiveRoomOptions {
-	url(pageId: string): string;
-	createSocket?(url: string): LiveSocketLike;
+	url(target: LiveTarget): string;
+	createSocket?(url: string, protocols: string[]): LiveSocketLike;
 	onJoined(pageId: string, join: LiveJoin): void;
 	onPeers(pageId: string, peers: LivePeer[]): void;
 	onUpdate(pageId: string, seq: string, update: Uint8Array): void;
@@ -105,7 +108,9 @@ export function createLiveRoom(options: LiveRoomOptions): LiveRoom {
 		options.clearTimer ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>));
 	const random = options.random ?? Math.random;
 	const createSocket =
-		options.createSocket ?? ((url: string) => new WebSocket(url) as unknown as LiveSocketLike);
+		options.createSocket ??
+		((url: string, protocols: string[]) =>
+			new WebSocket(url, protocols) as unknown as LiveSocketLike);
 
 	let target: LiveTarget | null = null;
 	let socket: LiveSocketLike | null = null;
@@ -163,7 +168,7 @@ export function createLiveRoom(options: LiveRoomOptions): LiveRoom {
 		const current = target;
 		let next: LiveSocketLike;
 		try {
-			next = createSocket(options.url(current.pageId));
+			next = createSocket(options.url(current), linkProtocols(current));
 		} catch {
 			scheduleRetry();
 			return;
@@ -421,6 +426,14 @@ export function createLiveRoom(options: LiveRoomOptions): LiveRoom {
 			target = null;
 		}
 	};
+}
+
+/**
+ * How a page opened by link says so. A browser can't set headers on a WebSocket, and an unlisted
+ * link's key must not be in a URL, which can end up in a log, so it goes in a subprotocol.
+ */
+function linkProtocols({ link }: LiveTarget) {
+	return link ? ['blank-link', ...(link.key ? [`key.${link.key}`] : [])] : [];
 }
 
 function readRole(value: unknown): LiveRole | null {

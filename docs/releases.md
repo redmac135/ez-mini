@@ -6,6 +6,22 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 `pnpm release:check` fails when the newest section below does not match the code.
 
+## v0.2.25
+
+| Component          | Version                                                   |
+| ------------------ | --------------------------------------------------------- |
+| Apps               | 0.2.25                                                    |
+| API Worker         | 0.2.25                                                    |
+| Sync protocol      | 2 (oldest supported: 1)                                   |
+| Database migration | `20261228000000_blank_page_access`                        |
+| Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1, ez-distance 1 |
+
+- blank: photos on a shared page show for everyone who can open it, and everyone who can edit it can add them, also with only a link and no account. Until now a photo uploaded only for someone signed in, and only that person could see it. One that a friend's phone kept back goes up when they open the page again in the same browser.
+- blank: people who edit through a link join live editing. You see their cursor, under a fruit name, and each other's typing as it happens; they see yours as **Page owner**.
+- blank: a photo that reaches a page before it reaches the server appears by itself once it is there, and an upload that fails is tried again.
+
+Deploy notes: the expand migration adds the function `blank.get_page_access`, which only the Worker can use, and changes no data. Photos added to a shared page are stored under its owner in the existing bucket.
+
 ## v0.2.24
 
 | Component          | Version                                                   |

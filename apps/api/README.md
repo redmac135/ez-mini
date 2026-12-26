@@ -58,6 +58,8 @@ Production-style values are documented in `.env.example`.
 
 The `PHOTOS` R2 binding (`ez-mini-photos`) stores photos under `u/<userId>/<id>`; `DELETE /photos/<id>` moves one to `trash/u/<userId>/<id>`, which the bucket's lifecycle rule erases after 30 days, and reading or uploading the id again first moves it back.
 
+A Blank page's photos all sit under the page owner's prefix, whoever added them. Collaborators use `/v1/pages/:pageId/photos/:id`, and link visitors `/v1/links/:pageId/photos/:id` with the link's address or `x-ez-link-key`. `blank.get_page_access` decides: whoever may read the page may `GET` a photo its text shows, and whoever may edit it may `PUT` one, which never replaces a stored photo. Only the owner can remove one. Link uploads count toward `LINK_WRITE_LIMIT`.
+
 The Worker also needs a `SESSIONS` KV namespace and the `IDENTITY_UNLINKER` and `DEVICE_SESSIONS` Durable Object bindings, configured in `wrangler.toml`. `DEVICE_SESSIONS` holds each device's sign-in sessions, so a new or switched sign-in is visible to the next request (KV reads can lag a write). A session is kept for 90 days after its last use; an alarm then deletes it, and deletes a device's object once it holds no session. KV keeps only OAuth and email-change flows, plus sessions saved by Workers before `DEVICE_SESSIONS`: a device's object copies those in on its first request after they appear in KV `list()`, and signing out deletes them from KV.
 Cookies use `Secure` except for a non-production loopback HTTP API without a shared cookie domain. A malformed cookie value is ignored without rejecting other cookies. `API_PUBLIC_URL` also selects OAuth callbacks (the API origin without `/v1`); set it to the local API URL for development. Configure Google, GitHub and Microsoft credentials in Supabase Auth; provider secrets do not belong in Worker variables. Add the API callback (`/v1/auth/oauth/callback`) to Supabase's redirect allowlist and register Supabase's provider callback URL (`<SUPABASE_URL>/auth/v1/callback`) with each provider. The app return origins must be listed in `CORS_ORIGINS`; `http://127.0.0.1:<port>` is always allowed, for installed apps. The offered providers come from `@ez/auth/providers`, which the API, the auth client and the shared sign-in and Profile screens all read; a provider added there also needs its scopes in `apps/api/src/auth/oauth.ts` and its icon in `packages/ui/src/lib/ProviderIcon.svelte`.
 
@@ -103,6 +105,8 @@ The production Worker requires the four rate-limit bindings in `wrangler.toml` a
 - `GET|PUT /v1/pages/:pageId/slug`
 - `GET /v1/links/resolve`
 - `GET|POST /v1/links/:pageId/doc`
+- `GET /v1/links/:pageId/live` (WebSocket, edit links only)
+- `GET|PUT /v1/links/:pageId/photos/:id` and `GET|PUT /v1/pages/:pageId/photos/:id`
 - `GET /v1/pages/:pageId/doc?since_seq=<seq>`
 - `POST /v1/pages/:pageId/doc`
 - `GET /v1/pages/:pageId/doc/topic`

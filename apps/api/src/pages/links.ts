@@ -3,6 +3,7 @@ import { ApiError } from '../http/errors.ts';
 import { readJson } from '../http/json.ts';
 import { supabaseRest, supabaseRestPublic } from '../supabase/client.ts';
 import type { Env, RequestContext, StoredSession } from '../types.ts';
+import { notifyLiveRoom } from './live.ts';
 
 const PAGE_ROUTE = /^\/pages\/([^/]+)\/(links(?:\/(public|[0-9a-f-]{36}))?|slug)$/;
 
@@ -24,8 +25,24 @@ export async function handlePageLinks(
 	context: RequestContext,
 	path: string
 ) {
+	const pageId = decodePageId(PAGE_ROUTE.exec(path)![1]!);
+	const result = await changePageLinks(request, env, context, path, pageId);
+	// People editing by link reconnect and are checked again, so a revoked link stops at once. A
+	// new link takes nothing from anyone.
+	if (request.method !== 'GET' && request.method !== 'POST') {
+		await notifyLiveRoom(env, pageId, { type: 'reauthorize', scope: 'shared' });
+	}
+	return result;
+}
+
+async function changePageLinks(
+	request: Request,
+	env: Env,
+	context: RequestContext,
+	path: string,
+	pageId: string
+) {
 	const match = PAGE_ROUTE.exec(path)!;
-	const pageId = decodePageId(match[1]!);
 	const action = match[2]!;
 	const active = await requireActiveSession(env, context);
 
@@ -170,8 +187,10 @@ export async function hashLinkKey(key: string) {
  * The hash of the visitor's key, or null when none was sent. A malformed or short key is
  * treated as no key, so it gets the same answer as a wrong one.
  */
-export async function readLinkKeyHash(request: Request) {
-	const key = request.headers.get(LINK_KEY_HEADER);
+export async function readLinkKeyHash(
+	request: Request,
+	key = request.headers.get(LINK_KEY_HEADER)
+) {
 	if (!key || !/^[A-Za-z0-9_-]{22,86}$/.test(key)) return null;
 	return hashLinkKey(key);
 }

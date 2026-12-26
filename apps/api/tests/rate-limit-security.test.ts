@@ -185,6 +185,15 @@ test('security review: anonymous link writes are limited before document access'
 		assert.equal((await write('192.0.2.10')).status, 404);
 		assert.equal((await write('192.0.2.10')).status, 429);
 		assert.equal((await write('192.0.2.11')).status, 404);
+		const photo = await mf.dispatchFetch(
+			'https://api.example.test/links/57b177d2-4a84-42df-873d-dbb8e45def49/photos/a1b2c3d4e5f6g7h8i9j0',
+			{
+				method: 'PUT',
+				headers: { ...headers('192.0.2.10'), 'content-type': 'image/jpeg' },
+				body: new Uint8Array([0xff, 0xd8, 0xff])
+			}
+		);
+		assert.equal(photo.status, 429, 'photos count as link writes');
 	} finally {
 		await mf.dispose();
 	}

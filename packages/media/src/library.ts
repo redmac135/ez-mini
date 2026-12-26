@@ -25,11 +25,17 @@ export interface PhotoTransport {
 export type AddedPhoto = { id: string; takenAt: string | null; width: number; height: number };
 
 export interface PhotoLibrary {
-	/** Shrinks and keeps a photo on this device, then tries to upload it. */
-	add(file: Blob): Promise<AddedPhoto>;
+	/**
+	 * Shrinks and keeps a photo on this device, then tries to upload it. With `upload` false the
+	 * host calls `uploadPending` itself, once it knows where the photo goes.
+	 */
+	add(file: Blob, options?: { upload?: boolean }): Promise<AddedPhoto>;
 	/** An object URL for a photo id, from this device or downloaded once; null when unavailable. */
 	url(id: string): Promise<string | null>;
-	/** Uploads every photo still waiting; returns how many went up. */
+	/**
+	 * Uploads every photo still waiting; returns how many went up. One that fails doesn't hold
+	 * back the others, and rejects once they are done.
+	 */
 	uploadPending(): Promise<number>;
 	/**
 	 * Marks photos as gone from the text they were in. Nothing leaves yet: `flushRemovals` sends
@@ -48,12 +54,14 @@ const REMOVALS = 'removals';
 
 export function createPhotoLibrary(options: {
 	dbName?: string;
-	transport: () => PhotoTransport | null;
+	/** How this photo reaches the API for `use`, or null while it can't. */
+	transport: (id: string, use: 'upload' | 'download' | 'remove') => PhotoTransport | null;
 }): PhotoLibrary {
 	const dbName = options.dbName ?? 'ez-photos';
 	const urls = new Map<string, Promise<string | null>>();
 	let database: Promise<IDBDatabase> | null = null;
 	let uploading: Promise<number> | null = null;
+	let uploadAgain = false;
 
 	function open() {
 		database ??= new Promise((resolve, reject) => {
@@ -111,7 +119,7 @@ export function createPhotoLibrary(options: {
 					binned += 1;
 					continue;
 				}
-				const transport = options.transport();
+				const transport = options.transport(id, 'remove');
 				if (!transport) continue;
 				await transport.remove(id);
 				await forget(id).catch(() => {});
@@ -125,23 +133,40 @@ export function createPhotoLibrary(options: {
 	}
 
 	async function uploadPending() {
+		// A photo added while others upload goes in one more pass.
+		if (uploading) uploadAgain = true;
 		uploading ??= (async () => {
-			const transport = options.transport();
-			if (!transport) return 0;
-			const all = await run<StoredPhoto[]>('readonly', (store) => store.getAll());
 			let sent = 0;
-			for (const photo of all.filter((item) => !item.uploadedAt)) {
-				await transport.upload(photo.id, photo.blob, photo.contentType);
-				await write({ ...photo, uploadedAt: new Date().toISOString() });
-				sent += 1;
-			}
+			do {
+				uploadAgain = false;
+				sent += await uploadWaiting();
+			} while (uploadAgain);
 			return sent;
 		})().finally(() => (uploading = null));
 		return uploading;
 	}
 
+	async function uploadWaiting() {
+		const all = await run<StoredPhoto[]>('readonly', (store) => store.getAll());
+		const failures: unknown[] = [];
+		let sent = 0;
+		for (const photo of all.filter((item) => !item.uploadedAt)) {
+			const transport = options.transport(photo.id, 'upload');
+			if (!transport) continue;
+			try {
+				await transport.upload(photo.id, photo.blob, photo.contentType);
+				await write({ ...photo, uploadedAt: new Date().toISOString() });
+				sent += 1;
+			} catch (error) {
+				failures.push(error);
+			}
+		}
+		if (failures.length > 0) throw failures[0];
+		return sent;
+	}
+
 	return {
-		async add(file) {
+		async add(file, { upload = true } = {}) {
 			const takenAt =
 				file.type === 'image/jpeg' || file.type === ''
 					? readExifTakenAt(new Uint8Array(await file.slice(0, 256 * 1024).arrayBuffer()))
@@ -159,7 +184,7 @@ export function createPhotoLibrary(options: {
 			};
 			await write(photo);
 			urls.set(photo.id, Promise.resolve(URL.createObjectURL(photo.blob)));
-			void uploadPending().catch(() => {});
+			if (upload) void uploadPending().catch(() => {});
 			return { id: photo.id, takenAt, width: photo.width, height: photo.height };
 		},
 		url(id) {
@@ -168,8 +193,8 @@ export function createPhotoLibrary(options: {
 				cached = (async () => {
 					const local = await read(id).catch(() => undefined);
 					if (local) return URL.createObjectURL(local.blob);
-					const transport = options.transport();
-					if (!transport) return null;
+					const transport = options.transport(id, 'download');
+					if (!transport) throw new Error('This photo is not on this device.');
 					const blob = await transport.download(id);
 					await write({
 						id,
@@ -204,10 +229,14 @@ export function createPhotoLibrary(options: {
 	};
 }
 
-/** The API side of a library: `PUT`, `GET` and `DELETE /photos/<id>` through an app's signed-in fetch. */
+/**
+ * The API side of a library: `PUT`, `GET` and `DELETE /photos/<id>` through an app's signed-in
+ * fetch, or another address of the photo from `path`.
+ */
 export function createApiPhotoTransport(
 	authFetch: (path: string, init?: RequestInit) => Promise<Response>,
-	extraHeaders: () => Record<string, string> = () => ({})
+	extraHeaders: () => Record<string, string> = () => ({}),
+	path: (id: string) => string = (id) => `/photos/${id}`
 ): PhotoTransport {
 	async function check(response: Response) {
 		if (response.ok) return response;
@@ -217,7 +246,7 @@ export function createApiPhotoTransport(
 	return {
 		async upload(id, blob, contentType) {
 			await check(
-				await authFetch(`/photos/${id}`, {
+				await authFetch(path(id), {
 					method: 'PUT',
 					headers: { 'content-type': contentType, ...extraHeaders() },
 					body: blob
@@ -225,10 +254,10 @@ export function createApiPhotoTransport(
 			);
 		},
 		async download(id) {
-			return (await check(await authFetch(`/photos/${id}`, { headers: extraHeaders() }))).blob();
+			return (await check(await authFetch(path(id), { headers: extraHeaders() }))).blob();
 		},
 		async remove(id) {
-			await check(await authFetch(`/photos/${id}`, { method: 'DELETE', headers: extraHeaders() }));
+			await check(await authFetch(path(id), { method: 'DELETE', headers: extraHeaders() }));
 		}
 	};
 }
