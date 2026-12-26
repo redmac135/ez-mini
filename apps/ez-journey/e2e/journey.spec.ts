@@ -143,6 +143,20 @@ async function localDateAtOffset(page: import('playwright/test').Page, offset: n
 	}, offset);
 }
 
+/** Picks a day in the day chip's calendar, counted from today. */
+async function pickDay(page: Page, offset: number) {
+	const date = await localDateAtOffset(page, offset);
+	await page.getByRole('button', { name: /^For .*Change the day$/ }).click();
+	const menu = page.getByRole('dialog', { name: 'Pick the day' });
+	const day = menu.locator(`[data-date="${date}"]`);
+	await expect(menu.getByRole('grid')).toBeVisible();
+	// It opens on the entry's month, which may be the one beside it.
+	if (!(await day.count()))
+		await menu.getByRole('button', { name: offset < 0 ? 'Previous' : 'Next' }).click();
+	await day.click();
+	await expect(menu).toHaveCount(0);
+}
+
 test('Add offers Entry and Photo, and Entry opens the writer for today', async ({ page }) => {
 	await page.getByRole('button', { name: 'Add', exact: true }).click();
 	const menu = page.getByRole('menu', { name: 'Add' });
@@ -171,17 +185,120 @@ test('Add offers Entry and Photo, and Entry opens the writer for today', async (
 test('the day chip writes an entry for an earlier day', async ({ page }) => {
 	const yesterday = await localDateAtOffset(page, -1);
 	const editor = await openNewEntry(page);
-	await page.getByRole('button', { name: /^For Today/ }).click();
-	await page
-		.getByRole('dialog', { name: 'Pick the day' })
-		.getByRole('button', { name: 'Yesterday' })
-		.click();
+	await pickDay(page, -1);
 	const chip = page.getByRole('button', { name: /^For Yesterday/ });
 	await expect(chip).toHaveClass(/past/);
 	await editor.click();
 	await editor.pressSequentially('Looking back');
 	await page.getByRole('button', { name: 'Save journal entry' }).click();
 	await expect(page.locator(`.day-group[data-date="${yesterday}"]`)).toContainText('Looking back');
+});
+
+// Intent: the day chip's calendar is journey's own, so it looks the same in every browser, and it
+// does what the browser's did: nothing after today, any earlier month or year, all by keyboard.
+test.describe("the day chip's calendar", () => {
+	const chip = (page: Page) => page.getByRole('button', { name: /^For .*Change the day$/ });
+	const menu = (page: Page) => page.getByRole('dialog', { name: 'Pick the day' });
+	const day = (page: Page, date: string) => menu(page).locator(`[data-date="${date}"]`);
+
+	test.beforeEach(async ({ page }) => {
+		await page.clock.setFixedTime(new Date('2026-10-20T15:00:00'));
+		await page.reload();
+		await waitForJourney(page);
+	});
+
+	test('picks a day in another year, and none after today', async ({ page }) => {
+		const editor = await openNewEntry(page);
+		await editor.pressSequentially('Long ago');
+		await chip(page).click();
+		await expect(day(page, '2026-10-20')).toHaveAccessibleName(/Oct.* 20.* 2026/);
+		await expect(day(page, '2026-10-20')).toHaveAttribute('aria-current', 'date');
+		await expect(day(page, '2026-10-21')).toBeDisabled();
+		const next = menu(page).getByRole('button', { name: 'Next' });
+		await expect(next).toHaveAttribute('aria-disabled', 'true');
+		await next.click({ force: true });
+		await expect(menu(page).getByRole('grid', { name: 'Oct 2026' })).toBeVisible();
+
+		await menu(page).getByRole('button', { name: '2026', exact: true }).click();
+		await expect(menu(page).getByRole('button', { name: '2027' })).toBeDisabled();
+		await menu(page).getByRole('button', { name: '2024' }).click();
+		await menu(page).getByRole('button', { name: 'Feb' }).click();
+		await expect(menu(page).getByRole('grid', { name: 'Feb 2024' })).toBeVisible();
+		await day(page, '2024-02-29').click();
+		await expect(menu(page)).toHaveCount(0);
+		await expect(chip(page)).toHaveText(/Feb 29/);
+
+		await page.getByRole('button', { name: 'Save journal entry' }).click();
+		await expect(page.locator('.day-group[data-date="2024-02-29"]')).toContainText('Long ago');
+	});
+
+	test('works by keyboard, and Escape closes only the calendar', async ({ page }) => {
+		const editor = await openNewEntry(page);
+		await editor.pressSequentially('Still here');
+		await chip(page).focus();
+		await page.keyboard.press('Enter');
+		await expect(day(page, '2026-10-20')).toBeFocused();
+		// It stops at today.
+		await page.keyboard.press('ArrowDown');
+		await expect(day(page, '2026-10-20')).toBeFocused();
+		await page.keyboard.press('ArrowUp');
+		await page.keyboard.press('ArrowLeft');
+		await expect(day(page, '2026-10-12')).toBeFocused();
+		await page.keyboard.press('PageUp');
+		await expect(day(page, '2026-09-12')).toBeFocused();
+		await page.keyboard.press('Shift+PageUp');
+		await expect(day(page, '2025-09-12')).toBeFocused();
+		await page.keyboard.press('Escape');
+		await expect(menu(page)).toHaveCount(0);
+		await expect(chip(page)).toBeFocused();
+		await expect(chip(page)).toHaveText(/Today/);
+		await expect(editor).toHaveText('Still here');
+
+		await page.keyboard.press('Enter');
+		await expect(day(page, '2026-10-20')).toBeFocused();
+		await page.keyboard.press('ArrowUp');
+		await page.keyboard.press('Enter');
+		await expect(menu(page)).toHaveCount(0);
+		await expect(chip(page)).toHaveText(/Oct 13/);
+		await expect(chip(page)).toBeFocused();
+
+		// It opens on the entry's day, with today outlined.
+		await page.keyboard.press('Enter');
+		await expect(day(page, '2026-10-13')).toBeFocused();
+		await expect(day(page, '2026-10-20')).toHaveCSS('outline-style', 'solid');
+	});
+
+	for (const [width, height] of [
+		[1280, 800],
+		[390, 844],
+		[320, 480]
+	]) {
+		test(`stays on the screen at ${width} x ${height}`, async ({ page }) => {
+			await page.setViewportSize({ width, height });
+			await openNewEntry(page);
+			await chip(page).click();
+			await expect(day(page, '2026-10-20')).toBeFocused();
+			const inside = () =>
+				menu(page).evaluate((element) => {
+					const box = element.getBoundingClientRect();
+					return (
+						box.left >= 0 &&
+						box.top >= 0 &&
+						box.right <= window.innerWidth &&
+						box.bottom <= window.innerHeight &&
+						element.scrollWidth <= element.clientWidth
+					);
+				});
+			await expect.poll(inside).toBe(true);
+			// A month of six weeks, the tallest there is.
+			await menu(page).getByRole('button', { name: 'Previous' }).click();
+			await menu(page).getByRole('button', { name: 'Previous' }).click();
+			await expect(menu(page).getByRole('row')).toHaveCount(7);
+			await expect.poll(inside).toBe(true);
+			await day(page, '2026-08-31').click();
+			await expect(chip(page)).toHaveText(/Aug 31/);
+		});
+	}
 });
 
 test('a typed place can be picked, removed and saved', async ({ page }) => {
@@ -899,7 +1016,7 @@ test('the calendar only scrolls the timeline, and an empty day offers to write f
 	const yesterday = await localDateAtOffset(page, -1);
 	await writeEntry(page, 'Written today');
 	await page.getByRole('button', { name: 'Open calendar' }).click();
-	await page.getByRole('button', { name: yesterday, exact: true }).click();
+	await page.locator(`.picker [data-date="${yesterday}"]`).click();
 	await expect(page.locator('.entry-editor')).toHaveCount(0);
 	const emptyDay = page.locator(`.day-group[data-date="${yesterday}"]`);
 	await expect(emptyDay).toContainText('Nothing written this day');
@@ -936,7 +1053,7 @@ test('calendar arrows keep month view open and move through consecutive year ran
 	await headerButtons.nth(0).click();
 	await page.getByRole('button', { name: 'Next' }).click();
 	await expect(yearLabel).toHaveText(String(year + 1));
-	const monthGrid = page.locator('.picker .grid.months');
+	const monthGrid = page.locator('.picker .months');
 	await expect(monthGrid.getByRole('button', { name: 'Jan', exact: true })).toBeVisible();
 
 	await yearLabel.click();
@@ -967,7 +1084,7 @@ test('distant calendar jumps can load continuously toward newer entries', async 
 	) {
 		await page.getByRole('button', { name: 'Previous' }).click();
 	}
-	await page.getByRole('button', { name: selectedDate, exact: true }).click();
+	await page.locator(`.picker [data-date="${selectedDate}"]`).click();
 	await expect(page.locator('.entry-editor')).toHaveCount(0);
 	await expect(page.locator(`.day-group[data-date="${selectedDate}"]`)).toBeInViewport();
 	await expect(entryCards).toHaveCount(60);
@@ -1190,7 +1307,7 @@ test('a calendar jump lands on the day, though photos on the way push it down', 
 	await photoDays(page, 58);
 	await page.getByRole('button', { name: 'Open calendar' }).click();
 	await page.getByRole('button', { name: 'Previous' }).click();
-	await page.getByRole('button', { name: '2026-09-20', exact: true }).click();
+	await page.locator('.picker [data-date="2026-09-20"]').click();
 	const day = page.locator('.timeline [data-date="2026-09-20"]');
 	const bar = (await page.locator('.navbar-shell').boundingBox())!.height;
 	await expect
@@ -1210,7 +1327,7 @@ test('the calendar on Photos moves the photos to that day, or the nearest one be
 	// The month before may be the one with the day in it.
 	const pick = async (date: string) => {
 		await page.getByRole('button', { name: 'Open calendar' }).click();
-		const day = page.locator('.picker').getByRole('button', { name: date, exact: true });
+		const day = page.locator(`.picker [data-date="${date}"]`);
 		if (!(await day.count())) await page.getByRole('button', { name: 'Previous' }).click();
 		await day.click();
 	};
@@ -1243,8 +1360,7 @@ test('a calendar day has a dot per 200 words written for it, three at most', asy
 	await page.reload();
 	await waitForJourney(page);
 	await page.getByRole('button', { name: 'Open calendar' }).click();
-	const dots = (day: string) =>
-		page.getByRole('button', { name: `2026-10-${day}`, exact: true }).locator('.dots i');
+	const dots = (day: string) => page.locator(`.picker [data-date="2026-10-${day}"] .dots i`);
 	await expect(dots('08')).toHaveCount(3);
 	await expect(dots('07')).toHaveCount(2);
 	await expect(dots('06')).toHaveCount(0);
@@ -1346,7 +1462,7 @@ for (const scheme of ['light', 'dark'] as const) {
 			'background-color',
 			scheme === 'dark' ? 'rgb(26, 28, 30)' : 'rgb(255, 255, 255)'
 		);
-		await expect(picker.getByRole('button', { name: 'Today' })).toHaveCSS(
+		await expect(picker.getByRole('button', { name: 'Previous' })).toHaveCSS(
 			'color',
 			scheme === 'dark' ? 'rgb(241, 241, 236)' : 'rgb(17, 17, 17)'
 		);
@@ -1379,6 +1495,9 @@ for (const scheme of ['dark', 'light'] as const) {
 		// The writing fades in as the screen opens.
 		await expect(page.locator('.entry-editor')).not.toHaveClass(/waiting|moving/);
 		await expectReadableText(page, 'writer');
+		await page.getByRole('button', { name: /^For Today/ }).click();
+		await expect(page.getByRole('dialog', { name: 'Pick the day' })).toBeVisible();
+		await expectReadableText(page, 'day picker');
 	});
 
 	test(`the drawer and the Photos page have readable text in ${scheme} mode`, async ({ page }) => {
@@ -1725,24 +1844,17 @@ test('an entry for an earlier day starts with no time, and one you set stays', a
 	await startAtThree(page);
 	const now = page.getByRole('button', { name: /^Time: 3:07\sPM/ });
 	const empty = page.getByRole('button', { name: 'Time', exact: true });
-	async function pickDay(day: string) {
-		await page.getByRole('button', { name: /^For / }).click();
-		await page
-			.getByRole('dialog', { name: 'Pick the day' })
-			.getByRole('button', { name: day })
-			.click();
-	}
 	await openNewEntry(page);
 	await expect(now).toBeVisible();
-	await pickDay('Yesterday');
+	await pickDay(page, -1);
 	await expect(empty).toBeVisible();
-	await pickDay('Today');
+	await pickDay(page, 0);
 	await expect(now).toBeVisible();
 	await setTime(page, '09:15');
-	await pickDay('Yesterday');
+	await pickDay(page, -1);
 	await expect(page.getByRole('button', { name: /^Time: 9:15\sAM/ })).toBeVisible();
 	await page.getByRole('button', { name: 'Remove time' }).click();
-	await pickDay('Today');
+	await pickDay(page, 0);
 	await expect(empty).toBeVisible();
 });
 
@@ -1752,11 +1864,7 @@ test('a time, a day and a place are set apart, and the timeline sorts by the tim
 	const yesterday = await localDateAtOffset(page, -1);
 	const editor = await openNewEntry(page);
 	await setTime(page, '09:15');
-	await page.getByRole('button', { name: /^For Today/ }).click();
-	await page
-		.getByRole('dialog', { name: 'Pick the day' })
-		.getByRole('button', { name: 'Yesterday' })
-		.click();
+	await pickDay(page, -1);
 	await expect(page.getByRole('button', { name: /^Time: 9:15\sAM/ })).toBeVisible();
 	await page.getByRole('button', { name: 'Place', exact: true }).click();
 	await page.getByRole('textbox', { name: 'Search places' }).fill('Harbourfront');
@@ -1769,8 +1877,7 @@ test('a time, a day and a place are set apart, and the timeline sorts by the tim
 	// Written second, but about an earlier hour of the same day.
 	const day = page.locator(`.day-group[data-date="${yesterday}"]`);
 	await openNewEntry(page);
-	await page.getByRole('button', { name: /^For Today/ }).click();
-	await page.getByRole('button', { name: 'Yesterday', exact: true }).click();
+	await pickDay(page, -1);
 	await setTime(page, '06:30');
 	await editor.click();
 	await editor.pressSequentially('Morning run');
@@ -2145,8 +2252,7 @@ test.describe('Escape and Ctrl+Enter in an entry', () => {
 			await chooserPromise
 		).setFiles({ name: 'tall.png', mimeType: 'image/png', buffer: await tallPhoto(page) });
 		await expect(screen(page).locator('img')).toBeVisible();
-		await page.getByRole('button', { name: /^For Today/ }).click();
-		await page.getByRole('button', { name: 'Yesterday' }).click();
+		await pickDay(page, -1);
 		await setTime(page, '04:07');
 		await page.getByRole('button', { name: 'Place', exact: true }).click();
 		await page.getByRole('textbox', { name: 'Search places' }).fill('Harbourfront');
