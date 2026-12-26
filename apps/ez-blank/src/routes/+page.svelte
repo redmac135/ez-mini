@@ -1747,10 +1747,8 @@
 	}
 	// A photo waits for its page and for a way to send it, so each new one of either is a reason
 	// to look. Not at once: opening the page comes first.
-	$: photosMayGo(hydrated && networkOnline, activePageId, authUser?.sessionId);
-	function photosMayGo(ready: boolean, _pageId: string, _sessionId: string | undefined) {
-		if (ready) uploadPhotos(2000);
-	}
+	$: photoRoute = `${activePageId} ${authUser?.sessionId ?? ''}`;
+	$: if (hydrated && networkOnline && photoRoute) uploadPhotos(2000);
 
 	async function addPagePhotos(files: File[]) {
 		if (readOnly || files.length === 0) return;
