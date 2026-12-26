@@ -2252,8 +2252,7 @@ test.describe('Escape and Ctrl+Enter in an entry', () => {
 			await chooserPromise
 		).setFiles({ name: 'tall.png', mimeType: 'image/png', buffer: await tallPhoto(page) });
 		await expect(screen(page).locator('img')).toBeVisible();
-		await page.getByRole('button', { name: /^For Today/ }).click();
-		await page.getByRole('button', { name: 'Yesterday' }).click();
+		await pickDay(page, -1);
 		await setTime(page, '04:07');
 		await page.getByRole('button', { name: 'Place', exact: true }).click();
 		await page.getByRole('textbox', { name: 'Search places' }).fill('Harbourfront');
