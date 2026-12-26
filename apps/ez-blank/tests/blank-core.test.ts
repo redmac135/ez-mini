@@ -105,6 +105,34 @@ test('a new page is not stored until someone types in it', async () => {
 	laptop.closeAll();
 });
 
+test('a new page is kept when another opens while its first words are being stored', async () => {
+	const laptop = device(null, 'anonymous');
+	const tab = laptop.tab('anonymous');
+	await tab.ws.hydrate();
+	const store = laptop.store.addLocalUpdate.bind(laptop.store);
+	let finish!: () => void;
+	const slow = new Promise<void>((done) => (finish = done));
+	laptop.store.addLocalUpdate = async (...update) => {
+		await slow;
+		return store(...update);
+	};
+	const id = tab.ws.createDraft();
+	type(tab.ws, id, 'Hello');
+	await settle();
+	tab.ws.discardEmptyDrafts(null);
+	assert.equal(tab.ws.page(id)?.content, 'Hello');
+	// Typed while the first words are on their way.
+	type(tab.ws, id, 'Hello again');
+	finish();
+	await tab.ws.flush();
+	assert.equal(tab.ws.page(id)?.draft, false);
+
+	const other = laptop.tab('anonymous');
+	await other.ws.hydrate();
+	assert.equal(other.ws.page(id)?.content, 'Hello again');
+	laptop.closeAll();
+});
+
 test('fifteen tabs typing in one page at once all end with the same text', async () => {
 	const laptop = device(null, 'anonymous');
 	const tabs = Array.from({ length: 15 }, () => laptop.tab('anonymous'));
