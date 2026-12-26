@@ -14,7 +14,6 @@
 		EditorViews,
 		rememberView,
 		rememberedView,
-		PhotoBar,
 		matchPages,
 		pageIdFromLinkTarget,
 		pageLinkTarget,
@@ -184,6 +183,7 @@
 	let titleDraft = '';
 	let countDisplayMode: CountDisplayMode = 'words';
 	let chromeVisible = true;
+	let topChrome: HTMLElement | undefined;
 	let isMobileViewport = false;
 	let previousActiveText = '';
 
@@ -1766,7 +1766,6 @@
 		}
 	}
 
-	let editorFocused = false;
 	let removalTimer: ReturnType<typeof setTimeout> | undefined;
 
 	/**
@@ -1830,8 +1829,22 @@
 		return event.target instanceof Element && event.target.closest('.toast') !== null;
 	}
 
+	/**
+	 * Where the part of the page that shows begins. A phone's keyboard covers the page, and the
+	 * browser then slides the page up to show the caret, which takes anything fixed to the top out
+	 * of sight. Zooming in slides it too, but then the top bar stays with the page.
+	 */
+	function visibleTop() {
+		const viewport = window.visualViewport;
+		return viewport && Math.abs(viewport.scale - 1) < 0.01 ? Math.max(0, viewport.offsetTop) : 0;
+	}
+
+	function keepTopBarInSight() {
+		if (topChrome) topChrome.style.top = `${visibleTop()}px`;
+	}
+
 	function handleMouseMove(event: MouseEvent) {
-		if (event.clientY <= TOP_REVEAL_HEIGHT && !isOverToast(event)) {
+		if (event.clientY - visibleTop() <= TOP_REVEAL_HEIGHT && !isOverToast(event)) {
 			revealChrome();
 		}
 	}
@@ -1866,7 +1879,9 @@
 	function handleTouchStart(event: TouchEvent) {
 		// A touch near the top shows the top bar again, as the pointer does on a computer.
 		const first = event.touches[0];
-		if (first && first.clientY <= TOP_REVEAL_HEIGHT && !isOverToast(event)) revealChrome();
+		if (first && first.clientY - visibleTop() <= TOP_REVEAL_HEIGHT && !isOverToast(event)) {
+			revealChrome();
+		}
 
 		if (!isMobileViewport || drawerOpen || event.touches.length !== 1) {
 			sidebarSwipeStart = null;
@@ -2130,6 +2145,8 @@
 		};
 		syncMobileViewport();
 		mobileViewportMedia.addEventListener('change', syncMobileViewport);
+		window.visualViewport?.addEventListener('resize', keepTopBarInSight);
+		window.visualViewport?.addEventListener('scroll', keepTopBarInSight);
 		document.addEventListener('visibilitychange', handleDocumentVisibilityChange);
 		networkOnline = isBrowserOnline();
 
@@ -2232,6 +2249,8 @@
 		return () => {
 			stopListeningForClose();
 			mobileViewportMedia.removeEventListener('change', syncMobileViewport);
+			window.visualViewport?.removeEventListener('resize', keepTopBarInSight);
+			window.visualViewport?.removeEventListener('scroll', keepTopBarInSight);
 		};
 	});
 
@@ -2327,7 +2346,11 @@
 />
 
 <AppShell>
-	<div class="top-chrome" class:bar-shown={chromeVisible && !drawerOpen}>
+	<div bind:this={topChrome} class="top-chrome" class:bar-shown={chromeVisible && !drawerOpen}>
+		{#if !drawerOpen}
+			<!-- On touch screens, a tap here shows the bar and leaves the caret where it is. -->
+			<div class="top-touch" role="presentation" on:mousedown|preventDefault></div>
+		{/if}
 		{#if chromeVisible || drawerOpen}
 			<button
 				bind:this={drawerToggleButton}
@@ -2392,11 +2415,13 @@
 				>
 					<Icon name={view === 'rendered' ? 'edit' : 'book-open'} />
 				</button>
+				<!-- Pressing it leaves the caret, and a phone's keyboard, where they are. -->
 				<button
-					class="action-toggle photo-toggle"
+					class="action-toggle"
 					type="button"
 					aria-label="Add a photo"
 					disabled={!hydrated || readOnly || view === 'rendered'}
+					on:mousedown|preventDefault
 					on:click={() => photoInput?.click()}
 				>
 					<Icon name="photo-plus" />
@@ -2965,6 +2990,7 @@
 	</Sidebar>
 
 	<section class="workspace" bind:this={workspaceSection} tabindex="-1">
+		<!-- No `capture`, so a phone offers its own menu: photo library, camera or files. -->
 		<input
 			bind:this={photoInput}
 			class="photo-input"
@@ -3016,10 +3042,7 @@
 							selectionEnd: page.selectionEnd
 						}}
 						spellcheckEnabled={preferences.spellcheckEnabled}
-						onFocusChange={(focused) => {
-							editorFocused = focused;
-							publishCursor();
-						}}
+						onFocusChange={() => publishCursor()}
 						linkSuggestions={(query) => pageLinkSuggestions(page.id, query)}
 						onOpenLink={openPageLinkTarget}
 						vimMode={preferences.vimMode}
@@ -3034,9 +3057,6 @@
 					/>
 				</EditorViews>
 			{/each}
-			{#if !readOnly}
-				<PhotoBar visible={editorFocused} onPhotos={(files) => void addPagePhotos(files)} />
-			{/if}
 		</Workspace>
 	</section>
 
@@ -3301,6 +3321,7 @@
 	.top-chrome {
 		position: fixed;
 		--chrome-action-size: 2rem;
+		--chrome-height: calc(max(var(--space-3), env(safe-area-inset-top)) + 2rem + var(--space-3));
 		--chrome-actions-width: calc(5 * var(--chrome-action-size) + 4 * var(--space-1));
 		top: 0;
 		right: 0;
@@ -3321,7 +3342,7 @@
 		inset: 0 0 auto;
 		z-index: -1;
 		display: none;
-		height: calc(max(var(--space-3), env(safe-area-inset-top)) + 2rem + var(--space-3));
+		height: var(--chrome-height);
 		border-bottom: 1px solid var(--color-border);
 		background-color: var(--color-bg);
 		opacity: 0;
@@ -3340,13 +3361,28 @@
 		}
 	}
 
+	.top-touch {
+		position: absolute;
+		inset: 0 0 auto;
+		z-index: -1;
+		display: none;
+		height: var(--chrome-height);
+		pointer-events: auto;
+	}
+
+	@media (hover: none) and (pointer: coarse) {
+		.top-touch {
+			display: block;
+		}
+	}
+
 	.top-chrome :global(.navbar-shell),
 	.top-chrome :global(.navbar) {
 		pointer-events: none;
 	}
 
 	/* The caret stays clear of the top bar and has a row to spare below, or, on a phone, room for
-	   the Photo bar. */
+	   the bar iOS floats over the page above its keyboard. */
 	:global(html) {
 		scroll-padding-top: calc(max(var(--space-3), env(safe-area-inset-top)) + 2rem + var(--space-3));
 		scroll-padding-bottom: var(--space-6);
@@ -3503,17 +3539,6 @@
 	.action-toggle:not(:disabled):hover,
 	.action-toggle:focus-visible {
 		background-color: var(--color-hover);
-	}
-
-	/* Phones add photos from the bar above the keyboard instead, so only one shows. */
-	@media (hover: none) and (pointer: coarse) {
-		.top-chrome {
-			--chrome-actions-width: calc(4 * var(--chrome-action-size) + 3 * var(--space-1));
-		}
-
-		.photo-toggle {
-			display: none;
-		}
 	}
 
 	.action-toggle :global(svg) {

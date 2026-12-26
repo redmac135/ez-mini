@@ -5,6 +5,12 @@ import { waitForLocalPages } from './support/local-ready';
 // dictated phrase. They find those words by the text they entered, so the editor must leave its
 // text in place while someone types. It also has to scroll to the caret for the edits it makes.
 
+/** A 1 x 1 PNG. */
+const PNG = Buffer.from(
+	'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==',
+	'base64'
+);
+
 const editorOf = (page: Page) => page.getByRole('textbox', { name: 'Markdown editor' });
 
 const text = (page: Page) =>
@@ -41,9 +47,8 @@ const caretRoom = (page: Page) =>
 		range.setStart(focusNode!, focusOffset);
 		const element = focusNode instanceof Element ? focusNode : focusNode!.parentElement!;
 		const rect = range.getClientRects()[0] ?? element.closest('.line')!.getBoundingClientRect();
-		const bar = document.querySelector('.photo-bar')?.clientHeight ?? 0;
 		const view = window.visualViewport!;
-		return Math.min(rect.top - view.offsetTop, view.offsetTop + view.height - bar - rect.bottom);
+		return Math.min(rect.top - view.offsetTop, view.offsetTop + view.height - rect.bottom);
 	});
 
 /** The page scrolls just before its next paint. */
@@ -277,15 +282,66 @@ for (const viewport of [
 test.describe('on a phone', () => {
 	test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 500 } });
 
-	test('the caret stays above the Photo bar', async ({ page }) => {
+	test('the caret stays in view, with no bar at the bottom', async ({ page }) => {
 		await openEditor(page);
-		await expect(page.getByRole('toolbar', { name: 'Writing tools' })).toBeVisible();
-		await expect(page.locator('html')).toHaveCSS('scroll-padding-bottom', '64px');
 		for (let line = 0; line < 20; line += 1) {
 			await page.keyboard.type(`line ${line}`);
 			await page.keyboard.press('Enter');
 			await expectCaretInView(page);
 		}
+		await expect(page.getByRole('toolbar', { name: 'Writing tools' })).toHaveCount(0);
+		await expect(page.locator('html')).toHaveCSS('scroll-padding-bottom', '64px');
+	});
+
+	test('the photo button is in the top bar, also above the keyboard', async ({ page }) => {
+		// Chromium has no keyboard to open here, so the part of the page it leaves is made up: the
+		// browser slid the page up 150 px and shows 300 px of it.
+		await page.addInitScript(() => {
+			const viewport = Object.assign(new EventTarget(), {
+				scale: 1,
+				width: 390,
+				height: 500,
+				offsetTop: 0,
+				offsetLeft: 0
+			});
+			Object.defineProperty(window, 'visualViewport', { value: viewport });
+		});
+		const showPart = (part: { height: number; offsetTop: number; scale?: number }) =>
+			page.evaluate((part) => {
+				Object.assign(window.visualViewport!, part);
+				window.visualViewport!.dispatchEvent(new Event('resize'));
+			}, part);
+		await openEditor(page);
+		await page.keyboard.type('Dinner');
+		for (let line = 0; line < 8; line += 1) await page.keyboard.press('Enter');
+		const photo = page.getByRole('button', { name: 'Add a photo' });
+		const topBar = page.locator('.top-chrome');
+		await expect(topBar).not.toHaveClass(/bar-shown/);
+
+		await showPart({ height: 300, offsetTop: 150 });
+		// Between the pages button and the count, so the tap only shows the bar.
+		await page.touchscreen.tap(75, 150 + 20);
+		await expect(topBar).toHaveClass(/bar-shown/);
+		const box = (await photo.boundingBox())!;
+		expect(box.y).toBeGreaterThanOrEqual(150);
+		expect(box.y + box.height).toBeLessThan(150 + 60);
+
+		// The phone's own menu opens, and the keyboard stays for the way back.
+		const chooserPromise = page.waitForEvent('filechooser');
+		await photo.tap();
+		const chooser = await chooserPromise;
+		expect(await chooser.element().getAttribute('capture')).toBeNull();
+		await expect(editorOf(page)).toBeFocused();
+		await chooser.setFiles({ name: 'dot.png', mimeType: 'image/png', buffer: PNG });
+		await expect(editorOf(page).locator('img')).toHaveCount(1);
+		// It lands where the writing was, not on the line that was tapped to show the bar.
+		await expect(editorOf(page).locator('.line').nth(8).locator('img')).toHaveCount(1);
+
+		// The keyboard goes, and the bar is back at the top. Zooming in doesn't move it.
+		await showPart({ height: 500, offsetTop: 0 });
+		await expect(topBar).toHaveCSS('top', '0px');
+		await showPart({ height: 250, offsetTop: 150, scale: 2 });
+		await expect(topBar).toHaveCSS('top', '0px');
 	});
 });
 

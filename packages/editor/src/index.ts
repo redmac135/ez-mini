@@ -22,4 +22,3 @@ export {
 	pageLinkTarget,
 	type LinkSuggestion
 } from './basic/wiki-links';
-export { default as PhotoBar, TOUCH_QUERY } from './PhotoBar.svelte';
