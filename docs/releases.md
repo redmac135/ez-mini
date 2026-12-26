@@ -16,9 +16,13 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 | Database migration | `20261228000000_blank_page_access`                        |
 | Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1, ez-distance 1 |
 
-- blank: photos on a shared page show for everyone who can open it, and everyone who can edit it can add them, also with only a link and no account. Until now a photo uploaded only for someone signed in, and only that person could see it. One that a friend's phone kept back goes up when they open the page again in the same browser.
-- blank: people who edit through a link join live editing. You see their cursor, under a fruit name, and each other's typing as it happens; they see yours as **Page owner**.
-- blank: a photo that reaches a page before it reaches the server appears by itself once it is there, and an upload that fails is tried again.
+- All five apps open and work offline after one visit, from one shared service worker. Journey had none, and Repeat, ez-connect and ez-distance lacked a file they need to start. Edits made offline sync once you're back; signing in, and photos a device hasn't shown yet, still need a connection ([#201](https://github.com/redmac135/ez-mini/pull/201)).
+- All five apps update the same way: a new version is stored whole before it takes over. A tab in use says a newer version is available and offers **Reload**; a hidden tab reloads by itself, never with something unsaved. The old "App updated" message is gone ([#201](https://github.com/redmac135/ez-mini/pull/201)).
+- ez-distance: a second open tab that only showed a page can no longer put its older text over newer text ([#201](https://github.com/redmac135/ez-mini/pull/201)).
+- blank: on phones, the photo button is in the top bar and the Photo bar at the bottom is gone. The top bar stays in reach above the keyboard, and a tap that brings it back no longer moves the caret ([#202](https://github.com/redmac135/ez-mini/pull/202)).
+- blank: photos on a shared page show for everyone who can open it, and everyone who can edit it can add them, also with only a link and no account. Until now a photo uploaded only for someone signed in, and only that person could see it. One that a friend's phone kept back goes up when they open the page again in the same browser ([#203](https://github.com/redmac135/ez-mini/pull/203)).
+- blank: people who edit through a link join live editing. You see their cursor, under a fruit name, and each other's typing as it happens; they see yours as **Page owner** ([#203](https://github.com/redmac135/ez-mini/pull/203)).
+- blank: a photo that reaches a page before it reaches the server appears by itself once it is there, and an upload that fails is tried again ([#203](https://github.com/redmac135/ez-mini/pull/203)).
 
 Deploy notes: the expand migration adds the function `blank.get_page_access`, which only the Worker can use, and changes no data. Photos added to a shared page are stored under its owner in the existing bucket.
 
