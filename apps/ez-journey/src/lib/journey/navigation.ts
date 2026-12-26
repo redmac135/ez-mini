@@ -46,6 +46,40 @@ export function moveCalendarDate(date: Date, view: JourneyCalendarView, amount: 
 	return new Date(calendarYearRangeStart(date.getFullYear()) + amount * 12, date.getMonth(), 1);
 }
 
+/** The day a key moves to in a month of days (`YYYY-MM-DD`), or null for any other key. */
+export function calendarKeyDay(day: string, key: string, shift = false) {
+	const [year, month, date] = day.split('-').map(Number);
+	const weekday = new Date(year, month - 1, date).getDay();
+	const byDays = (days: number) => journeyDateKey(new Date(year, month - 1, date + days));
+	/** The same date in another month, or that month's last day when it is shorter. */
+	const byMonths = (months: number) => {
+		const last = new Date(year, month + months, 0);
+		return journeyDateKey(
+			new Date(last.getFullYear(), last.getMonth(), Math.min(date, last.getDate()))
+		);
+	};
+	switch (key) {
+		case 'ArrowLeft':
+			return byDays(-1);
+		case 'ArrowRight':
+			return byDays(1);
+		case 'ArrowUp':
+			return byDays(-7);
+		case 'ArrowDown':
+			return byDays(7);
+		case 'Home':
+			return byDays(-weekday);
+		case 'End':
+			return byDays(6 - weekday);
+		case 'PageUp':
+			return byMonths(shift ? -12 : -1);
+		case 'PageDown':
+			return byMonths(shift ? 12 : 1);
+		default:
+			return null;
+	}
+}
+
 export function nextLocalDayStart(date: string) {
 	const [year, month, day] = date.split('-').map(Number);
 	return new Date(year, month - 1, day + 1).toISOString();

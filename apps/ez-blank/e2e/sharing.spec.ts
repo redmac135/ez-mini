@@ -816,6 +816,56 @@ test('reloading your own public page opens it as your page, with no notice and n
 	expect(await linkNotices(page)).toEqual([]);
 });
 
+// Back and forward bring the address along with the page, also after a reload that started at
+// another kind of address.
+for (const startedAt of ['/', '/account/trip-plans']) {
+	test(`back shows a public page at its address again, opened at ${startedAt}`, async ({
+		page
+	}) => {
+		await seedAccount(page, true);
+		const { requests } = await mockOwner(page);
+		await publishNote(page);
+		// This fake server knows one page: another isn't sent to it, and is private.
+		await page.route(
+			(url) =>
+				/\/v1\/pages\/[^/]+\/(doc|links)$/.test(url.pathname) && !url.pathname.includes(note.id),
+			(route) =>
+				route.request().url().endsWith('/links')
+					? route.fulfill({ json: { public: 'private', keys: [] } })
+					: route.abort('internetdisconnected')
+		);
+		await page.goto(startedAt);
+		const editor = page.getByRole('textbox', { name: 'Markdown editor' });
+		await expect(editor).toHaveText(note.content, { timeout: 20000 });
+		await expect(page).toHaveURL(/\/account\/trip-plans$/);
+		await openPages(page);
+		await page.getByRole('button', { name: 'New page' }).click();
+		await expect(page).toHaveURL(/\/$/);
+		await editor.pressSequentially('Another page');
+
+		await page.goBack();
+		await expect(editor).toHaveText(note.content);
+		await expect(page).toHaveURL(/\/account\/trip-plans$/);
+		await page.goForward();
+		await expect(editor).toHaveText('Another page');
+		await expect(page).toHaveURL(/\/$/);
+
+		await expect.poll(async () => (await ownPages(page)).length).toBe(2);
+		await page.reload();
+		await expect(editor).toHaveText('Another page', { timeout: 20000 });
+		await editor.press('End');
+		await page.keyboard.insertText(', and more');
+		requests.length = 0;
+		await page.goBack();
+		await expect(editor).toHaveText(note.content, { timeout: 20000 });
+		await expect(page).toHaveURL(/\/account\/trip-plans$/);
+		await page.goForward();
+		await expect(editor).toHaveText('Another page, and more', { timeout: 20000 });
+		await expect(page).toHaveURL(/\/$/);
+		expect(requests).not.toContain('GET /v1/links/resolve');
+	});
+}
+
 test('your own public page reloads from the device while offline', async ({ page }) => {
 	await seedAccount(page, true);
 	const { requests } = await mockOwner(page);

@@ -5,7 +5,10 @@ declare global {
 		// interface Error {}
 		// interface Locals {}
 		// interface PageData {}
-		// interface PageState {}
+		interface PageState {
+			/** The page a history entry shows; back and forward go by it. */
+			pageId?: string;
+		}
 		// interface Platform {}
 	}
 }

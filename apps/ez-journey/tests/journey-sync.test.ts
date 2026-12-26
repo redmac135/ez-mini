@@ -8,6 +8,7 @@ import {
 } from '../src/lib/journey/sync';
 import type { StoredJourneyEntry } from '../src/lib/journey';
 import {
+	calendarKeyDay,
 	calendarYears,
 	journeyDateKey,
 	journeyEntryDateKey,
@@ -452,6 +453,25 @@ test('calendar arrows keep month view and move year ranges without overlap', () 
 		Array.from({ length: 12 }, (_, index) => 2004 + index)
 	);
 	assert.equal(previousYears.at(-1)! + 1, currentYears[0]);
+});
+
+test('calendar keys move by day, week, month and year, and stay in a shorter month', () => {
+	const moves: [string, string, boolean, string | null][] = [
+		['2026-12-01', 'ArrowLeft', false, '2026-11-30'],
+		['2026-12-31', 'ArrowRight', false, '2027-01-01'],
+		['2026-12-25', 'ArrowUp', false, '2026-12-18'],
+		['2026-12-25', 'ArrowDown', false, '2027-01-01'],
+		['2026-12-25', 'Home', false, '2026-12-20'],
+		['2026-12-25', 'End', false, '2026-12-26'],
+		['2026-03-31', 'PageUp', false, '2026-02-28'],
+		['2026-01-31', 'PageDown', false, '2026-02-28'],
+		['2026-01-15', 'PageUp', false, '2025-12-15'],
+		['2028-02-29', 'PageUp', true, '2027-02-28'],
+		['2026-12-25', 'PageDown', true, '2027-12-25'],
+		['2026-12-25', 'Enter', false, null]
+	];
+	for (const [day, key, shift, expected] of moves)
+		assert.equal(calendarKeyDay(day, key, shift), expected, `${day} ${key}`);
 });
 
 test('date navigation stops obsolete selection work after a pending page finishes', async () => {

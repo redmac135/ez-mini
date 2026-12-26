@@ -1,5 +1,7 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import { FloatingMenu, Icon } from '@ez/ui';
+	import JourneyDatePicker from './JourneyDatePicker.svelte';
 	import { journeyDateKey } from './journey/navigation';
 
 	/**
@@ -19,6 +21,8 @@
 	} = $props();
 
 	let open = $state(false);
+	let chip = $state<HTMLButtonElement>();
+	let calendar = $state<JourneyDatePicker>();
 	const dayFormat = new Intl.DateTimeFormat(undefined, {
 		weekday: 'short',
 		month: 'short',
@@ -35,39 +39,54 @@
 				: dayFormat.format(new Date(`${day}T12:00:00`))
 	);
 
-	function pick(next: string) {
-		if (!next || next > today) return;
-		onChange(next);
+	function toggle() {
+		if (open) {
+			void close();
+			return;
+		}
+		open = true;
+		// The menu goes on screen a moment after it is added; it can't take focus before that.
+		requestAnimationFrame(() => calendar?.focus());
+	}
+
+	/** Closes the menu and puts the keyboard back on the chip. */
+	async function close() {
 		open = false;
+		await tick();
+		chip?.focus();
+	}
+
+	function pick(next: string) {
+		onChange(next);
+		void close();
 	}
 </script>
 
 <div class="day-control">
 	<button
+		bind:this={chip}
 		type="button"
 		class="chip"
 		class:past={day !== today}
 		aria-haspopup="dialog"
 		aria-expanded={open}
 		aria-label={`For ${label}. Change the day`}
-		onclick={() => (open = !open)}
+		onclick={toggle}
 	>
 		<Icon name="calendar-days" />{label}
 	</button>
 	{#if open}
-		<!-- The shared menu: same surface, ink, shadow and rows as every other menu. -->
-		<FloatingMenu label="Pick the day" role="dialog" align="start" onDismiss={() => (open = false)}>
-			<button type="button" onclick={() => pick(today)}>Today</button>
-			<button type="button" onclick={() => pick(yesterday)}>Yesterday</button>
-			<label class="another-day">
-				<span>Another day</span>
-				<input
-					type="date"
+		<!-- The shared menu: same surface, ink and shadow as every other menu. -->
+		<FloatingMenu label="Pick the day" role="dialog" align="start" onDismiss={() => void close()}>
+			<div class="calendar">
+				<JourneyDatePicker
+					bind:this={calendar}
+					selected={day}
+					{today}
 					max={today}
-					value={day}
-					onchange={(event) => pick(event.currentTarget.value)}
+					onSelect={pick}
 				/>
-			</label>
+			</div>
 		</FloatingMenu>
 	{/if}
 </div>
@@ -106,25 +125,19 @@
 		color: var(--color-warning);
 	}
 
-	.another-day {
-		display: flex;
-		flex-direction: column;
-		gap: var(--space-1);
-		min-width: 11rem;
-		padding: var(--space-2) var(--space-3);
-		color: var(--color-muted);
-		font-size: var(--font-size-xs);
+	.calendar {
+		width: 17rem;
+		max-width: 100%;
+		padding: var(--space-2);
+		--day-height: 2rem;
 	}
 
-	.another-day input {
-		height: 2rem;
-		padding: 0 var(--space-2);
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-1);
-		background: var(--color-bg);
-		color: var(--color-fg);
-		font: inherit;
-		font-size: var(--font-size-sm);
-		transition: var(--theme-transition);
+	/* Days wide and tall enough for a finger. */
+	@media (hover: none) and (pointer: coarse) {
+		.calendar {
+			width: 21rem;
+			font-size: var(--font-size-xl);
+			--day-height: 2.75rem;
+		}
 	}
 </style>

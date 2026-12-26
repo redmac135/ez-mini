@@ -1,5 +1,6 @@
 import { expect, test, type Page } from 'playwright/test';
 import * as Y from 'yjs';
+import { openPages, readStored } from './support/helpers';
 
 const pageId = '57b177d2-4a84-42df-873d-dbb8e45def49';
 const content = 'A train and a ferry';
@@ -144,6 +145,36 @@ test('an unlisted edit URL sends its key only in a header, edits as a fruit auth
 		.poll(() => page.evaluate(() => navigator.clipboard.readText()))
 		.toMatch(new RegExp(`/share#${unlistedKey}$`));
 	await expect(dialog.getByRole('status')).toHaveText('Edit URL copied');
+});
+
+test('another page leaves the link, and back returns to it', async ({ page }) => {
+	await mockLinkVisitor(page, null);
+	await page.goto('/');
+	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
+	await editor.pressSequentially('Private notes');
+	await expect.poll(async () => (await readStored(page)).length).toBe(1);
+	await page.goto(`/share#${unlistedKey}`);
+	await expect(editor).toHaveText(content, { timeout: 20000 });
+	const steps = await page.evaluate(() => history.length);
+	await expect(page).toHaveURL(new RegExp(`/share#${unlistedKey}$`));
+
+	await openPages(page);
+	await page.getByRole('button', { name: 'Private notes', exact: true }).click();
+	await expect(editor).toHaveText('Private notes');
+	await expect(page).toHaveURL(/\/$/);
+	expect(await page.evaluate(() => history.length)).toBe(steps + 1);
+	await page.goBack();
+	await expect(editor).toHaveText(content);
+	await expect(page).toHaveURL(new RegExp(`/share#${unlistedKey}$`));
+	await page.goForward();
+	await expect(editor).toHaveText('Private notes');
+
+	// The link doesn't come back over the page by itself.
+	await page.reload();
+	await expect(editor).toHaveText('Private notes', { timeout: 20000 });
+	await page.goBack();
+	await expect(editor).toHaveText(content, { timeout: 20000 });
+	await expect(page).toHaveURL(new RegExp(`/share#${unlistedKey}$`));
 });
 
 test('?access=edit no longer grants edit access', async ({ page }) => {

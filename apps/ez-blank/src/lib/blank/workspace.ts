@@ -492,8 +492,9 @@ export class Workspace {
 
 	private async save(entry: Entry) {
 		if (entry.queue.length === 0 || this.entries.get(entry.meta.id) !== entry) return;
-		const updates = entry.queue.splice(0);
-		const update = updates.length === 1 ? updates[0]! : Y.mergeUpdates(updates);
+		// They stay in the queue until they are stored: a page being saved is not an empty one.
+		const count = entry.queue.length;
+		const update = count === 1 ? entry.queue[0]! : Y.mergeUpdates(entry.queue);
 		let stored: boolean;
 		try {
 			stored = await this.options.store.addLocalUpdate(
@@ -504,7 +505,6 @@ export class Workspace {
 			);
 		} catch (error) {
 			console.error('Could not save to this device.', error);
-			entry.queue.unshift(update);
 			this.saveFailed = true;
 			this.emit();
 			return;
@@ -514,6 +514,7 @@ export class Workspace {
 			if (this.entries.get(entry.meta.id) === entry) this.drop(entry.meta.id);
 			return;
 		}
+		entry.queue.splice(0, count);
 		entry.draft = false;
 		entry.pending = true;
 		entry.view = null;

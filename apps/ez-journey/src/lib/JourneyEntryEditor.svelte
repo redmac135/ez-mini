@@ -44,6 +44,7 @@
 		onView = () => {},
 		onSave = () => {},
 		onRequestClose = () => {},
+		onDiscard = () => {},
 		onChange = () => {},
 		onDayChange = () => {},
 		onTimeChange = () => {},
@@ -81,7 +82,10 @@
 		view?: EditorView;
 		onView?: (view: EditorView) => void;
 		onSave?: () => void;
+		/** The close button: asks first when something would be lost. */
 		onRequestClose?: () => void;
+		/** Closes without saving, and without asking. */
+		onDiscard?: () => void;
 		onChange?: (state: EditorState) => void;
 		onDayChange?: (day: string) => void;
 		onTimeChange?: (time: string | null) => void;
@@ -117,12 +121,30 @@
 		onView(view === 'rendered' ? 'source' : 'rendered');
 	}
 
-	/** Ctrl+E or Cmd+E, as in blank and Obsidian. */
+	/**
+	 * Escape closes without saving; Ctrl+Enter or Cmd+Enter saves and closes; Ctrl+E or Cmd+E
+	 * switches views, as in blank and Obsidian. Listens in the capture phase, so a menu or window
+	 * that the same key closes is still open here.
+	 */
 	function handleKeydown(event: KeyboardEvent) {
-		if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey) return;
-		if (event.key.toLowerCase() !== 'e') return;
+		// Keys pressed while composing belong to the input method (229).
+		if (event.isComposing || event.keyCode === 229 || event.shiftKey || event.altKey) return;
+		const command = event.ctrlKey || event.metaKey;
+		if (command && event.key.toLowerCase() === 'e') {
+			event.preventDefault();
+			if (!busy) switchView();
+			return;
+		}
+		const saves = command && event.key === 'Enter';
+		const discards = !command && event.key === 'Escape';
+		if (!saves && !discards) return;
+		// The key is for whatever is open on top of the entry.
+		if (document.querySelector('[role="dialog"]:not(.entry-editor)')) return;
 		event.preventDefault();
-		if (!busy) switchView();
+		// Held down, Escape would close a menu and then throw the entry away too.
+		if (busy || event.repeat) return;
+		if (saves) onSave();
+		else onDiscard();
 	}
 
 	let surface: HTMLElement;
@@ -211,7 +233,7 @@
 	});
 </script>
 
-<svelte:window onkeydown={handleKeydown} />
+<svelte:window onkeydowncapture={handleKeydown} />
 
 <div
 	bind:this={surface}
