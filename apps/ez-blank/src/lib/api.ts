@@ -5,11 +5,14 @@ import { CLIENT_HEADER, CLIENT_PROTOCOL_HEADER, clientVersionHeaders } from '@ez
 import { NATIVE } from '$lib/native';
 import { createNativeFetch } from '$lib/native/fetch';
 import type { PageLinkSharingApi, PageSharingApi } from '$lib/editor/sharing';
-import type { PageLink } from '$lib/blank/local-store';
+import type { PageAccess, PageLink } from '$lib/blank/local-store';
+import type { LiveTarget } from '$lib/blank/live-room';
 import type { AccountApi, DocApi } from '$lib/blank/sync';
 
 const apiUrl = PUBLIC_EZ_API_URL.trim();
 const API_FETCH_TIMEOUT_MS = 8000;
+/** A photo can be a megabyte on a phone's connection. */
+const PHOTO_FETCH_TIMEOUT_MS = 60_000;
 
 if (!apiUrl) {
 	throw new Error('PUBLIC_EZ_API_URL is required.');
@@ -146,8 +149,7 @@ export const pageLinkApi = {
 	},
 	/** A page's document through its public URL, as the visitor named `authorLabel`. */
 	docs(link: PageLink, authorLabel: () => string): DocApi {
-		const [username, page] = (link.path.split('?')[0] ?? '').split('/').filter(Boolean);
-		const target: Record<string, string> = username && page ? { username, page } : {};
+		const target = linkTarget(link);
 		return {
 			getDoc(pageId, sinceSeq, signal) {
 				const params = new URLSearchParams({ ...target, since_seq: sinceSeq });
@@ -174,6 +176,12 @@ export const pageLinkApi = {
 		};
 	}
 };
+
+/** The account and page a public URL names. An unlisted link names neither. */
+function linkTarget(link: PageLink): Record<string, string> {
+	const [username, page] = (link.path.split('?')[0] ?? '').split('/').filter(Boolean);
+	return username && page ? { username, page } : {};
+}
 
 /** The page API acting as one signed-in session of this device. */
 export function accountApi(sessionId: string): AccountApi {
@@ -213,10 +221,17 @@ export function accountApi(sessionId: string): AccountApi {
 /**
  * The page's live room. A browser cannot set headers on a WebSocket, so the version claims
  * the other requests send as headers travel as query parameters; cookies authenticate it.
+ * A page opened by link says which link instead, and shows this visitor as `authorLabel`.
  */
-export function pageLiveUrl(pageId: string) {
-	const url = new URL(`${apiUrl.replace(/\/+$/, '')}/pages/${encodeURIComponent(pageId)}/live`);
+export function pageLiveUrl({ pageId, link }: LiveTarget, authorLabel: () => string) {
+	const url = new URL(
+		`${apiUrl.replace(/\/+$/, '')}/${link ? 'links' : 'pages'}/${encodeURIComponent(pageId)}/live`
+	);
 	url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+	if (link) {
+		for (const [name, value] of Object.entries(linkTarget(link))) url.searchParams.set(name, value);
+		url.searchParams.set('name', authorLabel());
+	}
 	const version = clientVersionHeaders('blank');
 	url.searchParams.set('client', version[CLIENT_HEADER]!);
 	url.searchParams.set('protocol', version[CLIENT_PROTOCOL_HEADER]!);
@@ -286,16 +301,54 @@ async function readJson<T>(response: Response): Promise<T> {
 }
 
 async function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit = {}) {
-	const timeoutSignal = AbortSignal.timeout(API_FETCH_TIMEOUT_MS);
+	const timeoutSignal = AbortSignal.timeout(
+		String(input).includes('/photos/') ? PHOTO_FETCH_TIMEOUT_MS : API_FETCH_TIMEOUT_MS
+	);
 	const signal = init.signal ? AbortSignal.any([init.signal, timeoutSignal]) : timeoutSignal;
 	return send(input, { ...init, signal });
 }
 
-/** Photos pasted, dropped or added to a page; kept on this device first, then uploaded. */
+export interface PhotoPage {
+	id: string;
+	access: PageAccess;
+	link?: PageLink;
+}
+
+let findPhotoPage: (photoId: string) => PhotoPage | null = () => null;
+
+/** Says which page shows a photo. The app plugs in its open pages. */
+export function setPhotoPages(find: (photoId: string) => PhotoPage | null) {
+	findPhotoPage = find;
+}
+
+/**
+ * Photos pasted, dropped or added to a page; kept on this device first, then uploaded. A page's
+ * photos are stored with the page's owner, so on someone else's page they go through the page,
+ * by its link or its share, and everyone who may read the page can read them.
+ */
 export const photoLibrary = createPhotoLibrary({
 	dbName: 'ez-blank-photos',
-	transport: () =>
-		typeof navigator !== 'undefined' && navigator.onLine
-			? createApiPhotoTransport(auth.authFetch, () => sessionHeaders(activeSessionId))
-			: null
+	transport(photoId, use) {
+		if (typeof navigator === 'undefined' || !navigator.onLine) return null;
+		const page = findPhotoPage(photoId);
+		// The page may be another account's here, or signed out: the photo waits until it shows.
+		if (!page && use === 'upload') return null;
+		const session = () => sessionHeaders(activeSessionId);
+		if (page?.link) {
+			const { id: pageId, link } = page;
+			return createApiPhotoTransport(
+				auth.authFetch,
+				() => ({ ...session(), ...(link.key ? { 'x-ez-link-key': link.key } : {}) }),
+				(id) =>
+					`/links/${encodeURIComponent(pageId)}/photos/${id}?${new URLSearchParams(linkTarget(link))}`
+			);
+		}
+		// Signed out, a page of one's own stays on this device, and so do its photos.
+		if (!activeSessionId) return null;
+		return createApiPhotoTransport(auth.authFetch, session, (id) =>
+			page && page.access !== 'owner'
+				? `/pages/${encodeURIComponent(page.id)}/photos/${id}`
+				: `/photos/${id}`
+		);
+	}
 });

@@ -58,6 +58,7 @@ test('real repository migrations parse cleanly and plan v0.2.0 expand/contract o
 			'20261224000000_distance_pages',
 			'20261225000000_blank_folders',
 			'20261226000000_blank_page_docs_batch',
+			'20261227000000_journey_entry_time_set',
 			DATABASE_MIGRATION
 		]
 	);
@@ -229,6 +230,7 @@ test('CLI node scripts/migrate.mjs plan outputs JSON for the real v0.2.0 case an
 			'20261224000000_distance_pages',
 			'20261225000000_blank_folders',
 			'20261226000000_blank_page_docs_batch',
+			'20261227000000_journey_entry_time_set',
 			DATABASE_MIGRATION
 		]
 	);

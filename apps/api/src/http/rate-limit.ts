@@ -32,7 +32,10 @@ export async function limitRequest(request: Request, env: Env, path: string) {
 	if (request.method === 'POST' && path === '/auth/login') {
 		await checkLimit(env.LOGIN_REQUEST_LIMIT, `login:${address}`, env);
 	}
-	if (request.method === 'POST' && /^\/links\/[^/]+\/doc$/.test(path)) {
+	if (
+		(request.method === 'POST' && /^\/links\/[^/]+\/doc$/.test(path)) ||
+		(request.method === 'PUT' && /^\/links\/[^/]+\/photos\/[^/]+$/.test(path))
+	) {
 		await checkLimit(env.LINK_WRITE_LIMIT, `write:${address}`, env);
 	}
 }
