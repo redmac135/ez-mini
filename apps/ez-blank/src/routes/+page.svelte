@@ -14,7 +14,6 @@
 		EditorViews,
 		rememberView,
 		rememberedView,
-		PhotoBar,
 		matchPages,
 		pageIdFromLinkTarget,
 		pageLinkTarget,
@@ -25,11 +24,6 @@
 		type LiveDocument,
 		type TextEdit
 	} from '@ez/editor';
-	import {
-		APP_UPDATED_NOTICE,
-		APP_UPDATED_NOTICE_EVENT,
-		consumeQueuedAppUpdatedNotice
-	} from '$lib/pwa-update-notice';
 	import { GLOBAL_SHORTCUTS, appShortcutFor } from '$lib/editor/shortcuts';
 	import {
 		clearCachedAuthSessionForUser as clearCachedAuthSessionForUserInStorage,
@@ -40,6 +34,7 @@
 		AccountLoading,
 		AccountDialogs,
 		AppShell,
+		AppUpdate,
 		Button,
 		ConfirmModal,
 		FloatingMenu,
@@ -76,11 +71,11 @@
 		pageLiveUrl,
 		pageSharingApi,
 		photoLibrary,
-		setActiveSession
+		setActiveSession,
+		setPhotoPages
 	} from '$lib/api';
 	import { findPhotoRefs, photoMarkdown, PHOTO_SCHEME, removedPhotoIds } from '@ez/media';
 	import { PUBLIC_SUPABASE_PUBLISHABLE_KEY, PUBLIC_SUPABASE_URL } from '$env/static/public';
-	import { listenForUpdate, safeToReload } from '$lib/pwa/update-listener';
 	import ShareModal from '$lib/ShareModal.svelte';
 	import SyncStatus, { type SyncIndicator } from '$lib/SyncStatus.svelte';
 	import { ANONYMOUS_SCOPE, BlankDevice } from '$lib/blank/device';
@@ -188,6 +183,7 @@
 	let titleDraft = '';
 	let countDisplayMode: CountDisplayMode = 'words';
 	let chromeVisible = true;
+	let topChrome: HTMLElement | undefined;
 	let isMobileViewport = false;
 	let previousActiveText = '';
 
@@ -241,7 +237,6 @@
 	let editorDocumentPageId = '';
 	let hideChromeTimeout: ReturnType<typeof setTimeout> | null = null;
 	let preferences: EditorPreferences = DEFAULT_PREFERENCES;
-	let updateAvailable = false;
 	let suppressEditorFocus = false;
 	let sidebarSwipeStart: { x: number; y: number } | null = null;
 	let sidebarSwipeTracking = false;
@@ -268,7 +263,7 @@
 	let liveJoin: (LiveJoin & { pageId: string }) | null = null;
 	let livePeers: LivePeer[] = [];
 	const liveRoom = createLiveRoom({
-		url: pageLiveUrl,
+		url: (target) => pageLiveUrl(target, visitorName),
 		onJoined(pageId, join) {
 			liveJoin = { ...join, pageId };
 			const page = workspace?.page(pageId);
@@ -567,7 +562,7 @@
 	// show only once they have lasted a moment; anything else shows at once.
 	$: syncIndicatorTarget = ((): SyncIndicator => {
 		if (!authUser && !shownPage.link) return 'local';
-		const live = !!authUser && liveJoin?.pageId === shownPage.id;
+		const live = liveJoin?.pageId === shownPage.id;
 		const healthy = ['synced', 'syncing', 'saved_locally'].includes(appSyncStatus);
 		return live && healthy ? 'live' : appSyncStatus;
 	})();
@@ -665,19 +660,28 @@
 
 	$: if (hydrated) applyTheme(pageTheme);
 
-	// The live room for the open page while online and signed in; nothing ever waits on it.
+	// The live room for the open page while online, for an account or an edit link; nothing ever
+	// waits on it.
 	// The API lets only its web apps into the room, so the installed app has the doorbell alone.
 	$: liveRoom.watch(
 		!NATIVE &&
 			hydrated &&
-			authUser &&
 			networkOnline &&
 			!accountState.contextTransition &&
 			activePage &&
 			activePage.remote &&
 			!activePage.draft &&
-			!activePage.link
-			? { key: `${authUser.sessionId}:${activePage.id}`, pageId: activePage.id }
+			(activePage.link ? activePage.link.role === 'edit' : authUser)
+			? {
+					key: JSON.stringify([
+						authUser?.sessionId,
+						activePage.id,
+						activePage.link?.path,
+						activePage.link?.key
+					]),
+					pageId: activePage.id,
+					link: activePage.link
+				}
 			: null
 	);
 	// The live room already delivers each change; the doorbell covers the page without it.
@@ -1403,9 +1407,13 @@
 			: UNLISTED_LINK_PATH;
 	}
 
-	function linkAuthorLabel() {
-		if (authUser) return 'Account user';
+	/** The fruit others see for this browser on a page it opened by link. */
+	function visitorName() {
 		return linkAuthorName || getAnonymousFruitName(window.localStorage);
+	}
+
+	function linkAuthorLabel() {
+		return authUser ? 'Account user' : visitorName();
 	}
 
 	async function openPageLink(route: PublicLinkRoute) {
@@ -1706,22 +1714,58 @@
 	let pageEditor: { insertLines(lines: string[]): void } | undefined;
 	let photoInput: HTMLInputElement | undefined;
 
-	function resolvePageImage(src: string) {
-		return src.startsWith(PHOTO_SCHEME) ? photoLibrary.url(src.slice(PHOTO_SCHEME.length)) : null;
+	/**
+	 * A photo someone else just added can reach this page before it reaches the server, so one
+	 * that isn't there is asked for again, in the end once a minute, while the page shows it.
+	 */
+	async function resolvePageImage(src: string) {
+		if (!src.startsWith(PHOTO_SCHEME)) return null;
+		const pageId = activePageId;
+		for (let wait = 1000; ; wait = Math.min(wait * 2, 60_000)) {
+			const url = await photoLibrary.url(src.slice(PHOTO_SCHEME.length));
+			if (url) return url;
+			await new Promise((resume) => setTimeout(resume, wait));
+			if (activePageId !== pageId || !shownPage.content.includes(src)) return null;
+		}
 	}
+
+	/** The page a photo is on, the one on screen first. */
+	function pageShowing(photoId: string) {
+		const shows = (page: PageView | null | undefined) =>
+			!!page?.content.includes(`${PHOTO_SCHEME}${photoId}`);
+		const shown = workspace?.page(activePageId);
+		return (shows(shown) ? shown : workspace?.pages().find(shows)) ?? null;
+	}
+
+	let photoUploadTimer: ReturnType<typeof setTimeout> | undefined;
+	/** Uploads the photos only this device has, and tries again later when one fails. */
+	function uploadPhotos(wait = 0, retry = 5000) {
+		clearTimeout(photoUploadTimer);
+		photoUploadTimer = setTimeout(() => {
+			void photoLibrary.uploadPending().catch(() => uploadPhotos(retry, retry * 2));
+		}, wait);
+	}
+	// A photo waits for its page and for a way to send it, so each new one of either is a reason
+	// to look. Not at once: opening the page comes first.
+	$: photoRoute = `${activePageId} ${authUser?.sessionId ?? ''}`;
+	$: if (hydrated && networkOnline && photoRoute) uploadPhotos(2000);
 
 	async function addPagePhotos(files: File[]) {
 		if (readOnly || files.length === 0) return;
 		try {
 			const lines: string[] = [];
-			for (const file of files) lines.push(photoMarkdown((await photoLibrary.add(file)).id));
+			for (const file of files) {
+				lines.push(photoMarkdown((await photoLibrary.add(file, { upload: false })).id));
+			}
 			pageEditor?.insertLines(lines);
+			// Where a photo goes depends on the page it is on.
+			await tick();
+			uploadPhotos();
 		} catch (error) {
 			showStatusNotice(getErrorMessage(error, 'Could not add that photo.'));
 		}
 	}
 
-	let editorFocused = false;
 	let removalTimer: ReturnType<typeof setTimeout> | undefined;
 
 	/**
@@ -1785,8 +1829,22 @@
 		return event.target instanceof Element && event.target.closest('.toast') !== null;
 	}
 
+	/**
+	 * Where the part of the page that shows begins. A phone's keyboard covers the page, and the
+	 * browser then slides the page up to show the caret, which takes anything fixed to the top out
+	 * of sight. Zooming in slides it too, but then the top bar stays with the page.
+	 */
+	function visibleTop() {
+		const viewport = window.visualViewport;
+		return viewport && Math.abs(viewport.scale - 1) < 0.01 ? Math.max(0, viewport.offsetTop) : 0;
+	}
+
+	function keepTopBarInSight() {
+		if (topChrome) topChrome.style.top = `${visibleTop()}px`;
+	}
+
 	function handleMouseMove(event: MouseEvent) {
-		if (event.clientY <= TOP_REVEAL_HEIGHT && !isOverToast(event)) {
+		if (event.clientY - visibleTop() <= TOP_REVEAL_HEIGHT && !isOverToast(event)) {
 			revealChrome();
 		}
 	}
@@ -1821,7 +1879,9 @@
 	function handleTouchStart(event: TouchEvent) {
 		// A touch near the top shows the top bar again, as the pointer does on a computer.
 		const first = event.touches[0];
-		if (first && first.clientY <= TOP_REVEAL_HEIGHT && !isOverToast(event)) revealChrome();
+		if (first && first.clientY - visibleTop() <= TOP_REVEAL_HEIGHT && !isOverToast(event)) {
+			revealChrome();
+		}
 
 		if (!isMobileViewport || drawerOpen || event.touches.length !== 1) {
 			sidebarSwipeStart = null;
@@ -2040,24 +2100,7 @@
 	/** Saves everything this tab holds, then says whether reloading now would lose any of it. */
 	async function readyToReload() {
 		await workspace?.flush();
-		return safeToReload({
-			loaded: hydrated,
-			localSaveFailed,
-			savingBlocked,
-			promptOpen: signOutPrompt !== null
-		});
-	}
-
-	function markUpdateAvailable() {
-		updateAvailable = true;
-	}
-
-	async function reloadToUpdate() {
-		if (!(await readyToReload())) {
-			showStatusNotice('Blank has changes it could not save yet. Fix that before reloading.');
-			return;
-		}
-		location.reload();
+		return hydrated && !localSaveFailed && !savingBlocked;
 	}
 
 	function handleWindowOffline() {
@@ -2072,7 +2115,6 @@
 		device?.requestSync(undefined, 0);
 		liveRoom.retry();
 		if (linkState === 'offline') retryPageLink();
-		void photoLibrary.uploadPending().catch(() => {});
 		scheduleRemovalFlush(2_000);
 		updateSyncStatus();
 	}
@@ -2103,6 +2145,8 @@
 		};
 		syncMobileViewport();
 		mobileViewportMedia.addEventListener('change', syncMobileViewport);
+		window.visualViewport?.addEventListener('resize', keepTopBarInSight);
+		window.visualViewport?.addEventListener('scroll', keepTopBarInSight);
 		document.addEventListener('visibilitychange', handleDocumentVisibilityChange);
 		networkOnline = isBrowserOnline();
 
@@ -2171,6 +2215,7 @@
 			cachedAuthSession?.userId ?? ANONYMOUS_SCOPE
 		);
 		setActiveSession(cachedAuthSession?.sessionId ?? null);
+		setPhotoPages(pageShowing);
 		workspace = null;
 		showScope(cachedAuthSession?.userId ?? ANONYMOUS_SCOPE);
 
@@ -2192,17 +2237,8 @@
 		if (invite && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(invite)) {
 			invitedPageId = invite.toLowerCase();
 		}
-		showQueuedAppUpdatedNotice();
-		const stopListeningForUpdate =
-			!NATIVE && navigator.serviceWorker
-				? listenForUpdate(navigator.serviceWorker, {
-						readyToReload,
-						updateReady: markUpdateAvailable
-					})
-				: () => {};
 		setupTabCursors();
 		setTimeout(() => void account.initialize({ initialUser: cachedAuthSession }), 0);
-		window.addEventListener(APP_UPDATED_NOTICE_EVENT, handleAppUpdatedNotice);
 		const stopListeningForClose = NATIVE
 			? onWindowClose(async () => {
 					writeShownSnapshot();
@@ -2211,9 +2247,10 @@
 			: () => {};
 
 		return () => {
-			stopListeningForUpdate();
 			stopListeningForClose();
 			mobileViewportMedia.removeEventListener('change', syncMobileViewport);
+			window.visualViewport?.removeEventListener('resize', keepTopBarInSight);
+			window.visualViewport?.removeEventListener('scroll', keepTopBarInSight);
 		};
 	});
 
@@ -2224,9 +2261,9 @@
 		if (snapshotTimer) clearTimeout(snapshotTimer);
 		if (sidebarTimer) clearTimeout(sidebarTimer);
 		if (cursorTimer) clearTimeout(cursorTimer);
+		clearTimeout(photoUploadTimer);
 		if (browser) {
 			document.removeEventListener('visibilitychange', handleDocumentVisibilityChange);
-			window.removeEventListener(APP_UPDATED_NOTICE_EVENT, handleAppUpdatedNotice);
 		}
 		tabCursors?.close();
 		tabCursors = null;
@@ -2253,16 +2290,6 @@
 		return !browser || navigator.onLine;
 	}
 
-	function showQueuedAppUpdatedNotice() {
-		if (!browser) return;
-		try {
-			const message = consumeQueuedAppUpdatedNotice();
-			if (message) showStatusNotice(message);
-		} catch {
-			// No notice to show.
-		}
-	}
-
 	function readCachedAuthSession(): AuthSessionSummary | null {
 		return browser ? readCachedAuthSessionFromStorage(window.localStorage) : null;
 	}
@@ -2273,11 +2300,6 @@
 
 	function clearCachedAuthSessionForUser(userId: string) {
 		if (browser) clearCachedAuthSessionForUserInStorage(window.localStorage, userId);
-	}
-
-	function handleAppUpdatedNotice() {
-		showQueuedAppUpdatedNotice();
-		if (toastNotices.length === 0) showStatusNotice(APP_UPDATED_NOTICE);
 	}
 
 	function showStatusNotice(message: string) {
@@ -2324,7 +2346,11 @@
 />
 
 <AppShell>
-	<div class="top-chrome" class:bar-shown={chromeVisible && !drawerOpen}>
+	<div bind:this={topChrome} class="top-chrome" class:bar-shown={chromeVisible && !drawerOpen}>
+		{#if !drawerOpen}
+			<!-- On touch screens, a tap here shows the bar and leaves the caret where it is. -->
+			<div class="top-touch" role="presentation" on:mousedown|preventDefault></div>
+		{/if}
 		{#if chromeVisible || drawerOpen}
 			<button
 				bind:this={drawerToggleButton}
@@ -2389,11 +2415,13 @@
 				>
 					<Icon name={view === 'rendered' ? 'edit' : 'book-open'} />
 				</button>
+				<!-- Pressing it leaves the caret, and a phone's keyboard, where they are. -->
 				<button
-					class="action-toggle photo-toggle"
+					class="action-toggle"
 					type="button"
 					aria-label="Add a photo"
 					disabled={!hydrated || readOnly || view === 'rendered'}
+					on:mousedown|preventDefault
 					on:click={() => photoInput?.click()}
 				>
 					<Icon name="photo-plus" />
@@ -2481,53 +2509,47 @@
 		</Navbar>
 	</div>
 
-	{#if localSaveFailed || savingBlocked || inactiveUnsynced.length > 0 || updateAvailable || !storeDurable}
-		<div class="save-warnings">
-			{#if localSaveFailed}
-				<div class="save-warning" role="alert">
-					<span
-						>This device could not save your latest changes, so they exist only in this tab. Keep it
-						open and copy anything important.</span
-					>
-					<Button size="sm" onclick={retryLocalSave}>Retry saving</Button>
-				</div>
-			{:else if savingBlocked}
-				<div class="save-warning" role="alert">
-					Your saved pages are still loading. What you type now is not saved yet.
-				</div>
-			{/if}
-			{#if !storeDurable}
-				<div class="save-warning" role="alert">
-					This browser is not letting Blank keep pages on this device, so what you write is lost
-					when this tab closes.
-				</div>
-			{/if}
-			{#if updateAvailable}
-				<!-- A status, not an alert: nothing is wrong, and nothing is lost by waiting. -->
-				<div class="save-warning" role="status">
-					<span>A newer version of the app is available.</span>
-					<Button size="sm" onclick={() => void reloadToUpdate()}>Reload</Button>
-				</div>
-			{/if}
-			{#if inactiveUnsynced.length > 0}
-				<div class="save-warning" role="alert">
-					<span>
-						{inactiveUnsynced
-							.map((entry) => `${entry.label} (${describeUnsynced(entry.pages)})`)
-							.join(', ')}
-						{inactiveUnsynced.length === 1 ? 'has' : 'have'} changes that are not saved to
-						{inactiveUnsynced.length === 1 ? 'that account' : 'those accounts'} yet. They are kept on
-						this device and nothing is being sent while
-						{networkOnline ? 'the server cannot be reached' : "you're offline"}; they sync as soon
-						as that changes.
-					</span>
-					{#if networkOnline}
-						<Button size="sm" onclick={retryInactiveSync}>Try now</Button>
-					{/if}
-				</div>
-			{/if}
-		</div>
-	{/if}
+	<div class="save-warnings">
+		{#if localSaveFailed}
+			<div class="save-warning" role="alert">
+				<span
+					>This device could not save your latest changes, so they exist only in this tab. Keep it
+					open and copy anything important.</span
+				>
+				<Button size="sm" onclick={retryLocalSave}>Retry saving</Button>
+			</div>
+		{:else if savingBlocked}
+			<div class="save-warning" role="alert">
+				Your saved pages are still loading. What you type now is not saved yet.
+			</div>
+		{/if}
+		{#if !storeDurable}
+			<div class="save-warning" role="alert">
+				This browser is not letting Blank keep pages on this device, so what you write is lost when
+				this tab closes.
+			</div>
+		{/if}
+		{#if !NATIVE}
+			<AppUpdate app="blank" {readyToReload} required={appSyncStatus === 'update_required'} />
+		{/if}
+		{#if inactiveUnsynced.length > 0}
+			<div class="save-warning" role="alert">
+				<span>
+					{inactiveUnsynced
+						.map((entry) => `${entry.label} (${describeUnsynced(entry.pages)})`)
+						.join(', ')}
+					{inactiveUnsynced.length === 1 ? 'has' : 'have'} changes that are not saved to
+					{inactiveUnsynced.length === 1 ? 'that account' : 'those accounts'} yet. They are kept on this
+					device and nothing is being sent while
+					{networkOnline ? 'the server cannot be reached' : "you're offline"}; they sync as soon as
+					that changes.
+				</span>
+				{#if networkOnline}
+					<Button size="sm" onclick={retryInactiveSync}>Try now</Button>
+				{/if}
+			</div>
+		{/if}
+	</div>
 
 	{#if signOutPrompt}
 		<ConfirmModal
@@ -2968,6 +2990,7 @@
 	</Sidebar>
 
 	<section class="workspace" bind:this={workspaceSection} tabindex="-1">
+		<!-- No `capture`, so a phone offers its own menu: photo library, camera or files. -->
 		<input
 			bind:this={photoInput}
 			class="photo-input"
@@ -3019,10 +3042,7 @@
 							selectionEnd: page.selectionEnd
 						}}
 						spellcheckEnabled={preferences.spellcheckEnabled}
-						onFocusChange={(focused) => {
-							editorFocused = focused;
-							publishCursor();
-						}}
+						onFocusChange={() => publishCursor()}
 						linkSuggestions={(query) => pageLinkSuggestions(page.id, query)}
 						onOpenLink={openPageLinkTarget}
 						vimMode={preferences.vimMode}
@@ -3037,9 +3057,6 @@
 					/>
 				</EditorViews>
 			{/each}
-			{#if !readOnly}
-				<PhotoBar visible={editorFocused} onPhotos={(files) => void addPagePhotos(files)} />
-			{/if}
 		</Workspace>
 	</section>
 
@@ -3304,6 +3321,7 @@
 	.top-chrome {
 		position: fixed;
 		--chrome-action-size: 2rem;
+		--chrome-height: calc(max(var(--space-3), env(safe-area-inset-top)) + 2rem + var(--space-3));
 		--chrome-actions-width: calc(5 * var(--chrome-action-size) + 4 * var(--space-1));
 		top: 0;
 		right: 0;
@@ -3324,7 +3342,7 @@
 		inset: 0 0 auto;
 		z-index: -1;
 		display: none;
-		height: calc(max(var(--space-3), env(safe-area-inset-top)) + 2rem + var(--space-3));
+		height: var(--chrome-height);
 		border-bottom: 1px solid var(--color-border);
 		background-color: var(--color-bg);
 		opacity: 0;
@@ -3343,13 +3361,28 @@
 		}
 	}
 
+	.top-touch {
+		position: absolute;
+		inset: 0 0 auto;
+		z-index: -1;
+		display: none;
+		height: var(--chrome-height);
+		pointer-events: auto;
+	}
+
+	@media (hover: none) and (pointer: coarse) {
+		.top-touch {
+			display: block;
+		}
+	}
+
 	.top-chrome :global(.navbar-shell),
 	.top-chrome :global(.navbar) {
 		pointer-events: none;
 	}
 
 	/* The caret stays clear of the top bar and has a row to spare below, or, on a phone, room for
-	   the Photo bar. */
+	   the bar iOS floats over the page above its keyboard. */
 	:global(html) {
 		scroll-padding-top: calc(max(var(--space-3), env(safe-area-inset-top)) + 2rem + var(--space-3));
 		scroll-padding-bottom: var(--space-6);
@@ -3506,17 +3539,6 @@
 	.action-toggle:not(:disabled):hover,
 	.action-toggle:focus-visible {
 		background-color: var(--color-hover);
-	}
-
-	/* Phones add photos from the bar above the keyboard instead, so only one shows. */
-	@media (hover: none) and (pointer: coarse) {
-		.top-chrome {
-			--chrome-actions-width: calc(4 * var(--chrome-action-size) + 3 * var(--space-1));
-		}
-
-		.photo-toggle {
-			display: none;
-		}
 	}
 
 	.action-toggle :global(svg) {

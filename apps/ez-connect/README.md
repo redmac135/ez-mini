@@ -13,6 +13,6 @@ The city list and the world map are built from [Natural Earth](https://www.natur
 
 Interactions carry `source` (`manual` or `auto`) and `status` (`confirmed`, `pending` or `dismissed`). Only confirmed interactions count, so a later message-tracking service can add `auto` interactions for you to confirm.
 
-Run it with `pnpm --filter @ez/apps-connect dev` (port 1355). It installs as a PWA: the service worker caches the app shell for offline starts.
+Run it with `pnpm --filter @ez/apps-connect dev` (port 1355). It installs as a PWA and opens offline ([docs/offline-and-updates.md](../../docs/offline-and-updates.md)).
 
 The API needs `supabase/migrations/20261221000000_connect_records.sql` applied and the `connect` schema added to Supabase's **Exposed schemas**; see the [API README](../api/README.md).

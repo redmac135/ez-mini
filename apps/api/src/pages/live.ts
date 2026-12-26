@@ -3,8 +3,12 @@ import { CLIENT_HEADER, CLIENT_PROTOCOL_HEADER } from '@ez/version';
 import { getCorsHeaders } from '../http/cors.ts';
 import { ApiError } from '../http/errors.ts';
 import { requireActiveSession } from '../auth/session-store.ts';
+import { ANONYMOUS_FRUITS } from '../../../../packages/editor/src/basic/anonymous-author.ts';
 import { supabaseRest } from '../supabase/client.ts';
 import type { Env, RequestContext, StoredSession } from '../types.ts';
+import { loadPageAccess } from './access.ts';
+import { clientIdAuthor } from './client-ids.ts';
+import { getLinkVisitorSession, readLinkKeyHash, readVanityRoute } from './links.ts';
 
 /**
  * Live editing for one Blank page: a WebSocket room in a Durable Object per page.
@@ -21,15 +25,27 @@ import type { Env, RequestContext, StoredSession } from '../types.ts';
  * validated document routes, and the stored copy is what reaches IndexedDB and the database.
  * View-only sockets get no drafts, only the new seq of stored updates, and pull those through
  * the document route, which checks their access again; editors get the bytes.
+ *
+ * People editing through a link join as guests at `/links/<page>/live`, with or without an
+ * account. They see where the others are but not who they are, and others see them under the
+ * fruit name their edits carry. A view-only link has no seat here: a public page can have any
+ * number of readers.
  */
 
-const LIVE_PATH = /^\/pages\/([^/]+)\/live$/;
+const LIVE_PATH = /^\/(pages|links)\/([^/]+)\/live$/;
+/**
+ * The subprotocol a link visitor's app speaks. A browser cannot set headers on a WebSocket, and
+ * an unlisted link's key must not be in a URL, so it offers the key as a second one, `key.<key>`.
+ */
+export const LINK_SUBPROTOCOL = 'blank-link';
 const IDENTITY_HEADER = 'x-ez-live-identity';
 /** A connection is authorized for this long, then reconnects and is checked again. */
 export const LIVE_AUTH_TTL_MS = 5 * 60_000;
 export const MAX_ROOM_CONNECTIONS = 50;
 /** Sockets one account may hold in one room; a newer one closes the oldest beyond this. */
 export const MAX_ACCOUNT_CONNECTIONS = 5;
+/** Seats guests may take in one room, so a public page always has room for its owner. */
+export const MAX_GUEST_CONNECTIONS = 20;
 const MAX_CLIENT_MESSAGE_LENGTH = 1024;
 /** A draft's update, base64. Matches the app's 12 KiB draft limit with room for JSON. */
 const MAX_DRAFT_MESSAGE_LENGTH = 17 * 1024;
@@ -79,6 +95,8 @@ export interface LiveIdentity {
 	color: string;
 	head: string;
 	expiresAt: number;
+	/** Came by link. */
+	guest?: boolean;
 }
 
 export interface LiveCursor {
@@ -125,8 +143,66 @@ export async function handlePageLive(
 	) {
 		throw new ApiError(403, 'App origin is not allowed.');
 	}
-	const pageId = decodePageId(LIVE_PATH.exec(path)![1]!);
+	const [, via, page] = LIVE_PATH.exec(path)!;
+	const pageId = decodePageId(page!);
 	if (!env.PAGE_LIVE) throw new ApiError(404, 'Live editing is not configured.');
+	const identity =
+		via === 'links'
+			? await linkIdentity(request, env, context, pageId)
+			: await accountIdentity(env, context, pageId);
+	// A fresh request: nothing from the browser reaches the room except the upgrade.
+	const response = await env.PAGE_LIVE.get(env.PAGE_LIVE.idFromName(pageId)).fetch(
+		'https://page-live/connect',
+		{ headers: { upgrade: 'websocket', [IDENTITY_HEADER]: JSON.stringify(identity) } }
+	);
+	if (via !== 'links' || !response.webSocket) return response;
+	// A browser drops the connection unless one of the subprotocols it offered is accepted.
+	return new Response(null, {
+		status: 101,
+		webSocket: response.webSocket,
+		headers: { 'sec-websocket-protocol': LINK_SUBPROTOCOL }
+	});
+}
+
+async function linkIdentity(
+	request: Request,
+	env: Env,
+	context: RequestContext,
+	pageId: string
+): Promise<LiveIdentity> {
+	const params = new URL(request.url).searchParams;
+	const offered = (request.headers.get('sec-websocket-protocol') ?? '').split(/,\s*/);
+	if (!offered.includes(LINK_SUBPROTOCOL)) throw new ApiError(400, 'Invalid page link request.');
+	const key = offered.find((value) => value.startsWith('key.'))?.slice('key.'.length) ?? null;
+	const link = { route: readVanityRoute(params), keyHash: await readLinkKeyHash(request, key) };
+	const active = await getLinkVisitorSession(env, context);
+	const access = await loadPageAccess(env, active, { id: pageId, link });
+	if (access.role === 'view') throw new ApiError(403, 'This page link is view only.');
+	const guest = access.role !== 'owner';
+	const userId = active?.userId ?? (await clientIdAuthor(null, context));
+	const fruit = params.get('name') ?? '';
+	return {
+		pageId,
+		ownerId: access.ownerId,
+		userId,
+		role: access.role,
+		name: !guest
+			? liveDisplayName(active!)
+			: (ANONYMOUS_FRUITS as readonly string[]).includes(fruit)
+				? `Anonymous ${fruit}`
+				: 'Anonymous',
+		color: liveColor(userId),
+		head: access.headSeq,
+		expiresAt: Date.now() + LIVE_AUTH_TTL_MS,
+		guest
+	};
+}
+
+async function accountIdentity(
+	env: Env,
+	context: RequestContext,
+	pageId: string
+): Promise<LiveIdentity> {
 	const active = await requireActiveSession(env, context);
 	const access = await supabaseRest<{
 		page_id: string;
@@ -154,7 +230,7 @@ export async function handlePageLive(
 	}
 	if (!access.enabled) throw new ApiError(409, 'Page document is not seeded yet.');
 
-	const identity: LiveIdentity = {
+	return {
 		pageId,
 		ownerId: access.owner_id,
 		userId: active.userId,
@@ -164,10 +240,6 @@ export async function handlePageLive(
 		head: String(access.head_seq),
 		expiresAt: Date.now() + LIVE_AUTH_TTL_MS
 	};
-	// A fresh request: nothing from the browser reaches the room except the upgrade.
-	return env.PAGE_LIVE.get(env.PAGE_LIVE.idFromName(pageId)).fetch('https://page-live/connect', {
-		headers: { upgrade: 'websocket', [IDENTITY_HEADER]: JSON.stringify(identity) }
-	});
 }
 
 /** Tells a page's room something happened. Best effort: live updates are an optimization. */
@@ -274,7 +346,11 @@ export class LiveRoomCore {
 				sendAll(others, { type: 'leave', id: entry.connection.id });
 			}
 		}
-		if (others.length >= MAX_ROOM_CONNECTIONS) {
+		const guests = others.filter((entry) => entry.connection.guest).length;
+		if (
+			others.length >= MAX_ROOM_CONNECTIONS ||
+			(identity.guest && guests >= MAX_GUEST_CONNECTIONS)
+		) {
 			closeQuietly(socket, LIVE_CLOSE.full, 'Room is full.');
 			return;
 		}
@@ -291,11 +367,13 @@ export class LiveRoomCore {
 			type: 'welcome',
 			self: connection.id,
 			role: connection.role,
-			ownerId: connection.ownerId,
+			ownerId: connection.guest ? '' : connection.ownerId,
 			head: connection.head,
-			peers: others.map(({ connection: peer }) => publicPeer(peer))
+			peers: others.map(({ connection: peer }) => publicPeer(peer, connection))
 		});
-		sendAll(others, { type: 'join', peer: publicPeer(connection) });
+		for (const { socket: other, connection: viewer } of others) {
+			sendQuietly(other, { type: 'join', peer: publicPeer(connection, viewer) });
+		}
 		await this.scheduleAlarm(connection.expiresAt);
 	}
 
@@ -472,10 +550,12 @@ function markClosed(socket: LiveSocket, connection: Connection) {
 	}
 }
 
-function publicPeer(connection: Connection) {
+/** How one connection shows to another. A link names nobody, so a guest gets no names. */
+function publicPeer(connection: Connection, viewer: Connection) {
+	const named = !viewer.guest || connection.guest;
 	return {
 		id: connection.id,
-		name: connection.name,
+		name: named ? connection.name : connection.role === 'owner' ? 'Page owner' : 'Collaborator',
 		color: connection.color,
 		role: connection.role,
 		cursor: connection.cursor

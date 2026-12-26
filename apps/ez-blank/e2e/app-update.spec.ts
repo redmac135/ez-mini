@@ -2,16 +2,18 @@ import { expect, test, type Page } from 'playwright/test';
 import * as Y from 'yjs';
 import { editorOf, mockAnonymous, readStored } from './support/helpers';
 
-// What the service worker says to a page when a newer version of the app takes over. The worker
-// itself is not running under the dev server, so its messages are delivered the way it sends
-// them: as message events on `navigator.serviceWorker`.
+// What a page does when a newer version of the app takes over, however busy it is. The dev server
+// has no working service worker, so what a real one causes is acted out here: events on
+// `navigator.serviceWorker`. e2e-offline/ runs the built apps with their real workers.
 const PREPARE_RELOAD = 'blank-prepare-reload';
-const UPDATE_READY = 'blank-update-ready';
 
+/** A first worker takes the page, as on a first visit, and then the worker of a newer version. */
 async function tellUpdateReady(page: Page) {
-	await page.evaluate((type) => {
-		navigator.serviceWorker.dispatchEvent(new MessageEvent('message', { data: { type } }));
-	}, UPDATE_READY);
+	await page.evaluate(() => {
+		for (let worker = 0; worker < 2; worker += 1) {
+			navigator.serviceWorker.dispatchEvent(new Event('controllerchange'));
+		}
+	});
 }
 
 /**
@@ -187,7 +189,7 @@ test.describe('a newer version of the app takes over', () => {
 			{ type: PREPARE_RELOAD, holdMs: HOLD_MS }
 		);
 
-		// The worker waits 1.5 s for an acknowledgement; this page's save took longer than that.
+		// Workers of earlier versions wait 1.5 s for it; this page's save took longer than that.
 		expect(result.ackAfter).not.toBeNull();
 		expect(result.ackAfter!).toBeLessThan(1500);
 		expect(result.answerAfter).toBeGreaterThanOrEqual(HOLD_MS);

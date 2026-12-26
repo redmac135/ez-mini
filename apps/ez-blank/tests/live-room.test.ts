@@ -39,6 +39,7 @@ class FakeSocket implements LiveSocketLike {
 
 function harness() {
 	const sockets: FakeSocket[] = [];
+	const offered: string[][] = [];
 	const timers = new Map<number, { callback: () => void; delay: number }>();
 	let nextTimer = 0;
 	const joined: unknown[] = [];
@@ -49,9 +50,10 @@ function harness() {
 	const accessChanged: string[] = [];
 	const left: string[] = [];
 	const options: LiveRoomOptions = {
-		url: (pageId) => `wss://api.example/pages/${pageId}/live`,
-		createSocket: () => {
+		url: ({ pageId }) => `wss://api.example/pages/${pageId}/live`,
+		createSocket: (_url, protocols) => {
 			const socket = new FakeSocket();
+			offered.push(protocols);
 			sockets.push(socket);
 			return socket;
 		},
@@ -74,6 +76,7 @@ function harness() {
 	return {
 		room,
 		sockets,
+		offered,
 		timers,
 		joined,
 		peerLists,
@@ -115,6 +118,14 @@ const PEER = {
 const flushTimers = (h: ReturnType<typeof harness>) => {
 	while (h.timers.size) h.fireTimer();
 };
+
+test('a page opened by link says so, with its key beside the URL and never in it', () => {
+	const h = harness();
+	h.room.watch(TARGET);
+	h.room.watch({ ...TARGET, key: 'b', link: { path: '/ann/notes', role: 'edit' } });
+	h.room.watch({ ...TARGET, key: 'c', link: { path: '/share', role: 'edit', key: 'secret-key' } });
+	assert.deepEqual(h.offered, [[], ['blank-link'], ['blank-link', 'key.secret-key']]);
+});
 
 test('a seq notice asks the page to pull and carries no update', () => {
 	const h = harness();

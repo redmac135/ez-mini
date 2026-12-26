@@ -60,6 +60,7 @@ flowchart LR
 | `packages/auth`    | `@ez/auth`          | Client sign-in helpers, providers and the session cache.                                           |
 | `packages/account` | `@ez/account`       | Sign-in and account state shared by every app's login dialog and account menu.                     |
 | `packages/editor`  | `@ez/editor`        | The Markdown editor that Blank and Journey share.                                                  |
+| `packages/pwa`     | `@ez/pwa`           | The service worker every app uses to open offline, and how a page learns of a new version.         |
 | `packages/sync`    | `@ez/sync`          | `createSyncEngine`, `createSyncController` and the local IndexedDB schema steps.                   |
 | `packages/media`   | `@ez/media`         | Photo handling: EXIF, resizing, the photo library.                                                 |
 | `packages/places`  | `@ez/places`        | City and place data shared by Journey, Connect and the API.                                        |

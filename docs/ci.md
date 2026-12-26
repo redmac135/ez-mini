@@ -14,10 +14,11 @@ Five workflows live in `.github/workflows/`.
 
 ## What `checks.yml` runs
 
-Two jobs run side by side, so a lint or type error shows up in about two minutes instead of waiting for the browser tests:
+Three kinds of job run side by side, so a lint or type error shows up in about two minutes instead of waiting for the browser tests:
 
 - **verify**: `pnpm release:check`, `pnpm check` (svelte-check and the API's type-check), `pnpm lint` (Prettier and ESLint), `pnpm test` (every package's unit tests and the `scripts/` tests), `pnpm test-storybook` (interaction stories in Chromium), then `pnpm build` and `pnpm build-storybook`.
 - **e2e**: `pnpm test:e2e`, the Playwright tests in `apps/*/e2e`, split across two runners with `--shard`. Each shard starts the five app dev servers, warms them up (`e2e-warmup.ts`) and retries a failed test once. Screenshots and traces are uploaded as artifacts.
+- **offline**: `pnpm build:offline` builds the apps at this commit and at the newest release tag, and `pnpm test:offline` opens them offline and updates one to the other, with their real service workers ([offline-and-updates.md](offline-and-updates.md)).
 
 Each suite runs exactly once. `pnpm test:account-flow` is a shortcut for running only the account and auth suites while you work; CI doesn't run it, because `pnpm test` already covers those packages. `scripts/release-workflow.test.mjs` checks this, along with the rest of the workflow layout.
 

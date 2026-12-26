@@ -50,7 +50,16 @@ Stored updates are sent in batches (within 150 ms of the last keystroke, and at 
 
 Editable collaborators send Yjs relative cursor positions, not document text. A caret goes out after the draft it may point into. Peers resolve those positions against their own document and render a colored caret/selection; the collaborator's name appears on hover. Names come from the server-side profile, are length-limited, and email-shaped values are reduced to their local part. Peer messages omit account IDs, email addresses, and page content. Viewers do not publish cursors. The room periodically rechecks access; sharing changes close sockets so clients reconnect and receive their current grant.
 
-Rooms run in the `PageLiveRoom` Durable Object, bound as `PAGE_LIVE` in `apps/api/wrangler.toml` (production and development) with the `v2` SQLite-class migration. Public Supabase Realtime is not used. If the binding is absent, shared pages continue using their existing authorized storage and sync paths. Public `/username/page` link visitors do not join the room; they keep using the link document route, and edits accepted through an edit link are relayed to the room like any other accepted update.
+Rooms run in the `PageLiveRoom` Durable Object, bound as `PAGE_LIVE` in `apps/api/wrangler.toml` (production and development) with the `v2` SQLite-class migration. Public Supabase Realtime is not used. If the binding is absent, shared pages continue using their existing authorized storage and sync paths.
+
+### People who came by link
+
+Someone editing through a public or unlisted edit link joins the same room as a guest, at `/v1/links/:pageId/live`, with or without an account. The Worker checks the link in the database (`blank.get_page_access`), as it does for the link document route. An unlisted link's key travels as a WebSocket subprotocol (`key.<key>`, beside `blank-link`), because a browser cannot set headers on a WebSocket and a URL can end up in a log.
+
+- Guests see where everyone's caret is and the text as it is typed. An unlisted link names nobody, so a guest sees **Page owner** and **Collaborator** instead of names, and no account id.
+- Others see a guest under the fruit name their edits carry, such as **Anonymous Mango**, also when the guest is signed in.
+- Guests take at most 20 of a room's 50 seats, so a public page always has room for its owner. A view-only link has no seat: its page updates on the usual sync.
+- Changing the public level or the page's address, or changing or revoking an unlisted link, closes the guests' sockets, and each reconnects only if its link still lets it edit.
 
 ## Markdown AST and editing model
 
@@ -69,6 +78,8 @@ The parser normalizes line endings and builds source-ranged nodes for paragraphs
 ## Verification
 
 - `apps/api/tests/page-live.test.ts` covers handshake authorization, page-room isolation, cursor privacy and rate limiting, authorization expiry, share revocation, page deletion, validated-update delivery, and drafts: relayed to editors only, checked for shape and size, and rate limited.
+- `apps/api/tests/link-guest-runtime.test.ts` runs an owner and a guest through the real room, in workerd: subprotocol, cursor, photo and revoking.
+- `apps/ez-blank/e2e/link-guests.spec.ts` covers an owner and a friend with only the link, each on a phone: photos and carets both ways.
 - `apps/ez-blank/tests/live-room.test.ts` covers the browser transport protocol, cursor coalescing, drafts (merged, sent only with someone in the room, never from or to view-only sockets, large edits left to the stored update), reconnect, and terminal page removal.
 - `apps/ez-blank/tests/blank-core.test.ts` covers live updates stored once by many tabs and gaps fetched in order.
 - `apps/ez-blank/e2e/collaboration.spec.ts` covers two people editing a shared page live in separate browser contexts with named carets, and tabs of one browser merging and showing each other's carets.

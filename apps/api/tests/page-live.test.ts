@@ -8,6 +8,7 @@ import {
 	LIVE_CLOSE,
 	LiveRoomCore,
 	MAX_ACCOUNT_CONNECTIONS,
+	MAX_GUEST_CONNECTIONS,
 	MAX_ROOM_CONNECTIONS,
 	isPageDraft,
 	liveColor,
@@ -644,4 +645,146 @@ test('rooms are isolated: one page never hears another page', async () => {
 	await first.join({ userId: 'editor', role: 'edit' });
 	await first.core.command({ type: 'update', seq: '4', update: 'AAAA' });
 	assert.deepEqual(b.take(), []);
+});
+
+const LINK_KEY = 'k7Zq3m9XcV2bN8wR5tY1uA4sD6fG0hJ_lPoIeWxQ';
+const VERSION_QUERY = 'client=blank@0.2.0&protocol=4';
+
+function connectByLink(options: { query?: string; protocols?: string; session?: string } = {}) {
+	return handleRequest(
+		new Request(`${API}/links/${PAGE_ID}/live?${VERSION_QUERY}${options.query ?? ''}`, {
+			headers: {
+				cookie: options.session
+					? `ez_mini_device_id=device-a; ez_mini_active_session_id=${options.session}`
+					: 'ez_mini_device_id=device-friend',
+				origin: ORIGIN,
+				upgrade: 'websocket',
+				'sec-websocket-protocol': options.protocols ?? `blank-link, key.${LINK_KEY}`
+			}
+		}),
+		env
+	);
+}
+
+const linkAccess = (role: 'owner' | 'edit' | 'view') => ({
+	page_id: PAGE_ID,
+	owner_id: 'owner',
+	role,
+	enabled: true,
+	head_seq: '12',
+	shows_photo: false
+});
+
+test('someone with an edit link and no account joins the room as a guest under a fruit name', async () => {
+	const calls = mockSupabase(() => linkAccess('edit'));
+	const response = await connectByLink({ query: '&name=Mango' });
+	assert.equal(response.headers.get('x-room'), PAGE_ID);
+	assert.equal(calls.length, 1);
+	assert.equal(calls[0]!.rpc, 'get_page_access');
+	assert.equal(calls[0]!.token, 'Bearer publishable');
+	assert.equal(calls[0]!.body.p_key_hash?.toString().length, 64);
+	assert.equal(calls[0]!.body.p_worker_key, WORKER_KEY);
+	const identity = JSON.parse(rooms.requests[0]!.headers.get('x-ez-live-identity')!);
+	assert.equal(identity.name, 'Anonymous Mango');
+	assert.equal(identity.role, 'edit');
+	assert.equal(identity.guest, true);
+	assert.doesNotMatch(identity.userId, /device-friend/, 'the device cookie stays with the Worker');
+
+	// A made-up name is not shown to anyone, and an account that came by link is not named either.
+	await connectByLink({ query: '&name=Ethan' });
+	await connectByLink({ query: '&name=Kiwi', session: 'editor-session' });
+	const names = rooms.requests
+		.slice(1)
+		.map((entry) => JSON.parse(entry.headers.get('x-ez-live-identity')!).name);
+	assert.deepEqual(names, ['Anonymous', 'Anonymous Kiwi']);
+});
+
+test('a link without edit access, or none at all, never reaches the room', async () => {
+	mockSupabase(() => linkAccess('view'));
+	assert.equal((await connectByLink()).status, 403);
+	mockSupabase(() => Response.json({ message: 'no', code: 'PT404' }, { status: 404 }));
+	assert.equal((await connectByLink()).status, 404);
+	const calls = mockSupabase(() => linkAccess('edit'));
+	assert.equal((await connectByLink({ protocols: 'chat' })).status, 400);
+	assert.equal(calls.length, 0);
+	assert.equal(rooms.requests.length, 0);
+});
+
+test('a guest’s cursor reaches the owner, and a guest learns nobody’s name or account', async () => {
+	const { join, core } = room();
+	const owner = await join({ name: 'Olive Owner' });
+	await join({ userId: 'editor', role: 'edit', name: 'Eddie' });
+	owner.take();
+	const guest = await join({
+		userId: 'device:1',
+		role: 'edit',
+		name: 'Anonymous Mango',
+		guest: true
+	});
+	const [welcome] = guest.take();
+	assert.equal(welcome!.ownerId, '');
+	assert.deepEqual(
+		(welcome!.peers as Array<{ name: string }>).map((peer) => peer.name),
+		['Page owner', 'Collaborator']
+	);
+	const [joined] = owner.take();
+	assert.equal((joined!.peer as { name: string }).name, 'Anonymous Mango');
+
+	await core.message(guest, JSON.stringify({ type: 'cursor', cursor }));
+	assert.deepEqual(owner.take(), [{ type: 'cursor', id: welcome!.self, cursor }]);
+
+	// Another guest is known by their fruit name; someone new with an account is not named to guests.
+	const other = await join({
+		userId: 'device:2',
+		role: 'edit',
+		name: 'Anonymous Kiwi',
+		guest: true
+	});
+	assert.equal((guest.take()[0]!.peer as { name: string }).name, 'Anonymous Kiwi');
+	assert.equal((other.take()[0]!.peers as unknown[]).length, 3);
+	await join({ userId: 'late', role: 'edit', name: 'Lena' });
+	assert.equal((guest.take()[0]!.peer as { name: string }).name, 'Collaborator');
+});
+
+test('guests fill only their own seats, so the owner still gets in', async () => {
+	const { join } = room();
+	for (let index = 0; index < MAX_GUEST_CONNECTIONS; index += 1) {
+		await join({ userId: `device:${index}`, role: 'edit', guest: true });
+	}
+	const extra = await join({ userId: 'device:extra', role: 'edit', guest: true });
+	assert.equal(extra.closed?.code, LIVE_CLOSE.full);
+	assert.equal((await join()).closed, null);
+});
+
+test('changing or revoking a page’s links makes its guests reconnect; a new link disturbs nobody', async () => {
+	mockSupabase(() => ({}));
+	const change = (method: string, path: string, body?: unknown) =>
+		handleRequest(
+			new Request(`${API}/pages/${PAGE_ID}/${path}`, {
+				method,
+				headers: {
+					cookie: 'ez_mini_device_id=device-a; ez_mini_active_session_id=owner-session',
+					origin: ORIGIN,
+					'x-ez-client': 'blank@0.2.0',
+					'x-ez-sync-protocol': '4',
+					...(body ? { 'content-type': 'application/json' } : {})
+				},
+				body: body ? JSON.stringify(body) : undefined
+			}),
+			env
+		);
+	const keyId = 'b5e2d6f0-3c2a-4a43-9d8e-0c3f2a1b7e11';
+	await change('POST', 'links', { role: 'edit' });
+	await change('GET', 'links');
+	assert.deepEqual(rooms.commands(), []);
+	for (const [method, path, body] of [
+		['PUT', 'links/public', { level: 'private' }],
+		['PATCH', `links/${keyId}`, { role: 'view' }],
+		['DELETE', `links/${keyId}`, undefined],
+		['PUT', 'slug', { slug: 'new-name' }]
+	] as const) {
+		rooms.requests = [];
+		assert.equal((await change(method, path, body)).status, 200, `${method} ${path}`);
+		assert.deepEqual(rooms.commands(), [{ room: PAGE_ID, type: 'reauthorize', scope: 'shared' }]);
+	}
 });

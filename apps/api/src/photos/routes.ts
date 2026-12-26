@@ -1,13 +1,20 @@
 import { requireActiveSession } from '../auth/session-store.ts';
 import { ApiError } from '../http/errors.ts';
 import { supabaseRest } from '../supabase/client.ts';
-import type { Env, RequestContext } from '../types.ts';
+import { loadPageAccess } from '../pages/access.ts';
+import { getLinkVisitorSession, readLinkKeyHash, readVanityRoute } from '../pages/links.ts';
+import type { Env, RequestContext, StoredSession } from '../types.ts';
 
 /**
  * Photos for any app's Markdown (`![caption](photo:<id>)`): `PUT /photos/<id>` stores the
  * already-shrunk image in R2, `GET /photos/<id>` reads it back. Ids are made on the device so
  * a photo works offline before it uploads. Each account's photos sit under its own key prefix,
  * so one account can never read or overwrite another's, even with a guessed id.
+ *
+ * A Blank page's photos all belong to the page's owner, whoever added them. The people it is
+ * shared with use `/pages/<page>/photos/<id>`, and visitors with a link `/links/<page>/photos/<id>`:
+ * whoever may read the page may read the photos its text shows, and whoever may edit it may add
+ * one. They never remove one; the owner may still use it elsewhere.
  *
  * `DELETE /photos/<id>` moves a photo to the bin (`trash/u/<userId>/<id>`). A lifecycle rule on
  * the bucket erases the bin after 30 days; until then a read or upload of the same id quietly
@@ -16,8 +23,9 @@ import type { Env, RequestContext } from '../types.ts';
 export const PHOTO_ID_PATTERN = /^[a-z0-9]{20}$/;
 export const MAX_PHOTO_BYTES = 8 * 1024 * 1024;
 export const PHOTO_CONTENT_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
-const PHOTO_PATH = /^\/photos\/([^/]+)$/;
+const PHOTO_PATH = /^(?:\/(pages|links)\/([^/]+))?\/photos\/([^/]+)$/;
 const PHOTO_SCHEME = 'photo:';
+const PAGE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 export function isPhotoPath(path: string) {
 	return PHOTO_PATH.test(path);
@@ -48,18 +56,29 @@ export async function handlePhoto(
 	path: string,
 	headers: Headers
 ): Promise<Response> {
-	const photoId = PHOTO_PATH.exec(path)?.[1] ?? '';
+	const [, via, pageId, photoId = ''] = PHOTO_PATH.exec(path) ?? [];
 	if (!PHOTO_ID_PATTERN.test(photoId)) throw new ApiError(400, 'Invalid photo id.');
-	const active = await requireActiveSession(env, context);
+	const active = via === 'links' ? null : await requireActiveSession(env, context);
 	const bucket = env.PHOTOS;
 	if (!bucket) throw new ApiError(503, 'Photo storage is not set up.');
-	const key = photoKey(active.userId, photoId);
-	const binned = trashKey(active.userId, photoId);
+	const holder = via
+		? await pagePhotoHolder(request, env, context, active, pageId!, photoId)
+		: active!.userId;
+	const key = photoKey(holder, photoId);
+	const binned = trashKey(holder, photoId);
+	// The app keeps a page's photo itself; the browser's copy would outlive access to the page.
+	const cacheControl = via ? 'private, no-store' : 'private, max-age=31536000, immutable';
 
 	if (request.method === 'GET') {
 		const object = await bucket.get(key);
 		if (object) {
-			return imageResponse(object.body, object.size, object.httpMetadata?.contentType, headers);
+			return imageResponse(
+				object.body,
+				object.size,
+				object.httpMetadata?.contentType,
+				headers,
+				cacheControl
+			);
 		}
 		// Still referenced somewhere after all (undo, a restored entry): take it back out of the bin.
 		const trashed = await bucket.get(binned);
@@ -68,10 +87,10 @@ export async function handlePhoto(
 		const contentType = trashed.httpMetadata?.contentType ?? 'image/jpeg';
 		await bucket.put(key, bytes, { httpMetadata: { contentType } });
 		await bucket.delete(binned);
-		return imageResponse(bytes, bytes.byteLength, contentType, headers);
+		return imageResponse(bytes, bytes.byteLength, contentType, headers, cacheControl);
 	}
 
-	if (request.method === 'DELETE') {
+	if (request.method === 'DELETE' && active && !via) {
 		const object = await bucket.get(key);
 		if (!object) return json({ id: photoId, trashed: false }, headers);
 		if (await journeyStillUses(env, active, photoId)) {
@@ -112,16 +131,42 @@ export async function handlePhoto(
 	throw new ApiError(405, 'Method not allowed.');
 }
 
+/** Whose storage holds a page's photos: its owner's, once the caller may read or add this one. */
+async function pagePhotoHolder(
+	request: Request,
+	env: Env,
+	context: RequestContext,
+	active: StoredSession | null,
+	page: string,
+	photoId: string
+) {
+	const id = page.toLowerCase();
+	if (!PAGE_ID_PATTERN.test(id)) throw new ApiError(400, 'Invalid page id.');
+	const link = active
+		? undefined
+		: {
+				route: readVanityRoute(new URL(request.url).searchParams),
+				keyHash: await readLinkKeyHash(request)
+			};
+	const session = active ?? (await getLinkVisitorSession(env, context));
+	const access = await loadPageAccess(env, session, { id, link, photoId });
+	if (request.method === 'PUT') {
+		if (access.role === 'view') throw new ApiError(403, 'This page is shared view only.');
+	} else if (!access.showsPhoto) throw new ApiError(404, 'Photo not found.');
+	return access.ownerId;
+}
+
 function imageResponse(
 	body: BodyInit | null,
 	size: number,
 	contentType: string | undefined,
-	headers: Headers
+	headers: Headers,
+	cacheControl: string
 ) {
 	const responseHeaders = new Headers(headers);
 	responseHeaders.set('content-type', contentType ?? 'image/jpeg');
 	// The id never points at other bytes, so a browser may keep it; `private` keeps it off shared caches.
-	responseHeaders.set('cache-control', 'private, max-age=31536000, immutable');
+	responseHeaders.set('cache-control', cacheControl);
 	responseHeaders.set('content-length', String(size));
 	return new Response(body, { headers: responseHeaders });
 }

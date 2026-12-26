@@ -17,6 +17,7 @@
 		"@ez/auth": "workspace:*",
 		"@ez/design": "workspace:*",
 		"@ez/places": "workspace:*",
+		"@ez/pwa": "workspace:*",
 		"@ez/sync": "workspace:*",
 		"@ez/ui": "workspace:*",
 		"@ez/version": "workspace:*"

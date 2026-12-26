@@ -93,34 +93,9 @@ The app warns only when it is true:
 
 Blank 4 stores pages in a new IndexedDB database (`blank-pages`) and never changes or deletes the database of earlier versions (`blank`). On its first start on a device, Blank 4 reads that database once and brings its live pages across as unsent local pages (`legacy-import.ts`); a done flag in `blank-pages` stops later starts from importing again, and a failed read retries at the next start. A page the server already holds as a document keeps its id and document, plus text typed after its last sync. Any other page is stored under a new id, because the server refuses updates to a page it holds only as text; the old server row stays unread. A page the server held as a document but this device never opened can therefore appear twice, once fetched and once imported. Deleted, shared, linked and empty records are not imported. An older tab that is still open keeps working on its own database and cannot overwrite anything Blank 4 stores, but edits it makes after the import are not imported. The API refuses sync from Blank before protocol 4 with `426 client_unsupported` (`docs/versioning.md`); such a tab shows **Update required** and keeps its edits on the device until it is reloaded.
 
-## How a new service worker brings open tabs forward
+## Updates
 
-When a new worker activates and finds an older version's cache, it looks at every open window. It never reloads a tab someone may be using.
-
-- **A visible tab is left alone.** A tab of this version shows "A newer version of the app is available." with a Reload button, and Reload first saves what the tab holds and refuses if the device refused a save. A tab of the deployed version has only its toast.
-- **A hidden tab is reloaded** once it has stayed hidden for 2.5 seconds, its page has said nothing it holds is unsaved, and it is still hidden. The worker asks in two steps. A page of this version acknowledges at once (within 1.5 seconds, `ANSWER_WAIT_MS`), finishes the saves it still has running, and then gives its final answer; the worker waits up to 30 seconds (`FINAL_ANSWER_WAIT_MS`) for it and reloads only on a final "ready". A page that acknowledged and then says it is not ready, or gives no final answer in that time, is not reloaded. A deployed older page cannot acknowledge or answer; its silence is taken to mean nothing is pending, so it is reloaded after the quiet period without any confirmation. A hidden tab receives no typing, and the page writes each change to IndexedDB as it is made, so a slow save is waited for rather than cut off.
-- **A tab of this version that was visible when the update arrived keeps its notice until Reload is clicked.** It never reloads itself, however long it is later hidden.
-- **A first visit is not an update.** With no older cache, nothing is announced and nothing is reloaded.
-- **The pass never delays a page load.** It runs after activation, not inside it. If the worker is stopped first, no tab is reloaded.
-
-Checked in Chromium with the real worker, real handshake and real navigation, on production builds (visibility of a window was substituted, see below):
-
-| Situation                                                                                               | Result                                                                                                                                                                                        |
-| ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Two hidden tabs and one visible tab running the deployed build, one hidden tab holding an unsynced edit | The two hidden tabs reloaded onto the new build; the visible tab stayed on the old one; the unsynced edit was still stored, still unsynced, and shown                                         |
-| A page opened while the pass was running                                                                | Loaded in about 1.2 seconds                                                                                                                                                                   |
-| The device cannot reach the server when the new build is deployed                                       | The worker's update check fails and the tab stays on its old build, unsynced edit intact. After reconnecting and checking again it reloaded and kept the edit                                 |
-| The network drops after the new worker took over                                                        | The hidden tab reloaded offline from the device's copy of the app and showed its unsynced edit; the visible tab was left alone                                                                |
-| Tabs of this version, then a newer build                                                                | The visible tab showed the notice and stayed; the saved hidden tab reloaded; a hidden tab whose device refused its save was **not** reloaded and still showed the text that exists only in it |
-| First visit                                                                                             | No reload and no notice                                                                                                                                                                       |
-
-What this does not do, and what was not checked:
-
-- **A tab that cannot reach the new worker file stays old.** That includes an offline tab and a tab the browser has frozen or discarded. How soon a browser checks for a new worker file for a tab that is simply left open (the specification allows about a day) was not measured.
-- **A tab that is visible when the worker looks is never reloaded later, by the worker or by itself.** A tab of this version stays on its version until Reload is clicked; a deployed older tab stays on the old version until it is reloaded or closed.
-- **A deployed older page whose last device write failed** holds text only in memory and cannot say so, so if it is hidden it would be reloaded and that text lost (read from the code, not run). The deployed page shows its own alert in that case.
-- **Real tab visibility was not exercised.** The machine had no display, and headless Chromium reports every tab as visible, so the harness made the worker see a window as hidden by a flag in its address. The worker's decision, the handshake, the navigation, offline behaviour and data preservation are real; whether a browser reports a background tab as `hidden` to the worker is the platform's documented behaviour and needs one check in a headed browser before release.
-- **The minimum is a separate decision.** Nothing here raises one.
+How Blank opens offline and how a new version reaches an open tab is the same as in the other apps: [offline-and-updates.md](offline-and-updates.md). Asked whether it can be reloaded, a Blank tab first finishes its saves, and says no while its pages are still loading or the device refused a save.
 
 ## Limits and design choices
 
@@ -136,4 +111,4 @@ What this does not do, and what was not checked:
 - `apps/ez-blank/e2e/startup.spec.ts`: the editor while IndexedDB is slow or failing.
 - `packages/account/tests/account-controller.test.ts` (sign-out hook, offline switch and sign-out, queue on reconnect)
 - `apps/api/tests/session-header.test.ts`, `apps/api/tests/versioning.test.ts`, `packages/version/tests/version.test.ts`
-- `apps/ez-blank/tests/update-windows.test.ts` and `apps/ez-blank/e2e/app-update.spec.ts`
+- `apps/ez-blank/e2e/app-update.spec.ts`: saves, slow or refused, when a new version asks to reload the tab.
