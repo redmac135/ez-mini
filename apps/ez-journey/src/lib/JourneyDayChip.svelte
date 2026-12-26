@@ -76,10 +76,8 @@
 		<Icon name="calendar-days" />{label}
 	</button>
 	{#if open}
-		<!-- The shared menu: same surface, ink, shadow and rows as every other menu. -->
+		<!-- The shared menu: same surface, ink and shadow as every other menu. -->
 		<FloatingMenu label="Pick the day" role="dialog" align="start" onDismiss={() => void close()}>
-			<button type="button" onclick={() => pick(today)}>Today</button>
-			<button type="button" onclick={() => pick(yesterday)}>Yesterday</button>
 			<div class="calendar">
 				<JourneyDatePicker
 					bind:this={calendar}
@@ -128,23 +126,16 @@
 	}
 
 	.calendar {
-		width: 16rem;
+		width: 17rem;
 		max-width: 100%;
-		margin-top: var(--space-1);
-		padding: var(--space-2) 0 var(--space-1);
-		border-top: 1px solid var(--color-border);
+		padding: var(--space-2);
 		--day-height: 2rem;
-	}
-
-	/* The month starts where the words above it do. */
-	.calendar :global(.labels) {
-		margin-left: calc(var(--space-3) - 0.35rem);
 	}
 
 	/* Days wide and tall enough for a finger. */
 	@media (hover: none) and (pointer: coarse) {
 		.calendar {
-			width: 20rem;
+			width: 21rem;
 			font-size: var(--font-size-xl);
 			--day-height: 2.75rem;
 		}
