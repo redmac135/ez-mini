@@ -2101,3 +2101,160 @@ test.describe('rendered entries', () => {
 		await expect(await openNewEntry(page)).toBeVisible();
 	});
 });
+
+// Intent: Escape closes an entry as it was before it was opened, without asking; Ctrl+Enter or
+// Cmd+Enter saves and closes it. A menu or window on top takes the key first.
+test.describe('Escape and Ctrl+Enter in an entry', () => {
+	/** Every row in one of the app's stores, as it is on the device. */
+	function stored(page: Page, database = 'journey', store = 'entries') {
+		return page.evaluate(
+			async ({ database, store }) => {
+				const db = await new Promise<IDBDatabase>((resolve, reject) => {
+					const request = indexedDB.open(database);
+					request.onsuccess = () => resolve(request.result);
+					request.onerror = () => reject(request.error);
+				});
+				const request = db.transaction(store).objectStore(store).getAll();
+				const rows = await new Promise<{ id: string; text: string }[]>((resolve, reject) => {
+					request.onsuccess = () => resolve(request.result);
+					request.onerror = () => reject(request.error);
+				});
+				db.close();
+				return rows;
+			},
+			{ database, store }
+		);
+	}
+
+	const card = (page: Page) => page.getByRole('button', { name: /open journal entry/i });
+	const screen = (page: Page) => page.locator('.entry-editor');
+	const writing = (page: Page) => screen(page).getByRole('textbox', { name: 'Markdown editor' });
+
+	test('Escape leaves an entry as it was: text, photo, day, time and place', async ({ page }) => {
+		await writeEntry(page, 'A saved moment');
+		const before = await stored(page);
+		expect(before).toHaveLength(1);
+
+		await card(page).click();
+		await writing(page).click();
+		await page.keyboard.press('Control+End');
+		await page.keyboard.type(' with more');
+		const chooserPromise = page.waitForEvent('filechooser');
+		await page.getByRole('button', { name: 'Add a photo' }).click();
+		await (
+			await chooserPromise
+		).setFiles({ name: 'tall.png', mimeType: 'image/png', buffer: await tallPhoto(page) });
+		await expect(screen(page).locator('img')).toBeVisible();
+		await page.getByRole('button', { name: /^For Today/ }).click();
+		await page.getByRole('button', { name: 'Yesterday' }).click();
+		await setTime(page, '04:07');
+		await page.getByRole('button', { name: 'Place', exact: true }).click();
+		await page.getByRole('textbox', { name: 'Search places' }).fill('Harbourfront');
+		await page.getByRole('textbox', { name: 'Search places' }).press('Enter');
+		await expect(page.getByRole('button', { name: /^Place: Harbourfront/ })).toBeVisible();
+
+		await page.keyboard.press('Escape');
+		await expect(screen(page)).toHaveCount(0);
+		await expect(page.getByRole('dialog')).toHaveCount(0);
+		expect(await stored(page)).toEqual(before);
+		// The photo only this sitting added is binned, as with Discard.
+		await expect
+			.poll(async () => (await stored(page, 'ez-journey-photos', 'removals')).length)
+			.toBe(1);
+		await page.reload();
+		await waitForJourney(page);
+		await expect(card(page)).toContainText('A saved moment');
+		await expect(card(page)).not.toContainText('with more');
+	});
+
+	test('Escape closes a new entry without making one', async ({ page }) => {
+		const editor = await openNewEntry(page);
+		await editor.pressSequentially('Half a thought');
+		await page.keyboard.press('Escape');
+		await expect(screen(page)).toHaveCount(0);
+		await expect(page.getByRole('dialog')).toHaveCount(0);
+		await expect(card(page)).toHaveCount(0);
+		expect(await stored(page)).toEqual([]);
+		// Nothing of it is left in the next one.
+		await expect(await openNewEntry(page)).toHaveText('');
+	});
+
+	for (const key of ['Control+Enter', 'Meta+Enter']) {
+		test(`${key} saves and closes, adding no line in text, a list or a table`, async ({ page }) => {
+			const texts = ['Two\nlines', '- one\n- two', '| a | b |\n| - | - |\n| c | d |'];
+			await putEntries(
+				page,
+				texts.map((text, index) => ({
+					id: `entry-${index}`,
+					text,
+					createdAt: new Date(Date.now() - index * 60_000).toISOString()
+				}))
+			);
+			await page.reload();
+			await waitForJourney(page);
+			for (const [index, text] of texts.entries()) {
+				await page.locator(`[data-entry-id="entry-${index}"]`).click();
+				await writing(page).click();
+				await page.keyboard.press('Control+End');
+				if (index < 2) await page.keyboard.type('!');
+				await page.keyboard.press(key);
+				await expect(screen(page)).toHaveCount(0);
+				const saved = (await stored(page)).find((entry) => entry.id === `entry-${index}`);
+				expect(saved?.text).toBe(index < 2 ? `${text}!` : text);
+			}
+
+			const editor = await openNewEntry(page);
+			// Nothing to save yet, like the Save button.
+			await page.keyboard.press(key);
+			await expect(screen(page)).toBeVisible();
+			await editor.pressSequentially('A new one');
+			await page.keyboard.press(key);
+			await expect(screen(page)).toHaveCount(0);
+			expect((await stored(page)).map((entry) => entry.text)).toContain('A new one');
+		});
+	}
+
+	test('what is open on top takes the keys first, also while Escape is held', async ({ page }) => {
+		const editor = await openNewEntry(page);
+		await editor.pressSequentially('Still here');
+		for (const [button, dialog] of [
+			[/^For Today/, 'Pick the day'],
+			[/^Time: /, 'Set the time'],
+			['Place', 'Where was this?'],
+			['Close new entry', 'Discard this entry?']
+		] as const) {
+			await page.getByRole('button', { name: button, exact: true }).click();
+			const top = page.getByRole('dialog', { name: dialog });
+			await expect(top).toBeVisible();
+			await page.keyboard.down('Escape');
+			await expect(top).toHaveCount(0);
+			await page.keyboard.down('Escape');
+			await page.keyboard.up('Escape');
+			await expect(screen(page)).toBeVisible();
+			await expect(screen(page)).not.toHaveAttribute('inert');
+			await expect(editor).toHaveText('Still here');
+		}
+		await page.keyboard.press('Escape');
+		await expect(screen(page)).toHaveCount(0);
+	});
+
+	test('keys pressed while composing belong to the input method', async ({ page }) => {
+		const editor = await openNewEntry(page);
+		await editor.click();
+		const device = await page.context().newCDPSession(page);
+		await device.send('Input.imeSetComposition', {
+			text: 'ni',
+			selectionStart: 2,
+			selectionEnd: 2
+		});
+		await page.keyboard.press('Escape');
+		await page.keyboard.press('Control+Enter');
+		await expect(screen(page)).toBeVisible();
+		await expect(screen(page)).not.toHaveAttribute('inert');
+		await device.send('Input.insertText', { text: '你' });
+		await expect(editor).toHaveText('你');
+		await page.keyboard.press('Control+Enter');
+		await expect(screen(page)).toHaveCount(0);
+		expect((await stored(page)).map((entry) => entry.text)).toEqual(['你']);
+	});
+});

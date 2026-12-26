@@ -976,6 +976,12 @@
 	}
 </script>
 
+<svelte:window
+	onkeydown={(event) => {
+		if (event.key === 'Escape') discardEntryConfirmationOpen = false;
+	}}
+/>
+
 <svelte:head>
 	<title>journey</title>
 	<meta name="description" content="A quiet place to collect moments from your day." />
@@ -1274,6 +1280,7 @@
 			}}
 			onSave={saveCurrentEntry}
 			onRequestClose={requestCloseEntry}
+			onDiscard={discardEntry}
 			onChange={(state) => (entryEditorState = state)}
 			onDayChange={(day) => (entryDay = day)}
 			onTimeChange={(time) => (pickedTime = time)}
