@@ -6,6 +6,22 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 `pnpm release:check` fails when the newest section below does not match the code.
 
+## v0.2.26
+
+| Component          | Version                                                   |
+| ------------------ | --------------------------------------------------------- |
+| Apps               | 0.2.26                                                    |
+| API Worker         | 0.2.26                                                    |
+| Sync protocol      | 2 (oldest supported: 1)                                   |
+| Database migration | `20261228000000_blank_page_access`                        |
+| Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1, ez-distance 1 |
+
+- blank: the back and forward buttons go through the pages you opened, also in the Windows app and after a reload. Back returns to the page before it, at the caret and scroll position you left; until now it left blank ([#207](https://github.com/redmac135/ez-mini/pull/207)).
+- journey: the day chip opens journey's own calendar, the same one as in the top bar, instead of the browser's. Today, Yesterday and the date field are gone, and it works by keyboard ([#208](https://github.com/redmac135/ez-mini/pull/208)).
+- journey: Esc closes an entry without saving, and Ctrl+Enter or Cmd+Enter saves and closes it ([#206](https://github.com/redmac135/ez-mini/pull/206)).
+
+Deploy notes: no migration runs.
+
 ## v0.2.25
 
 | Component          | Version                                                   |
