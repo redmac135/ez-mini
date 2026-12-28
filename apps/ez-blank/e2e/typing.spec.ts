@@ -293,7 +293,101 @@ test.describe('on a phone', () => {
 		await expect(page.locator('html')).toHaveCSS('scroll-padding-bottom', '64px');
 	});
 
-	test('the photo button is in the top bar, also above the keyboard', async ({ page }) => {
+	const topBar = (page: Page) => page.locator('.top-chrome');
+	const BAR_BUTTONS = ['Open pages', 'Add a photo', 'Share page', 'Open editor settings'];
+
+	/** The bar is at the top of what shows, solid, and its buttons take the tap, not the text. */
+	async function expectBarAt(page: Page, top: number) {
+		await expect(topBar(page)).toHaveClass(/bar-shown/);
+		await expect(topBar(page).locator('.bar-background')).toHaveCSS('opacity', '1');
+		for (const name of BAR_BUTTONS) {
+			const hit = await page.getByRole('button', { name }).evaluate((button) => {
+				const box = button.getBoundingClientRect();
+				const under = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+				return { top: box.top, bottom: box.bottom, onButton: button.contains(under) };
+			});
+			expect(hit.onButton, name).toBe(true);
+			expect(hit.top, name).toBeGreaterThanOrEqual(top);
+			expect(hit.bottom, name).toBeLessThanOrEqual(top + 56);
+		}
+	}
+
+	/** Drags a finger from one height to another, which scrolls the page the other way. */
+	async function drag(page: Page, from: number, to: number) {
+		const device = await page.context().newCDPSession(page);
+		const finger = (type: 'touchStart' | 'touchMove', y: number) =>
+			device.send('Input.dispatchTouchEvent', { type, touchPoints: [{ x: 195, y }] });
+		await finger('touchStart', from);
+		for (let step = 1; step <= 10; step += 1) {
+			await finger('touchMove', from + ((to - from) * step) / 10);
+		}
+		await device.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+		await device.detach();
+	}
+
+	for (const theme of ['light', 'dark']) {
+		test(`the top bar stays while typing, scrolling and reading, in ${theme}`, async ({ page }) => {
+			await openEditor(page);
+			if (theme === 'dark') {
+				await page.getByRole('button', { name: 'Open editor settings' }).tap();
+				await page.getByRole('button', { name: 'Dark mode' }).tap();
+				await page.keyboard.press('Escape');
+				await editorOf(page).tap();
+			}
+			for (let line = 0; line < 30; line += 1) {
+				await page.keyboard.type(`line ${line}`);
+				await expect(topBar(page)).toHaveClass(/bar-shown/);
+				await page.keyboard.press('Enter');
+			}
+			await expectBarAt(page, 0);
+
+			const scrolled = () => page.evaluate(() => window.scrollY);
+			const end = await scrolled();
+			await drag(page, 150, 400);
+			await expect.poll(scrolled).toBeLessThan(end);
+			await expectBarAt(page, 0);
+			const middle = await scrolled();
+			await drag(page, 300, 200);
+			await expect.poll(scrolled).toBeGreaterThan(middle);
+			await expectBarAt(page, 0);
+			await expect(async () => {
+				await drag(page, 100, 450);
+				expect(await scrolled()).toBe(0);
+			}).toPass();
+			await expectBarAt(page, 0);
+
+			// At the top of the page the text starts below the bar, and what scrolls under the bar
+			// does not show through it.
+			const {
+				bar,
+				background,
+				page: pageColor
+			} = await page.evaluate(() => {
+				const element = document.querySelector('.bar-background')!;
+				return {
+					bar: element.getBoundingClientRect().bottom,
+					background: getComputedStyle(element).backgroundColor,
+					page: getComputedStyle(document.body).backgroundColor
+				};
+			});
+			expect(background).toBe(pageColor);
+			const firstLine = editorOf(page).locator('.line').first();
+			expect((await firstLine.boundingBox())!.y).toBeGreaterThanOrEqual(bar);
+
+			// It used to go away a moment after a tap, and at once when a page with text opened.
+			await editorOf(page).locator('.line').nth(3).tap();
+			await page.waitForTimeout(1800);
+			await expectBarAt(page, 0);
+			await page.reload();
+			await expect.poll(() => text(page)).toContain('line 29');
+			await page.waitForTimeout(1800);
+			await expectBarAt(page, 0);
+			// The sync status stays a dot, so it covers no more of the text than before.
+			await expect(page.locator('.sync-status')).toHaveClass(/compact/);
+		});
+	}
+
+	test('the top bar stays above the keyboard, with the photo button in it', async ({ page }) => {
 		// Chromium has no keyboard to open here, so the part of the page it leaves is made up: the
 		// browser slid the page up 150 px and shows 300 px of it.
 		await page.addInitScript(() => {
@@ -315,16 +409,16 @@ test.describe('on a phone', () => {
 		await page.keyboard.type('Dinner');
 		for (let line = 0; line < 8; line += 1) await page.keyboard.press('Enter');
 		const photo = page.getByRole('button', { name: 'Add a photo' });
-		const topBar = page.locator('.top-chrome');
-		await expect(topBar).not.toHaveClass(/bar-shown/);
+		await expectBarAt(page, 0);
 
 		await showPart({ height: 300, offsetTop: 150 });
-		// Between the pages button and the count, so the tap only shows the bar.
+		await expectBarAt(page, 150);
+		await page.keyboard.press('Enter');
+		await page.keyboard.press('Backspace');
+		await expectBarAt(page, 150);
+		// Between the pages button and the count, a tap leaves the caret where it is.
 		await page.touchscreen.tap(75, 150 + 20);
-		await expect(topBar).toHaveClass(/bar-shown/);
-		const box = (await photo.boundingBox())!;
-		expect(box.y).toBeGreaterThanOrEqual(150);
-		expect(box.y + box.height).toBeLessThan(150 + 60);
+		await expect(editorOf(page)).toBeFocused();
 
 		// The phone's own menu opens, and the keyboard stays for the way back.
 		const chooserPromise = page.waitForEvent('filechooser');
@@ -334,14 +428,21 @@ test.describe('on a phone', () => {
 		await expect(editorOf(page)).toBeFocused();
 		await chooser.setFiles({ name: 'dot.png', mimeType: 'image/png', buffer: PNG });
 		await expect(editorOf(page).locator('img')).toHaveCount(1);
-		// It lands where the writing was, not on the line that was tapped to show the bar.
+		// It lands where the writing was, not on the line under the tap on the bar.
 		await expect(editorOf(page).locator('.line').nth(8).locator('img')).toHaveCount(1);
+
+		// Pulling the page past its end moves what shows further than the keyboard is high, and the
+		// bar stays where it is.
+		await showPart({ height: 300, offsetTop: 260 });
+		await expect(topBar(page)).toHaveCSS('top', '200px');
 
 		// The keyboard goes, and the bar is back at the top. Zooming in doesn't move it.
 		await showPart({ height: 500, offsetTop: 0 });
-		await expect(topBar).toHaveCSS('top', '0px');
+		await expect(topBar(page)).toHaveCSS('top', '0px');
+		await showPart({ height: 500, offsetTop: 60 });
+		await expect(topBar(page)).toHaveCSS('top', '0px');
 		await showPart({ height: 250, offsetTop: 150, scale: 2 });
-		await expect(topBar).toHaveCSS('top', '0px');
+		await expect(topBar(page)).toHaveCSS('top', '0px');
 	});
 });
 

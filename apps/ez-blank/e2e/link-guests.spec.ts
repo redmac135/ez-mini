@@ -180,5 +180,15 @@ test('a view-only link shows the owner’s photos and takes no seat in live edit
 	await openLink(friend);
 	await expectPhoto(friend);
 	expect(server.livePeers(PAGE_ID)).toHaveLength(1);
+
+	// A phone's top bar always shows, so the line above the text starts below it.
+	const bar = (await friend.locator('.bar-background').boundingBox())!;
+	const line = friend.getByText('View only', { exact: true });
+	const textTop = await line.evaluate((element) => {
+		const range = document.createRange();
+		range.selectNodeContents(element);
+		return range.getBoundingClientRect().top;
+	});
+	expect(textTop).toBeGreaterThanOrEqual(bar.y + bar.height);
 	await close(owner, friend);
 });
