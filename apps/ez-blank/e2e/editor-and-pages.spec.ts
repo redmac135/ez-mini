@@ -478,11 +478,13 @@ test('a link written with the whole page id still opens its page', async ({ page
 });
 
 // Vim and lined-up text need every character of a line to be as wide as the next.
-test('every character of a page link is as wide as plain text', async ({ page }) => {
+test('every character of a link or inline code is as wide as plain text', async ({ page }) => {
 	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
 	const link = '[[ann/0b6a3c1e|Trip plan]]';
-	await editor.fill(`${'x'.repeat(link.length)}\n${link}`);
+	const code = 'run `pnpm` then `test` now'.padEnd(link.length, '.');
+	await editor.fill(['x'.repeat(link.length), link, code].join('\n'));
 	await expect(editor.locator('.wiki-target')).toHaveText('ann/0b6a3c1e');
+	await expect(editor.locator('.inline-code')).toHaveCount(2);
 	const widths = await editor.locator('.line').evaluateAll((lines) =>
 		lines.map((line) => {
 			const range = document.createRange();
@@ -490,8 +492,10 @@ test('every character of a page link is as wide as plain text', async ({ page })
 			return range.getBoundingClientRect().width;
 		})
 	);
-	expect(widths[0]).toBeGreaterThan(0);
-	expect(Math.abs(widths[1]! - widths[0]!)).toBeLessThan(0.5);
+	const [plain, ...others] = widths;
+	expect(plain).toBeGreaterThan(0);
+	expect(others).toHaveLength(2);
+	for (const width of others) expect(Math.abs(width - plain!)).toBeLessThan(0.5);
 });
 
 // Issue #52: folders sit above the pages, hold pages moved there by Move to… or by dragging,
