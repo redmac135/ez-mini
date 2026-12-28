@@ -691,7 +691,7 @@ test('on a narrow screen the top bar hides while typing and the count goes under
 	await expect
 		.poll(() =>
 			page.evaluate(() => {
-				const bar = getComputedStyle(document.querySelector('.top-chrome')!, '::before');
+				const bar = getComputedStyle(document.querySelector('.bar-background')!);
 				return [bar.opacity, bar.backgroundColor, bar.borderBottomStyle].join(' ');
 			})
 		)
