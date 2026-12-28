@@ -1211,11 +1211,12 @@
 		padding-left: 0;
 	}
 
+	/* No padding: it would push the rest of the line off the monospace grid. The backticks leave
+	   enough space around the code. */
 	:global(.editable .inline-code) {
 		background: var(--editor-code-background);
 		font-family: var(--font-family-mono);
 		border-radius: var(--radius-1);
-		padding: 0 var(--space-1);
 	}
 
 	:global(.editable .inline-code .code-marker) {
@@ -1232,7 +1233,6 @@
 
 	:global(.editable .wiki-link .wiki-target) {
 		color: var(--editor-muted-color);
-		font-size: 0.72em;
 	}
 
 	:global(.editable .wiki-marker) {

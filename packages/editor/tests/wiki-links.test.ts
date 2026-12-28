@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildDocument, renderEditorLine } from '../src/basic/parser.ts';
 import {
+	findLinkedPage,
 	findLinkQuery,
 	insertPageLink,
 	linkLabel,
@@ -13,6 +14,7 @@ import {
 // Issue #51: `[[` opens a list of pages, and a chosen page becomes `[[username/id|Title]]`.
 
 const ID = '0b6a3c1e-2f4d-4a8b-9c7d-5e6f7a8b9c0d';
+const OTHER_ID = '57b177d2-4a84-42df-873d-dbb8e45def49';
 
 test('a link reads as its label and keeps every character of its source', () => {
 	const text = `See [[ann/${ID}|Trip plan]] and [[${ID}]] or [[broken`;
@@ -65,11 +67,26 @@ test('choosing a page writes the whole link and puts the caret after it', () => 
 	assert.equal(linkLabel('  '), 'Untitled');
 });
 
-test('targets name the page by id, with the username when there is one', () => {
-	assert.equal(pageLinkTarget('ann', ID), `ann/${ID}`);
-	assert.equal(pageLinkTarget(null, ID), ID);
+test('a link names its page by a short id, with the username when there is one', () => {
+	assert.equal(pageLinkTarget('ann', ID, [ID, OTHER_ID]), 'ann/0b6a3c1e');
+	assert.equal(pageLinkTarget(null, ID, [ID, OTHER_ID]), '0b6a3c1e');
+	assert.equal(pageIdFromLinkTarget(' ann/0B6A3C1E '), '0b6a3c1e');
 	assert.equal(pageIdFromLinkTarget(` ann/${ID.toUpperCase()} `), ID);
 	assert.equal(pageIdFromLinkTarget('ann/trip-plan'), null);
+	assert.equal(pageIdFromLinkTarget('0b6a3c1'), null);
+});
+
+test('a short id, and a whole one from an older link, both find the page', () => {
+	assert.equal(findLinkedPage('0b6a3c1e', [OTHER_ID, ID]), ID);
+	assert.equal(findLinkedPage(ID, [OTHER_ID, ID]), ID);
+	assert.equal(findLinkedPage('0b6a3c1e', [OTHER_ID]), null);
+});
+
+test('two pages whose ids start the same get whole ids, and a short one opens neither', () => {
+	const twin = '0b6a3c1e-0000-4000-8000-000000000000';
+	assert.equal(pageLinkTarget('ann', ID, [ID, twin]), `ann/${ID}`);
+	assert.equal(findLinkedPage(ID, [ID, twin]), ID);
+	assert.equal(findLinkedPage('0b6a3c1e', [ID, twin]), null);
 });
 
 test('pages that start with the query come first', () => {

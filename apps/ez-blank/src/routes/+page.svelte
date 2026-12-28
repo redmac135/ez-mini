@@ -16,6 +16,7 @@
 		rememberView,
 		rememberedView,
 		matchPages,
+		findLinkedPage,
 		pageIdFromLinkTarget,
 		pageLinkTarget,
 		rebaseText,
@@ -943,12 +944,13 @@
 
 	function pageLinkSuggestions(currentPageId: string, query: string): LinkSuggestion[] {
 		const candidates = visiblePages.filter((page) => page.id !== currentPageId && !page.draft);
+		const pageIds = visiblePages.map((page) => page.id);
 		return matchPages(candidates, query).map((page) => {
 			// A page shared with this account has its owner's name on the server, not here, so
 			// its link names the page by id alone.
 			const owned = page.access === 'owner' && !page.link;
 			return {
-				target: pageLinkTarget(owned ? ownUsernameSlug() : null, page.id),
+				target: pageLinkTarget(owned ? ownUsernameSlug() : null, page.id, pageIds),
 				title: page.title,
 				...(owned ? {} : { hint: 'Shared with you' })
 			};
@@ -956,14 +958,20 @@
 	}
 
 	function openPageLinkTarget(target: string) {
-		const pageId = pageIdFromLinkTarget(target);
+		const linkedId = pageIdFromLinkTarget(target);
+		const pageId =
+			linkedId &&
+			findLinkedPage(
+				linkedId,
+				visiblePages.map((page) => page.id)
+			);
 		if (pageId && workspace?.has(pageId)) {
 			if (editingPageId) cancelTitleEdit();
 			openPage(pageId);
 			return;
 		}
 		showStatusNotice(
-			pageId
+			linkedId
 				? "That page isn't on this device. It may not be shared with this account."
 				: "That link doesn't point to a page."
 		);
