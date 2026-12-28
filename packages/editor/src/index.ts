@@ -15,6 +15,7 @@ export type { EditorState } from './basic/history';
 export type { RemoteCursor } from './basic/remote-cursors';
 export { rebaseText } from './basic/rebase';
 export {
+	findLinkedPage,
 	findLinkQuery,
 	insertPageLink,
 	matchPages,

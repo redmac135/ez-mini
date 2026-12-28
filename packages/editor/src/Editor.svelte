@@ -1232,7 +1232,6 @@
 
 	:global(.editable .wiki-link .wiki-target) {
 		color: var(--editor-muted-color);
-		font-size: 0.72em;
 	}
 
 	:global(.editable .wiki-marker) {
