@@ -1,6 +1,6 @@
 {
-	"name": "Blank",
-	"short_name": "Blank",
+	"name": "blank",
+	"short_name": "blank",
 	"description": "A minimal notes app.",
 	"start_url": "/",
 	"scope": "/",

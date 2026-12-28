@@ -1,6 +1,6 @@
 {
-	"name": "Repeat",
-	"short_name": "Repeat",
+	"name": "repeat",
+	"short_name": "repeat",
 	"description": "A minimal habit tracker.",
 	"start_url": "/",
 	"scope": "/",

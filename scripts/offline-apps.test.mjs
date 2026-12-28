@@ -23,9 +23,23 @@ for (const directory of installable) {
 		const manifest = JSON.parse(await read('static/manifest.webmanifest'));
 		assert.equal(manifest.display, 'standalone');
 		assert.equal(manifest.start_url, '/');
+		assert.equal(manifest.name, name, 'the home screen shows the bare app name');
+		assert.equal(manifest.short_name, name);
 		for (const size of ['192x192', '512x512']) {
 			const icon = manifest.icons.find(({ sizes }) => sizes === size);
 			assert.ok(existsSync(new URL(`${directory}/static${icon.src}`, apps)), size);
+		}
+	});
+
+	test(`${name} has its own icon for tabs and the home screen`, async () => {
+		const html = await read('src/app.html');
+		for (const file of ['favicon.svg', 'favicon-32x32.png', 'apple-touch-icon.png']) {
+			assert.ok(html.includes(`%sveltekit.assets%/${file}`), file);
+			const icon = await readFile(new URL(`${directory}/static/${file}`, apps));
+			for (const other of installable.filter((entry) => entry !== directory)) {
+				const theirs = await readFile(new URL(`${other}/static/${file}`, apps));
+				assert.ok(!icon.equals(theirs), `${file} is the same as in ${other}`);
+			}
 		}
 	});
 
