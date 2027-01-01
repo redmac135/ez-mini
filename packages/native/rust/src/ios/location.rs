@@ -6,8 +6,7 @@ use objc2::{
     MainThreadOnly,
 };
 use objc2_core_location::{
-    kCLLocationAccuracyHundredMeters, CLAuthorizationStatus, CLLocation, CLLocationManager,
-    CLLocationManagerDelegate,
+    CLAuthorizationStatus, CLLocation, CLLocationManager, CLLocationManagerDelegate,
 };
 use objc2_foundation::{NSArray, NSError, NSObject, NSObjectProtocol};
 use serde::Serialize;
@@ -28,6 +27,10 @@ type Answer = Result<Option<Position>, String>;
 
 /// How old a position the system still has may be, in seconds. The page asks the same of a browser.
 const FRESH: f64 = 600.0;
+
+/// Enough to name the city and what is close by, and there sooner than a street address. Apple's name
+/// for it, kCLLocationAccuracyHundredMeters, would make every app link its framework.
+const METERS: f64 = 100.0;
 
 thread_local! {
     /// The question under way, which ends when this is dropped. Only the main thread has one.
@@ -116,8 +119,7 @@ pub async fn locate(app: AppHandle) -> Answer {
         // SAFETY: made on the main thread, which then calls the listener. ASKING keeps both.
         let manager = unsafe {
             let manager = CLLocationManager::new();
-            // Enough to name the city and what is close by, and there sooner than a street address.
-            manager.setDesiredAccuracy(kCLLocationAccuracyHundredMeters);
+            manager.setDesiredAccuracy(METERS);
             manager.setDelegate(Some(ProtocolObject::from_ref(&*listener)));
             manager
         };
