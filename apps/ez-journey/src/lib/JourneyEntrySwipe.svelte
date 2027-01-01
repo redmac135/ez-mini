@@ -69,6 +69,11 @@
 		skipClick = false;
 	}
 
+	function remove() {
+		open = false;
+		onDelete();
+	}
+
 	$effect(() => {
 		if (!open) return;
 		const close = (event: Event) => {
@@ -101,9 +106,12 @@
 		class="swipe-delete"
 		aria-label="Delete journal entry"
 		style:opacity={offset / SWIPE_WIDTH}
-		onclick={() => {
-			open = false;
-			onDelete();
+		onclick={remove}
+		ontouchend={(event) => {
+			// Chrome gives no click for a tap that comes right after a quick swipe.
+			if (swiped) return;
+			event.preventDefault();
+			remove();
 		}}
 	>
 		<Icon name="delete" />
