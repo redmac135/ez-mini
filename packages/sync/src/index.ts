@@ -6,7 +6,12 @@ export interface SyncRequestOptions {
 }
 
 export type AppSyncStatus =
-	'offline' | 'syncing' | 'synced' | 'saved_locally' | 'error' | 'update_required';
+	| 'offline'
+	| 'syncing'
+	| 'synced'
+	| 'saved_locally'
+	| 'error'
+	| 'update_required';
 
 export function getSyncStatusLabel(status: AppSyncStatus) {
 	switch (status) {
