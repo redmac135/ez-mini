@@ -58,17 +58,6 @@ jobs:
           path: apps/ez-blank/e2e-ios/pictures
           overwrite: true
           retention-days: 14
-      # TEMP: the screens, small, in the log.
-      - if: ${{ !cancelled() }}
-        run: |
-          cd apps/ez-blank/e2e-ios/pictures
-          for file in */*.png; do
-            sips -Z 1100 -s format jpeg -s formatOptions 70 "$file" --out "$RUNNER_TEMP/small.jpg" >/dev/null
-            echo "PICTURE $file"; base64 -b 4000 -i "$RUNNER_TEMP/small.jpg"; echo "END"
-          done
-          for file in */*.txt; do
-            echo "PICTURE $file.gz"; gzip -c "$file" | base64 -b 4000; echo "END"
-          done
 
   build:
     name: Build the app for iPhones

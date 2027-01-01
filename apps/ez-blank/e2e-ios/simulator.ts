@@ -29,6 +29,11 @@ export default async function prepare() {
 	simctl('spawn', iphone(), 'defaults', 'write', ...keyboard, '-bool', 'YES');
 	run('xcodegen', 'generate', '--spec', 'project.yml', '--quiet');
 	run('xcodebuild', 'build-for-testing', ...project(), '-quiet');
+	// The first start of an app on a new iPhone can take minutes, and the tests expect a usual one.
+	simctl('install', iphone(), APP);
+	execFileSync('xcrun', ['simctl', 'launch', iphone(), 'ca.ethanzhao.blank'], {
+		env: { ...process.env, SIMCTL_CHILD_BLANK_API_URL: 'http://127.0.0.1:9/v1' }
+	});
 	return () => {
 		simctl('shutdown', iphone());
 		simctl('delete', iphone());
@@ -42,11 +47,7 @@ const project = () => [
 
 /** Installs the app as new, with nothing in the keychain, and runs one test of BlankTests.swift. */
 export async function runOnIphone(name: string, environment: Record<string, string> = {}) {
-	try {
-		simctl('uninstall', iphone(), 'ca.ethanzhao.blank');
-	} catch {
-		// The first test finds none.
-	}
+	simctl('uninstall', iphone(), 'ca.ethanzhao.blank');
 	simctl('keychain', iphone(), 'reset');
 	simctl('install', iphone(), APP);
 
