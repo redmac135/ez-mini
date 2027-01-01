@@ -17,9 +17,15 @@
 	let offset = $derived(held ?? (open ? SWIPE_WIDTH : 0));
 	let start: { id: number; x: number; y: number } | null = null;
 	let swiped = false;
+	/** The click that may follow this touch belongs to the swipe, not to the entry. */
+	let skipClick = false;
+
+	const onTrash = (event: Event) =>
+		event.target instanceof Element && event.target.closest('.swipe-delete') !== null;
 
 	function down(event: PointerEvent) {
 		swiped = false;
+		skipClick = open;
 		start =
 			event.pointerType === 'touch' && event.isPrimary
 				? { id: event.pointerId, x: event.clientX, y: event.clientY }
@@ -34,13 +40,16 @@
 			if (intent === 'scroll') start = null;
 			if (intent !== 'swipe') return;
 			swiped = true;
+			skipClick = true;
 			root.setPointerCapture(event.pointerId);
 		}
 		held = swipeOffset(dx, open);
 	}
 
-	function up() {
+	function up(event: PointerEvent) {
 		if (held !== null) open = staysOpen(held, open);
+		// A tap on an open entry slides it back.
+		else if (start && !onTrash(event)) open = false;
 		cancel();
 	}
 
@@ -50,14 +59,14 @@
 		held = null;
 	}
 
-	/** The tap that ends a swipe, or that closes an open entry, doesn't open the entry. */
 	function click(event: MouseEvent) {
-		if ((event.target as Element).closest('.swipe-delete')) return;
-		if (!open && !(swiped && event.detail > 0)) return;
+		// A key or a screen reader clicks with no touch before it.
+		const ownClick = skipClick && event.detail > 0;
+		if (onTrash(event) || (!open && !ownClick)) return;
 		event.preventDefault();
 		event.stopPropagation();
-		if (!swiped || event.detail === 0) open = false;
-		swiped = false;
+		if (!swiped || !ownClick) open = false;
+		skipClick = false;
 	}
 
 	$effect(() => {

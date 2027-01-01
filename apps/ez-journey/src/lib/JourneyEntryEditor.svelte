@@ -193,6 +193,17 @@
 		phase = 'still';
 	}
 
+	/** A photo that loads after the caret was placed pushes it down, behind Save or off the screen. */
+	function showCaret() {
+		const selection = window.getSelection();
+		if (!selection?.rangeCount || !scroller.contains(selection.focusNode)) return;
+		const caret = selection.getRangeAt(0).getClientRects()[0];
+		if (!caret) return;
+		const room = parseFloat(getComputedStyle(scroller).scrollPaddingBottom) + 4;
+		const below = caret.bottom - (scroller.getBoundingClientRect().bottom - room);
+		if (below > 0) scroller.scrollTop += below;
+	}
+
 	async function animateOpen() {
 		if (prefersReducedMotion()) {
 			phase = 'still';
@@ -200,6 +211,7 @@
 		}
 		await photosReady(findCard(), scroller);
 		if (closeStarted || disposed) return;
+		showCaret();
 		const opening = play('open');
 		motion = opening;
 		phase = 'moving';
