@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { Button, Modal } from '@ez/ui';
+	import { Button, HandSetting, Modal } from '@ez/ui';
 	import type { TimelineSources } from './journey/life-log';
 
 	let {
@@ -50,6 +50,7 @@
 			onchange={(event) => onAutoLocation(event.currentTarget.checked)}
 		/>
 	</label>
+	<HandSetting />
 	{#if signedIn}
 		<h3 class="sources-heading">From connect</h3>
 		{#each KINDS as kind (kind.key)}

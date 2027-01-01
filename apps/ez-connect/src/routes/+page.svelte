@@ -16,6 +16,7 @@
 		AppUpdate,
 		ConfirmModal,
 		FloatingMenu,
+		HandSetting,
 		Modal,
 		Button,
 		ToastStack,
@@ -169,6 +170,7 @@
 	let theme = $state<'light' | 'dark'>('light');
 	let menuOpen = $state(false);
 	let importOpen = $state(false);
+	let settingsOpen = $state(false);
 	let syncBusy = $state(false);
 	let syncStatus = $state<AppSyncStatus>('synced');
 	let syncStatusLabel = $derived(getSyncStatusLabel(syncStatus));
@@ -738,6 +740,15 @@
 									importOpen = true;
 								}}>Import…</button
 							>
+							<button
+								type="button"
+								role="menuitem"
+								class="settings-item"
+								onclick={() => {
+									menuOpen = false;
+									settingsOpen = true;
+								}}>Settings</button
+							>
 							{#if accountState.user}
 								<button
 									type="button"
@@ -849,6 +860,15 @@
 		onImport={importContacts}
 		onClose={() => (importOpen = false)}
 	/>
+{/if}
+
+{#if settingsOpen}
+	<Modal title="Settings" onClose={() => (settingsOpen = false)}>
+		<HandSetting />
+		<svelte:fragment slot="actions">
+			<Button variant="primary" onclick={() => (settingsOpen = false)}>Done</Button>
+		</svelte:fragment>
+	</Modal>
 {/if}
 
 {#if herePickerOpen}
@@ -999,6 +1019,17 @@
 
 	.menu-control {
 		position: relative;
+	}
+
+	/* The hand is the only setting, and it is only for phones; see ActionButton in @ez/ui. */
+	.settings-item {
+		display: none;
+	}
+
+	@media (max-width: 40rem) and (pointer: coarse) {
+		.settings-item {
+			display: block;
+		}
 	}
 
 	.here-note,

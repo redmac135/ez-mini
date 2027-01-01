@@ -12,6 +12,18 @@
 		%sveltekit.head%
 	</head>
 	<body data-sveltekit-preload-data="hover">
+		<script>
+			// The hand chosen in Settings (hand.ts in @ez/ui), before anything is painted, so the Add
+			// button never jumps to the other corner.
+			try {
+				document.body.dataset.hand =
+					document.cookie.match(/(?:^|; )ez-hand=(left|right)/)?.[1] ??
+					localStorage.getItem('ez-hand')?.split('.')[0] ??
+					'right';
+			} catch {
+				document.body.dataset.hand = 'right';
+			}
+		</script>
 		<div style="display: contents">%sveltekit.body%</div>
 	</body>
 </html>

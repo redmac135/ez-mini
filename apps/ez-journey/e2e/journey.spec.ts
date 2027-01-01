@@ -13,7 +13,7 @@ test.use({ baseURL: 'http://127.0.0.1:1353' });
  * (it sets the theme on start) and for its entries store, which some tests write to directly.
  */
 async function waitForJourney(page: Page) {
-	await expect(page.locator('.add-button')).toBeVisible();
+	await expect(page.locator('.action-button')).toBeVisible();
 	await expect(page.locator('body')).toHaveAttribute('data-theme', /^(light|dark)$/);
 	await expect
 		.poll(() =>
@@ -768,7 +768,7 @@ for (const viewport of [
 					'.line'
 				)!;
 				const scroller = document.querySelector('.entry-scroll')!;
-				const save = document.querySelector('.save-chip')!;
+				const save = document.querySelector('.entry-editor .action-button')!;
 				// Save floats over the end of the writing; the line being written stays above it.
 				return (
 					Math.min(scroller.getBoundingClientRect().bottom, save.getBoundingClientRect().top) -
@@ -836,10 +836,10 @@ test.describe('on a phone', () => {
 		expect((await writing.boundingBox())!.y).toBeGreaterThan((await box('Add a photo')).y);
 		await writing.evaluate((element) => (element.scrollTop = element.scrollHeight));
 		const end = (await editor.getByText('Line 30').last().boundingBox())!;
-		// Save is in the middle, right above the keyboard, and the last line is above Save.
+		// Save is in the corner, right above the keyboard, and the last line is above Save.
 		const save = (await page.getByRole('button', { name: 'Save journal entry' }).boundingBox())!;
 		expect(save.y + save.height).toBeCloseTo(180 + 360 - 12, 0);
-		expect(save.x + save.width / 2).toBeCloseTo(390 / 2, 0);
+		expect(save.x + save.width).toBeCloseTo(390 - 24, 0);
 		expect(end.y + end.height).toBeLessThanOrEqual(save.y);
 
 		// The keyboard goes, and the screen is whole again.
@@ -2556,5 +2556,142 @@ test.describe('deleting an entry', () => {
 		await waitForJourney(page);
 		await expect(card(page, OTHER)).toBeVisible();
 		await expect(card(page)).toHaveCount(0);
+	});
+});
+
+// Intent: on a phone, Add and Save are icons in the corner under the thumb, on the side chosen in
+// Settings. They never cover the end of a list, and never end up in the corner anywhere else.
+test.describe('Add and Save by hand', () => {
+	const add = (page: Page) => page.getByRole('button', { name: 'Add', exact: true });
+	const save = (page: Page) => page.getByRole('button', { name: 'Save journal entry' });
+	const box = async (locator: import('playwright/test').Locator) => (await locator.boundingBox())!;
+
+	async function chooseHand(page: Page, hand: 'Left' | 'Right') {
+		await page.getByRole('button', { name: 'Open app menu' }).click();
+		await page.getByRole('menuitem', { name: 'Settings' }).click();
+		await page.getByRole('radiogroup', { name: 'Hand' }).getByRole('radio', { name: hand }).click();
+		await page.getByRole('button', { name: 'Done' }).click();
+	}
+
+	test.describe('on a phone', () => {
+		test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+
+		test('both sit in the corner of the chosen hand', async ({ page }) => {
+			const inCorner = async (hand: 'left' | 'right') => {
+				const expected = { x: hand === 'left' ? 24 : 390 - 24 - 56, y: 844 - 24 - 56 };
+				await expect.poll(() => box(add(page))).toEqual({ ...expected, width: 56, height: 56 });
+				await openNewEntry(page);
+				await expect.poll(() => box(save(page))).toEqual({ ...expected, width: 56, height: 56 });
+				await page.keyboard.press('Escape');
+				await expect(page.locator('.entry-editor')).toHaveCount(0);
+			};
+			await inCorner('right');
+			await chooseHand(page, 'Left');
+			await inCorner('left');
+			await page.reload();
+			await waitForJourney(page);
+			await inCorner('left');
+			await chooseHand(page, 'Right');
+			await inCorner('right');
+		});
+
+		test('the choice is on the page before the app has started', async ({ page }) => {
+			await chooseHand(page, 'Left');
+			await page.route(/\.(js|ts|svelte)(\?|$)|\/@/, (route) => route.abort());
+			await page.reload({ waitUntil: 'commit' });
+			await expect(page.locator('body')).toHaveAttribute('data-hand', 'left');
+			await expect(page.locator('body')).not.toHaveAttribute('data-theme');
+		});
+
+		test('the choice outlives its cookie, and the later choice wins', async ({ page, context }) => {
+			await chooseHand(page, 'Left');
+			await context.clearCookies();
+			await page.reload();
+			await waitForJourney(page);
+			await expect(page.locator('body')).toHaveAttribute('data-hand', 'left');
+			const cookie = async () =>
+				(await context.cookies()).find(({ name }) => name === 'ez-hand')?.value;
+			await expect.poll(cookie).toMatch(/^left\./);
+
+			// Another app was changed a minute later.
+			const later = Date.now() + 60_000;
+			await page.evaluate((at) => (document.cookie = `ez-hand=right.${at}; Path=/`), later);
+			await page.reload();
+			await waitForJourney(page);
+			await expect(page.locator('body')).toHaveAttribute('data-hand', 'right');
+			// And an old cookie that comes back doesn't undo it.
+			await page.evaluate(() => (document.cookie = 'ez-hand=left.5; Path=/'));
+			await page.reload();
+			await waitForJourney(page);
+			await expect(page.locator('body')).toHaveAttribute('data-hand', 'right');
+		});
+
+		for (const hand of ['Left', 'Right'] as const) {
+			test(`the menu opens over the button and slides, ${hand}`, async ({ page }) => {
+				if (hand === 'Left') await chooseHand(page, hand);
+				const button = await box(add(page));
+				const middle = { x: button.x + 28, y: button.y + 28 };
+				await page.mouse.move(middle.x, middle.y);
+				await page.mouse.down();
+				const menu = await box(page.getByRole('menu', { name: 'Add' }));
+				expect(menu.y + menu.height).toBeCloseTo(button.y - 12, 0);
+				if (hand === 'Left') expect(menu.x).toBeCloseTo(24, 0);
+				else expect(menu.x + menu.width).toBeCloseTo(390 - 24, 0);
+				// Straight up from the button is Entry, the nearest choice.
+				await page.mouse.move(middle.x, menu.y + menu.height - 20, { steps: 6 });
+				await page.mouse.up();
+				await expect(page.locator('.entry-editor')).toBeVisible();
+			});
+
+			test(`the last entry scrolls clear of the button, ${hand}`, async ({ page }) => {
+				if (hand === 'Left') await chooseHand(page, hand);
+				await putEntries(
+					page,
+					Array.from({ length: 12 }, (_, index) => ({
+						id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+						text: `Entry ${index}\nwith a second line\nand a third`,
+						createdAt: `2026-10-${String(index + 1).padStart(2, '0')}T16:35:00.000Z`
+					}))
+				);
+				await page.reload();
+				await waitForJourney(page);
+				const last = page.locator('.entry-card').last();
+				await expect(last).toContainText('Entry 0');
+				await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+				await expect
+					.poll(async () => {
+						const card = await box(last);
+						return (await box(add(page))).y - (card.y + card.height);
+					})
+					.toBeGreaterThanOrEqual(8);
+			});
+		}
+
+		test('on its side the phone has the button in the middle', async ({ page }) => {
+			await page.setViewportSize({ width: 844, height: 390 });
+			await expect(add(page).getByText('Add')).toBeVisible();
+			const button = await box(add(page));
+			expect(button.x + button.width / 2).toBeCloseTo(422, 0);
+		});
+	});
+
+	test('a narrow desktop window keeps the middle and the word, with no setting', async ({
+		page
+	}) => {
+		await page.setViewportSize({ width: 390, height: 844 });
+		const inMiddle = async (button: import('playwright/test').Locator, word: string) => {
+			expect((await box(button)).height).toBe(48);
+			const { x, width } = await box(button);
+			expect(x + width / 2).toBeCloseTo(195, 0);
+			expect((await box(button.getByText(word))).width).toBeGreaterThan(20);
+		};
+		await inMiddle(add(page), 'Add');
+		await page.getByRole('button', { name: 'Open app menu' }).click();
+		await page.getByRole('menuitem', { name: 'Settings' }).click();
+		await expect(page.getByText('Automatically set location')).toBeVisible();
+		await expect(page.getByText('Hand', { exact: true })).toBeHidden();
+		await page.getByRole('button', { name: 'Done' }).click();
+		await openNewEntry(page);
+		await inMiddle(save(page), 'Save');
 	});
 });

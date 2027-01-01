@@ -1228,7 +1228,6 @@
 		{#if !screenOpen && !quickPhotoFile}
 			<!-- The menu opens upwards, so the last choice is nearest the button. -->
 			<AddButton
-				outline
 				options={[
 					{ id: 'photo', label: 'Photo', opensPicker: true },
 					{ id: 'entry', label: 'Entry' }
