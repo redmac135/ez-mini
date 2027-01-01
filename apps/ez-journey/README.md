@@ -12,6 +12,10 @@ A new entry or quick photo starts with the city you are in once location is allo
 
 The place picker runs the same look-up with **Use my location**, and says "Failed to get location." when it can't. Typing searches the places you use, then cities: about 7,300 on the device, also offline, and the API's fuller list online, both without an account. Signed in, Google's places join them. Cities and Google's places near you come first, then for cities the rest of your country, so "London" in Toronto is the one in Ontario; "London, UK" still finds the other. Near you means your position or, without it, the device's time zone for cities and the request's rough origin for Google's places. The places you use most are counted from the account's own entries, so they follow the account to every device.
 
+Save floats at the bottom middle of an open entry, where the Add button is on the timeline, and right above the keyboard on a phone. The writing keeps room for it, so it never covers the line being written.
+
+The trash icon at the top right of a saved entry deletes it. On a touch screen, so does swiping the entry to the right on the timeline and tapping the icon behind it; a tap, a touch elsewhere or a scroll slides it back. Both ask first. Deleting works offline and reaches the account's other devices with the next sync. The row stays in the database, marked as deleted, and an edit made later on another device brings the entry back rather than losing what was written. Photos no other entry shows go to the server's 30-day bin.
+
 When closing an edited saved entry, Journey asks whether to discard unsaved changes. Cancel keeps the draft open; confirming discard closes the editor without changing the saved entry.
 
 An open entry's info icon shows when it was created and last modified. Created is when it was really written, even for an entry about an earlier day, and only saving a change moves last modified; syncing never does.

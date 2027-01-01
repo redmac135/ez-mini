@@ -76,6 +76,7 @@
 	import { JourneyStorage, type EntryCursor, type EntryPage } from '../lib/journey/storage';
 	import { chosenTime, entryMoments, startingTime } from '../lib/journey/entry-time';
 	import { seedJourneyDemoData } from '../lib/journey/demo-data';
+	import { deletedEntry } from '../lib/journey/delete-entry';
 	import { syncJourneyEntries } from '../lib/journey/sync';
 	import {
 		journeyDateKey,
@@ -182,6 +183,8 @@
 	let locating = $state(false);
 	let autoLocation = $state(readAutoLocation());
 	let discardEntryConfirmationOpen = $state(false);
+	/** The entry the delete question is about. */
+	let entryToDelete = $state<JourneyEntry | null>(null);
 	let menuOpen = $state(false);
 	let calendarOpen = $state(false);
 	let searchOpen = $state(false);
@@ -617,7 +620,9 @@
 					place: place?.name ?? null,
 					placeId: place?.placeId ?? null,
 					...entryMoments(entryDay, entryTime, current, existing),
-					updatedAt: current.toISOString()
+					updatedAt: current.toISOString(),
+					// Deleted on another device while it was open here: what you just wrote is kept.
+					deletedAt: null
 				};
 			} else {
 				saved = {
@@ -644,6 +649,31 @@
 			beginCloseEntry();
 		} catch (error) {
 			entrySaveError = error instanceof Error ? error.message : 'Could not save this entry.';
+		} finally {
+			entrySaving = false;
+		}
+	}
+
+	/** Deletes an entry, here at once and on every other device with the next sync. */
+	async function deleteEntry(entry: JourneyEntry) {
+		if (entrySaving) return;
+		entrySaving = true;
+		try {
+			const entries = await JourneyStorage.loadEntries(accountState.user?.userId ?? null);
+			const existing = entries.find(({ id }) => id === entry.id);
+			if (existing && !existing.deletedAt) {
+				await JourneyStorage.saveEntries([deletedEntry(existing, new Date())]);
+			}
+			// Its photos go too, except one that another entry also shows.
+			const others = entries.filter(({ id, deletedAt }) => id !== entry.id && !deletedAt);
+			binDroppedPhotos(existing?.text ?? entry.text, others.map(({ text }) => text).join('\n'));
+			submittedEntries = submittedEntries.filter(({ id }) => id !== entry.id);
+			savedEntries = savedEntries.filter(({ id }) => id !== entry.id);
+			scheduleSync();
+			void refreshSavedEntries();
+			if (entryBeingEdited?.id === entry.id) beginCloseEntry();
+		} catch {
+			showStatusNotice('Could not delete this entry.');
 		} finally {
 			entrySaving = false;
 		}
@@ -978,7 +1008,9 @@
 
 <svelte:window
 	onkeydown={(event) => {
-		if (event.key === 'Escape') discardEntryConfirmationOpen = false;
+		if (event.key !== 'Escape') return;
+		discardEntryConfirmationOpen = false;
+		entryToDelete = null;
 	}}
 />
 
@@ -1157,6 +1189,7 @@
 					logs={timelineLogs}
 					emptyDay={jumpedDay}
 					onOpen={openEntry}
+					onDelete={(entry) => (entryToDelete = entry)}
 					onWriteFor={(day) => openNewEntry(day)}
 				/>
 				<div class="timeline-sentinel" bind:this={loadSentinel} aria-hidden="true"></div>
@@ -1281,6 +1314,7 @@
 			onSave={saveCurrentEntry}
 			onRequestClose={requestCloseEntry}
 			onDiscard={discardEntry}
+			onDelete={() => (entryToDelete = entryBeingEdited)}
 			onChange={(state) => (entryEditorState = state)}
 			onDayChange={(day) => (entryDay = day)}
 			onTimeChange={(time) => (pickedTime = time)}
@@ -1307,6 +1341,20 @@
 			onConfirm={() => {
 				discardEntryConfirmationOpen = false;
 				discardEntry();
+			}}
+		/>
+	{/if}
+	{#if entryToDelete}
+		<ConfirmModal
+			title="Delete this entry?"
+			message="It will be deleted on every device."
+			actionLabel="Delete"
+			danger
+			onCancel={() => (entryToDelete = null)}
+			onConfirm={() => {
+				const entry = entryToDelete;
+				entryToDelete = null;
+				if (entry) void deleteEntry(entry);
 			}}
 		/>
 	{/if}
