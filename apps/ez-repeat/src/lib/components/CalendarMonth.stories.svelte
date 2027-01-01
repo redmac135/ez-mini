@@ -18,6 +18,6 @@
 <style>
 	.month {
 		width: min(22rem, 82vw);
-		font-family: var(--font-family-mono);
+		font-family: var(--font-family-sans);
 	}
 </style>

@@ -13,7 +13,13 @@
 	import { onMount } from 'svelte';
 	import { fade } from 'svelte/transition';
 	import { SvelteMap } from 'svelte/reactivity';
-	import { rememberedView, rememberView, type EditorState, type EditorView } from '@ez/editor';
+	import {
+		rememberedView,
+		rememberView,
+		type EditorState,
+		type EditorView,
+		type TextFont
+	} from '@ez/editor';
 	import {
 		AccountDialogs,
 		AccountLoading,
@@ -63,6 +69,7 @@
 		type FindMyCity,
 		type Position
 	} from '../lib/journey/places';
+	import { readFont, writeFont } from '../lib/journey/font';
 	import JourneyEntryEditor from '../lib/JourneyEntryEditor.svelte';
 	import JourneyTimeline from '../lib/JourneyTimeline.svelte';
 	import JourneyCalendar from '../lib/JourneyCalendar.svelte';
@@ -182,6 +189,7 @@
 	/** Looking for where you are, long enough for the place chip to show it. */
 	let locating = $state(false);
 	let autoLocation = $state(readAutoLocation());
+	let font = $state(readFont());
 	let discardEntryConfirmationOpen = $state(false);
 	let deleteEntryConfirmationOpen = $state(false);
 	let menuOpen = $state(false);
@@ -347,6 +355,15 @@
 	function applyTheme() {
 		document.body.dataset.theme = theme;
 		window.localStorage.setItem('ez-journey-theme', theme);
+	}
+
+	$effect.pre(() => {
+		document.body.dataset.font = font;
+	});
+
+	function setFont(next: TextFont) {
+		font = next;
+		writeFont(next);
 	}
 
 	/** The city you're in, or null when it can't be found. */
@@ -1281,8 +1298,10 @@
 				habits={lifeLog ? habitChoices(lifeLog.habits) : []}
 				signedIn={Boolean(accountState.user)}
 				{autoLocation}
+				{font}
 				onChange={updateTimelineSources}
 				onAutoLocation={setAutoLocation}
+				onFont={setFont}
 				onClose={() => (sourcesOpen = false)}
 			/>
 		{/if}

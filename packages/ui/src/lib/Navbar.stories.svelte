@@ -23,6 +23,6 @@
 		padding: var(--space-5);
 		border: 1px solid var(--color-border);
 		color: var(--color-fg);
-		font-family: var(--font-family-mono);
+		font-family: var(--font-family-sans);
 	}
 </style>

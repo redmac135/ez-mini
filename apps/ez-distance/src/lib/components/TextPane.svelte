@@ -86,6 +86,7 @@
 		border: 0;
 		background: transparent;
 		color: var(--color-fg);
+		/* How close two people are is a count of dashes, which monospace keeps apart. */
 		font-family: var(--font-family-mono);
 		font-size: var(--font-size-lg);
 		line-height: 1.7;

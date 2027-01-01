@@ -26,7 +26,13 @@ export type RenderedBlock =
 	| {
 			type: 'list';
 			line: number;
-			rows: { line: number; prefix: string; level: number; children: RenderedInline[] }[];
+			rows: {
+				line: number;
+				ordered: boolean;
+				prefix: string;
+				level: number;
+				children: RenderedInline[];
+			}[];
 	  }
 	| { type: 'code'; line: number; language: string | null; rows: { line: number; text: string }[] }
 	| { type: 'quote'; line: number; blocks: RenderedBlock[] }
@@ -64,6 +70,7 @@ export function parseRendered(text: string, firstLine = 0): RenderedBlock[] {
 		} else if (info.kind === 'unordered_list_item' || info.kind === 'ordered_list_item') {
 			const row = {
 				line,
+				ordered: info.kind === 'ordered_list_item',
 				prefix: info.prefix,
 				level: info.listLevel - 1,
 				children: parseRenderedInline(raw.slice(info.prefix.length))

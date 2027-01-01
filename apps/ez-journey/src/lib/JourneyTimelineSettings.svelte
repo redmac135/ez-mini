@@ -1,5 +1,7 @@
 <script lang="ts">
-	import { Button, HandSetting, Modal } from '@ez/ui';
+	import type { TextFont } from '@ez/editor';
+	import { Button, HandSetting, Modal, SegmentedControl } from '@ez/ui';
+	import { FONTS } from './journey/font';
 	import type { TimelineSources } from './journey/life-log';
 
 	let {
@@ -7,8 +9,10 @@
 		habits = [],
 		signedIn = false,
 		autoLocation = true,
+		font = 'sans',
 		onChange = () => {},
 		onAutoLocation = () => {},
+		onFont = () => {},
 		onClose = () => {}
 	}: {
 		sources: TimelineSources;
@@ -16,8 +20,11 @@
 		signedIn?: boolean;
 		/** New entries and photos start with the city you're in. Kept on this device. */
 		autoLocation?: boolean;
+		/** The font for entries. Kept on this device. */
+		font?: TextFont;
 		onChange?: (sources: TimelineSources) => void;
 		onAutoLocation?: (on: boolean) => void;
+		onFont?: (font: TextFont) => void;
 		onClose?: () => void;
 	} = $props();
 
@@ -41,7 +48,12 @@
 </script>
 
 <Modal title="Settings" {onClose}>
-	<label class="sources-row location-row">
+	<div class="sources-row font-row">
+		<span>Font</span>
+		<SegmentedControl options={FONTS} ariaLabel="Font" bind:value={() => font, onFont} />
+	</div>
+	<HandSetting />
+	<label class="sources-row">
 		<span>Automatically set location</span>
 		<input
 			type="checkbox"
@@ -50,7 +62,6 @@
 			onchange={(event) => onAutoLocation(event.currentTarget.checked)}
 		/>
 	</label>
-	<HandSetting />
 	{#if signedIn}
 		<h3 class="sources-heading">From connect</h3>
 		{#each KINDS as kind (kind.key)}
@@ -78,8 +89,6 @@
 		{:else}
 			<p class="sources-note">No habits yet.</p>
 		{/each}
-	{:else}
-		<p class="sources-note">Sign in for connect and repeat integration</p>
 	{/if}
 	<svelte:fragment slot="actions">
 		<Button variant="primary" onclick={onClose}>Done</Button>
@@ -102,8 +111,10 @@
 		border-top: 1px solid color-mix(in srgb, var(--color-fg) 8%, transparent);
 		cursor: pointer;
 	}
-	.location-row {
+	.font-row {
+		padding-bottom: var(--space-2);
 		border-top: 0;
+		cursor: default;
 	}
 	.sources-row input {
 		width: 1.1rem;
