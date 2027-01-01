@@ -1,3 +1,4 @@
+export { createPushLog, keepBoth } from './conflicts.ts';
 export { defineLocalSchema, type LocalSchema, type LocalSchemaStep } from './local-schema.ts';
 
 export interface SyncRequestOptions {
@@ -5,12 +6,7 @@ export interface SyncRequestOptions {
 }
 
 export type AppSyncStatus =
-	| 'offline'
-	| 'syncing'
-	| 'synced'
-	| 'saved_locally'
-	| 'error'
-	| 'update_required';
+	'offline' | 'syncing' | 'synced' | 'saved_locally' | 'error' | 'update_required';
 
 export function getSyncStatusLabel(status: AppSyncStatus) {
 	switch (status) {
@@ -155,6 +151,8 @@ export interface RemoteMetadata {
 
 export interface ConflictHelpers<Local> {
 	push(local: Local): Promise<Local>;
+	/** The server's version as a local item, marked as synced. */
+	remote: Local;
 }
 
 export interface SyncEngineConfig<Local, Remote> {
@@ -332,7 +330,8 @@ export function createSyncEngine<Local, Remote>(
 					if (config.onConflict) {
 						nextItems.push(
 							...(await config.onConflict(local, remote, {
-								push: pushLocal
+								push: pushLocal,
+								remote: toSyncedLocal(remote, local)
 							}))
 						);
 						continue;
