@@ -40,12 +40,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         if: inputs.cache
         with:
-          workspaces: apps/ez-blank/src-tauri
           cache-on-failure: true
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @ez/apps-blank tauri build --bundles nsis -- --locked
       # One name for every version, so releases/latest/download/Blank-windows-setup.exe always works.
-      - run: mv apps/ez-blank/src-tauri/target/release/bundle/nsis/*-setup.exe Blank-windows-setup.exe
+      - run: mv target/release/bundle/nsis/*-setup.exe Blank-windows-setup.exe
         shell: bash
       # Every start of the app would count against the live API's daily limits. The tests bring their
       # own API; this also stops a start that forgets to.
@@ -91,6 +90,5 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 6
         run: pnpm --filter @ez/apps-blank bench:native
-      - run: cargo test --locked
+      - run: cargo test --locked -p ez-blank-native -p ez-native
         if: ${{ !cancelled() }}
-        working-directory: apps/ez-blank/src-tauri

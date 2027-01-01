@@ -243,6 +243,9 @@ importers:
       '@ez/media':
         specifier: workspace:*
         version: link:../../packages/media
+      '@ez/native':
+        specifier: workspace:*
+        version: link:../../packages/native
       '@ez/pwa':
         specifier: workspace:*
         version: link:../../packages/pwa
@@ -348,6 +351,9 @@ importers:
       '@ez/media':
         specifier: workspace:*
         version: link:../../packages/media
+      '@ez/native':
+        specifier: workspace:*
+        version: link:../../packages/native
       '@ez/places':
         specifier: workspace:*
         version: link:../../packages/places
@@ -423,6 +429,18 @@ importers:
         version: 5.55.5(@typescript-eslint/types@8.59.1)
 
   packages/media: {}
+
+  packages/native:
+    dependencies:
+      '@ez/account':
+        specifier: workspace:*
+        version: link:../account
+      '@ez/auth':
+        specifier: workspace:*
+        version: link:../auth
+      '@tauri-apps/api':
+        specifier: 'catalog:'
+        version: 2.13.0
 
   packages/places: {}
 

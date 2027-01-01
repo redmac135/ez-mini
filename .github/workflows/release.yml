@@ -160,7 +160,7 @@ jobs:
 
   iphone:
     needs: cut
-    uses: ./.github/workflows/blank-ios.yml
+    uses: ./.github/workflows/iphone.yml
     with:
       ref: ${{ needs.cut.outputs.sha }}
       cache: false
@@ -436,9 +436,14 @@ jobs:
           gh release create "v$VERSION" "$RUNNER_TEMP/installers/Blank-windows-setup.exe" --verify-tag --title "v$VERSION" --notes-file "$RUNNER_TEMP/release-notes.md"
 
   testflight:
-    name: Send Blank to TestFlight
-    # After promote, because the app needs the Worker it was built with. Nothing waits for it: the
-    # release is live whether or not Apple takes the app, and this job can be run again alone.
+    name: Send ${{ matrix.app }} to TestFlight
+    strategy:
+      # One app Apple refuses does not hold up the other.
+      fail-fast: false
+      matrix:
+        app: [blank, journey]
+    # After promote, because the apps need the Worker they were built with. Nothing waits for it: the
+    # release is live whether or not Apple takes the apps, and this job can be run again alone.
     needs: [iphone, promote]
     runs-on: macos-26
     timeout-minutes: 30
@@ -450,28 +455,30 @@ jobs:
       - name: Look for Apple's key
         id: key
         env:
+          APP: ${{ matrix.app }}
           KEY: ${{ secrets.APPLE_API_KEY_P8 }}
         run: |
           if [ -z "$KEY" ]; then
-            echo "::notice::Blank was not sent to TestFlight: the testflight environment has no APPLE_API_KEY_P8 yet."
+            echo "::notice::$APP was not sent to TestFlight: the testflight environment has no APPLE_API_KEY_P8 yet."
           fi
           echo "set=${KEY:+true}" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v6
         if: steps.key.outputs.set == 'true'
         with:
-          name: blank-ios
+          name: ${{ matrix.app }}-ios
           path: ${{ runner.temp }}
       # Apple makes and keeps the certificate: the key only asks for a signature. Xcode then uploads.
       - name: Sign the app that was built and send it
         if: steps.key.outputs.set == 'true'
         env:
+          APP: ${{ matrix.app }}
           KEY: ${{ secrets.APPLE_API_KEY_P8 }}
           KEY_ID: ${{ secrets.APPLE_API_KEY }}
           ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
         run: |
           cd "$RUNNER_TEMP"
-          tar -xzf blank-ios.tar.gz
+          tar -xzf app.tar.gz
           (umask 077 && printf '%s\n' "$KEY" > key.p8)
           plutil -create xml1 options.plist
           plutil -insert method -string app-store-connect options.plist
@@ -480,7 +487,7 @@ jobs:
           plutil -insert teamID -string "$TEAM" options.plist
           # The build number is the release run's own, already in the app.
           plutil -insert manageAppVersionAndBuildNumber -bool false options.plist
-          xcodebuild -exportArchive -archivePath ez-blank-native_iOS.xcarchive \
+          xcodebuild -exportArchive -archivePath "ez-$APP-native_iOS.xcarchive" \
             -exportOptionsPlist options.plist -exportPath exported -allowProvisioningUpdates \
             -authenticationKeyPath "$PWD/key.p8" -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER"
 

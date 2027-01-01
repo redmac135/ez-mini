@@ -1,0 +1,11 @@
+# The installed apps, and what they share (packages/native/rust).
+[workspace]
+resolver = "2"
+members = ["apps/*/src-tauri", "packages/native/rust"]
+
+# Small and quick to load, at the cost of a slower build.
+[profile.release]
+codegen-units = 1
+lto = true
+panic = "abort"
+strip = true

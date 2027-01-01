@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- The name under the icon, as on the website's. -->
+	<key>CFBundleDisplayName</key>
+	<string>journey</string>
+	<!-- Without it, Take Photo in the photo menu ends the app. -->
+	<key>NSCameraUsageDescription</key>
+	<string>To add a photo you take to your journal.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>To note the city or place you write an entry in.</string>
+</dict>
+</plist>

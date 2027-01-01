@@ -1,6 +1,7 @@
 name: Blank app
 
-# Builds and tests Blank's Tauri app on every pull request that can change it.
+# Builds and tests Blank's app for computers and Android on every pull request that can change it.
+# iphone-check.yml does the same for the iPhone apps.
 on:
   pull_request:
     branches: [dev]
@@ -8,8 +9,8 @@ on:
       - 'apps/ez-blank/**'
       - 'packages/**'
       - 'pnpm-lock.yaml'
+      - 'Cargo.*'
       - '.github/workflows/blank-native.yml'
-      - '.github/workflows/blank-ios.yml'
       - '.github/workflows/blank-windows.yml'
   workflow_dispatch:
 
@@ -44,14 +45,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev webkit2gtk-driver xvfb dbus-x11
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: apps/ez-blank/src-tauri
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @ez/apps-blank check
       - id: native-build
         run: pnpm --filter @ez/apps-blank tauri build --debug --no-bundle -- --locked
-      - run: cargo test --locked
-        working-directory: apps/ez-blank/src-tauri
+      - run: cargo test --locked -p ez-blank-native -p ez-native
       # As in blank-windows.yml: no test may count against the live API's daily limits.
       - if: runner.os == 'Linux'
         name: Block the live API
@@ -69,7 +67,7 @@ jobs:
         with:
           name: blank-preview-${{ runner.os }}-${{ runner.arch }}
           path: |
-            apps/ez-blank/src-tauri/target/debug/ez-blank-native
+            target/debug/ez-blank-native
           if-no-files-found: error
           retention-days: 14
 
@@ -110,6 +108,3 @@ jobs:
           path: apps/ez-blank/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
           if-no-files-found: error
           retention-days: 14
-
-  iphone:
-    uses: ./.github/workflows/blank-ios.yml

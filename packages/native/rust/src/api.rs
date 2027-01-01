@@ -2,7 +2,7 @@
 //! another site's, so the app keeps them itself: out of the page's reach, and in the system's
 //! password store between launches. Requests go to the API and nowhere else.
 
-use crate::vault::Vault;
+use crate::{bytes, vault::Vault, wire};
 use reqwest::{
     header::{COOKIE, SET_COOKIE},
     redirect, Client, Method,
@@ -14,6 +14,20 @@ use std::{
     sync::{Mutex, MutexGuard},
     time::Duration,
 };
+use tauri::{
+    ipc::{Request, Response},
+    State,
+};
+
+/// One request to the API (packages/native/src/fetch.ts).
+#[tauri::command]
+pub async fn api(request: Request<'_>, api: State<'_, Api>) -> Result<Response, String> {
+    let message = bytes(&request)?;
+    let (call, blobs) = wire::decode(&message)?;
+    let body = blobs.first().map(|body| body.to_vec());
+    let (head, body) = api.send(call, body).await?;
+    Ok(Response::new(wire::encode(&head, &[body])?))
+}
 
 const API_URL: &str = "https://mini.api.ethanzhao.ca/v1";
 
@@ -37,11 +51,11 @@ pub struct Api {
 }
 
 impl Api {
-    /// `base` is another API to use, for tests.
-    pub fn new(vault: Vault, base: Option<String>, version: &str) -> Self {
+    /// `base` is another API to use, for tests. `agent` is how the app names itself: `Blank/1.2.3`.
+    pub fn new(vault: Vault, base: Option<String>, agent: &str) -> Self {
         Self {
             client: Client::builder()
-                .user_agent(format!("Blank/{version}"))
+                .user_agent(agent)
                 .redirect(redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(10))
                 .timeout(Duration::from_secs(60))
@@ -192,7 +206,7 @@ mod tests {
             read_request(&mut second);
             second.write_all(answer).unwrap();
         });
-        let nowhere = std::env::temp_dir().join("blank-no-sign-in");
+        let nowhere = std::env::temp_dir().join("ez-no-sign-in");
         let api = Api::new(Vault::in_directory(&nowhere), Some(base), "test");
         let call = || Call {
             method: "GET".into(),

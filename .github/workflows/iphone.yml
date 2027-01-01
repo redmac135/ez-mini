@@ -1,8 +1,8 @@
-name: Blank for iPhone
+name: iPhone apps
 
-# Builds Blank's iPhone app, tests it in Apple's simulator, and keeps the app for real iPhones, not
-# signed yet. blank-native.yml runs this on pull requests; release.yml runs it on the commit it
-# releases, and sends the app it kept to TestFlight.
+# Builds the iPhone apps, tests them in Apple's simulator, and keeps them for real iPhones, not
+# signed yet. iphone-check.yml runs this on pull requests; release.yml runs it on the commit it
+# releases, and sends the apps it kept to TestFlight.
 on:
   workflow_call:
     inputs:
@@ -20,7 +20,11 @@ permissions:
 
 jobs:
   simulator:
-    name: Test the app in a simulated iPhone
+    name: Test ${{ matrix.app }} in a simulated iPhone
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [blank, journey]
     runs-on: macos-26
     timeout-minutes: 60
     permissions:
@@ -43,24 +47,37 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         if: inputs.cache
         with:
-          workspaces: apps/ez-blank/src-tauri
+          key: ${{ matrix.app }}
           cache-on-failure: true
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @ez/apps-blank tauri ios init --ci --skip-targets-install
-      - run: pnpm --filter @ez/apps-blank tauri ios build --debug --target aarch64-sim --ci -- --locked
+      - run: pnpm --filter @ez/apps-${{ matrix.app }} tauri ios init --ci --skip-targets-install
+      - run: pnpm --filter @ez/apps-${{ matrix.app }} tauri ios build --debug --target aarch64-sim --ci -- --locked
       - name: Test the app
         timeout-minutes: 45
-        run: pnpm --filter @ez/apps-blank test:ios
+        run: pnpm --filter @ez/apps-${{ matrix.app }} test:ios
+      # TEMP: small copies of the screens in the log, to look at while this is a draft.
+      - if: ${{ !cancelled() }}
+        run: |
+          cd apps/ez-${{ matrix.app }}/e2e-ios/pictures
+          find . -name '*.png' | sort | while read -r file; do
+            sips -Z 1100 -s format jpeg -s formatOptions 55 "$file" --out /tmp/small.jpg >/dev/null
+            echo "PICTURE $file"; base64 -b 4000 -i /tmp/small.jpg; echo END
+          done
+          find . -name '*.txt' | sort | while read -r file; do echo "TEXT $file"; head -c 60000 "$file"; echo; echo TEXTEND; done
       - uses: actions/upload-artifact@v6
         if: ${{ !cancelled() }}
         with:
-          name: blank-iphone-screens
-          path: apps/ez-blank/e2e-ios/pictures
+          name: ${{ matrix.app }}-iphone-screens
+          path: apps/ez-${{ matrix.app }}/e2e-ios/pictures
           overwrite: true
           retention-days: 14
 
   build:
-    name: Build the app for iPhones
+    name: Build ${{ matrix.app }} for iPhones
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [blank, journey]
     runs-on: macos-26
     timeout-minutes: 40
     permissions:
@@ -83,22 +100,23 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         if: inputs.cache
         with:
-          workspaces: apps/ez-blank/src-tauri
+          key: ${{ matrix.app }}
           cache-on-failure: true
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @ez/apps-blank tauri ios init --ci --skip-targets-install
+      - run: pnpm --filter @ez/apps-${{ matrix.app }} tauri ios init --ci --skip-targets-install
       # App Store Connect takes each build number once, and the run's own number only goes up.
       - name: Build it, not signed
         env:
+          APP: ${{ matrix.app }}
           BUILD: ${{ github.run_number }}
         run: |
-          pnpm --filter @ez/apps-blank tauri ios build --no-sign --archive-only --ci --config "{\"bundle\":{\"iOS\":{\"bundleVersion\":\"$BUILD\"}}}" -- --locked
+          pnpm --filter "@ez/apps-$APP" tauri ios build --no-sign --archive-only --ci --config "{\"bundle\":{\"iOS\":{\"bundleVersion\":\"$BUILD\"}}}" -- --locked
           # An archive is a folder with links in it, which an artifact would not keep.
-          tar -czf blank-ios.tar.gz -C apps/ez-blank/src-tauri/gen/apple/build ez-blank-native_iOS.xcarchive
+          tar -czf app.tar.gz -C "apps/ez-$APP/src-tauri/gen/apple/build" "ez-$APP-native_iOS.xcarchive"
       - uses: actions/upload-artifact@v6
         with:
-          name: blank-ios
-          path: blank-ios.tar.gz
+          name: ${{ matrix.app }}-ios
+          path: app.tar.gz
           if-no-files-found: error
           overwrite: true
           # The release signs this file after its approval, which can wait 30 days.

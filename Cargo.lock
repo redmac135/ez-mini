@@ -910,14 +910,8 @@ dependencies = [
 name = "ez-blank-native"
 version = "0.0.0"
 dependencies = [
- "block2",
- "keyring",
- "objc2",
- "objc2-authentication-services",
- "objc2-foundation",
- "objc2-ui-kit",
+ "ez-native",
  "open",
- "reqwest",
  "rusqlite",
  "serde",
  "serde_json",
@@ -925,6 +919,32 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-single-instance",
  "tokio",
+]
+
+[[package]]
+name = "ez-journey-native"
+version = "0.0.0"
+dependencies = [
+ "ez-native",
+ "tauri",
+ "tauri-build",
+]
+
+[[package]]
+name = "ez-native"
+version = "0.0.0"
+dependencies = [
+ "block2",
+ "keyring",
+ "objc2",
+ "objc2-authentication-services",
+ "objc2-core-location",
+ "objc2-foundation",
+ "objc2-ui-kit",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tauri",
 ]
 
 [[package]]

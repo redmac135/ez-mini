@@ -4,15 +4,16 @@
 use crate::Pages;
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tauri::{App, AppHandle, Manager, Theme, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{App, AppHandle, Manager, Theme, WebviewWindow};
+#[cfg(not(target_os = "ios"))]
+use tauri::{WebviewUrl, WebviewWindowBuilder};
 
 #[cfg(desktop)]
 mod desktop;
 #[cfg(desktop)]
 pub use desktop::{come_forward, on_event};
-#[cfg(target_os = "ios")]
-mod ios;
 
+#[cfg(not(target_os = "ios"))]
 pub const LABEL: &str = "main";
 /// App-wide settings sit beside the accounts' own, under a name no account can have.
 const SCOPE: &str = "app";
@@ -36,28 +37,17 @@ fn write(app: &AppHandle, key: &str, value: &impl Serialize) {
         .with(|store| store.put_setting(SCOPE, key, value));
 }
 
-/// `--color-bg` of each theme (packages/design/colors.css).
-#[cfg(any(desktop, target_os = "ios"))]
-fn background(theme: Theme) -> tauri::window::Color {
-    match theme {
-        Theme::Dark => tauri::window::Color(0x12, 0x13, 0x14, 255),
-        _ => tauri::window::Color(255, 255, 255, 255),
-    }
-}
-
 pub fn open(app: &App) -> tauri::Result<()> {
     let theme: Theme = read(app.handle(), "theme").unwrap_or(Theme::Light);
-    let window =
-        WebviewWindowBuilder::new(app, LABEL, WebviewUrl::default()).use_https_scheme(true);
-    #[cfg(desktop)]
-    let window = desktop::place(app, window, theme);
     #[cfg(target_os = "ios")]
-    let window = ios::place(window).background_color(background(theme));
-    let _window = window.build()?;
-    #[cfg(target_os = "ios")]
+    ez_native::ios::window::open(app, Some(theme))?;
+    #[cfg(not(target_os = "ios"))]
     {
-        ios::settle(&_window)?;
-        ios::dress(&_window, theme)?;
+        let window =
+            WebviewWindowBuilder::new(app, LABEL, WebviewUrl::default()).use_https_scheme(true);
+        #[cfg(desktop)]
+        let window = desktop::place(app, window, theme);
+        window.build()?;
     }
     Ok(())
 }
@@ -77,8 +67,8 @@ pub fn set_theme(window: WebviewWindow, theme: Theme) {
     #[cfg(desktop)]
     {
         let _ = window.set_theme(Some(theme));
-        let _ = window.set_background_color(Some(background(theme)));
+        let _ = window.set_background_color(Some(ez_native::background(theme)));
     }
     #[cfg(target_os = "ios")]
-    let _ = ios::dress(&window, theme);
+    let _ = ez_native::ios::window::dress(&window, theme);
 }

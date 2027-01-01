@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFile, stat } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
 
-const root = new URL('../build-tauri/', import.meta.url);
+// Run from the app's folder, after its build.
+const root = pathToFileURL(`${process.cwd()}/build-tauri/`);
 const html = await readFile(new URL('index.html', root), 'utf8');
 assert(!html.includes('serviceWorker'));
 assert(!html.includes('service-worker.js'));

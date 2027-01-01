@@ -301,7 +301,7 @@ function handBackToApp(callback: URL, returnTo: string, headers: Headers) {
  * on an iPhone its own scheme, which the system hands only to the app that opened the sign-in.
  */
 function isAppReturn(value: string) {
-	if (/^ca\.ethanzhao\.blank:\/[\da-z-]{32,}$/i.test(value)) return true;
+	if (/^ca\.ethanzhao\.(?:blank|journey):\/[\da-z-]{32,}$/i.test(value)) return true;
 	const url = new URL(value);
 	return url.protocol === 'http:' && url.hostname === '127.0.0.1' && url.port !== '';
 }

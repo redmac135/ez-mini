@@ -1,30 +1,13 @@
 import XCTest
 
-/// What a person does with Blank on an iPhone, by touch. app.spec.ts runs one of these at a time,
-/// on a newly installed app, and plays the API.
-final class BlankTests: XCTestCase {
-    private let app = XCUIApplication(bundleIdentifier: "ca.ethanzhao.blank")
-    private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-    private let patience: TimeInterval = 20
-
+/// What a person does with Blank on an iPhone, by touch.
+final class BlankTests: AppTests {
     private var editor: XCUIElement { app.webViews.textViews["Markdown editor"] }
 
-    override func setUp() {
-        continueAfterFailure = false
-        app.launchEnvironment["BLANK_API_URL"] =
-            ProcessInfo.processInfo.environment["BLANK_API_URL"] ?? "http://127.0.0.1:9/v1"
-        app.launch()
-        XCTAssertTrue(editor.waitForExistence(timeout: 60), "the editor")
-    }
-
-    override func tearDown() {
-        guard let run = testRun, run.totalFailureCount > 0 else { return }
-        picture("failed")
-        add(XCTAttachment(string: app.debugDescription))
-    }
+    override var ready: XCUIElement { editor }
 
     func testKeepsWhatWasTypedLast() {
-        XCTAssertTrue(button("Open pages").waitForExistence(timeout: patience))
+        XCTAssertTrue(named("Open pages").waitForExistence(timeout: patience))
         picture("empty")
         write("Written on a phone, with no connection.")
         XCTAssertFalse(app.toolbars.firstMatch.exists, "a bar above the keyboard")
@@ -34,8 +17,7 @@ final class BlankTests: XCTestCase {
         XCUIDevice.shared.press(.home)
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: patience))
         picture("home")
-        app.terminate()
-        app.launch()
+        startAgain()
         expectText("Written on a phone, with no connection.")
 
         // A page that can go on, and not only the picture of it.
@@ -58,36 +40,22 @@ final class BlankTests: XCTestCase {
     func testSignsInWithAnEmailedCode() {
         openLogin()
         picture("login")
-        let email = app.webViews.textFields["you@example.com"]
-        email.tap()
-        email.typeText("a@example.test")
-        XCTAssertLessThan(button("Google").frame.maxX, app.frame.maxX, "the page keeps its size")
-        tap("Send Email")
-        let code = app.webViews.descendants(matching: .any)["8-digit verification code"]
-        XCTAssertTrue(code.waitForExistence(timeout: patience))
-        code.tap()
-        app.typeText("12345678")
+        signInWithAnEmailedCode()
         expectText("From another device")
         write(", and from a phone")
         expectText("From another device, and from a phone")
         Thread.sleep(forTimeInterval: 3)
 
         // The keychain has the sign-in, so the next start is signed in too.
-        app.terminate()
-        app.launch()
+        startAgain()
         expectText("From another device, and from a phone")
         openSettings()
-        XCTAssertTrue(button("Logout").waitForExistence(timeout: patience))
+        XCTAssertTrue(named("Logout").waitForExistence(timeout: patience))
     }
 
     func testSignsInWithAProvider() {
         openLogin()
-        tap("Google")
-        // iOS asks whether this app may sign in with that site.
-        let allow = springboard.alerts.buttons["Continue"]
-        XCTAssertTrue(allow.waitForExistence(timeout: patience), "the system's question")
-        picture("provider")
-        allow.tap()
+        signInWithAProvider()
         expectText("From the account")
     }
 
@@ -127,36 +95,14 @@ final class BlankTests: XCTestCase {
         write(" It reaches the clock and the keyboard.")
         picture("dark-writing")
         tap("Open pages")
-        XCTAssertTrue(button("New page").waitForExistence(timeout: patience))
+        XCTAssertTrue(named("New page").waitForExistence(timeout: patience))
         picture("pages")
-        app.terminate()
-        app.launch()
-        XCTAssertTrue(editor.waitForExistence(timeout: patience))
+        startAgain()
         picture("dark")
     }
 
-    /// By name alone: iOS takes a button that opens a menu or a dialog for another kind of control.
-    private func button(_ name: String) -> XCUIElement {
-        app.webViews.descendants(matching: .any)
-            .matching(NSPredicate(format: "label == %@", name)).firstMatch
-    }
-
-    private func tap(_ name: String) {
-        XCTAssertTrue(button(name).waitForExistence(timeout: patience), name)
-        button(name).tap()
-    }
-
     private func write(_ text: String) {
-        // At the end of the last line, so the caret goes after what is there.
-        if !app.keyboards.firstMatch.exists {
-            editor.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.95)).tap()
-        }
-        // The first one on a new simulated iPhone takes a while.
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 90), "a keyboard")
-        app.typeText(text)
-        // The keys can be ahead of the page.
-        let last = text.components(separatedBy: "\n").last ?? text
-        wait("the editor to hold \(last)") { ($0 ?? "").contains(last) }
+        write(text, in: editor)
     }
 
     private func openSettings() {
@@ -166,29 +112,12 @@ final class BlankTests: XCTestCase {
     private func openLogin() {
         openSettings()
         tap("Login")
-        XCTAssertTrue(button("Google").waitForExistence(timeout: patience))
+        XCTAssertTrue(named("Google").waitForExistence(timeout: patience))
     }
 
     private func expectText(_ text: String) {
-        wait("the editor to hold only \(text)") {
+        wait("the editor to hold only \(text)", in: editor) {
             $0?.trimmingCharacters(in: .whitespacesAndNewlines) == text
         }
-    }
-
-    private func wait(_ what: String, until holds: @escaping (String?) -> Bool) {
-        let done = NSPredicate { [editor] _, _ in editor.exists && holds(editor.value as? String) }
-        let waiting = XCTNSPredicateExpectation(predicate: done, object: nil)
-        XCTAssertEqual(
-            XCTWaiter.wait(for: [waiting], timeout: 60), .completed,
-            "waited for \(what), and it holds \(String(describing: editor.value))")
-    }
-
-    private func picture(_ name: String) {
-        // Whatever was moving has come to rest.
-        Thread.sleep(forTimeInterval: 2)
-        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
     }
 }

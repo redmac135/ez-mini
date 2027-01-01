@@ -1,0 +1,22 @@
+# The project Xcode needs to run one app's iPhone tests. xcodegen makes it, and simulator.ts says for
+# which app.
+name: ${SUITE}
+targets:
+  ${SUITE}:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: '17.4'
+    sources:
+      - AppTests.swift
+      - path: ${TESTS}/${SUITE}.swift
+    settings:
+      GENERATE_INFOPLIST_FILE: true
+      PRODUCT_BUNDLE_IDENTIFIER: ${TESTS_ID}
+      SWIFT_VERSION: 5
+schemes:
+  ${SUITE}:
+    build:
+      targets:
+        ${SUITE}: [test]
+    test:
+      targets: ['${SUITE}']

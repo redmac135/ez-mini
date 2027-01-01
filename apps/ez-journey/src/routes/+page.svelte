@@ -10,6 +10,7 @@
 		getSyncStatusLabel,
 		type AppSyncStatus
 	} from '@ez/sync';
+	import { asGesture, createBrowserOAuth, keepPageSize, NATIVE, setWindowTheme } from '@ez/native';
 	import { onMount } from 'svelte';
 	import { innerHeight, scrollY } from 'svelte/reactivity/window';
 	import { fade } from 'svelte/transition';
@@ -103,6 +104,8 @@
 	const account = createAccountDataController<LoadedJourneyPage>({
 		authClient: auth,
 		appName: 'journey',
+		webAppUrl: NATIVE ? 'https://journey.ethanzhao.ca' : undefined,
+		browserOAuth: NATIVE && auth ? createBrowserOAuth(auth) : undefined,
 		adapter: {
 			loadAnonymous: () => JourneyStorage.loadPage(null, null),
 			async loadAccount(user, options = {}) {
@@ -293,6 +296,7 @@
 	});
 
 	onMount(() => {
+		if (NATIVE) keepPageSize();
 		const savedTheme = window.localStorage.getItem('ez-journey-theme');
 		theme =
 			savedTheme === 'light' || savedTheme === 'dark'
@@ -361,6 +365,7 @@
 	function applyTheme() {
 		document.body.dataset.theme = theme;
 		window.localStorage.setItem('ez-journey-theme', theme);
+		if (NATIVE) setWindowTheme(theme);
 	}
 
 	$effect.pre(() => {
@@ -486,7 +491,9 @@
 	}
 
 	function openPhotoPicker() {
-		photoPickInput?.click();
+		const open = () => photoPickInput?.click();
+		if (NATIVE) asGesture(open);
+		else open();
 	}
 
 	function startQuickPhoto(file: File) {
@@ -1253,7 +1260,7 @@
 			<!-- The menu opens upwards, so the last choice is nearest the button. -->
 			<AddButton
 				options={[
-					{ id: 'photo', label: 'Photo', opensPicker: true },
+					{ id: 'photo', label: 'Photo', opensPicker: !NATIVE },
 					{ id: 'entry', label: 'Entry' }
 				]}
 				onPick={(choice) => (choice === 'entry' ? openNewEntry() : openPhotoPicker())}
@@ -1353,7 +1360,9 @@
 
 	<AccountDialogs controller={account} {syncBusy} />
 	<ToastStack notices={toastNotices} onDismiss={dismissToast}>
-		<AppUpdate app="journey" required={syncStatus === 'update_required'} />
+		{#if !NATIVE}
+			<AppUpdate app="journey" required={syncStatus === 'update_required'} />
+		{/if}
 	</ToastStack>
 	{#if discardEntryConfirmationOpen}
 		<ConfirmModal
