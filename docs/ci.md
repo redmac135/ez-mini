@@ -33,6 +33,10 @@ On a pull request that changes `supabase/migrations/`, the `migration-rehearsal`
 
 `release.yml` runs `checks.yml` again on the release commit and builds and tests the Windows installer and the iPhone app from it. Only when all of that passes does it ask for approval in **Review deployments**, and only then does anything deploy. The iPhone app goes to TestFlight once the release is live. The full flow is in [versioning.md](versioning.md).
 
+## Updates to packages and actions
+
+Actions are pinned to a commit, with the version in a comment, because their owners can move a tag to other code. `scripts/release-workflow.test.mjs` checks that. `.github/dependabot.yml` opens one pull request a month for the npm packages, one for the actions and one for Blank's Rust crates. CI tests each like any other. Security fixes come on their own as soon as there is one, once **Dependabot alerts** and **Dependabot security updates** are on in the repository's settings. Major versions are left to a person.
+
 ## Branch rules
 
 `prod` requires the **Release deployed** status, which only the Release workflow sets. `dev` requires a pull request but no status checks today, so a pull request can be merged while CI is red. Requiring **Lint, type-check, unit tests and builds** and both **Browser tests** jobs on `dev` would close that gap; it's a repository setting.
