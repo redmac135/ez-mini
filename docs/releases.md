@@ -25,6 +25,7 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 - journey: on phones, the timeline and Photos start right under the top bar, so the date no longer moves up before it sticks ([#216](https://github.com/redmac135/ez-mini/pull/216)).
 - journey: Settings shows what connect and repeat bring only when you are signed in ([#217](https://github.com/redmac135/ez-mini/pull/217)).
 - The API looks for a device's sign-ins from before v0.2.0 once, instead of on every request from a device that never signed in, so Cloudflare's free daily limit no longer runs low. Everyone stays signed in ([#222](https://github.com/redmac135/ez-mini/pull/222)).
+- blank: an iPhone app, for iOS 17.4 and later, built and tested in a simulated iPhone with every release. It signs in through the system's own sheet, keeps pages on the phone, opens links in Safari and hands exports to the share sheet. It goes to TestFlight once Apple's key is set, so this release doesn't send it yet ([#219](https://github.com/redmac135/ez-mini/pull/219)).
 
 Deploy notes: no migration runs.
 
