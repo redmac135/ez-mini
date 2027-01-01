@@ -2695,3 +2695,74 @@ test.describe('Add and Save by hand', () => {
 		await inMiddle(save(page), 'Save');
 	});
 });
+
+// Intent: what lies behind the open Add menu fades out of the way and back, instead of switching at
+// once. It never gets in the way: a choice opens right away, and closing early turns the fade round.
+test.describe('the fade behind the Add menu', () => {
+	type Fade = { turnedAt: number | null; after: number[] };
+
+	/** Opens the menu, closes it once the fade is `within` these bounds, and follows it to the end. */
+	const openAndClose = (page: Page, within: [number, number]) =>
+		page.evaluate(async ([low, high]) => {
+			const frame = () => new Promise(requestAnimationFrame);
+			const scrim = () => document.querySelector('.add-scrim');
+			const shown = () => (scrim() ? Number(getComputedStyle(scrim()!).opacity) : 0);
+			const result: Fade = { turnedAt: null, after: [] };
+			// A slow machine can skip the frames in between; then it opens once more.
+			for (let attempt = 0; attempt < 5 && result.turnedAt === null; attempt += 1) {
+				document.querySelector<HTMLElement>('.action-button')!.click();
+				await frame();
+				while (shown() < low) await frame();
+				if (shown() <= high) result.turnedAt = shown();
+				window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+				while (scrim()) {
+					await frame();
+					if (result.turnedAt !== null) result.after.push(shown());
+				}
+			}
+			return result;
+		}, within);
+
+	test('it fades in, and out again', async ({ page }) => {
+		const { turnedAt, after } = await openAndClose(page, [1, 1]);
+		expect(turnedAt).toBe(1);
+		expect(after.some((opacity) => opacity > 0.05 && opacity < 0.95)).toBe(true);
+		expect(after).toEqual([...after].sort((a, b) => b - a));
+	});
+
+	test('closing halfway turns it round from where it is', async ({ page }) => {
+		const { turnedAt, after } = await openAndClose(page, [0.1, 0.8]);
+		expect(turnedAt).not.toBeNull();
+		expect(Math.max(...after)).toBeLessThan(turnedAt! + 0.15);
+	});
+
+	test('a choice opens without waiting for it', async ({ page }) => {
+		await page.getByRole('button', { name: 'Add', exact: true }).click();
+		const entry = page.getByRole('menuitem', { name: 'Entry' });
+		await expect(entry).toBeVisible();
+		const opened = await entry.evaluate(async (element: HTMLElement) => {
+			element.click();
+			await new Promise(requestAnimationFrame);
+			const add = document.querySelector<HTMLElement>('.add');
+			return {
+				writer: Boolean(document.querySelector('.entry-editor')),
+				inTheWay: Boolean(add && !add.inert)
+			};
+		});
+		expect(opened).toEqual({ writer: true, inTheWay: false });
+		await expect(page.locator('.add')).toHaveCount(0);
+	});
+
+	test('with reduced motion it switches at once', async ({ page }) => {
+		await page.emulateMedia({ reducedMotion: 'reduce' });
+		const add = page.getByRole('button', { name: 'Add', exact: true });
+		const opacity = await add.evaluate(async (element: HTMLElement) => {
+			element.click();
+			await new Promise(requestAnimationFrame);
+			return getComputedStyle(document.querySelector('.add-scrim')!).opacity;
+		});
+		expect(opacity).toBe('1');
+		await page.keyboard.press('Escape');
+		await expect(page.locator('.add-scrim')).toHaveCount(0);
+	});
+});

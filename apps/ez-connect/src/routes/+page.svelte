@@ -202,6 +202,12 @@
 	const editingContact = $derived(
 		screen?.name === 'edit' && screen.id ? (contactsById.get(screen.id) ?? null) : null
 	);
+	/** The list or the map: no other screen is open, or the one that was is of someone now gone. */
+	const listShown = $derived(
+		!screen ||
+			(screen.name === 'contact' && !openStatus) ||
+			(screen.name === 'edit' && Boolean(screen.id) && !editingContact)
+	);
 	const locations = $derived(
 		contactLocations(contacts, places ? (city) => findPlace(places!, city) : null)
 	);
@@ -839,7 +845,6 @@
 				onCatchUp={() => open({ name: 'catchup' })}
 			/>
 		{/if}
-		<AddButton onPick={pickAdd} />
 		<ViewsPanel
 			open={viewsOpen}
 			{view}
@@ -852,6 +857,8 @@
 			onClose={() => (viewsOpen = false)}
 		/>
 	{/if}
+	<!-- On its own, so only the button and its menu fade over the screen that opens, not the list. -->
+	{#if listShown}<AddButton onPick={pickAdd} />{/if}
 </div>
 
 {#if importOpen}

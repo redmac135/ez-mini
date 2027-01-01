@@ -1,5 +1,7 @@
 <script lang="ts" generics="T extends string">
 	import type { Snippet } from 'svelte';
+	import { prefersReducedMotion } from 'svelte/motion';
+	import { fade } from 'svelte/transition';
 	import ActionButton from './ActionButton.svelte';
 
 	/**
@@ -21,6 +23,8 @@
 	} = $props();
 
 	let open = $state(false);
+	/** `--duration-normal`. What fades out takes no taps, so nothing waits for it. */
+	const quick = $derived({ duration: prefersReducedMotion.current ? 0 : 180 });
 	/** The option under the finger while pressing and sliding. */
 	let hot = $state<T | null>(null);
 	let pressing = false;
@@ -106,55 +110,65 @@
 	}}
 />
 
-{#if open}
-	<button
-		type="button"
-		class="add-scrim"
-		aria-label="Close add menu"
-		tabindex="-1"
-		onclick={() => (open = false)}
-	></button>
-	<div class="add-menu" role="menu" aria-label={label}>
-		{#each options as option (option.id)}
-			<button
-				type="button"
-				role="menuitem"
-				class="add-option"
-				class:hot={hot === option.id}
-				data-add={option.id}
-				onclick={() => pick(option.id)}
-			>
-				{@render icon?.(option.id)}{option.label}
-			</button>
-		{/each}
-	</div>
-{/if}
+<!-- Picking a choice usually takes this button off the screen. It fades then too, over what opens. -->
+<div class="add" out:fade|global={quick}>
+	{#if open}
+		<button
+			type="button"
+			class="add-scrim"
+			transition:fade={quick}
+			aria-label="Close add menu"
+			tabindex="-1"
+			onclick={() => (open = false)}
+		></button>
+		<div class="add-menu" role="menu" aria-label={label} transition:fade={quick}>
+			{#each options as option (option.id)}
+				<button
+					type="button"
+					role="menuitem"
+					class="add-option"
+					class:hot={hot === option.id}
+					data-add={option.id}
+					onclick={() => pick(option.id)}
+				>
+					{@render icon?.(option.id)}{option.label}
+				</button>
+			{/each}
+		</div>
+	{/if}
 
-<ActionButton
-	word={open ? 'Close' : label}
-	aria-haspopup="menu"
-	aria-expanded={open}
-	onpointerdown={down}
-	onpointermove={move}
-	onpointerup={up}
-	onpointercancel={cancel}
-	onclick={keyToggle}
-	oncontextmenu={(event) => event.preventDefault()}
->
-	{#snippet icon()}
-		<svg viewBox="0 0 24 24" aria-hidden="true">
-			<path
-				d={open ? 'M6 6l12 12M18 6L6 18' : 'M12 5v14M5 12h14'}
-				fill="none"
-				stroke="currentColor"
-				stroke-width="1.8"
-				stroke-linecap="round"
-			/>
-		</svg>
-	{/snippet}
-</ActionButton>
+	<ActionButton
+		word={open ? 'Close' : label}
+		aria-haspopup="menu"
+		aria-expanded={open}
+		onpointerdown={down}
+		onpointermove={move}
+		onpointerup={up}
+		onpointercancel={cancel}
+		onclick={keyToggle}
+		oncontextmenu={(event) => event.preventDefault()}
+	>
+		{#snippet icon()}
+			<svg viewBox="0 0 24 24" aria-hidden="true">
+				<path
+					d={open ? 'M6 6l12 12M18 6L6 18' : 'M12 5v14M5 12h14'}
+					fill="none"
+					stroke="currentColor"
+					stroke-width="1.8"
+					stroke-linecap="round"
+				/>
+			</svg>
+		{/snippet}
+	</ActionButton>
+</div>
 
 <style>
+	/* No size of its own, so it only layers and fades what is in it. */
+	.add {
+		position: fixed;
+		z-index: 22;
+	}
+
 	.add-scrim {
 		position: fixed;
 		inset: 0;
