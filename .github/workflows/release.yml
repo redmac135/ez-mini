@@ -12,6 +12,7 @@ name: Release
 #   approve                waits until all of those pass, then for approval in Review deployments, then
 #                          applies expand migrations
 #   deploy                 deploys the commit: the Worker, then the apps
+#   verify                 opens every live app in a browser, and writes something in it
 #   promote                waits for /v1/version, marks the commit "Release deployed" and merges the
 #                          pull request into prod
 #   tag                    tags the deployed commit v<version> and publishes the GitHub release, with
@@ -19,7 +20,7 @@ name: Release
 #   testflight             signs the iPhone app and sends it to TestFlight, once Apple's key is set
 #   migrate-contract       applies contract migrations after a second approval, if there are any
 #
-#   rollback               only if deploy or promote fails: redeploys what prod holds
+#   rollback               only if deploy, verify or promote fails: redeploys what prod holds
 #
 # A manual run, not pull_request_target: GitHub blocks pull_request_target in public
 # repositories, and a pull request opened with this workflow's token would not start another
@@ -334,9 +335,42 @@ jobs:
           pnpm --filter @ez/apps-api exec wrangler deploy --tag "v$VERSION" --message "Release v$VERSION ($HEAD_SHA)"
           pnpm exec turbo run deploy --filter='./apps/*' --filter='!@ez/apps-api'
 
+  verify:
+    name: Open every live app and write in it
+    needs: [cut, deploy]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: production-release
+      cancel-in-progress: false
+    # No secret: a visitor's browser, signed out.
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.cut.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@v5
+        with:
+          version: 10.33.2
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm test:live
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: playwright-traces-live
+          path: test-results/
+          if-no-files-found: ignore
+
   promote:
     name: Check it's live, then merge
-    needs: [cut, deploy]
+    needs: [cut, deploy, verify]
     runs-on: ubuntu-latest
     concurrency:
       group: production-release
@@ -552,8 +586,9 @@ jobs:
     if: >-
       always() && needs.approve.result == 'success' &&
       (needs.deploy.result == 'failure' || needs.deploy.result == 'cancelled' ||
+      needs.verify.result == 'failure' || needs.verify.result == 'cancelled' ||
       needs.promote.result == 'failure' || needs.promote.result == 'cancelled')
-    needs: [cut, approve, deploy, promote]
+    needs: [cut, approve, deploy, verify, promote]
     runs-on: ubuntu-latest
     concurrency:
       group: production-release
