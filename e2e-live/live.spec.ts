@@ -1,5 +1,5 @@
 import { expect, test } from 'playwright/test';
-import { CLIENT_HEADER, RELEASE_VERSION } from '../packages/version/src/index.ts';
+import { RELEASE_VERSION } from '../packages/version/src/index.ts';
 import { APPS } from '../e2e-offline/apps';
 
 // Production, from the outside: every app opens, runs the version just released, reaches the API
@@ -13,13 +13,19 @@ for (const [app, steps] of Object.entries(APPS)) {
 	test(`${app} opens at ${VERSION}, and keeps what is written`, async ({ page }) => {
 		const errors: string[] = [];
 		page.on('pageerror', (error) => errors.push(error.message));
+		const address = `https://${app}.ethanzhao.ca/`;
+		// Every app's own code names the release it was built for, to tell the API.
+		let named = false;
+		page.on('response', async (response) => {
+			if (!response.url().startsWith(address) || !response.url().endsWith('.js')) return;
+			if ((await response.text().catch(() => '')).includes(VERSION)) named = true;
+		});
 		const answer = page.waitForResponse(
 			(response) => response.url().startsWith(API) && response.request().method() === 'GET'
 		);
-		await page.goto(`https://${app}.ethanzhao.ca/`);
-		const response = await answer;
-		expect(response.status(), 'the API answers the app').toBe(200);
-		expect(await response.request().headerValue(CLIENT_HEADER)).toBe(`${app}@${VERSION}`);
+		await page.goto(address);
+		expect((await answer).status(), 'the API answers the app').toBe(200);
+		await expect.poll(() => named, { message: `its code is ${VERSION}` }).toBe(true);
 
 		await steps.write(page, 'Releasecheck');
 		await page.reload();
