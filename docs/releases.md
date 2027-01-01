@@ -6,6 +6,22 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 `pnpm release:check` fails when the newest section below does not match the code.
 
+## v0.2.27
+
+| Component          | Version                                                   |
+| ------------------ | --------------------------------------------------------- |
+| Apps               | 0.2.27                                                    |
+| API Worker         | 0.2.27                                                    |
+| Sync protocol      | 2 (oldest supported: 1)                                   |
+| Database migration | `20261228000000_blank_page_access`                        |
+| Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1, ez-distance 1 |
+
+- blank: on phones and tablets the top bar stays at the top while you type, scroll and read. It used to go away when a page with text opened, at every key and a moment after a tap. Computers keep hiding it while you type ([#211](https://github.com/redmac135/ez-mini/pull/211)).
+- blank and journey: links to other pages and inline code are as wide as plain text, so every line stays on the monospace grid in the source view. A new link in blank holds 8 characters of the page's id instead of 36, and links you already have keep working ([#212](https://github.com/redmac135/ez-mini/pull/212)).
+- All five apps have an outline icon of their own, in the browser tab, on the home screen and in blank's Windows app: a page for blank, a dotted trail for journey, a loop with a tick for repeat, three people for connect and three joined points for distance. blank and repeat now install under their lowercase names. An app already on a phone's home screen can keep its old icon and name until you remove it and add it again ([#213](https://github.com/redmac135/ez-mini/pull/213)).
+
+Deploy notes: no migration runs.
+
 ## v0.2.26
 
 | Component          | Version                                                   |

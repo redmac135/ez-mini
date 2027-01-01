@@ -16,6 +16,7 @@
 		rememberView,
 		rememberedView,
 		matchPages,
+		findLinkedPage,
 		pageIdFromLinkTarget,
 		pageLinkTarget,
 		rebaseText,
@@ -248,6 +249,8 @@
 	const TOP_REVEAL_HEIGHT = 112;
 	const CHROME_HIDE_DELAY = 1400;
 	const MOBILE_VIEWPORT_QUERY = '(max-width: 720px)';
+	/** A phone or tablet has no pointer to bring a hidden top bar back, so there it always shows. */
+	const TOUCH_SCREEN = browser && matchMedia('(hover: none) and (pointer: coarse)').matches;
 	const SIDEBAR_SWIPE_EDGE_PX = 28;
 	const SIDEBAR_SWIPE_MIN_X = 72;
 	const SIDEBAR_SWIPE_MAX_Y = 42;
@@ -653,7 +656,7 @@
 		if (textIsEmpty) {
 			chromeVisible = true;
 			clearHideChromeTimeout();
-		} else if (!drawerOpen && !countMenuOpen && !shareContext) {
+		} else if (!TOUCH_SCREEN && !drawerOpen && !countMenuOpen && !shareContext) {
 			chromeVisible = false;
 			clearHideChromeTimeout();
 		}
@@ -943,12 +946,13 @@
 
 	function pageLinkSuggestions(currentPageId: string, query: string): LinkSuggestion[] {
 		const candidates = visiblePages.filter((page) => page.id !== currentPageId && !page.draft);
+		const pageIds = visiblePages.map((page) => page.id);
 		return matchPages(candidates, query).map((page) => {
 			// A page shared with this account has its owner's name on the server, not here, so
 			// its link names the page by id alone.
 			const owned = page.access === 'owner' && !page.link;
 			return {
-				target: pageLinkTarget(owned ? ownUsernameSlug() : null, page.id),
+				target: pageLinkTarget(owned ? ownUsernameSlug() : null, page.id, pageIds),
 				title: page.title,
 				...(owned ? {} : { hint: 'Shared with you' })
 			};
@@ -956,14 +960,20 @@
 	}
 
 	function openPageLinkTarget(target: string) {
-		const pageId = pageIdFromLinkTarget(target);
+		const linkedId = pageIdFromLinkTarget(target);
+		const pageId =
+			linkedId &&
+			findLinkedPage(
+				linkedId,
+				visiblePages.map((page) => page.id)
+			);
 		if (pageId && workspace?.has(pageId)) {
 			if (editingPageId) cancelTitleEdit();
 			openPage(pageId);
 			return;
 		}
 		showStatusNotice(
-			pageId
+			linkedId
 				? "That page isn't on this device. It may not be shared with this account."
 				: "That link doesn't point to a page."
 		);
@@ -1406,7 +1416,14 @@
 
 	function scheduleChromeHide() {
 		clearHideChromeTimeout();
-		if (!hasDocumentContent || drawerOpen || countMenuOpen || settingsMenuOpen || shareContext) {
+		if (
+			TOUCH_SCREEN ||
+			!hasDocumentContent ||
+			drawerOpen ||
+			countMenuOpen ||
+			settingsMenuOpen ||
+			shareContext
+		) {
 			return;
 		}
 
@@ -1904,11 +1921,15 @@
 	/**
 	 * Where the part of the page that shows begins. A phone's keyboard covers the page, and the
 	 * browser then slides the page up to show the caret, which takes anything fixed to the top out
-	 * of sight. Zooming in slides it too, but then the top bar stays with the page.
+	 * of sight. It never slides further than the keyboard is high: past that, the page is only being
+	 * pulled beyond its end, and the top bar stays put by itself. Zooming in slides the page too, but
+	 * then the top bar stays with it.
 	 */
 	function visibleTop() {
 		const viewport = window.visualViewport;
-		return viewport && Math.abs(viewport.scale - 1) < 0.01 ? Math.max(0, viewport.offsetTop) : 0;
+		if (!viewport || Math.abs(viewport.scale - 1) > 0.01) return 0;
+		const covered = document.documentElement.clientHeight - viewport.height;
+		return Math.max(0, Math.min(viewport.offsetTop, covered));
 	}
 
 	function keepTopBarInSight() {
@@ -1949,12 +1970,6 @@
 	}
 
 	function handleTouchStart(event: TouchEvent) {
-		// A touch near the top shows the top bar again, as the pointer does on a computer.
-		const first = event.touches[0];
-		if (first && first.clientY - visibleTop() <= TOP_REVEAL_HEIGHT && !isOverToast(event)) {
-			revealChrome();
-		}
-
 		if (!isMobileViewport || drawerOpen || event.touches.length !== 1) {
 			sidebarSwipeStart = null;
 			sidebarSwipeTracking = false;
@@ -2420,10 +2435,8 @@
 
 <AppShell>
 	<div bind:this={topChrome} class="top-chrome" class:bar-shown={chromeVisible && !drawerOpen}>
-		{#if !drawerOpen}
-			<!-- On touch screens, a tap here shows the bar and leaves the caret where it is. -->
-			<div class="top-touch" role="presentation" on:mousedown|preventDefault></div>
-		{/if}
+		<!-- A press between the buttons leaves the caret, and a phone's keyboard, where they are. -->
+		<div class="bar-background" role="presentation" on:mousedown|preventDefault></div>
 		{#if chromeVisible || drawerOpen}
 			<button
 				bind:this={drawerToggleButton}
@@ -3224,7 +3237,7 @@
 		<SyncStatus
 			status={syncIndicator}
 			detail={appSyncStatus === 'error' || appSyncStatus === 'update_required' ? authMessage : ''}
-			compact={!chromeVisible}
+			compact={TOUCH_SCREEN || !chromeVisible}
 			onclick={() => requestImmediateSync({ showSuccessNotice: true })}
 		/>
 	</div>
@@ -3394,7 +3407,6 @@
 	.top-chrome {
 		position: fixed;
 		--chrome-action-size: 2rem;
-		--chrome-height: calc(max(var(--space-3), env(safe-area-inset-top)) + 2rem + var(--space-3));
 		--chrome-actions-width: calc(5 * var(--chrome-action-size) + 4 * var(--space-1));
 		top: 0;
 		right: 0;
@@ -3407,15 +3419,16 @@
 		pointer-events: auto;
 	}
 
-	/* On a narrow screen the page's text reaches the controls, so the top bar, while it shows,
-	   gets a solid background and a line under it; the text scrolls under it, not through it. */
-	.top-chrome::before {
-		content: '';
+	/* On a narrow screen, and on a touch screen, where the bar always shows, the page's text reaches
+	   the controls. So the bar, while it shows, gets a solid background and a line under it; the
+	   text scrolls under it, not through it. It reaches up past the screen, because the bar can lag
+	   a moment behind a page that slides under an open keyboard, and text would show above it. */
+	.bar-background {
 		position: absolute;
-		inset: 0 0 auto;
+		inset: -100vh 0 auto;
 		z-index: -1;
 		display: none;
-		height: var(--chrome-height);
+		height: calc(100vh + var(--chrome-height));
 		border-bottom: 1px solid var(--color-border);
 		background-color: var(--color-bg);
 		opacity: 0;
@@ -3424,27 +3437,13 @@
 			var(--theme-transition);
 	}
 
-	.top-chrome.bar-shown::before {
+	.bar-shown .bar-background {
 		opacity: 1;
-	}
-
-	@media (max-width: 720px) {
-		.top-chrome::before {
-			display: block;
-		}
-	}
-
-	.top-touch {
-		position: absolute;
-		inset: 0 0 auto;
-		z-index: -1;
-		display: none;
-		height: var(--chrome-height);
 		pointer-events: auto;
 	}
 
-	@media (hover: none) and (pointer: coarse) {
-		.top-touch {
+	@media (max-width: 720px), (hover: none) and (pointer: coarse) {
+		.bar-background {
 			display: block;
 		}
 	}
@@ -3457,7 +3456,8 @@
 	/* The caret stays clear of the top bar and has a row to spare below, or, on a phone, room for
 	   the bar iOS floats over the page above its keyboard. */
 	:global(html) {
-		scroll-padding-top: calc(max(var(--space-3), env(safe-area-inset-top)) + 2rem + var(--space-3));
+		--chrome-height: calc(max(var(--space-3), env(safe-area-inset-top)) + 2rem + var(--space-3));
+		scroll-padding-top: var(--chrome-height);
 		scroll-padding-bottom: var(--space-6);
 	}
 
@@ -3849,6 +3849,14 @@
 	.view-only {
 		color: var(--color-muted);
 		font-size: var(--font-size-xs);
+	}
+
+	/* The bar always shows here, so these lines above the text start below it. */
+	@media (hover: none) and (pointer: coarse) {
+		.local-read-status,
+		.view-only {
+			padding-top: var(--chrome-height);
+		}
 	}
 
 	.page-title {
