@@ -105,19 +105,17 @@ final class BlankTests: XCTestCase {
 
     func testSharesAnExportedPage() {
         write("# A page to send\n\nAs a PDF.")
-        continueAfterFailure = true
-        for way in ["0", "1", "2", "3", "4", "5"] {
-            app.terminate()
-            app.launchEnvironment["SHARE_WAY"] = way
-            app.launch()
-            tap("Export PDF")
-            tap("Save as PDF")
-            let sheet = app.otherElements["ActivityListView"]
-            _ = sheet.waitForExistence(timeout: 60)
-            Thread.sleep(forTimeInterval: 4)
-            picture("share-\(way)")
-            XCTFail("WAY \(way) \(sheet.exists ? "\(sheet.frame)" : "none")")
-        }
+        tap("Export PDF")
+        tap("Save as PDF")
+        let sheet = app.otherElements["ActivityListView"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 60), "the share sheet")
+        picture("share")
+        XCTAssertGreaterThan(sheet.frame.width, app.frame.width * 0.9, "the whole sheet")
+
+        // Put away, it leaves the page as it was.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: patience), "the sheet is away")
+        write(" Then on with it.")
     }
 
     func testOpensInTheDark() {
