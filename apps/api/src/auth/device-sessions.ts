@@ -77,19 +77,25 @@ export class DeviceSessions {
 	private async store(sessionId: string, record: StoredRecord) {
 		const storage = this.state.storage;
 		await storage.put(RECORD_PREFIX + sessionId, record);
-		await storage.put(IMPORTED_KEY, true);
-		const alarm = await storage.getAlarm();
-		if (alarm === null || record.storedUntil < alarm) await storage.setAlarm(record.storedUntil);
+		await this.wakeBy(record.storedUntil);
+	}
+
+	private async wakeBy(time: number) {
+		const alarm = await this.state.storage.getAlarm();
+		if (alarm === null || time < alarm) await this.state.storage.setAlarm(time);
 	}
 
 	/**
-	 * Copies the sessions KV still holds for this device, until one is found or written.
-	 * KV `list()` can lag, so a session saved to KV moments before may be missed.
+	 * Copies the sessions KV still holds for this device, once. A device without any is remembered
+	 * too, until the alarm: KV allows 1,000 `list()` calls a day on the free plan. Nothing has been
+	 * saved to KV since v0.2.0, so its list is complete. A failed list is tried again by the next
+	 * request. This can go once the last of those sessions has expired, in late March 2027.
 	 */
 	private async importKvSessions(deviceId: string) {
-		if (await this.state.storage.get(IMPORTED_KEY)) return;
+		const storage = this.state.storage;
+		if (await storage.get(IMPORTED_KEY)) return;
 		await this.state.blockConcurrencyWhile(async () => {
-			if (await this.state.storage.get(IMPORTED_KEY)) return;
+			if (await storage.get(IMPORTED_KEY)) return;
 			const prefix = legacySessionKey(deviceId, '');
 			const list = await this.env.SESSIONS.list({ prefix });
 			const now = Date.now();
@@ -99,6 +105,8 @@ export class DeviceSessions {
 				if (value && storedUntil > now)
 					await this.store(entry.name.slice(prefix.length), { value, storedUntil });
 			}
+			await storage.put(IMPORTED_KEY, true);
+			await this.wakeBy(now + SESSION_TTL_MS);
 		});
 	}
 }

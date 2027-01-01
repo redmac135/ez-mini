@@ -51,6 +51,14 @@ jobs:
         run: pnpm --filter @ez/apps-blank tauri build --debug --no-bundle -- --locked
       - run: cargo test --locked
         working-directory: apps/ez-blank/src-tauri
+      # As in blank-windows.yml: no test may count against the live API's daily limits.
+      - if: runner.os == 'Linux'
+        name: Block the live API
+        run: |
+          printf '127.0.0.1 %s\n::1 %s\n' "$LIVE_API" "$LIVE_API" | sudo tee -a /etc/hosts
+          ! curl --silent --max-time 10 "https://$LIVE_API/v1/version"
+        env:
+          LIVE_API: mini.api.ethanzhao.ca
       - if: runner.os == 'Linux'
         run: |
           cargo install tauri-driver --version 2.2.0 --locked

@@ -78,7 +78,7 @@ The first run downloads the pinned Tauri CLI and makes the icons from Blank's PN
 | Updating the first release: one Blank left, in the new folder, with its notes and shortcuts                                         | `e2e-native/install.upgrade.ts` | Windows                       |
 | Start-up times, and SQLite beside IndexedDB                                                                                         | `e2e-native/startup.bench.ts`   | Windows, in the run's summary |
 
-The Windows tests drive the app through WebView2's debugging port. CI first installs it from the installer people download. `blank-native.yml` runs all of this when a pull request touches Blank or a shared package, and also builds the Android and iOS simulator apps. Those two only have to build: nobody has used them on a phone yet.
+The Windows tests drive the app through WebView2's debugging port. CI first installs it from the installer people download. No test calls the live API: a start talks to a stand-in (`e2e-native/fake-api.ts`) or to an address where nothing answers, and CI blocks the live API's name so a start that forgets fails to reach it. `blank-native.yml` runs all of this when a pull request touches Blank or a shared package, and also builds the Android and iOS simulator apps. Those two only have to build: nobody has used them on a phone yet.
 
 ## Releases
 

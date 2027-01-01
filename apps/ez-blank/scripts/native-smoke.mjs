@@ -16,6 +16,8 @@ const driver = spawn('tauri-driver', [], {
 	env: {
 		...process.env,
 		BLANK_DATA_DIR: data,
+		// Nothing answers there: a test never calls the live API.
+		BLANK_API_URL: 'http://127.0.0.1:9/v1',
 		XDG_DATA_HOME: join(profile, 'data'),
 		XDG_CONFIG_HOME: join(profile, 'config'),
 		XDG_CACHE_HOME: join(profile, 'cache')
