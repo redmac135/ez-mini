@@ -14,6 +14,8 @@ const ci = await readWorkflow('ci.yml');
 const checksWorkflow = await readWorkflow('checks.yml');
 const release = await readWorkflow('release.yml');
 const windows = await readWorkflow('blank-windows.yml');
+const backup = await readWorkflow('backup.yml');
+const reportFailure = await readWorkflow('report-failure.yml');
 const HEAD_SHA = '${{ needs.cut.outputs.sha }}';
 
 function job(workflow, name) {
@@ -462,6 +464,52 @@ test('a pull request touching migrations rehearses them on a disposable database
 	assert.ok(rehearsal.steps.every((step) => !JSON.stringify(step).includes('secrets.')));
 	find(commands(rehearsal), 'node scripts/migrate.mjs plan');
 	find(commands(rehearsal), 'node --test scripts/migrate-runner.test.mjs');
+});
+
+test('every backup is tried with a restore before it is stored, the nightly one included', () => {
+	const exports = [releaseJob('approve'), releaseJob('migrate-contract'), job(backup, 'backup')];
+	for (const value of exports) {
+		const [dump, store] = assertCommandOrder(
+			value,
+			'node scripts/db-export.mjs',
+			'node scripts/r2-backup.mjs store'
+		);
+		assert.match(dump.line, / --verify /);
+		assert.ok(dump.step < store.step);
+	}
+});
+
+test('the nightly backup runs unattended, with its own secrets, and deletes only after storing', () => {
+	assert.deepEqual(Object.keys(backup.on).sort(), ['schedule', 'workflow_dispatch']);
+	assert.equal(backup.on.schedule.length, 1);
+	assert.deepEqual(backup.permissions, { contents: 'read' });
+	const nightly = job(backup, 'backup');
+	assert.equal(nightly.environment, 'nightly-backup');
+	assertCommandOrder(
+		nightly,
+		'node scripts/db-export.mjs',
+		'node scripts/r2-backup.mjs store --dir "$RUNNER_TEMP/backup" --phase nightly',
+		'node scripts/r2-backup.mjs photos',
+		'node scripts/r2-backup.mjs prune'
+	);
+	assert.ok(nightly.steps.every((step) => !step.if && !step['continue-on-error']));
+	// Production's own database secret can write; this job must not hold it.
+	assert.doesNotMatch(JSON.stringify(backup), /SUPABASE_DB_URL|CLOUDFLARE_API_TOKEN/);
+	for (const checkout of checkouts(nightly)) {
+		assert.equal(checkout.with['persist-credentials'], false);
+	}
+});
+
+test('a failed night is reported, by a job that runs no code from the repository', () => {
+	const report = job(backup, 'report');
+	assert.deepEqual(needs(report), ['backup']);
+	assert.equal(report.if, 'always()');
+	assert.equal(report.uses, './.github/workflows/report-failure.yml');
+	assert.equal(report.with.failed, "${{ needs.backup.result != 'success' }}");
+	const issue = job(reportFailure, 'issue');
+	assert.deepEqual(issue.permissions, { issues: 'write' });
+	assert.equal(checkouts(issue).length, 0);
+	assert.doesNotMatch(JSON.stringify(reportFailure), /secrets\./);
 });
 
 /**

@@ -39,4 +39,4 @@ export const SOURCE_URL = 'https://github.com/redmac135/ez-mini';
 /** Where people can ask about their data or ask for their account to be deleted. */
 export const CONTACT_EMAIL = 'ethan.yzhao@outlook.com';
 
-export const PRIVACY_EFFECTIVE_DATE = 'December 21, 2026';
+export const PRIVACY_EFFECTIVE_DATE = 'January 1, 2027';

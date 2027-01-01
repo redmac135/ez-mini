@@ -1,16 +1,16 @@
 #!/usr/bin/env node
-// Stores the encrypted migration export in the private R2 bucket under a size budget,
-// and prepares (never applies) the bucket's completed-backup expiry rule.
+// Stores the encrypted backups in the private R2 bucket under a size budget, copies the photos
+// there, and deletes the backups that newer ones have replaced.
 //
-//   node scripts/r2-backup.mjs store --dir <folder> --phase expand|contract --prefix <key prefix>
-//   node scripts/r2-backup.mjs inspect [--days 90]
-//   node scripts/r2-backup.mjs lifecycle --current <current.json|none> --out <new.json> [--days 90]
+//   node scripts/r2-backup.mjs store --dir <folder> --phase expand|contract|nightly --prefix <key prefix>
+//   node scripts/r2-backup.mjs photos
+//   node scripts/r2-backup.mjs prune [--days 90]
 //
-// Reads R2_BUCKET and CLOUDFLARE_ACCOUNT_ID from the environment; the AWS CLI reads the
-// R2 token from AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY. Prints counts and file
+// Reads R2_BUCKET, CLOUDFLARE_ACCOUNT_ID and, for photos, PHOTOS_BUCKET from the environment; the
+// AWS CLI reads the R2 token from AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY. Prints counts and file
 // names only because CI logs are public.
 import { execFile } from 'node:child_process';
-import { appendFile, readFile, stat, writeFile } from 'node:fs/promises';
+import { appendFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -19,10 +19,18 @@ const run = promisify(execFile);
 
 /** Best-effort ceiling for the whole backup bucket, in bytes (decimal, not GiB). */
 export const BUDGET_BYTES = 5_000_000_000;
+/** Photos stop short of it, so they can never keep a release from backing up the database. */
+export const PHOTOS_BUDGET_BYTES = 4_000_000_000;
 export const BACKUP_PREFIX = 'migration-backups/';
-export const EXPIRY_RULE_ID = 'expire-migration-backups';
 export const DEFAULT_RETENTION_DAYS = 90;
-const PHASES = new Set(['expand', 'contract']);
+/** What each kind of backup's keys start with. */
+export const PREFIXES = {
+	expand: BACKUP_PREFIX,
+	contract: BACKUP_PREFIX,
+	nightly: 'nightly-backups/'
+};
+/** The photos are copied into a folder per month: `photo-backups/2027-01/u/<user>/<photo>`. */
+export const PHOTOS_PREFIX = 'photo-backups/';
 const MAX_LIST_PAGES = 100_000;
 
 function assertDays(days) {
@@ -52,7 +60,12 @@ async function aws(args, { bin = 'aws', env = process.env } = {}) {
  * Lists every object under `prefix`, following continuation tokens until the listing
  * reports it is complete. A truncated page with no token is an error, never a short total.
  */
-export async function listObjects({ prefix = '', env = process.env, bin } = {}) {
+export async function listObjects({
+	prefix = '',
+	env = process.env,
+	bin,
+	bucket = env.R2_BUCKET
+} = {}) {
 	const endpoint = endpointUrl(env);
 	const objects = [];
 	let token;
@@ -61,7 +74,7 @@ export async function listObjects({ prefix = '', env = process.env, bin } = {}) 
 			's3api',
 			'list-objects-v2',
 			'--bucket',
-			env.R2_BUCKET,
+			bucket,
 			'--endpoint-url',
 			endpoint,
 			'--no-paginate',
@@ -94,7 +107,7 @@ export function checkBudget({ existingBytes, newBytes, limit = BUDGET_BYTES }) {
 	const total = existingBytes + newBytes;
 	if (total > limit) {
 		throw new BudgetError(
-			`backup bucket would hold ${total} bytes (${existingBytes} stored + ${newBytes} new), above the ${limit}-byte budget; migration paused`
+			`backup bucket would hold ${total} bytes (${existingBytes} stored + ${newBytes} new), above the ${limit}-byte budget; stopped before storing it`
 		);
 	}
 	return total;
@@ -116,9 +129,11 @@ async function sizes(dir, phase) {
  * stored size. Any failure throws, so the caller never reaches the migration.
  */
 export async function store({ dir, phase, prefix, env = process.env, bin, log = console.log }) {
-	if (!PHASES.has(phase)) throw new Error('--phase must be expand or contract');
-	if (!prefix?.startsWith(BACKUP_PREFIX))
-		throw new Error(`--prefix must start with ${BACKUP_PREFIX}`);
+	if (!Object.hasOwn(PREFIXES, phase)) {
+		throw new Error(`--phase must be one of ${Object.keys(PREFIXES).join(', ')}`);
+	}
+	if (!prefix?.startsWith(PREFIXES[phase]))
+		throw new Error(`--prefix must start with ${PREFIXES[phase]}`);
 	const endpoint = endpointUrl(env);
 	const files = await sizes(dir, phase);
 	const newBytes = files.reduce((sum, file) => sum + file.size, 0);
@@ -127,10 +142,10 @@ export async function store({ dir, phase, prefix, env = process.env, bin, log = 
 		existing = await listObjects({ env, bin });
 	} catch (error) {
 		throw new BudgetError(
-			`backup budget could not be measured, migration paused: ${error.message}`
+			`backup budget could not be measured, stopped before storing it: ${error.message}`
 		);
 	}
-	const existingBytes = existing.reduce((sum, item) => sum + item.size, 0);
+	const existingBytes = sizeOf(existing);
 	const total = checkBudget({ existingBytes, newBytes });
 	log(
 		`Backup bucket: ${existing.length} objects, ${existingBytes} bytes; adding ${newBytes}; total ${total} of ${BUDGET_BYTES}`
@@ -173,67 +188,95 @@ export async function store({ dir, phase, prefix, env = process.env, bin, log = 
 	}
 }
 
-/** Completed objects under the backup prefix older than `days`: what an expiry rule would remove at once. */
-export async function inspect({
-	days = DEFAULT_RETENTION_DAYS,
+const sizeOf = (objects) => objects.reduce((sum, item) => sum + item.size, 0);
+const month = (date) => date.toISOString().slice(0, 7);
+
+/**
+ * Copies every photo in use into this month's folder in the backup bucket. Later nights of the
+ * month add only what is new, and nothing is ever removed from it, so a photo lost from the live
+ * bucket by mistake is still in the copy. Photos in the bin are left out.
+ */
+export async function copyPhotos({
 	now = new Date(),
 	env = process.env,
-	bin
+	bin,
+	log = console.log
 } = {}) {
-	assertDays(days);
-	const objects = await listObjects({ prefix: BACKUP_PREFIX, env, bin });
-	const cutoff = now.getTime() - days * 86_400_000;
-	const eligible = objects.filter((item) => new Date(item.lastModified).getTime() <= cutoff);
-	const sum = (list) => list.reduce((total, item) => total + item.size, 0);
-	return {
-		days,
-		objects: objects.length,
-		bytes: sum(objects),
-		eligibleObjects: eligible.length,
-		eligibleBytes: sum(eligible),
-		eligibleKeys: eligible.map((item) => item.key)
-	};
+	if (!env.PHOTOS_BUCKET) throw new Error('PHOTOS_BUCKET is required');
+	const endpoint = endpointUrl(env);
+	const folder = `${PHOTOS_PREFIX}${month(now)}/`;
+	const live = await listObjects({ prefix: 'u/', env, bin, bucket: env.PHOTOS_BUCKET });
+	const stored = await listObjects({ env, bin });
+	const copied = new Set(
+		stored
+			.filter((item) => item.key.startsWith(folder))
+			.map((item) => `${item.key.slice(folder.length)} ${item.size}`)
+	);
+	const missing = live.filter((item) => !copied.has(`${item.key} ${item.size}`));
+	checkBudget({
+		existingBytes: sizeOf(stored),
+		newBytes: sizeOf(missing),
+		limit: PHOTOS_BUDGET_BYTES
+	});
+	if (missing.length) {
+		await aws(
+			[
+				...['s3', 'sync', `s3://${env.PHOTOS_BUCKET}/u/`, `s3://${env.R2_BUCKET}/${folder}u/`],
+				...['--size-only', '--endpoint-url', endpoint, '--only-show-errors']
+			],
+			{ bin, env }
+		);
+		const after = await listObjects({ prefix: folder, env, bin });
+		const held = new Set(after.map((item) => `${item.key.slice(folder.length)} ${item.size}`));
+		const lost = missing.filter((item) => !held.has(`${item.key} ${item.size}`)).length;
+		if (lost) throw new Error(`${lost} of ${missing.length} new photos were not copied`);
+	}
+	log(`Photos: ${live.length} in use, ${missing.length} new copied to ${folder}`);
 }
 
 /**
- * Returns a lifecycle configuration holding every existing rule except an earlier copy of
- * the backup expiry, plus that expiry scoped to the backup prefix. PutBucketLifecycle
- * replaces the whole configuration, so dropping an unrelated rule here would delete it.
+ * The stored objects that newer backups have replaced: database backups older than `days`, as long
+ * as 14 newer nights stay, and the photo folders from before last month. Nothing else in the bucket
+ * is ever named here.
  */
-export function buildLifecycle(current, days = DEFAULT_RETENTION_DAYS) {
+export function outdated(objects, { days = DEFAULT_RETENTION_DAYS, now = new Date() } = {}) {
 	assertDays(days);
-	const rules = current?.Rules;
-	if (!Array.isArray(rules)) {
-		throw new Error(
-			'current lifecycle configuration must have a Rules list; use { "Rules": [] } for none'
+	const match = (pattern) => (item) => pattern.exec(item.key)?.[1];
+	const night = match(/^nightly-backups\/(\d{4}-\d{2}-\d{2})\//);
+	const photoMonth = match(/^photo-backups\/(\d{4}-\d{2})\//);
+	const dates = (of) => [...new Set(objects.map(of).filter(Boolean))].sort();
+	const limit = new Date(now.getTime() - days * 86_400_000).toISOString().slice(0, 10);
+	// The 14th newest night. Without one, no database backup goes, however old it is.
+	const keepFrom = dates(night).at(-14) ?? '';
+	const lastMonth = month(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1)));
+	const newestPhotos = dates(photoMonth).at(-1);
+	return objects.filter((item) => {
+		const folder = photoMonth(item);
+		if (folder) return folder < lastMonth && folder !== newestPhotos;
+		const stored = item.key.startsWith(BACKUP_PREFIX) ? item.lastModified?.slice(0, 10) : '';
+		const date = night(item) || stored;
+		return Boolean(date) && date < limit && date < keepFrom;
+	});
+}
+
+/** Deletes what `outdated` names. Run it only after tonight's backup is stored. */
+export async function prune({ days, now, env = process.env, bin, log = console.log } = {}) {
+	const endpoint = endpointUrl(env);
+	const old = outdated(await listObjects({ env, bin }), { days, now });
+	for (const { key } of old) {
+		await aws(
+			[
+				's3',
+				'rm',
+				`s3://${env.R2_BUCKET}/${key}`,
+				'--endpoint-url',
+				endpoint,
+				'--only-show-errors'
+			],
+			{ bin, env }
 		);
 	}
-	// An unrelated rule that reuses the expiry's ID must survive, so refuse instead of replacing it.
-	const owned = (rule) => rule?.Filter?.Prefix === BACKUP_PREFIX && rule.Expiration !== undefined;
-	const clash = rules.find((rule) => rule?.ID === EXPIRY_RULE_ID && !owned(rule));
-	if (clash)
-		throw new Error(
-			`an existing rule named ${EXPIRY_RULE_ID} is not the backup expiry; rename or remove it first`
-		);
-	// Update the existing backup expiry in place so any other action it carries (such as an
-	// incomplete-upload abort) survives; add a fresh rule only when none exists.
-	const expiry = { Status: 'Enabled', Expiration: { Days: days } };
-	const existing = rules.find((rule) => rule?.ID === EXPIRY_RULE_ID);
-	if (!existing) {
-		return {
-			Rules: [...rules, { ID: EXPIRY_RULE_ID, Filter: { Prefix: BACKUP_PREFIX }, ...expiry }]
-		};
-	}
-	// Enabling the rule would also switch on any other action it holds while disabled.
-	const hasOtherActions = Object.keys(existing).some(
-		(key) => !['ID', 'Status', 'Filter', 'Expiration'].includes(key)
-	);
-	if (hasOtherActions && existing.Status !== 'Enabled') {
-		throw new Error(
-			`the existing ${EXPIRY_RULE_ID} rule is disabled and holds other actions; enabling it would activate them`
-		);
-	}
-	return { Rules: rules.map((rule) => (rule === existing ? { ...rule, ...expiry } : rule)) };
+	log(`Old backups deleted: ${old.length} objects, ${sizeOf(old)} bytes`);
 }
 
 function parseArgs(argv) {
@@ -271,22 +314,15 @@ async function main(argv) {
 				}
 			});
 		} catch (error) {
-			await summarize(`Backup (${phase}) stopped before migrating: ${error.message}`);
+			await summarize(`Backup (${phase}) failed: ${error.message}`);
 			throw error;
 		}
-	} else if (command === 'inspect') {
-		const { eligibleKeys, ...summary } = await inspect({ days });
-		console.log(JSON.stringify(summary));
-		for (const key of eligibleKeys) console.log(`eligible ${key}`);
-	} else if (command === 'lifecycle') {
-		const current =
-			options.current === 'none'
-				? { Rules: [] }
-				: JSON.parse(await readFile(options.current, 'utf8'));
-		await writeFile(options.out, `${JSON.stringify(buildLifecycle(current, days), null, 2)}\n`);
-		console.log(`Wrote ${options.out}; nothing was applied`);
+	} else if (command === 'photos') {
+		await copyPhotos();
+	} else if (command === 'prune') {
+		await prune({ days });
 	} else {
-		throw new Error('usage: r2-backup.mjs store|inspect|lifecycle');
+		throw new Error('usage: r2-backup.mjs store|photos|prune');
 	}
 }
 

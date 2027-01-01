@@ -248,7 +248,7 @@ jobs:
           version: 10.33.2
       - if: env.EXPAND != '0'
         run: pnpm install --frozen-lockfile
-      - name: Export the database, encrypted
+      - name: Back up the database, try a restore, and encrypt it
         if: env.EXPAND != '0'
         env:
           DATABASE_URL: ${{ secrets.SUPABASE_DB_URL }}
@@ -260,7 +260,7 @@ jobs:
             printf '%s\n' "$DATABASE_CA_CERT" > "$RUNNER_TEMP/database-ca.pem"
             export PGSSLROOTCERT="$RUNNER_TEMP/database-ca.pem"
           fi
-          node scripts/db-export.mjs --out "$RUNNER_TEMP/backup/$PHASE.cms" --manifest "$RUNNER_TEMP/backup/$PHASE.manifest.json"
+          node scripts/db-export.mjs --verify --out "$RUNNER_TEMP/backup/$PHASE.cms" --manifest "$RUNNER_TEMP/backup/$PHASE.manifest.json"
       - name: Check the backup budget and store the encrypted export in the private R2 bucket
         if: env.EXPAND != '0'
         env:
@@ -454,7 +454,7 @@ jobs:
         with:
           node-version: 22
       - run: pnpm install --frozen-lockfile
-      - name: Export the database, encrypted
+      - name: Back up the database, try a restore, and encrypt it
         env:
           DATABASE_URL: ${{ secrets.SUPABASE_DB_URL }}
           BACKUP_PUBLIC_CERT: ${{ vars.BACKUP_PUBLIC_CERT }}
@@ -465,7 +465,7 @@ jobs:
             printf '%s\n' "$DATABASE_CA_CERT" > "$RUNNER_TEMP/database-ca.pem"
             export PGSSLROOTCERT="$RUNNER_TEMP/database-ca.pem"
           fi
-          node scripts/db-export.mjs --out "$RUNNER_TEMP/backup/$PHASE.cms" --manifest "$RUNNER_TEMP/backup/$PHASE.manifest.json"
+          node scripts/db-export.mjs --verify --out "$RUNNER_TEMP/backup/$PHASE.cms" --manifest "$RUNNER_TEMP/backup/$PHASE.manifest.json"
       - name: Check the backup budget and store the encrypted export in the private R2 bucket
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
