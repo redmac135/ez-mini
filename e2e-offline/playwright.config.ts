@@ -17,9 +17,16 @@ export default defineConfig({
 	expect: { timeout: 15_000 },
 	reporter: process.env.CI ? [['github'], ['list']] : 'list',
 	outputDir: '../test-results/offline',
-	use: {
-		...devices['Desktop Chrome'],
-		...(chromiumPath ? { launchOptions: { executablePath: chromiumPath } } : {}),
-		trace: 'retain-on-failure'
-	}
+	use: { trace: 'retain-on-failure' },
+	projects: [
+		{
+			name: 'chromium',
+			use: {
+				...devices['Desktop Chrome'],
+				...(chromiumPath ? { launchOptions: { executablePath: chromiumPath } } : {})
+			}
+		},
+		// Safari's engine. One at a time, because its API has to be at the address in the builds.
+		{ name: 'webkit', workers: 1, use: { ...devices['Desktop Safari'] } }
+	]
 });

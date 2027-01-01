@@ -55,6 +55,11 @@ async function hypothesis(
 const commit = (input: CDPSession, value: string) =>
 	input.send('Input.insertText', { text: value });
 
+test.skip(
+	({ browserName }) => browserName !== 'chromium',
+	'Only Chromium lets a test type as a device does'
+);
+
 test('a revised dictation phrase appears once, is formatted, and persists', async ({ page }) => {
 	const input = await openEditor(page);
 

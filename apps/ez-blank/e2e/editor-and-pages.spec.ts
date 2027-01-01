@@ -277,7 +277,8 @@ test('Export keeps the PDF dialog open while saving and lets a failed font load 
 	const downloadPromise = page.waitForEvent('download');
 	await save.click();
 	const download = await downloadPromise;
-	expect(download.suggestedFilename()).toBe('Retry export.pdf');
+	// WebKit in tests writes the space as an underscore.
+	expect(download.suggestedFilename()).toMatch(/^Retry[ _]export\.pdf$/);
 	await expect(dialog).toHaveCount(0);
 });
 

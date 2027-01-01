@@ -142,7 +142,7 @@ test('server change timestamps make backdated offline uploads visible to other d
 	);
 });
 
-test('same ID edits resolve to the most recently updated version', async () => {
+test('two edits of one entry are both kept: the newer one in place, the older one as a copy', async () => {
 	const local = entry('shared-entry', 'new local edit', 3, timestamp(1));
 	await JourneyStorage.saveEntries([local]);
 	const api = new FakeApi([
@@ -159,7 +159,46 @@ test('same ID edits resolve to the most recently updated version', async () => {
 	const result = await syncJourneyEntries(api, 'user-a');
 	assert.equal(result.conflicts, 1);
 	assert.equal(api.remote[0].text, 'new local edit');
-	assert.equal((await JourneyStorage.loadEntries('user-a'))[0].text, 'new local edit');
+	const entries = await JourneyStorage.loadEntries('user-a');
+	assert.equal(entries.find(({ id }) => id === 'shared-entry')?.text, 'new local edit');
+	const copy = entries.find(({ id }) => id !== 'shared-entry');
+	assert.match(copy?.text ?? '', /^\*Copy: .*\*\n\nolder remote edit$/);
+	assert.equal(copy?.createdAt, timestamp(1));
+	assert.equal(api.remote.length, 2);
+
+	// The other device gets both, and nobody makes another copy.
+	const again = await syncJourneyEntries(api, 'user-a');
+	assert.equal(again.pushed, 0);
+	assert.equal((await JourneyStorage.loadEntries('user-a')).length, 2);
+});
+
+test('typing on while a sync sends the entry makes no copy of what was sent', async () => {
+	const store = new Map<string, string>();
+	globalThis.localStorage = {
+		getItem: (key: string) => store.get(key) ?? null,
+		setItem: (key: string, value: string) => void store.set(key, value)
+	} as Storage;
+	const api = new FakeApi();
+	await JourneyStorage.saveEntries([entry('typing', 'Dear', 1)]);
+	const upsert = api.upsertEntry.bind(api);
+	api.upsertEntry = async (sent) => {
+		const reply = await upsert(sent);
+		if (sent.text === 'Dear') {
+			await JourneyStorage.saveEntries([
+				{ ...entry('typing', 'Dear diary', 1), updatedAt: timestamp(2) }
+			]);
+		}
+		return reply;
+	};
+	await syncJourneyEntries(api, 'user-a');
+	await syncJourneyEntries(api, 'user-a');
+	const entries = await JourneyStorage.loadEntries('user-a');
+	assert.deepEqual(
+		entries.map(({ text }) => text),
+		['Dear diary']
+	);
+	assert.equal(api.remote[0].text, 'Dear diary');
+	Reflect.deleteProperty(globalThis, 'localStorage');
 });
 
 test('sync preserves an edit made while the remote pull is pending', async () => {

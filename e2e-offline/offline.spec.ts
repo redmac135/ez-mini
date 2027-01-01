@@ -1,5 +1,6 @@
 import { expect, test as base, type BrowserContext, type Page } from 'playwright/test';
 import { apis, type Api } from './api';
+import { ApiServer } from './api-server';
 import { APPS } from './apps';
 import { Site, type Version } from './site';
 
@@ -19,8 +20,10 @@ interface World {
 
 const test = base.extend<{ app: string; world: World }>({
 	app: ['', { option: true }],
-	world: async ({ context, app }, use) => {
+	world: async ({ context, app, browserName }, use) => {
 		const api = apis[app]!();
+		const server = browserName === 'webkit' ? new ApiServer() : null;
+		await server?.start();
 		const outside: string[] = [];
 		const sites: Site[] = [];
 		let away = false;
@@ -32,10 +35,11 @@ const test = base.extend<{ app: string; world: World }>({
 				return route.abort();
 			}
 		);
-		await api.attach(context);
-		await context.route('http://localhost:1350/**', (route) =>
-			away ? route.abort('internetdisconnected') : route.fallback()
-		);
+		await api.attach(server?.standIn(context) ?? context);
+		await context.route('http://localhost:1350/**', (route) => {
+			if (away) return route.abort('internetdisconnected');
+			return server ? route.continue() : route.fallback();
+		});
 		await use({
 			api,
 			async host(name, version) {
@@ -49,10 +53,12 @@ const test = base.extend<{ app: string; world: World }>({
 			async offline(next) {
 				away = next;
 				for (const site of sites) await (next ? site.stop() : site.start());
+				if (server) await (next ? server.stop() : server.start());
 				await context.setOffline(next);
 			}
 		});
 		for (const site of sites) await site.stop();
+		await server?.stop();
 		if (ownFilesOnly) expect(outside, 'an app asks no other server for anything').toEqual([]);
 	}
 });

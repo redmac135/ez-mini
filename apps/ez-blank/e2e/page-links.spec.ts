@@ -116,8 +116,10 @@ test('a public view URL opens read-only and sends no key', async ({ page }) => {
 });
 
 test('an unlisted edit URL sends its key only in a header, edits as a fruit author and can be passed on', async ({
-	page
+	page,
+	browserName
 }) => {
+	test.skip(browserName !== 'chromium', 'A test can only allow the clipboard in Chromium');
 	const visitor = await mockLinkVisitor(page, null);
 	await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
 	await page.goto(`/share#${unlistedKey}`);

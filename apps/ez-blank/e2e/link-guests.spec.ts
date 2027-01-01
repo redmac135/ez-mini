@@ -119,8 +119,13 @@ test('a photo that reaches the server later than its line appears without a relo
 });
 
 test('a photo left on the friend’s phone by an earlier version goes up when they open the link again', async ({
-	browser
+	browser,
+	browserName
 }) => {
+	test.skip(
+		browserName !== 'chromium',
+		'WebKit in tests is private, where earlier versions kept no photo'
+	);
 	const server = new FakeServer();
 	server.addPage(accountA, PAGE_ID, `Recipes\n${PHOTO_LINE}\n`);
 	server.publish(PAGE_ID, 'ann/recipes', 'edit');
