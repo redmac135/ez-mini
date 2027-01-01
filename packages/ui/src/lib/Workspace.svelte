@@ -21,7 +21,10 @@
 		min-height: 100vh;
 		box-sizing: border-box;
 		margin: 0 auto;
-		padding: calc(var(--space-8) + env(safe-area-inset-top)) var(--space-5) var(--space-6);
+		/* Clear of the clock, and of the camera when a phone lies on its side. */
+		padding: calc(var(--space-8) + env(safe-area-inset-top))
+			max(var(--space-5), env(safe-area-inset-right)) var(--space-6)
+			max(var(--space-5), env(safe-area-inset-left));
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-5);
@@ -30,8 +33,7 @@
 
 	@media (max-width: 560px) {
 		.workspace {
-			padding: calc(var(--space-8) + var(--space-2) + env(safe-area-inset-top)) var(--space-5)
-				var(--space-6);
+			padding-top: calc(var(--space-8) + var(--space-2) + env(safe-area-inset-top));
 			gap: var(--space-4);
 		}
 	}
@@ -41,7 +43,7 @@
 	}
 
 	.workspace.noTop {
-		padding-top: 0;
+		padding-top: env(safe-area-inset-top);
 	}
 
 	.workspace.fullHeight {

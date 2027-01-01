@@ -14,7 +14,8 @@ export default defineConfig({
 	globalSetup: './simulator.ts',
 	// One simulated iPhone, so the tests take turns.
 	workers: 1,
-	timeout: 5 * 60_000,
+	// The first start on a new simulated iPhone takes minutes by itself.
+	timeout: 10 * 60_000,
 	// A simulator on a busy machine can be slow to answer; a second failure is the app's.
 	retries: process.env.CI ? 1 : 0,
 	forbidOnly: Boolean(process.env.CI),

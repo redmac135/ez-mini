@@ -55,7 +55,10 @@ pub fn open(app: &App) -> tauri::Result<()> {
     let window = ios::place(window).background_color(background(theme));
     let _window = window.build()?;
     #[cfg(target_os = "ios")]
-    ios::settle(&_window)?;
+    {
+        ios::settle(&_window)?;
+        ios::dress(&_window, theme)?;
+    }
     Ok(())
 }
 
@@ -67,7 +70,7 @@ pub fn close(window: WebviewWindow) {
     }
 }
 
-/// The page changed its theme: the title bar follows, and the next start opens in it.
+/// The page changed its theme: the title bar or the phone's own parts follow, and the next start opens in it.
 #[tauri::command]
 pub fn set_theme(window: WebviewWindow, theme: Theme) {
     write(window.app_handle(), "theme", &theme);
@@ -76,4 +79,6 @@ pub fn set_theme(window: WebviewWindow, theme: Theme) {
         let _ = window.set_theme(Some(theme));
         let _ = window.set_background_color(Some(background(theme)));
     }
+    #[cfg(target_os = "ios")]
+    let _ = ios::dress(&window, theme);
 }

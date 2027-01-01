@@ -36,7 +36,7 @@ keyring = { version = "3", features = ["apple-native"] }
 objc2 = "0.6"
 objc2-authentication-services = { version = "0.3", default-features = false, features = ["ASWebAuthenticationSession", "ASWebAuthenticationSessionCallback", "block2", "std"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSDictionary", "NSError", "NSString", "NSURL", "std"] }
-objc2-ui-kit = { version = "0.3", default-features = false, features = ["UIActivity", "UIActivityViewController", "UIApplication", "UIPopoverPresentationController", "UIPresentationController", "UIResponder", "UIScrollView", "UIView", "UIViewController", "UIWindow", "block2", "std"] }
+objc2-ui-kit = { version = "0.3", default-features = false, features = ["UIActivity", "UIActivityViewController", "UIApplication", "UIColor", "UIInterface", "UIPopoverPresentationController", "UIPresentationController", "UIResponder", "UIScrollView", "UIView", "UIViewController", "UIWindow", "block2", "objc2-core-foundation", "std"] }
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }

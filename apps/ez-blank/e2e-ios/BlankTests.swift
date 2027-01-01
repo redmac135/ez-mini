@@ -18,12 +18,13 @@ final class BlankTests: XCTestCase {
     }
 
     override func tearDown() {
-        guard let run = testRun, !run.hasSucceeded else { return }
+        guard let run = testRun, run.totalFailureCount > 0 else { return }
         picture("failed")
         add(XCTAttachment(string: app.debugDescription))
     }
 
     func testKeepsWhatWasTypedLast() {
+        XCTAssertTrue(button("Open pages").waitForExistence(timeout: patience))
         picture("empty")
         write("Written on a phone, with no connection.")
         XCTAssertFalse(app.toolbars.firstMatch.exists, "a bar above the keyboard")
@@ -114,6 +115,8 @@ final class BlankTests: XCTestCase {
         write("# Dark\n\nThe theme holds from the first paint.")
         openSettings()
         button("Dark mode").tap()
+        write(" It reaches the clock and the keyboard.")
+        picture("dark-writing")
         button("Open pages").tap()
         XCTAssertTrue(button("New page").waitForExistence(timeout: patience))
         picture("pages")
@@ -130,12 +133,18 @@ final class BlankTests: XCTestCase {
     }
 
     private func write(_ text: String) {
-        if !app.keyboards.firstMatch.exists { editor.tap() }
+        // At the end of the last line, so the caret goes after what is there.
+        if !app.keyboards.firstMatch.exists {
+            editor.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.95)).tap()
+        }
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: patience), "a keyboard")
         // A new iPhone first explains its keyboard.
         let tip = app.buttons["Continue"]
         if tip.exists { tip.tap() }
         app.typeText(text)
+        // The keys can be ahead of the page.
+        let last = text.components(separatedBy: "\n").last ?? text
+        wait("the editor to hold \(last)") { ($0 ?? "").contains(last) }
     }
 
     private func openSettings() {
@@ -149,16 +158,22 @@ final class BlankTests: XCTestCase {
     }
 
     private func expectText(_ text: String) {
-        let shown = NSPredicate { [editor] _, _ in
-            editor.exists && (editor.value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) == text
+        wait("the editor to hold only \(text)") {
+            $0?.trimmingCharacters(in: .whitespacesAndNewlines) == text
         }
-        let wait = XCTNSPredicateExpectation(predicate: shown, object: nil)
+    }
+
+    private func wait(_ what: String, until holds: @escaping (String?) -> Bool) {
+        let done = NSPredicate { [editor] _, _ in editor.exists && holds(editor.value as? String) }
+        let waiting = XCTNSPredicateExpectation(predicate: done, object: nil)
         XCTAssertEqual(
-            XCTWaiter.wait(for: [wait], timeout: patience), .completed,
-            "expected \(text), and the editor holds \(String(describing: editor.value))")
+            XCTWaiter.wait(for: [waiting], timeout: 60), .completed,
+            "waited for \(what), and it holds \(String(describing: editor.value))")
     }
 
     private func picture(_ name: String) {
+        // Whatever was moving has come to rest.
+        Thread.sleep(forTimeInterval: 2)
         let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         attachment.name = name
         attachment.lifetime = .keepAlways

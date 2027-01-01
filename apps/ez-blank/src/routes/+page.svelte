@@ -3292,7 +3292,7 @@
 		position: fixed;
 		z-index: 29;
 		inset-inline: var(--space-3);
-		bottom: var(--space-3);
+		bottom: max(var(--space-3), env(safe-area-inset-bottom));
 		max-width: 36rem;
 		margin-inline: auto;
 		display: grid;
@@ -3324,7 +3324,7 @@
 		position: fixed;
 		z-index: 28;
 		inset-inline: var(--space-3);
-		bottom: var(--space-3);
+		bottom: max(var(--space-3), env(safe-area-inset-bottom));
 		max-width: 36rem;
 		margin-inline: auto;
 		padding: var(--space-2) var(--space-3);
@@ -3344,7 +3344,7 @@
 		position: fixed;
 		z-index: 29;
 		inset-inline: var(--space-3);
-		bottom: var(--space-3);
+		bottom: max(var(--space-3), env(safe-area-inset-bottom));
 		max-width: 30rem;
 		margin-inline: auto;
 		padding: var(--space-3);
@@ -3855,7 +3855,7 @@
 	@media (hover: none) and (pointer: coarse) {
 		.local-read-status,
 		.view-only {
-			padding-top: var(--chrome-height);
+			padding-top: calc(var(--chrome-height) - env(safe-area-inset-top));
 		}
 	}
 

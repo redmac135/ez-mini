@@ -49,7 +49,7 @@ jobs:
       - run: pnpm --filter @ez/apps-blank tauri ios init --ci --skip-targets-install
       - run: pnpm --filter @ez/apps-blank tauri ios build --debug --target aarch64-sim --ci -- --locked
       - name: Test the app
-        timeout-minutes: 35
+        timeout-minutes: 45
         run: pnpm --filter @ez/apps-blank test:ios
       - uses: actions/upload-artifact@v6
         if: ${{ !cancelled() }}

@@ -4,10 +4,13 @@
 use objc2::{msg_send, rc::Retained, MainThreadMarker, MainThreadOnly};
 use objc2_foundation::{NSArray, NSDictionary, NSString, NSURL};
 use objc2_ui_kit::{
-    UIActivityViewController, UIApplication, UIScrollView, UIScrollViewKeyboardDismissMode, UIView,
+    UIActivityViewController, UIApplication, UIColor, UIScrollView,
+    UIScrollViewKeyboardDismissMode, UIUserInterfaceStyle, UIView,
 };
 use std::{path::PathBuf, sync::Mutex};
-use tauri::{webview::DownloadEvent, App, Url, Webview, WebviewWindow, WebviewWindowBuilder, Wry};
+use tauri::{
+    webview::DownloadEvent, App, Theme, Url, Webview, WebviewWindow, WebviewWindowBuilder, Wry,
+};
 
 type Builder<'a> = WebviewWindowBuilder<'a, Wry, App>;
 
@@ -56,6 +59,32 @@ pub fn settle(window: &WebviewWindow) -> tauri::Result<()> {
             scroll.setKeyboardDismissMode(UIScrollViewKeyboardDismissMode::Interactive);
             // A swipe from the edge goes back through the pages opened, as in Safari.
             let _: () = msg_send![view, setAllowsBackForwardNavigationGestures: true];
+        }
+    })
+}
+
+/// The theme is the page's own and not the phone's, so the clock, the keyboard and what shows past
+/// the page's ends have to be told.
+pub fn dress(window: &WebviewWindow, theme: Theme) -> tauri::Result<()> {
+    let tauri::window::Color(red, green, blue, _) = super::background(theme);
+    let style = match theme {
+        Theme::Dark => UIUserInterfaceStyle::Dark,
+        _ => UIUserInterfaceStyle::Light,
+    };
+    window.with_webview(move |page| {
+        let part = |value: u8| f64::from(value) / 255.0;
+        // SAFETY: the web view is a UIView, alive and on this thread for as long as this runs.
+        unsafe {
+            let view: &UIView = &*page.inner().cast();
+            view.setBackgroundColor(Some(&UIColor::colorWithRed_green_blue_alpha(
+                part(red),
+                part(green),
+                part(blue),
+                1.0,
+            )));
+            if let Some(window) = view.window() {
+                window.setOverrideUserInterfaceStyle(style);
+            }
         }
     })
 }
