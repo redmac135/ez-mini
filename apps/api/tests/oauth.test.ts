@@ -1217,8 +1217,15 @@ test('Google can be linked to the signed-in account and appears in its identitie
 	});
 });
 
-test('an installed app signs in through the browser, which only carries the answer back to it', async () => {
-	const returnTo = 'http://127.0.0.1:50123/0b1e6ab0-6a53-4b8c-9d2b-5c1a3cf0a111';
+for (const [where, returnTo] of [
+	['a computer', 'http://127.0.0.1:50123/0b1e6ab0-6a53-4b8c-9d2b-5c1a3cf0a111'],
+	['an iPhone', 'ca.ethanzhao.blank:/0b1e6ab0-6a53-4b8c-9d2b-5c1a3cf0a111']
+] as const) {
+	test(`an app on ${where} signs in through the browser, which only carries the answer back to it`, () =>
+		signInFromApp(returnTo));
+}
+
+async function signInFromApp(returnTo: string) {
 	let callbackUrl = '';
 	let exchanges = 0;
 	mockFetch(async (request) => {
@@ -1255,7 +1262,7 @@ test('an installed app signs in through the browser, which only carries the answ
 	const answered = new URL(callbackUrl);
 	answered.searchParams.set('code', 'provider-code');
 	const inBrowser = await get(answered);
-	assert.equal(inBrowser.to.origin + inBrowser.to.pathname, returnTo);
+	assert.equal(inBrowser.to.href.split('?')[0], returnTo);
 	assert.equal(inBrowser.to.searchParams.get('code'), 'provider-code');
 	assert.equal(exchanges, 0);
 	assert.doesNotMatch(inBrowser.response.headers.get('set-cookie') ?? '', /active_session/);
@@ -1272,7 +1279,7 @@ test('an installed app signs in through the browser, which only carries the answ
 	assert.equal((await listDeviceSessions(env, 'the-app'))[0]!.userId, 'user-a');
 	// Used up: once more says so, to the app.
 	const again = await get(finish);
-	assert.equal(again.to.origin + again.to.pathname, returnTo);
+	assert.equal(again.to.href.split('?')[0], returnTo);
 	assert.equal(again.to.searchParams.get('oauth_reason'), 'expired');
 	assert.equal(exchanges, 1);
 
@@ -1283,9 +1290,9 @@ test('an installed app signs in through the browser, which only carries the answ
 	assert.equal(back.to.searchParams.get('error'), 'access_denied');
 	refused.search = back.to.search;
 	assert.equal((await get(refused, 'the-app')).to.searchParams.get('oauth_reason'), 'cancelled');
-});
+}
 
-test('only this computer itself, on a port, is an address an installed app can come back to', async () => {
+test('only a port on this computer, or the iPhone app itself, is where an installed app can come back to', async () => {
 	mockFetch(
 		async () => new Response(null, { status: 302, headers: { location: 'https://x.test/' } })
 	);
@@ -1296,7 +1303,12 @@ test('only this computer itself, on a port, is an address an installed app can c
 		['http://127.0.0.2:50123/key', 400],
 		['http://user@127.0.0.1:50123/key', 400],
 		['http://127.0.0.1.evil.test:50123/key', 400],
-		['http://192.168.0.2:50123/key', 400]
+		['http://192.168.0.2:50123/key', 400],
+		['ca.ethanzhao.blank:/0b1e6ab0-6a53-4b8c-9d2b-5c1a3cf0a111', 302],
+		['ca.ethanzhao.blank:/key', 400],
+		['ca.ethanzhao.blank://evil.test/0b1e6ab0-6a53-4b8c-9d2b-5c1a3cf0a111', 400],
+		['ca.ethanzhao.other:/0b1e6ab0-6a53-4b8c-9d2b-5c1a3cf0a111', 400],
+		['javascript:/0b1e6ab0-6a53-4b8c-9d2b-5c1a3cf0a111', 400]
 	] as const) {
 		const response = await handleRequest(
 			new Request(

@@ -1,10 +1,13 @@
-//! Where this device's sign-in is kept: Windows Credential Manager or the macOS keychain. Linux
-//! has no store that is always there, so it gets a file only this user can read.
+//! Where this device's sign-in is kept: Windows Credential Manager, or the keychain on macOS and
+//! iOS. Linux has no store that is always there, so it gets a file only this user can read.
 
 use std::path::{Path, PathBuf};
 
 pub enum Vault {
-    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+    #[cfg_attr(
+        not(any(windows, target_os = "macos", target_os = "ios")),
+        allow(dead_code)
+    )]
     System,
     File(PathBuf),
 }
@@ -16,7 +19,7 @@ impl Vault {
 
     /// The system's own store, or the file where there is none.
     pub fn of_system(directory: &Path) -> Self {
-        if cfg!(any(windows, target_os = "macos")) {
+        if cfg!(any(windows, target_os = "macos", target_os = "ios")) {
             Self::System
         } else {
             Self::in_directory(directory)
@@ -54,7 +57,7 @@ fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
     options.open(file)?.write_all(text.as_bytes())
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "ios"))]
 mod keychain {
     use keyring::Entry;
 
@@ -84,7 +87,7 @@ mod keychain {
     }
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
 mod keychain {
     pub fn read(_: &str) -> Option<String> {
         None
