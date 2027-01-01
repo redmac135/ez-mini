@@ -23,13 +23,12 @@
 			} catch {
 				document.body.dataset.hand = 'right';
 			}
-			// The theme too, as applyTheme in +page.svelte sets it.
-			try {
+			// In the installed app the theme too, as applyTheme in +page.svelte sets it: its window opens
+			// in that colour, and the page must not go white in between.
+			if ('__TAURI_INTERNALS__' in window) {
 				document.body.dataset.theme =
 					localStorage.getItem('ez-journey-theme') ??
 					(matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-			} catch {
-				document.body.dataset.theme = 'light';
 			}
 		</script>
 		<div style="display: contents">%sveltekit.body%</div>
