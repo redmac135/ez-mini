@@ -6,7 +6,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
-export const APPS = ['blank', 'repeat', 'journey', 'connect', 'distance', 'action'];
+export const APPS = ['blank', 'repeat', 'journey', 'connect', 'distance', 'mini'];
 const APP = (name) => `https://${name}.ethanzhao.ca/`;
 const API = 'https://mini.api.ethanzhao.ca/v1';
 const ATTEMPTS = 3;

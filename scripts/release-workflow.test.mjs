@@ -523,7 +523,7 @@ test('production is checked from outside on a schedule, without a secret, and a 
 	assert.doesNotMatch(JSON.stringify(checkLive), /secrets\.|environment/);
 	const report = job(checkLive, 'report');
 	assert.deepEqual(needs(report), ['check']);
-	assert.equal(report.if, 'always()');
+	assert.equal(report.if, "always() && github.event_name != 'pull_request'");
 	assert.equal(report.uses, './.github/workflows/report-failure.yml');
 });
 

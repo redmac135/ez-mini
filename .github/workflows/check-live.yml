@@ -6,12 +6,16 @@ on:
   schedule:
     - cron: '11,41 * * * *'
   workflow_dispatch:
+  # A change to the check itself tries it before it merges, and reports nothing.
+  pull_request:
+    branches: [dev]
+    paths: [scripts/check-live.mjs, .github/workflows/check-live.yml]
 
 permissions:
   contents: read
 
 concurrency:
-  group: check-live
+  group: check-live-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -30,7 +34,7 @@ jobs:
 
   report:
     needs: check
-    if: always()
+    if: always() && github.event_name != 'pull_request'
     permissions:
       issues: write
     uses: ./.github/workflows/report-failure.yml
