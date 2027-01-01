@@ -4,6 +4,9 @@
 mod api;
 #[cfg(desktop)]
 mod sign_in;
+#[cfg(target_os = "ios")]
+#[path = "sign_in_ios.rs"]
+mod sign_in;
 mod store;
 mod vault;
 mod window;
@@ -110,12 +113,14 @@ pub fn run() {
                 store: Mutex::new(None),
             });
             let version = app.package_info().version.to_string();
-            // Tests bring their own folder and API, and never touch the real sign-in.
+            // Tests bring their own folder and API, and never touch the real sign-in. On iOS only a
+            // test can start the app with an environment, and it installs the app anew instead.
+            let test_api = std::env::var("BLANK_API_URL").ok();
             app.manage(if directory.custom {
-                let base = std::env::var("BLANK_API_URL").ok();
-                api::Api::new(Vault::in_directory(&directory.path), base, &version)
+                api::Api::new(Vault::in_directory(&directory.path), test_api, &version)
             } else {
-                api::Api::new(Vault::of_system(&directory.path), None, &version)
+                let base = test_api.filter(|_| cfg!(target_os = "ios"));
+                api::Api::new(Vault::of_system(&directory.path), base, &version)
             });
             app.manage(directory);
             app.manage(window::Closing::default());
@@ -127,11 +132,11 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             store,
             api,
-            #[cfg(desktop)]
+            #[cfg(any(desktop, target_os = "ios"))]
             sign_in::sign_in_listen,
-            #[cfg(desktop)]
+            #[cfg(any(desktop, target_os = "ios"))]
             sign_in::sign_in_open,
-            #[cfg(desktop)]
+            #[cfg(any(desktop, target_os = "ios"))]
             sign_in::sign_in_stop,
             window::close,
             window::set_theme

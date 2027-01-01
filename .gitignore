@@ -40,3 +40,7 @@ apps/ez-blank/build-tauri/
 apps/ez-blank/src-tauri/target/
 apps/ez-blank/src-tauri/gen/schemas/
 apps/ez-blank/src-tauri/icons/
+apps/ez-blank/src-tauri/gen/apple/
+apps/ez-blank/e2e-ios/.build/
+apps/ez-blank/e2e-ios/pictures/
+apps/ez-blank/e2e-ios/BlankTests.xcodeproj/

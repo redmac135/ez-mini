@@ -16,6 +16,7 @@ const release = await readWorkflow('release.yml');
 const windows = await readWorkflow('blank-windows.yml');
 const backup = await readWorkflow('backup.yml');
 const reportFailure = await readWorkflow('report-failure.yml');
+const ios = await readWorkflow('blank-ios.yml');
 const HEAD_SHA = '${{ needs.cut.outputs.sha }}';
 
 function job(workflow, name) {
@@ -201,18 +202,24 @@ test('every release job builds the cut commit; cut reads dev and rollback reads 
 	assert.equal(checks.uses, './.github/workflows/checks.yml');
 	assert.deepEqual(checks.with, { ref: HEAD_SHA, cache: false });
 	assert.deepEqual(needs(checks), ['cut']);
-	const installer = releaseJob('windows');
-	assert.equal(installer.uses, './.github/workflows/blank-windows.yml');
-	assert.deepEqual(installer.with, { ref: HEAD_SHA, cache: false });
-	assert.deepEqual(needs(installer), ['cut']);
+	for (const [name, file] of [
+		['windows', 'blank-windows.yml'],
+		['iphone', 'blank-ios.yml']
+	]) {
+		const app = releaseJob(name);
+		assert.equal(app.uses, `./.github/workflows/${file}`);
+		assert.deepEqual(app.with, { ref: HEAD_SHA, cache: false });
+		assert.deepEqual(needs(app), ['cut']);
+	}
 });
 
 test('the release jobs run in order, each waiting for what it depends on', () => {
 	assert.deepEqual(needs(releaseJob('plan')), ['cut']);
-	assert.deepEqual(needs(releaseJob('approve')), ['cut', 'checks', 'plan', 'windows']);
+	assert.deepEqual(needs(releaseJob('approve')), ['cut', 'checks', 'plan', 'windows', 'iphone']);
 	assert.deepEqual(needs(releaseJob('deploy')), ['cut', 'approve']);
 	assert.deepEqual(needs(releaseJob('promote')), ['cut', 'deploy']);
 	assert.deepEqual(needs(releaseJob('tag')), ['cut', 'promote']);
+	assert.deepEqual(needs(releaseJob('testflight')), ['iphone', 'promote']);
 	assert.deepEqual(needs(releaseJob('migrate-contract')), ['cut', 'plan', 'tag']);
 	assert.deepEqual(needs(releaseJob('rollback')), ['cut', 'approve', 'deploy', 'promote']);
 });
@@ -245,13 +252,13 @@ function playRelease(results = {}, { contract = '0' } = {}) {
 	return ran;
 }
 
-const BEFORE_APPROVAL = ['cut', 'checks', 'windows', 'plan'];
+const BEFORE_APPROVAL = ['cut', 'checks', 'windows', 'iphone', 'plan'];
 
-test('nothing reaches production or GitHub releases before every check, the installer and approval', () => {
-	const live = [...BEFORE_APPROVAL, 'approve', 'deploy', 'promote', 'tag'];
+test('nothing reaches production or GitHub releases before every check, both apps and approval', () => {
+	const live = [...BEFORE_APPROVAL, 'approve', 'deploy', 'promote', 'tag', 'testflight'];
 	assert.deepEqual(playRelease(), live);
 	assert.deepEqual(playRelease({}, { contract: '1' }), [...live, 'migrate-contract']);
-	for (const name of ['checks', 'windows', 'plan']) {
+	for (const name of ['checks', 'windows', 'iphone', 'plan']) {
 		assert.deepEqual(playRelease({ [name]: 'failure' }), BEFORE_APPROVAL, name);
 	}
 	for (const result of ['failure', 'cancelled']) {
@@ -269,7 +276,10 @@ test('a release that fails after approval is restored, and never published or co
 		'rollback'
 	]);
 	// Already live and merged: nothing to restore, and the contract migrations wait for a re-run.
-	assert.deepEqual(playRelease({ tag: 'failure' }, contract), [...approved, 'promote', 'tag']);
+	const live = [...approved, 'promote', 'tag', 'testflight'];
+	assert.deepEqual(playRelease({ tag: 'failure' }, contract), live);
+	// Apple refusing the app changes nothing for the websites.
+	assert.deepEqual(playRelease({ testflight: 'failure' }, contract), [...live, 'migrate-contract']);
 });
 
 test('approval comes first, then a recheck, then the expand migrations', () => {
@@ -384,6 +394,48 @@ test('the Windows installer that was tested is published with the release', () =
 	const [create] = assertCommandOrder(tag, 'gh release create "v$VERSION"');
 	assert.ok(download < create.step);
 	assert.ok(create.line.includes(`"$RUNNER_TEMP/installers/${artifact.with.path}"`));
+});
+
+test('the iPhone app is tested and built without a secret, and signed with nothing else beside the key', () => {
+	assert.deepEqual(Object.keys(ios.on), ['workflow_call']);
+	assert.doesNotMatch(JSON.stringify(ios), /secrets\./);
+	for (const name of ['simulator', 'build']) {
+		const value = job(ios, name);
+		assert.deepEqual(value.permissions, { contents: 'read' }, name);
+		const [checkout] = checkouts(value);
+		assert.equal(checkout.with.ref, '${{ inputs.ref }}', name);
+		assert.equal(checkout.with['persist-credentials'], false, name);
+	}
+	assertCommandOrder(
+		job(ios, 'simulator'),
+		'pnpm install --frozen-lockfile',
+		'pnpm --filter @ez/apps-blank tauri ios build --debug --target aarch64-sim',
+		'pnpm --filter @ez/apps-blank test:ios'
+	);
+	const artifact = job(ios, 'build').steps.find((step) =>
+		step.uses?.startsWith('actions/upload-artifact@')
+	);
+	assert.equal(artifact.with.overwrite, true);
+	assert.ok(artifact.with['retention-days'] > 30);
+
+	const send = releaseJob('testflight');
+	assert.equal(send.environment, 'testflight');
+	assert.deepEqual(send.permissions, {});
+	// The app that was built, and no code from the repository or a registry.
+	assert.deepEqual(
+		send.steps.flatMap((step) => step.uses ?? []),
+		['actions/download-artifact@v6']
+	);
+	assert.equal(send.steps[1].with.name, artifact.with.name);
+	assert.doesNotMatch(JSON.stringify(send), /pnpm|npm|node |brew|curl/);
+	const holders = Object.entries(release.jobs)
+		.filter(([, value]) => JSON.stringify(value).includes('APPLE_'))
+		.map(([name]) => name);
+	assert.deepEqual(holders, ['testflight']);
+	// Without a key there is nothing to send, and the release is still whole.
+	for (const step of send.steps.slice(1)) {
+		assert.equal(step.if, "steps.key.outputs.set == 'true'");
+	}
 });
 
 test('contract migrations wait for the published release and a second approval, and only when planned', () => {

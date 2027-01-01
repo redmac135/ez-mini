@@ -31,6 +31,9 @@
 		"publisher": "Ethan Zhao",
 		"shortDescription": "A minimal writing app",
 		"category": "Productivity",
+		"iOS": {
+			"minimumSystemVersion": "17.4"
+		},
 		"windows": {
 			"webviewInstallMode": {
 				"type": "downloadBootstrapper"
