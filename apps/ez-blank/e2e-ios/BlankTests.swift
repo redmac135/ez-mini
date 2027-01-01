@@ -109,7 +109,13 @@ final class BlankTests: XCTestCase {
         tap("Save as PDF")
         let sheet = app.otherElements["ActivityListView"]
         XCTAssertTrue(sheet.waitForExistence(timeout: 60), "the share sheet")
+        // It opens out of a corner, and a file that is cut off there is no use.
+        let whole = NSPredicate { [app] _, _ in sheet.frame.width > app.frame.width * 0.9 }
+        let opened = XCTNSPredicateExpectation(predicate: whole, object: nil)
+        picture("share-start")
+        let result = XCTWaiter.wait(for: [opened], timeout: 60)
         picture("share")
+        XCTAssertEqual(result, .completed, "the whole sheet: \(sheet.frame)")
     }
 
     func testOpensInTheDark() {
@@ -145,7 +151,8 @@ final class BlankTests: XCTestCase {
         if !app.keyboards.firstMatch.exists {
             editor.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.95)).tap()
         }
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: patience), "a keyboard")
+        // The first one on a new simulated iPhone takes a while.
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 90), "a keyboard")
         app.typeText(text)
         // The keys can be ahead of the page.
         let last = text.components(separatedBy: "\n").last ?? text

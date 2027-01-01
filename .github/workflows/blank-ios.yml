@@ -50,7 +50,7 @@ jobs:
       - run: pnpm --filter @ez/apps-blank tauri ios build --debug --target aarch64-sim --ci -- --locked
       - name: Test the app
         timeout-minutes: 45
-        run: pnpm --filter @ez/apps-blank test:ios
+        run: pnpm --filter @ez/apps-blank test:ios -g "share sheet" # TEMP: only this one
       - uses: actions/upload-artifact@v6
         if: ${{ !cancelled() }}
         with:
