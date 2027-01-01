@@ -183,8 +183,7 @@
 	let locating = $state(false);
 	let autoLocation = $state(readAutoLocation());
 	let discardEntryConfirmationOpen = $state(false);
-	/** The entry the delete question is about. */
-	let entryToDelete = $state<JourneyEntry | null>(null);
+	let deleteEntryConfirmationOpen = $state(false);
 	let menuOpen = $state(false);
 	let calendarOpen = $state(false);
 	let searchOpen = $state(false);
@@ -654,10 +653,12 @@
 		}
 	}
 
-	/** Deletes an entry, here at once and on every other device with the next sync. */
-	async function deleteEntry(entry: JourneyEntry) {
-		if (entrySaving) return;
+	/** Deletes the open entry, here at once and on every other device with the next sync. */
+	async function deleteCurrentEntry() {
+		const entry = entryBeingEdited;
+		if (!entry || entrySaving || entryEditorClosing) return;
 		entrySaving = true;
+		entrySaveError = '';
 		try {
 			const entries = await JourneyStorage.loadEntries(accountState.user?.userId ?? null);
 			const existing = entries.find(({ id }) => id === entry.id);
@@ -671,9 +672,9 @@
 			savedEntries = savedEntries.filter(({ id }) => id !== entry.id);
 			scheduleSync();
 			void refreshSavedEntries();
-			if (entryBeingEdited?.id === entry.id) beginCloseEntry();
+			beginCloseEntry();
 		} catch {
-			showStatusNotice('Could not delete this entry.');
+			entrySaveError = 'Could not delete this entry.';
 		} finally {
 			entrySaving = false;
 		}
@@ -1010,7 +1011,7 @@
 	onkeydown={(event) => {
 		if (event.key !== 'Escape') return;
 		discardEntryConfirmationOpen = false;
-		entryToDelete = null;
+		deleteEntryConfirmationOpen = false;
 	}}
 />
 
@@ -1189,7 +1190,6 @@
 					logs={timelineLogs}
 					emptyDay={jumpedDay}
 					onOpen={openEntry}
-					onDelete={(entry) => (entryToDelete = entry)}
 					onWriteFor={(day) => openNewEntry(day)}
 				/>
 				<div class="timeline-sentinel" bind:this={loadSentinel} aria-hidden="true"></div>
@@ -1314,7 +1314,7 @@
 			onSave={saveCurrentEntry}
 			onRequestClose={requestCloseEntry}
 			onDiscard={discardEntry}
-			onDelete={() => (entryToDelete = entryBeingEdited)}
+			onDelete={() => (deleteEntryConfirmationOpen = true)}
 			onChange={(state) => (entryEditorState = state)}
 			onDayChange={(day) => (entryDay = day)}
 			onTimeChange={(time) => (pickedTime = time)}
@@ -1344,17 +1344,16 @@
 			}}
 		/>
 	{/if}
-	{#if entryToDelete}
+	{#if deleteEntryConfirmationOpen}
 		<ConfirmModal
 			title="Delete this entry?"
 			message="It will be deleted on every device."
 			actionLabel="Delete"
 			danger
-			onCancel={() => (entryToDelete = null)}
+			onCancel={() => (deleteEntryConfirmationOpen = false)}
 			onConfirm={() => {
-				const entry = entryToDelete;
-				entryToDelete = null;
-				if (entry) void deleteEntry(entry);
+				deleteEntryConfirmationOpen = false;
+				void deleteCurrentEntry();
 			}}
 		/>
 	{/if}

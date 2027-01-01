@@ -1,6 +1,5 @@
 <script lang="ts">
 	import JourneyEntryCard from './JourneyEntryCard.svelte';
-	import JourneyEntrySwipe from './JourneyEntrySwipe.svelte';
 	import JourneyLogRow from './JourneyLogRow.svelte';
 	import type { JourneyEntry, TimelineItem } from './journey';
 
@@ -9,7 +8,6 @@
 		date,
 		items,
 		onOpen = () => {},
-		onDelete = () => {},
 		onWriteFor = () => {}
 	}: {
 		label: string;
@@ -17,8 +15,6 @@
 		date: string;
 		items: TimelineItem[];
 		onOpen?: (entry: JourneyEntry, source: HTMLElement) => void;
-		/** The trash icon behind an entry that was swiped; the page asks before it deletes. */
-		onDelete?: (entry: JourneyEntry) => void;
 		/** Starts a new entry for this day; offered when the day has nothing on it. */
 		onWriteFor?: (day: string) => void;
 	} = $props();
@@ -35,11 +31,10 @@
 	<ol class="day-entries">
 		{#each items as item (item.kind === 'entry' ? item.entry.id : item.log.id)}
 			<li>
-				{#if item.kind === 'entry'}
-					<JourneyEntrySwipe onDelete={() => onDelete(item.entry)}>
-						<JourneyEntryCard entry={item.entry} {onOpen} />
-					</JourneyEntrySwipe>
-				{:else}<JourneyLogRow item={item.log} />{/if}
+				{#if item.kind === 'entry'}<JourneyEntryCard
+						entry={item.entry}
+						{onOpen}
+					/>{:else}<JourneyLogRow item={item.log} />{/if}
 			</li>
 		{/each}
 	</ol>

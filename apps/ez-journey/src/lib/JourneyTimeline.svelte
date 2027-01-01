@@ -10,7 +10,6 @@
 		logs = [],
 		emptyDay = null,
 		onOpen = () => {},
-		onDelete = () => {},
 		onWriteFor = () => {}
 	}: {
 		entries?: JourneyEntry[];
@@ -19,7 +18,6 @@
 		/** A day the calendar jumped to; shown even with nothing on it, so it can be written for. */
 		emptyDay?: string | null;
 		onOpen?: (entry: JourneyEntry, source: HTMLElement) => void;
-		onDelete?: (entry: JourneyEntry) => void;
 		onWriteFor?: (day: string) => void;
 	} = $props();
 
@@ -59,7 +57,6 @@
 					date={group.key}
 					items={group.items}
 					{onOpen}
-					{onDelete}
 					{onWriteFor}
 				/>
 			{/each}

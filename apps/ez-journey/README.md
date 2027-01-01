@@ -14,7 +14,7 @@ The place picker runs the same look-up with **Use my location**, and says "Faile
 
 Save floats at the bottom middle of an open entry, where the Add button is on the timeline, and right above the keyboard on a phone. The writing keeps room for it, so it never covers the line being written.
 
-The trash icon at the top right of a saved entry deletes it. On a touch screen, so does swiping the entry to the right on the timeline and tapping the icon behind it; a tap, a touch elsewhere or a scroll slides it back. Both ask first. Deleting works offline and reaches the account's other devices with the next sync. The row stays in the database, marked as deleted, and an edit made later on another device brings the entry back rather than losing what was written. Photos no other entry shows go to the server's 30-day bin.
+The trash icon at the top right of a saved entry deletes it, after asking. Deleting works offline and reaches the account's other devices with the next sync. The row stays in the database, marked as deleted, and an edit made later on another device brings the entry back rather than losing what was written. Photos no other entry shows go to the server's 30-day bin.
 
 When closing an edited saved entry, Journey asks whether to discard unsaved changes. Cancel keeps the draft open; confirming discard closes the editor without changing the saved entry.
 

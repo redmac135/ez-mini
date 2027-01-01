@@ -2374,8 +2374,8 @@ test.describe('Escape and Ctrl+Enter in an entry', () => {
 	});
 });
 
-// Intent: an entry can be deleted from the open entry or by swiping it on the timeline. Both ask
-// first, it works offline, and the entry doesn't come back: not after a reload, not with a sync.
+// Intent: an open entry can be deleted, after a question. It works offline, and the entry doesn't
+// come back: not after a reload, not with a sync.
 test.describe('deleting an entry', () => {
 	const ID = '00000000-0000-4000-8000-000000000001';
 	const OTHER = '00000000-0000-4000-8000-000000000002';
@@ -2526,100 +2526,5 @@ test.describe('deleting an entry', () => {
 		await waitForJourney(page);
 		await expect(card(page, OTHER)).toBeVisible();
 		await expect(card(page)).toHaveCount(0);
-	});
-
-	test.describe('by swiping it on a phone', () => {
-		test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
-
-		/** One finger, moved in steps as a hand would. */
-		async function finger(page: Page) {
-			const device = await page.context().newCDPSession(page);
-			const send = (type: 'touchStart' | 'touchMove' | 'touchEnd', at?: [number, number]) =>
-				device.send('Input.dispatchTouchEvent', {
-					type,
-					touchPoints: at ? [{ x: at[0], y: at[1] }] : []
-				});
-			return async (from: [number, number], to: [number, number]) => {
-				await send('touchStart', from);
-				for (let step = 1; step <= 10; step += 1) {
-					await send('touchMove', [
-						from[0] + ((to[0] - from[0]) * step) / 10,
-						from[1] + ((to[1] - from[1]) * step) / 10
-					]);
-				}
-				await send('touchEnd');
-			};
-		}
-
-		const slid = (page: Page, id = ID) =>
-			card(page, id).evaluate((element) => Math.round(element.getBoundingClientRect().left));
-		const behind = (page: Page) =>
-			page.locator('.day-entries').getByRole('button', { name: 'Delete journal entry' });
-
-		test('a swipe to the right shows the trash icon, which asks first', async ({ page }) => {
-			await start(page);
-			const swipe = await finger(page);
-			const rest = await slid(page);
-			// Clear of the strip at the edge of the screen where iOS and Android go back.
-			expect(rest).toBeGreaterThanOrEqual(40);
-			await expect(behind(page)).toHaveCount(0);
-			const box = (await card(page).boundingBox())!;
-			const y = box.y + 20;
-
-			// To the left, or only a little: nothing.
-			await swipe([300, y], [120, y]);
-			await expect.poll(() => slid(page)).toBe(rest);
-			await swipe([100, y], [118, y]);
-			await expect.poll(() => slid(page)).toBe(rest);
-			await expect(page.locator('.entry-editor')).toHaveCount(0);
-
-			await swipe([100, y], [260, y]);
-			await expect.poll(() => slid(page)).toBe(rest + 72);
-			await expect(behind(page)).toHaveCount(1);
-			await expect(page.locator('.entry-editor')).toHaveCount(0);
-			// The page itself doesn't get wider.
-			expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
-
-			// A tap on it only slides it back, and so does a touch elsewhere.
-			await page.touchscreen.tap(300, y);
-			await expect.poll(() => slid(page)).toBe(rest);
-			await expect(page.locator('.entry-editor')).toHaveCount(0);
-			await swipe([100, y], [260, y]);
-			await expect.poll(() => slid(page)).toBe(rest + 72);
-			await page.touchscreen.tap(200, 700);
-			await expect.poll(() => slid(page)).toBe(rest);
-
-			await swipe([100, y], [260, y]);
-			await behind(page).tap();
-			await expect(question(page)).toBeVisible();
-			await question(page).getByRole('button', { name: 'Cancel' }).tap();
-			await expect(card(page)).toBeVisible();
-			await swipe([100, y], [260, y]);
-			await behind(page).tap();
-			await question(page).getByRole('button', { name: 'Delete' }).tap();
-			await expect(card(page)).toHaveCount(0);
-			await expect(card(page, OTHER)).toBeVisible();
-
-			// A plain tap still opens an entry.
-			await card(page, OTHER).tap();
-			await expect(page.locator('.entry-editor')).toBeVisible();
-		});
-
-		test('scrolling over entries still scrolls, and closes an open one', async ({ page }) => {
-			await page.goto('/?demo=journey');
-			await expect(page.locator('.entry-card')).toHaveCount(30);
-			const swipe = await finger(page);
-			const first = page.locator('.entry-card').first();
-			const left = () =>
-				first.evaluate((element) => Math.round(element.getBoundingClientRect().left));
-			const rest = await left();
-			const box = (await first.boundingBox())!;
-			await swipe([100, box.y + 20], [260, box.y + 20]);
-			await expect.poll(left).toBe(rest + 72);
-			await swipe([200, 700], [215, 400]);
-			await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(150);
-			await expect.poll(left).toBe(rest);
-			await expect(page.locator('.entry-editor')).toHaveCount(0);
-		});
 	});
 });
