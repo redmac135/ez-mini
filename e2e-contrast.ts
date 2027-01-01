@@ -15,12 +15,14 @@ export interface ContrastProblem {
  * caused it). Text below `minimum` contrast comes back as a problem.
  */
 export async function findLowContrastText(page: Page, minimum = 3): Promise<ContrastProblem[]> {
-	// A theme switch fades colours in, so measure once nothing is still moving.
+	// A theme switch and a menu fade in, so measure once nothing is still moving.
 	await page.waitForFunction(() =>
 		document
 			.getAnimations()
 			.every(
-				(animation) => !(animation instanceof CSSTransition) || animation.playState !== 'running'
+				(animation) =>
+					animation.playState !== 'running' ||
+					animation.effect?.getComputedTiming().endTime === Infinity
 			)
 	);
 	return page.evaluate((min) => {

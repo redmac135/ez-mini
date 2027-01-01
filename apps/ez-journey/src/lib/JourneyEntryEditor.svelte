@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { Button, Icon } from '@ez/ui';
+	import { ActionButton, Button, Icon } from '@ez/ui';
 	import { Editor, EditorViews, type EditorState, type EditorView } from '@ez/editor';
 	import { findPhotoRefs } from '@ez/media';
 	import JourneyDayChip from './JourneyDayChip.svelte';
@@ -163,7 +163,7 @@
 	let photoLayer: HTMLElement;
 	let toolbar: HTMLElement;
 	let scroller: HTMLElement;
-	let saveDock: HTMLElement;
+	let saveDock = $state<HTMLElement>()!;
 	/** `waiting` holds the screen back until its photos can be drawn; `moving` is the motion. */
 	let phase = $state<'waiting' | 'moving' | 'still'>('waiting');
 	let closeStarted = false;
@@ -364,20 +364,19 @@
 			</EditorViews>
 		</div>
 	</div>
-	<div class="save-dock" bind:this={saveDock}>
-		<!-- Pressing it leaves the caret, and a phone's keyboard, where they are. -->
-		<button
-			type="button"
-			class="save-chip"
-			aria-label="Save journal entry"
-			title="Save (Ctrl+Enter)"
-			disabled={busy || !editorState.text.trim()}
-			onmousedown={(event) => event.preventDefault()}
-			onclick={onSave}
-		>
-			<Icon name="check" />Save
-		</button>
-	</div>
+	<!-- Pressing it leaves the caret, and a phone's keyboard, where they are. -->
+	<ActionButton
+		inside
+		word="Save"
+		bind:dock={saveDock}
+		aria-label="Save journal entry"
+		title="Save (Ctrl+Enter)"
+		disabled={busy || !editorState.text.trim()}
+		onmousedown={(event) => event.preventDefault()}
+		onclick={onSave}
+	>
+		{#snippet icon()}<Icon name="check" />{/snippet}
+	</ActionButton>
 </div>
 
 <style>
@@ -391,15 +390,14 @@
 		overflow: hidden;
 		background: var(--color-bg);
 		color: var(--color-fg);
-		--save-height: 3rem;
-		--save-gap: calc(var(--space-5) + env(safe-area-inset-bottom));
+		--action-gap: calc(var(--space-5) + env(safe-area-inset-bottom));
 		/* What the writing keeps free below it, so Save never covers the line being written. */
-		--save-room: calc(var(--save-height) + var(--save-gap) + var(--space-3));
+		--save-room: calc(var(--action-height) + var(--action-gap) + var(--space-3));
 	}
 
 	/* Over a keyboard there is less to spare, and no home bar to stay clear of. */
 	.entry-editor:global([data-keyboard]) {
-		--save-gap: var(--space-3);
+		--action-gap: var(--space-3);
 	}
 
 	/* Focusable from the first moment, so nothing typed straight after the tap is lost. */
@@ -411,6 +409,7 @@
 	   whole page, also where a keyboard does, so the timeline never shows below the writing. */
 	.entry-editor.moving {
 		background: transparent;
+		--action-layer: 2;
 	}
 
 	.entry-sheet {
@@ -430,10 +429,6 @@
 
 	.entry-editor.moving .photo-travel {
 		z-index: 1;
-	}
-
-	.entry-editor.moving .save-dock {
-		z-index: 2;
 	}
 
 	.entry-editor.moving .entry-toolbar {
@@ -489,60 +484,6 @@
 		flex-direction: column;
 	}
 
-	.save-dock {
-		position: absolute;
-		right: 0;
-		bottom: var(--save-gap);
-		left: 0;
-		display: flex;
-		justify-content: center;
-		pointer-events: none;
-	}
-
-	/* The Add button's look and place, so the thumb that started an entry also ends it. */
-	.save-chip {
-		display: inline-flex;
-		align-items: center;
-		gap: var(--space-2);
-		height: var(--save-height);
-		padding: 0 var(--space-5);
-		border: 1.5px solid var(--color-fg);
-		border-radius: var(--radius-round);
-		background: var(--color-bg);
-		color: var(--color-fg);
-		font: inherit;
-		font-size: var(--font-size-xl);
-		font-weight: 500;
-		box-shadow: 0 8px 24px var(--color-shadow);
-		cursor: pointer;
-		pointer-events: auto;
-		user-select: none;
-		-webkit-user-select: none;
-	}
-
-	/* Only where there is a mouse: after a tap, a phone would keep it filled. */
-	@media (hover: hover) {
-		.save-chip:hover:not(:disabled) {
-			background: var(--color-fg);
-			color: var(--color-bg);
-		}
-	}
-
-	.save-chip:disabled {
-		opacity: 0.55;
-		cursor: default;
-	}
-
-	.save-chip:focus-visible {
-		outline: 2px solid var(--color-fg);
-		outline-offset: 2px;
-	}
-
-	.save-chip :global(svg) {
-		width: 18px;
-		height: 18px;
-	}
-
 	.save-error {
 		margin: 0;
 		padding: var(--space-2) var(--space-5);
@@ -557,8 +498,7 @@
 			min-height: calc(100% + 1px);
 		}
 
-		.entry-toolbar,
-		.save-chip {
+		.entry-toolbar {
 			touch-action: none;
 		}
 	}

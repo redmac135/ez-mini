@@ -619,3 +619,76 @@ for (const scheme of ['dark', 'light'] as const) {
 		await expectReadableText(page, 'new contact');
 	});
 }
+
+// Intent: connect's Add button is journey's, and so is the hand that decides its corner on a phone.
+// One choice counts in both.
+test.describe('the Add button by hand', () => {
+	const add = (page: Page) => page.getByRole('button', { name: 'Add', exact: true });
+	const box = async (page: Page) => (await add(page).boundingBox())!;
+
+	test.describe('on a phone', () => {
+		test.use({ hasTouch: true, isMobile: true });
+
+		test('it sits in the chosen corner, in journey too', async ({ page }) => {
+			await mockSignedOut(page);
+			await page.goto('/');
+			await expect(page.getByText('No contacts yet.')).toBeVisible();
+			const right = { x: 390 - 24 - 56, y: 844 - 24 - 56, width: 56, height: 56 };
+			const left = { ...right, x: 24 };
+			expect(await box(page)).toEqual(right);
+
+			await page.getByRole('button', { name: 'Open app menu' }).click();
+			await page.getByRole('menuitem', { name: 'Settings' }).click();
+			await page.getByRole('radio', { name: 'Left' }).click();
+			await page.getByRole('button', { name: 'Done' }).click();
+			expect(await box(page)).toEqual(left);
+
+			await add(page).click();
+			const menu = (await page.getByRole('menu', { name: 'Add' }).boundingBox())!;
+			expect(menu.x).toBeCloseTo(24, 0);
+			expect(menu.x + menu.width).toBeLessThan(390 - 24);
+			await page.keyboard.press('Escape');
+
+			// The apps have their own addresses here as well: another port.
+			await page.goto('http://127.0.0.1:1353/');
+			await expect(page.locator('body')).toHaveAttribute('data-theme', /^(light|dark)$/);
+			expect(await box(page)).toEqual(left);
+		});
+
+		test('the last contact scrolls clear of it', async ({ page }) => {
+			await mockSignedOut(page);
+			await page.goto('/');
+			await expect(page.getByText('No contacts yet.')).toBeVisible();
+			const today = await dayOffset(page, 0);
+			const names = ['Ana', 'Ben', 'Cleo', 'Dev', 'Eli', 'Fay', 'Gus', 'Hana', 'Ivo', 'Zoe'];
+			await seed(
+				page,
+				names.map((name) => contact(name, '', today))
+			);
+			await page.reload();
+			const last = page.getByRole('button', { name: 'Zoe' });
+			await expect(last).toBeVisible();
+			await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+			await expect
+				.poll(async () => {
+					const row = (await last.boundingBox())!;
+					return (await box(page)).y - (row.y + row.height);
+				})
+				.toBeGreaterThanOrEqual(8);
+		});
+	});
+
+	test('a desktop window keeps it in the middle, an outline with its word', async ({ page }) => {
+		await mockSignedOut(page);
+		await page.goto('/');
+		await expect(page.getByText('No contacts yet.')).toBeVisible();
+		const button = await box(page);
+		expect(button.x + button.width / 2).toBeCloseTo(195, 0);
+		expect(button.width).toBeGreaterThan(80);
+		const paper = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+		await expect(add(page)).toHaveCSS('background-color', paper);
+		await page.getByRole('button', { name: 'Open app menu' }).click();
+		await expect(page.getByText('Import…')).toBeVisible();
+		await expect(page.getByText('Settings')).toBeHidden();
+	});
+});
