@@ -10,6 +10,8 @@ const BINARY = resolve(
 		fileURLToPath(new URL('../src-tauri/target/release/ez-blank-native.exe', import.meta.url))
 );
 const PORT = 9333;
+/** No API, unless a test brings one. Every start of the app would ask the real one who it is. */
+const NO_API = { BLANK_API_URL: 'http://127.0.0.1:9/v1' };
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 /** The system clock with fractions of a millisecond, as the page's own times have. */
 const now = () => performance.timeOrigin + performance.now();
@@ -36,6 +38,7 @@ export async function startApp(
 		stdio: 'ignore',
 		env: {
 			...process.env,
+			...NO_API,
 			BLANK_DATA_DIR: dataDirectory,
 			WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}`,
 			...environment
@@ -75,7 +78,8 @@ export async function startApp(
 
 /** Starts Blank while it is running, and returns the exit code once it has handed over. */
 export function startAgain(dataDirectory: string) {
-	const second = spawn(BINARY, [], { env: { ...process.env, BLANK_DATA_DIR: dataDirectory } });
+	const env = { ...process.env, ...NO_API, BLANK_DATA_DIR: dataDirectory };
+	const second = spawn(BINARY, [], { env });
 	return new Promise<number | null>((done) => second.once('exit', done));
 }
 
