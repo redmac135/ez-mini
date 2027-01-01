@@ -1,4 +1,4 @@
-import { createSyncEngine } from '@ez/sync';
+import { createPushLog, createSyncEngine, keepBoth } from '@ez/sync';
 import type { StoredJourneyEntry } from '../journey';
 import { JourneyStorage } from './storage';
 
@@ -27,11 +27,24 @@ export interface JourneyApi {
 	): Promise<RemoteJourneyEntry>;
 }
 
+const MAX_TEXT_LENGTH = 100_000;
+const COPY_NOTE = '*Copy: this entry was edited on two devices. This is the older version.*\n\n';
+
+/** Marks the older of two edits, unless that would make it too long for the server. */
+function markCopy(entry: StoredJourneyEntry): StoredJourneyEntry {
+	const text = COPY_NOTE + entry.text;
+	return text.length > MAX_TEXT_LENGTH ? entry : { ...entry, text };
+}
+
 export async function syncJourneyEntries(api: JourneyApi, userId: string, signal?: AbortSignal) {
+	const pushes = createPushLog('journey:pushes');
 	let originalEntries: StoredJourneyEntry[] = [];
 	const result = await createSyncEngine<StoredJourneyEntry, RemoteJourneyEntry>({
 		pull: (since) => api.listEntries({ since, signal }),
-		push: (entry) => api.upsertEntry(entry, { signal }),
+		push: (entry) => {
+			pushes.add(entry.id, entry.updated_at);
+			return api.upsertEntry(entry, { signal });
+		},
 		getLocal: async () => {
 			originalEntries = await JourneyStorage.loadEntries(userId);
 			return originalEntries;
@@ -93,28 +106,13 @@ export async function syncJourneyEntries(api: JourneyApi, userId: string, signal
 			local.createdAt === remote.created_at &&
 			(local.timeSet ?? false) === (remote.time_set ?? false) &&
 			(local.deletedAt ?? null) === (remote.deleted_at ?? null),
-		onConflict: async (local, remote, helpers) => {
-			if (local.updatedAt > remote.updated_at) return [await helpers.push(local)];
-			return [
-				{
-					id: remote.id,
-					userId: remote.user_id,
-					text: remote.text,
-					createdAt: remote.created_at,
-					updatedAt: remote.updated_at,
-					deletedAt: remote.deleted_at,
-					place: remote.place ?? null,
-					placeId: remote.place_id ?? null,
-					writtenAt: remote.written_at ?? null,
-					timeSet: remote.time_set ?? false,
-					lastSyncedAt:
-						remote.deleted_at && remote.deleted_at > remote.updated_at
-							? remote.deleted_at
-							: remote.updated_at,
-					lastRemoteChangeAt: remote.sync_updated_at
-				}
-			];
-		}
+		onConflict: (local, _remote, { push, remote }) =>
+			keepBoth(local, remote, {
+				push,
+				pushes,
+				sameContent: (a, b) => a.text === b.text,
+				markCopy
+			})
 	}).sync();
 	return { ...result, items: await JourneyStorage.loadEntries(userId) };
 }
