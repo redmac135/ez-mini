@@ -20,18 +20,21 @@
 
 /*
  * The font people write in, in apps with a font setting. Without it, writing is monospace.
- * List and quote marks stay monospace in every font, so a wrapped line can line up under its
- * words: --mark-column is the width of one of their letters, --mark-space that of the space
- * between the marks and the words.
+ * A wrapped list or quote lines up under its words. Its dash or > stays monospace in every font
+ * for that, --mark-column wide. --mark-digit, --mark-dot and --mark-space are the widths of a list
+ * number's digit, its dot and the space before the words, as the fonts above have them.
  */
 body[data-font='sans'] {
 	--font-family-text: var(--font-family-sans);
 	--mark-column: 0.6em;
+	--mark-dot: 0.25em;
 	--mark-space: 0.27em;
 }
 
 body[data-font='serif'] {
 	--font-family-text: var(--font-family-serif);
 	--mark-column: 0.6em;
+	--mark-digit: 0.56em;
+	--mark-dot: 0.26em;
 	--mark-space: 0.25em;
 }

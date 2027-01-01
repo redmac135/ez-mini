@@ -1397,7 +1397,7 @@ test('the app menu opens Settings, where the timeline sources live', async ({ pa
 	// Signed out there is nothing from connect or repeat to pick.
 	await expect(settings.getByRole('switch')).toHaveCount(1);
 	await expect(settings.getByRole('switch', { name: 'Automatically set location' })).toBeVisible();
-	await expect(settings).toContainText('Sign in for connect and repeat integration');
+	await expect(settings).not.toContainText(/connect|repeat|sign in/i);
 	await expect(settings.getByRole('heading', { level: 3 })).toHaveCount(0);
 });
 

@@ -2,9 +2,10 @@ import { expect, test, type Page } from 'playwright/test';
 import { openSettings } from './support/helpers';
 import { waitForLocalPages } from './support/local-ready';
 
-// Intent: pages are written in the font chosen in the settings menu, sans at first. Vim mode is
-// always monospace, and turning it off brings the chosen font back. Wrapped lists and quotes line
-// up under their words, and tables and code keep their columns, in every font.
+// Intent: pages are written in the font chosen in the settings menu, sans at first, and the
+// interface is always in the device's sans font. Writing in Vim mode is always monospace, and
+// turning it off brings the chosen font back. Wrapped lists and quotes line up under their words,
+// and tables and code keep their columns, in every font.
 
 const editorOf = (page: Page) => page.getByRole('textbox', { name: 'Markdown editor' });
 const body = (page: Page) => page.locator('body');
@@ -44,6 +45,10 @@ test('Vim mode is monospace, and turning it off brings back the chosen font', as
 	await pressInSettings(page, 'Vim mode off');
 	await expect(body(page)).toHaveAttribute('data-font', 'mono');
 	expect(await family()).toContain('Roboto Mono');
+	// Only the writing changes: the interface stays in the device's own font.
+	expect(
+		await body(page).evaluate((element) => getComputedStyle(element).fontFamily)
+	).not.toContain('Mono');
 	// The menu still shows the chosen font, which Vim mode leaves alone.
 	await openSettings(page);
 	await expect(page.getByRole('button', { name: 'Serif font' })).toBeDisabled();
@@ -115,14 +120,17 @@ for (const view of ['source', 'rendered']) {
 								top = Math.max(top, box.top);
 							}
 						}
-						return { lefts, rows: element.getBoundingClientRect().height / (18 * 1.7) };
+						const numbered = /^\s*\d/.test(element.textContent ?? '');
+						return { lefts, numbered, rows: element.getBoundingClientRect().height / (18 * 1.7) };
 					})
 				);
 			const wrapped = lines.filter(({ lefts }) => lefts.length > 0);
 			expect(wrapped).toHaveLength(5);
-			for (const { lefts } of wrapped) {
+			for (const { lefts, numbered } of wrapped) {
 				expect(lefts.length).toBeGreaterThan(1);
-				for (const left of lefts) expect(Math.abs(left - lefts[0]!)).toBeLessThan(1);
+				// A number is as wide as its font draws it, which differs a little between devices.
+				const off = numbered ? 2.5 : 1;
+				for (const left of lefts) expect(Math.abs(left - lefts[0]!)).toBeLessThan(off);
 			}
 			// A second font on a line never makes its rows taller.
 			for (const { rows } of lines) expect(Math.abs(rows - Math.round(rows))).toBeLessThan(0.02);

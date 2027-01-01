@@ -88,8 +88,6 @@
 		{:else}
 			<p class="sources-note">No habits yet.</p>
 		{/each}
-	{:else}
-		<p class="sources-note">Sign in for connect and repeat integration</p>
 	{/if}
 	<svelte:fragment slot="actions">
 		<Button variant="primary" onclick={onClose}>Done</Button>

@@ -273,11 +273,11 @@ test('list rendering computes prefix width for ordered items with multi-digit pr
 
 	assert.equal(
 		renderEditorLine(topLevel),
-		'<div class="line list" data-line-id="line-0" style="--list-level: 0; --prefix-width: 4"><span class="list-marker">12.</span> item</div>'
+		'<div class="line list ordered" data-line-id="line-0" style="--list-level: 0; --prefix-width: 4"><span class="list-number">12.</span> item</div>'
 	);
 	assert.equal(
 		renderEditorLine(nested),
-		'<div class="line list" data-line-id="line-0" style="--list-level: 1; --prefix-width: 4"><span class="list-marker">    12.</span> item</div>'
+		'<div class="line list ordered" data-line-id="line-0" style="--list-level: 1; --prefix-width: 4"><span class="list-marker">    </span><span class="list-number">12.</span> item</div>'
 	);
 });
 

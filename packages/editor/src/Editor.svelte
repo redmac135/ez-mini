@@ -1055,6 +1055,7 @@
 		width: 100%;
 		font-family: var(--font-family-text, var(--font-family-mono));
 		font-size: var(--editor-font-size);
+		font-variant-numeric: normal;
 		line-height: var(--editor-line-height);
 		box-sizing: border-box;
 	}
@@ -1120,7 +1121,7 @@
 		border-radius: var(--radius-1);
 		background: var(--remote-color);
 		color: #fff;
-		font-family: var(--font-family-mono);
+		font-family: var(--font-family-sans);
 		font-size: 12px;
 		line-height: 1.5;
 		white-space: nowrap;
@@ -1161,6 +1162,18 @@
 		);
 		padding-left: var(--hang);
 		text-indent: calc(-1 * var(--hang));
+	}
+
+	/* The digits, all as wide as a 0, then the dot. */
+	:global(.editable .line.list.ordered) {
+		--hang: calc(
+			var(--list-level) * 4 * var(--mark-column, 1ch) + (var(--prefix-width) - 2) *
+				var(--mark-digit, 1ch) + var(--mark-dot, 1ch) + var(--mark-space, 1ch)
+		);
+	}
+
+	:global(.editable .list-number) {
+		font-variant-numeric: tabular-nums;
 	}
 
 	/* A quote's marks go grey and stay in the text; a long line wraps under its words, as in a list. */
@@ -1321,7 +1334,7 @@
 		border-radius: var(--radius-2, 8px);
 		background: var(--color-panel);
 		box-shadow: 0 8px 24px var(--color-shadow);
-		font-family: var(--font-family-mono);
+		font-family: var(--font-family-sans);
 		font-size: var(--font-size-sm, 14px);
 		line-height: 1.4;
 	}

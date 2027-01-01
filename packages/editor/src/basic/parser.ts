@@ -92,6 +92,12 @@ export function parseImageLine(raw: string): { alt: string; src: string } | null
 	return match ? { alt: match[1], src: match[2] } : null;
 }
 
+/** A list line's start: the spaces that nest it, its dash or number, and the space after. */
+export function splitListPrefix(prefix: string) {
+	const [, indent = '', mark = '', space = ''] = /^(\s*)(\S*)(\s*)$/.exec(prefix) ?? [];
+	return { indent, mark, space };
+}
+
 export function renderEditorLine(line: EditorLine): string {
 	const image = line.kind === 'paragraph' ? parseImageLine(line.raw) : null;
 	if (image) {
@@ -112,11 +118,18 @@ export function renderEditorLine(line: EditorLine): string {
 	const body = prefix + (content || (line.raw.length === 0 ? '<br>' : ''));
 
 	if (line.kind === 'ordered_list_item' || line.kind === 'unordered_list_item') {
-		const prefixWidth = line.prefix.trimStart().length;
-		// The space after the mark stays outside its element, as in a quote below.
-		const mark = line.prefix.trimEnd();
-		const body = `<span class="list-marker">${renderEditorText(mark)}</span>${line.prefix.slice(mark.length)}${content}`;
-		return `<div class="line list" data-line-id="${line.id}" style="--list-level: ${line.listLevel - 1}; --prefix-width: ${prefixWidth}">${body}</div>`;
+		const { indent, mark, space } = splitListPrefix(line.prefix);
+		const prefixWidth = mark.length + space.length;
+		const ordered = line.kind === 'ordered_list_item';
+		// A dash is monospace with the spaces before it; a number is in the text's own font. The
+		// space after stays outside, as in a quote below.
+		const marker = (text: string) =>
+			text && `<span class="list-marker">${renderEditorText(text)}</span>`;
+		const drawn = ordered
+			? `${marker(indent)}<span class="list-number">${renderEditorText(mark)}</span>`
+			: marker(indent + mark);
+		const body = drawn + space + content;
+		return `<div class="line list${ordered ? ' ordered' : ''}" data-line-id="${line.id}" style="--list-level: ${line.listLevel - 1}; --prefix-width: ${prefixWidth}">${body}</div>`;
 	}
 
 	if (line.kind === 'quote') {
