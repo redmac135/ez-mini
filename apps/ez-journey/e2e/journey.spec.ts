@@ -2439,7 +2439,8 @@ test.describe('Escape and Ctrl+Enter in an entry', () => {
 		await expect(screen(page)).toHaveCount(0);
 	});
 
-	test('keys pressed while composing belong to the input method', async ({ page }) => {
+	test('keys pressed while composing belong to the input method', async ({ page, browserName }) => {
+		test.skip(browserName !== 'chromium', 'Only Chromium lets a test type as a device does');
 		const editor = await openNewEntry(page);
 		await editor.click();
 		const device = await page.context().newCDPSession(page);

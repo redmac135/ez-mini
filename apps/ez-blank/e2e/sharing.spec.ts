@@ -514,8 +514,10 @@ test('issue #73: a public page shows its address without reloading the editor', 
 });
 
 test('owners save canonical page URLs, set the public level and manage revocable unlisted links', async ({
-	page
+	page,
+	browserName
 }) => {
+	test.skip(browserName !== 'chromium', 'A test can only allow the clipboard in Chromium');
 	await seedAccount(page, true);
 	await mockOwner(page);
 	await page.goto('/');
@@ -711,8 +713,10 @@ test('with reduced motion, Save blinks instead of shaking', async ({ page }) => 
 });
 
 test('only General access copies the page address, and only once the page is public', async ({
-	page
+	page,
+	browserName
 }) => {
+	test.skip(browserName !== 'chromium', 'A test can only allow the clipboard in Chromium');
 	await seedAccount(page, true);
 	await mockOwner(page);
 	await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);

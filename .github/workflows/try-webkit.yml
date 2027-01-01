@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [offline]
+        part: ['1', '2', '3', '4']
     steps:
       - uses: actions/checkout@v5
         with:
@@ -26,6 +26,6 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install --with-deps webkit
       - if: matrix.part != 'offline'
-        run: pnpm test:e2e --project=webkit --shard=${{ matrix.part }}/3 --reporter=list --retries=0
+        run: pnpm test:e2e --project=webkit --shard=${{ matrix.part }}/4 --reporter=list --retries=0
       - if: matrix.part == 'offline'
         run: pnpm build:offline && pnpm test:offline --project=webkit --retries=0

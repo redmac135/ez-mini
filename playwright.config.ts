@@ -23,7 +23,12 @@ export default defineConfig({
 				...(chromiumPath ? { launchOptions: { executablePath: chromiumPath } } : {})
 			}
 		},
-		{ name: 'webkit', use: { ...devices['Desktop Safari'] } }
+		{
+			name: 'webkit',
+			// Playwright can't answer a page's requests in WebKit once it has a service worker. The dev
+			// server's does nothing anyway; e2e-offline/ runs the real ones in WebKit too.
+			use: { ...devices['Desktop Safari'], serviceWorkers: 'block' }
+		}
 	],
 	webServer: [
 		{
