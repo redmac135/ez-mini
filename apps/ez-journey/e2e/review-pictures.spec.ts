@@ -49,6 +49,7 @@ async function begin(page: Page, theme: 'light' | 'dark') {
 	await page.evaluate(
 		async ({ entries, theme }) => {
 			localStorage.setItem('ez-journey-theme', theme);
+			localStorage.setItem('ez-journey-auto-location', 'off');
 			const db = await new Promise<IDBDatabase>((resolve) => {
 				const request = indexedDB.open('journey', 3);
 				request.onsuccess = () => resolve(request.result);
@@ -82,7 +83,10 @@ async function swipe(page: Page) {
 	const box = (await page.locator('.entry-card').first().boundingBox())!;
 	const device = await page.context().newCDPSession(page);
 	const y = box.y + 30;
-	await device.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 90, y }] });
+	await device.send('Input.dispatchTouchEvent', {
+		type: 'touchStart',
+		touchPoints: [{ x: 90, y }]
+	});
 	for (let x = 100; x <= 260; x += 10) {
 		await device.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y }] });
 	}
