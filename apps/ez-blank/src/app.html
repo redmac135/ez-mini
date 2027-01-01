@@ -21,6 +21,12 @@
 			} catch {
 				document.body.dataset.theme = 'light';
 			}
+			// The font on screen last, in the same way (applyFont in +page.svelte).
+			try {
+				document.body.dataset.font = localStorage.getItem('blank:font') ?? 'sans';
+			} catch {
+				document.body.dataset.font = 'sans';
+			}
 		</script>
 		<div style="display: contents">%sveltekit.body%</div>
 		<script>

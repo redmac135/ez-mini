@@ -12,6 +12,7 @@ export type { BlockNode, InlineNode, QuoteBlock } from './basic/ast';
 export { LiveDocument, diffText, type DocumentStats, type TextEdit } from './basic/live-document';
 export { renderExportContent, type ExportMode } from './basic/export';
 export type { EditorState } from './basic/history';
+export type { TextFont } from './basic/text-font';
 export type { RemoteCursor } from './basic/remote-cursors';
 export { rebaseText } from './basic/rebase';
 export {

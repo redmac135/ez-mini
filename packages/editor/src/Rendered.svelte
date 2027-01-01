@@ -116,6 +116,7 @@
 
 <style>
 	.rendered {
+		font-family: var(--font-family-text, var(--font-family-mono));
 		line-height: 1.7;
 		overflow-wrap: anywhere;
 	}
@@ -171,11 +172,14 @@
 
 	/* As the editor's list lines: a wrapped row lines up under the text. */
 	.item {
-		padding-left: calc(var(--mark) * 1ch + var(--level) * 4ch);
-		text-indent: calc(-1 * (var(--mark) * 1ch + var(--level) * 4ch));
+		--hang: calc((var(--mark) + var(--level) * 4) * var(--mark-column, 1ch));
+		padding-left: var(--hang);
+		text-indent: calc(-1 * var(--hang));
 	}
 
 	.mark {
+		font-family: var(--font-family-mono);
+		line-height: 1;
 		white-space: pre;
 	}
 
@@ -184,6 +188,8 @@
 		border-radius: var(--radius-1);
 		background: var(--color-code);
 		font: inherit;
+		font-family: var(--font-family-mono);
+		line-height: 1;
 	}
 
 	pre {
@@ -198,6 +204,7 @@
 
 	pre code {
 		padding: 0;
+		line-height: inherit;
 		background: none;
 	}
 

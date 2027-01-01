@@ -13,6 +13,7 @@ import type {
 	TextNode,
 	WikiLinkNode
 } from './ast';
+import { TABLE_ROW } from './tables.ts';
 
 export type LineKind =
 	| 'paragraph'
@@ -112,6 +113,9 @@ export function renderEditorLine(line: EditorLine): string {
 
 	if (line.kind === 'ordered_list_item' || line.kind === 'unordered_list_item') {
 		const prefixWidth = line.prefix.trimStart().length;
+		// The space after the mark stays outside its element, as in a quote below.
+		const mark = line.prefix.trimEnd();
+		const body = `<span class="list-marker">${renderEditorText(mark)}</span>${line.prefix.slice(mark.length)}${content}`;
 		return `<div class="line list" data-line-id="${line.id}" style="--list-level: ${line.listLevel - 1}; --prefix-width: ${prefixWidth}">${body}</div>`;
 	}
 
@@ -131,7 +135,9 @@ export function renderEditorLine(line: EditorLine): string {
 		return `<div class="line code ${line.kind}" data-line-id="${line.id}">${body}</div>`;
 	}
 
-	return `<div class="line" data-line-id="${line.id}">${body}</div>`;
+	// A table's columns are lined up with spaces, so its rows are drawn in monospace.
+	const table = line.kind === 'paragraph' && TABLE_ROW.test(line.raw) ? ' table' : '';
+	return `<div class="line${table}" data-line-id="${line.id}">${body}</div>`;
 }
 
 export function renderSelectionHtml(document: EditorDocument, start: number, end: number): string {

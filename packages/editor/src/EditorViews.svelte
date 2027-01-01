@@ -95,7 +95,7 @@
 		box-sizing: border-box;
 		width: 100%;
 		padding: var(--editor-page-padding, var(--space-8) var(--space-5));
-		font-family: var(--font-family-mono);
+		font-family: var(--font-family-text, var(--font-family-mono));
 		font-size: 18px;
 	}
 </style>

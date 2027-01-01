@@ -293,6 +293,25 @@ test('two people edit a shared page live and see each other’s named carets', a
 	await expect(editor.locator('[data-remote-cursor="Account A"]')).toBeAttached({ timeout: 10000 });
 	await expect(owner.locator('[data-remote-cursor="Account B"]')).toBeAttached({ timeout: 10000 });
 	await expect.poll(() => server.text(pageId)).toBe('Our Plans and notes');
+
+	// Each person picks their own font; the other's caret stays at the end of the text in all.
+	for (const font of ['Sans font', 'Serif font', 'Mono font']) {
+		await openSettings(owner);
+		await expect(owner.getByRole('button', { name: font })).toBeVisible();
+		await expect
+			.poll(() =>
+				editorOf(owner).evaluate((element) => {
+					const range = document.createRange();
+					range.selectNodeContents(element.querySelector('.line')!);
+					const caret = document.querySelector('[data-remote-cursor="Account B"]')!;
+					const box = caret.getBoundingClientRect();
+					return Math.abs(box.left + box.width / 2 - range.getBoundingClientRect().right);
+				})
+			)
+			.toBeLessThan(1.5);
+		await owner.getByRole('button', { name: font }).click();
+		await owner.keyboard.press('Escape');
+	}
 	await ann.close();
 	await bea.close();
 });

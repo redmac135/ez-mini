@@ -259,11 +259,11 @@ test('list rendering computes prefix width and indent level for unordered items'
 
 	assert.equal(
 		renderEditorLine(topLevel),
-		'<div class="line list" data-line-id="line-0" style="--list-level: 0; --prefix-width: 2">- item</div>'
+		'<div class="line list" data-line-id="line-0" style="--list-level: 0; --prefix-width: 2"><span class="list-marker">-</span> item</div>'
 	);
 	assert.equal(
 		renderEditorLine(nested),
-		'<div class="line list" data-line-id="line-0" style="--list-level: 1; --prefix-width: 2">    - item</div>'
+		'<div class="line list" data-line-id="line-0" style="--list-level: 1; --prefix-width: 2"><span class="list-marker">    -</span> item</div>'
 	);
 });
 
@@ -273,11 +273,24 @@ test('list rendering computes prefix width for ordered items with multi-digit pr
 
 	assert.equal(
 		renderEditorLine(topLevel),
-		'<div class="line list" data-line-id="line-0" style="--list-level: 0; --prefix-width: 4">12. item</div>'
+		'<div class="line list" data-line-id="line-0" style="--list-level: 0; --prefix-width: 4"><span class="list-marker">12.</span> item</div>'
 	);
 	assert.equal(
 		renderEditorLine(nested),
-		'<div class="line list" data-line-id="line-0" style="--list-level: 1; --prefix-width: 4">    12. item</div>'
+		'<div class="line list" data-line-id="line-0" style="--list-level: 1; --prefix-width: 4"><span class="list-marker">    12.</span> item</div>'
+	);
+});
+
+test('a table row is marked, so its columns line up in every font', () => {
+	const { line } = getOnlyLine('| a | b |');
+	assert.equal(
+		renderEditorLine(line),
+		'<div class="line table" data-line-id="line-0">| a | b |</div>'
+	);
+	const fenced = buildDocument('```\n| a |\n```').lines[1]!;
+	assert.equal(
+		renderEditorLine(fenced),
+		'<div class="line code code_content" data-line-id="line-1">| a |</div>'
 	);
 });
 
