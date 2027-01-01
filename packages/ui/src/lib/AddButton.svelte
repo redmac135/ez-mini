@@ -1,5 +1,8 @@
 <script lang="ts" generics="T extends string">
 	import type { Snippet } from 'svelte';
+	import { prefersReducedMotion } from 'svelte/motion';
+	import { fade } from 'svelte/transition';
+	import ActionButton from './ActionButton.svelte';
 
 	/**
 	 * The one Add button at the bottom of a screen, with its choices in a menu above it. A tap
@@ -9,8 +12,7 @@
 		options,
 		onPick,
 		icon,
-		label = 'Add',
-		outline = false
+		label = 'Add'
 	}: {
 		/** `opensPicker` marks a choice that opens the device's own file or photo menu. */
 		options: Array<{ id: T; label: string; opensPicker?: boolean }>;
@@ -18,11 +20,11 @@
 		/** Draws a choice's icon from its id. */
 		icon?: Snippet<[T]>;
 		label?: string;
-		/** An outline that fills in under the mouse, in both themes, instead of a solid button. */
-		outline?: boolean;
 	} = $props();
 
 	let open = $state(false);
+	/** `--duration-normal`. What fades out takes no taps, so nothing waits for it. */
+	const quick = $derived({ duration: prefersReducedMotion.current ? 0 : 180 });
 	/** The option under the finger while pressing and sliding. */
 	let hot = $state<T | null>(null);
 	let pressing = false;
@@ -108,35 +110,35 @@
 	}}
 />
 
-{#if open}
-	<button
-		type="button"
-		class="add-scrim"
-		aria-label="Close add menu"
-		tabindex="-1"
-		onclick={() => (open = false)}
-	></button>
-	<div class="add-menu" role="menu" aria-label={label}>
-		{#each options as option (option.id)}
-			<button
-				type="button"
-				role="menuitem"
-				class="add-option"
-				class:hot={hot === option.id}
-				data-add={option.id}
-				onclick={() => pick(option.id)}
-			>
-				{@render icon?.(option.id)}{option.label}
-			</button>
-		{/each}
-	</div>
-{/if}
+<!-- Picking a choice usually takes this button off the screen. It fades then too, over what opens. -->
+<div class="add" out:fade|global={quick}>
+	{#if open}
+		<button
+			type="button"
+			class="add-scrim"
+			transition:fade={quick}
+			aria-label="Close add menu"
+			tabindex="-1"
+			onclick={() => (open = false)}
+		></button>
+		<div class="add-menu" role="menu" aria-label={label} transition:fade={quick}>
+			{#each options as option (option.id)}
+				<button
+					type="button"
+					role="menuitem"
+					class="add-option"
+					class:hot={hot === option.id}
+					data-add={option.id}
+					onclick={() => pick(option.id)}
+				>
+					{@render icon?.(option.id)}{option.label}
+				</button>
+			{/each}
+		</div>
+	{/if}
 
-<div class="add-dock">
-	<button
-		type="button"
-		class="add-button"
-		class:outline
+	<ActionButton
+		word={open ? 'Close' : label}
 		aria-haspopup="menu"
 		aria-expanded={open}
 		onpointerdown={down}
@@ -146,30 +148,27 @@
 		onclick={keyToggle}
 		oncontextmenu={(event) => event.preventDefault()}
 	>
-		<svg viewBox="0 0 24 24" aria-hidden="true">
-			{#if open}
+		{#snippet icon()}
+			<svg viewBox="0 0 24 24" aria-hidden="true">
 				<path
-					d="M6 6l12 12M18 6L6 18"
+					d={open ? 'M6 6l12 12M18 6L6 18' : 'M12 5v14M5 12h14'}
 					fill="none"
 					stroke="currentColor"
 					stroke-width="1.8"
 					stroke-linecap="round"
 				/>
-			{:else}
-				<path
-					d="M12 5v14M5 12h14"
-					fill="none"
-					stroke="currentColor"
-					stroke-width="1.8"
-					stroke-linecap="round"
-				/>
-			{/if}
-		</svg>
-		{open ? 'Close' : label}
-	</button>
+			</svg>
+		{/snippet}
+	</ActionButton>
 </div>
 
 <style>
+	/* No size of its own, so it only layers and fades what is in it. */
+	.add {
+		position: fixed;
+		z-index: 22;
+	}
+
 	.add-scrim {
 		position: fixed;
 		inset: 0;
@@ -179,42 +178,11 @@
 		cursor: default;
 	}
 
-	.add-dock {
-		position: fixed;
-		right: 0;
-		bottom: calc(var(--space-5) + env(safe-area-inset-bottom));
-		left: 0;
-		z-index: 22;
-		display: flex;
-		justify-content: center;
-		pointer-events: none;
-	}
-
-	.add-button {
-		display: inline-flex;
-		align-items: center;
-		gap: var(--space-2);
-		height: 3rem;
-		padding: 0 var(--space-5);
-		border: 0;
-		border-radius: var(--radius-round);
-		background: var(--color-fg);
-		color: var(--color-bg);
-		font: inherit;
-		font-size: var(--font-size-xl);
-		font-weight: 500;
-		box-shadow: 0 8px 24px var(--color-shadow);
-		cursor: pointer;
-		pointer-events: auto;
-		touch-action: none;
-		user-select: none;
-		-webkit-user-select: none;
-		-webkit-touch-callout: none;
-	}
-
 	.add-menu {
 		position: fixed;
-		bottom: calc(var(--space-5) + 3.75rem + env(safe-area-inset-bottom));
+		bottom: calc(
+			var(--space-5) + var(--action-height) + var(--space-3) + env(safe-area-inset-bottom)
+		);
 		left: 50%;
 		z-index: 22;
 		display: flex;
@@ -229,19 +197,19 @@
 		transform: translateX(-50%);
 	}
 
-	/* In dark mode the button is always an outline, so solid white doesn't glare. */
-	.add-button.outline,
-	:global(body[data-theme='dark']) .add-button {
-		border: 1.5px solid var(--color-fg);
-		background: var(--color-bg);
-		color: var(--color-fg);
-	}
+	/* On a phone it lines up with the button, on the thumb's side. */
+	@media (max-width: 40rem) and (pointer: coarse) {
+		.add-menu {
+			right: var(--space-5);
+			left: auto;
+			width: max-content;
+			min-width: 11rem;
+			transform: none;
+		}
 
-	/* Only where there is a mouse: after a tap, a phone would keep it filled. */
-	@media (hover: hover) {
-		.add-button.outline:hover {
-			background: var(--color-fg);
-			color: var(--color-bg);
+		:global(body[data-hand='left']) .add-menu {
+			right: auto;
+			left: var(--space-5);
 		}
 	}
 
@@ -258,11 +226,6 @@
 		font: inherit;
 		text-align: left;
 		cursor: pointer;
-	}
-
-	.add-button svg {
-		width: 18px;
-		height: 18px;
 	}
 
 	.add-option :global(svg) {

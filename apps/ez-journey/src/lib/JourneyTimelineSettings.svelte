@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { TextFont } from '@ez/editor';
-	import { Button, Modal, SegmentedControl } from '@ez/ui';
+	import { Button, HandSetting, Modal, SegmentedControl } from '@ez/ui';
 	import { FONTS } from './journey/font';
 	import type { TimelineSources } from './journey/life-log';
 
@@ -52,6 +52,7 @@
 		<span>Font</span>
 		<SegmentedControl options={FONTS} ariaLabel="Font" bind:value={() => font, onFont} />
 	</div>
+	<HandSetting />
 	<label class="sources-row">
 		<span>Automatically set location</span>
 		<input
