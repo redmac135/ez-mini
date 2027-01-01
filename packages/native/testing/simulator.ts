@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdir, readFile, rename, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -28,7 +28,13 @@ export function simulatedIphone({ name, id, tests, allowed = [] }: TestedApp) {
 	const pictures = join(folder, 'pictures');
 	const suite = `${name}Tests`;
 
-	const environment = { ...process.env, TESTS: folder, SUITE: suite, TESTS_ID: `${id}.tests` };
+	/** For project.yml, which reads paths from its own folder. */
+	const environment = {
+		...process.env,
+		SUITE: suite,
+		TESTS: relative(here, folder),
+		TESTS_ID: `${id}.tests`
+	};
 	function run(command: string, ...args: string[]) {
 		const options = { cwd: here, env: environment, maxBuffer: 64 * 1024 * 1024 };
 		try {
@@ -42,7 +48,7 @@ export function simulatedIphone({ name, id, tests, allowed = [] }: TestedApp) {
 	const simctl = (...args: string[]) => run('xcrun', 'simctl', ...args);
 	const iphone = () => process.env.EZ_IPHONE!;
 	const project = () => [
-		...['-project', join(build, `${suite}.xcodeproj`), '-scheme', suite],
+		...['-project', `${suite}.xcodeproj`, '-scheme', suite],
 		...['-destination', `id=${iphone()}`, '-derivedDataPath', build]
 	];
 
@@ -60,7 +66,7 @@ export function simulatedIphone({ name, id, tests, allowed = [] }: TestedApp) {
 		simctl('spawn', iphone(), 'defaults', 'write', ...keyboard, '-bool', 'YES');
 		// Somewhere, for an app that asks where it is: Toronto.
 		simctl('location', iphone(), 'set', '43.6532,-79.3832');
-		run('xcodegen', 'generate', '--spec', 'project.yml', '--project', build, '--quiet');
+		run('xcodegen', 'generate', '--spec', 'project.yml', '--quiet');
 		run('xcodebuild', 'build-for-testing', ...project(), '-quiet');
 		// The first start of an app on a new iPhone can take minutes, and the tests expect a usual one.
 		simctl('install', iphone(), app);

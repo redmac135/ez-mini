@@ -43,3 +43,4 @@ apps/*/src-tauri/icons/
 apps/*/src-tauri/gen/apple/
 apps/*/e2e-ios/.build/
 apps/*/e2e-ios/pictures/
+packages/native/testing/*.xcodeproj/
