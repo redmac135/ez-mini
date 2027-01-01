@@ -1,0 +1,44 @@
+name: Report a failure
+
+# Opens one issue, assigned to the repository's owner so that GitHub emails them, when a job that
+# nobody watches fails. It closes the issue when the job works again. Issues are public: the title
+# and body say what failed, never why in detail.
+on:
+  workflow_call:
+    inputs:
+      failed:
+        type: boolean
+        required: true
+      title:
+        type: string
+        required: true
+      body:
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  issue:
+    name: Open or close the issue
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          FAILED: ${{ inputs.failed }}
+          TITLE: ${{ inputs.title }}
+          BODY: ${{ inputs.body }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          OPEN="$(gh api "repos/$REPOSITORY/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" | jq -r --arg title "$TITLE" '[.[] | select(.title == $title)][0].number // empty')"
+          if [ "$FAILED" = "true" ] && [ -z "$OPEN" ]; then
+            gh api "repos/$REPOSITORY/issues" -f title="$TITLE" -f body="$BODY [See the run]($RUN_URL). This issue closes by itself once it works again." -f "assignees[]=$OWNER" --jq .html_url
+          elif [ "$FAILED" != "true" ] && [ -n "$OPEN" ]; then
+            gh api "repos/$REPOSITORY/issues/$OPEN/comments" -f body="It [works again]($RUN_URL)." --silent
+            gh api -X PATCH "repos/$REPOSITORY/issues/$OPEN" -f state=closed --silent
+          fi

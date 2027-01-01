@@ -13,8 +13,10 @@ async function readWorkflow(name) {
 const ci = await readWorkflow('ci.yml');
 const checksWorkflow = await readWorkflow('checks.yml');
 const release = await readWorkflow('release.yml');
+const rollBack = await readWorkflow('rollback.yml');
 const windows = await readWorkflow('blank-windows.yml');
 const ios = await readWorkflow('blank-ios.yml');
+const checkLive = await readWorkflow('check-live.yml');
 const HEAD_SHA = '${{ needs.cut.outputs.sha }}';
 
 function job(workflow, name) {
@@ -215,11 +217,18 @@ test('the release jobs run in order, each waiting for what it depends on', () =>
 	assert.deepEqual(needs(releaseJob('plan')), ['cut']);
 	assert.deepEqual(needs(releaseJob('approve')), ['cut', 'checks', 'plan', 'windows', 'iphone']);
 	assert.deepEqual(needs(releaseJob('deploy')), ['cut', 'approve']);
-	assert.deepEqual(needs(releaseJob('promote')), ['cut', 'deploy']);
+	assert.deepEqual(needs(releaseJob('verify')), ['cut', 'deploy']);
+	assert.deepEqual(needs(releaseJob('promote')), ['cut', 'deploy', 'verify']);
 	assert.deepEqual(needs(releaseJob('tag')), ['cut', 'promote']);
 	assert.deepEqual(needs(releaseJob('testflight')), ['iphone', 'promote']);
 	assert.deepEqual(needs(releaseJob('migrate-contract')), ['cut', 'plan', 'tag']);
-	assert.deepEqual(needs(releaseJob('rollback')), ['cut', 'approve', 'deploy', 'promote']);
+	assert.deepEqual(needs(releaseJob('rollback')), [
+		'cut',
+		'approve',
+		'deploy',
+		'verify',
+		'promote'
+	]);
 });
 
 /**
@@ -253,7 +262,7 @@ function playRelease(results = {}, { contract = '0' } = {}) {
 const BEFORE_APPROVAL = ['cut', 'checks', 'windows', 'iphone', 'plan'];
 
 test('nothing reaches production or GitHub releases before every check, both apps and approval', () => {
-	const live = [...BEFORE_APPROVAL, 'approve', 'deploy', 'promote', 'tag', 'testflight'];
+	const live = [...BEFORE_APPROVAL, 'approve', 'deploy', 'verify', 'promote', 'tag', 'testflight'];
 	assert.deepEqual(playRelease(), live);
 	assert.deepEqual(playRelease({}, { contract: '1' }), [...live, 'migrate-contract']);
 	for (const name of ['checks', 'windows', 'iphone', 'plan']) {
@@ -268,13 +277,19 @@ test('a release that fails after approval is restored, and never published or co
 	const contract = { contract: '1' };
 	const approved = [...BEFORE_APPROVAL, 'approve', 'deploy'];
 	assert.deepEqual(playRelease({ deploy: 'failure' }, contract), [...approved, 'rollback']);
+	assert.deepEqual(playRelease({ verify: 'failure' }, contract), [
+		...approved,
+		'verify',
+		'rollback'
+	]);
 	assert.deepEqual(playRelease({ promote: 'failure' }, contract), [
 		...approved,
+		'verify',
 		'promote',
 		'rollback'
 	]);
 	// Already live and merged: nothing to restore, and the contract migrations wait for a re-run.
-	const live = [...approved, 'promote', 'tag', 'testflight'];
+	const live = [...approved, 'verify', 'promote', 'tag', 'testflight'];
 	assert.deepEqual(playRelease({ tag: 'failure' }, contract), live);
 	// Apple refusing the app changes nothing for the websites.
 	assert.deepEqual(playRelease({ testflight: 'failure' }, contract), [...live, 'migrate-contract']);
@@ -478,9 +493,9 @@ test('contract migrations wait for the published release and a second approval, 
 test('a failed or cancelled deploy or merge restores prod, but never before approval', () => {
 	const { if: condition } = releaseJob('rollback');
 	const run = (results) => evaluateIf(condition, { results });
-	const live = { approve: 'success', deploy: 'success', promote: 'success' };
+	const live = { approve: 'success', deploy: 'success', verify: 'success', promote: 'success' };
 	assert.equal(run(live), false);
-	for (const name of ['deploy', 'promote']) {
+	for (const name of ['deploy', 'verify', 'promote']) {
 		for (const result of ['failure', 'cancelled']) {
 			assert.equal(run({ ...live, [name]: result }), true, `${name} ${result}`);
 		}
@@ -507,9 +522,43 @@ test('rollback skips a merged pull request and redeploys prod apps before its Wo
 	assert.match(JSON.stringify(rollback), /\/v1\/version/);
 });
 
+test('the live apps are opened in a browser, without a secret, before anything is merged', () => {
+	const verify = releaseJob('verify');
+	assertCommandOrder(verify, 'pnpm exec playwright install', 'pnpm test:live');
+	assert.deepEqual(verify.permissions, { contents: 'read' });
+	assert.doesNotMatch(JSON.stringify(verify), /secrets\./);
+	for (const step of verify.steps.filter((entry) => entry.run)) {
+		assert.ok(!step.if && !step['continue-on-error']);
+	}
+});
+
+test('Roll back is a manual run from dev that checks the older release before it deploys it', () => {
+	assert.deepEqual(Object.keys(rollBack.on), ['workflow_dispatch']);
+	assert.deepEqual(rollBack.permissions, { contents: 'read' });
+	assert.deepEqual(writers(rollBack), []);
+	const pick = job(rollBack, 'pick');
+	assert.match(pick.steps[0].run, /refs\/heads\/dev/);
+	assert.doesNotMatch(JSON.stringify(pick), /secrets\./);
+	// `tee` would hide a refusal without pipefail, which only an explicit bash sets.
+	assert.equal(pick.steps.find((step) => step.id === 'pick').shell, 'bash');
+	const redeploy = job(rollBack, 'redeploy');
+	assert.deepEqual(needs(redeploy), ['pick']);
+	assert.equal(redeploy.if, undefined);
+	assert.equal(checkouts(redeploy)[0].with.ref, '${{ needs.pick.outputs.sha }}');
+	assert.deepEqual(redeploy.concurrency, {
+		group: 'production-release',
+		'cancel-in-progress': false
+	});
+	assertCommandOrder(
+		redeploy,
+		"pnpm exec turbo run deploy --filter='./apps/*' --filter='!@ez/apps-api'",
+		'pnpm --filter @ez/apps-api exec wrangler deploy --tag "v$VERSION"'
+	);
+});
+
 test('one release at a time: every production job shares a non-cancelling group', () => {
 	const group = { group: 'production-release', 'cancel-in-progress': false };
-	for (const name of ['approve', 'deploy', 'promote', 'migrate-contract', 'rollback']) {
+	for (const name of ['approve', 'deploy', 'verify', 'promote', 'migrate-contract', 'rollback']) {
 		assert.deepEqual(releaseJob(name).concurrency, group, name);
 	}
 });
@@ -538,6 +587,16 @@ test('a pull request touching migrations rehearses them on a disposable database
 	assert.ok(rehearsal.steps.every((step) => !JSON.stringify(step).includes('secrets.')));
 	find(commands(rehearsal), 'node scripts/migrate.mjs plan');
 	find(commands(rehearsal), 'node --test scripts/migrate-runner.test.mjs');
+});
+
+test('production is checked from outside on a schedule, without a secret, and a failure is reported', () => {
+	assert.equal(checkLive.on.schedule.length, 1);
+	assert.deepEqual(checkLive.permissions, { contents: 'read' });
+	assert.doesNotMatch(JSON.stringify(checkLive), /secrets\.|environment/);
+	const report = job(checkLive, 'report');
+	assert.deepEqual(needs(report), ['check']);
+	assert.equal(report.if, "always() && github.event_name != 'pull_request'");
+	assert.equal(report.uses, './.github/workflows/report-failure.yml');
 });
 
 /**
