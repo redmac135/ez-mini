@@ -11,6 +11,7 @@
 		type AppSyncStatus
 	} from '@ez/sync';
 	import { onMount } from 'svelte';
+	import { innerHeight, scrollY } from 'svelte/reactivity/window';
 	import { fade } from 'svelte/transition';
 	import { SvelteMap } from 'svelte/reactivity';
 	import {
@@ -197,7 +198,7 @@
 	let searchOpen = $state(false);
 	let searchQuery = $state('');
 	let savedEntries = $state<StoredJourneyEntry[]>([]);
-	/** The day the calendar last jumped to; null while the timeline starts at today. */
+	/** The day the calendar last jumped to; null until it does, and again after going back to today. */
 	let jumpedDay = $state<string | null>(null);
 	let searchInput = $state<HTMLInputElement>();
 	let toastNotices = $state<Array<{ id: number; message: string }>>([]);
@@ -279,6 +280,11 @@
 	);
 	let syncStatusLabel = $derived(getSyncStatusLabel(syncStatus));
 	let writtenEntries = $derived(savedEntries.filter((entry) => !entry.deletedAt));
+	/** More than half a screen down the timeline, or at its top with newer days still to load. */
+	let awayFromToday = $derived(
+		view === 'timeline' &&
+			(newerEntryCursor !== null || (scrollY.current ?? 0) > (innerHeight.current ?? 0) / 2)
+	);
 
 	$effect(() => {
 		if (view === shownView) return;
@@ -1013,6 +1019,8 @@
 		jumpedDay = null;
 		const userId = accountState.user?.userId ?? null;
 		try {
+			// Only a jump far back leaves the newest days out.
+			if (!newerEntryCursor) return;
 			const page = await JourneyStorage.loadPage(userId, null);
 			if ((accountState.user?.userId ?? null) !== userId) return;
 			submittedEntries = page.entries.filter((entry) => !entry.deletedAt);
@@ -1048,13 +1056,12 @@
 						ariaExpanded={drawerOpen}
 						onclick={() => (drawerOpen = true)}><Icon name="bars-3" /></Button
 					>
+					{#if awayFromToday}
+						<div class="today" transition:fade={{ duration: 160 }}>
+							<Button size="sm" onclick={() => void backToToday()}>today</Button>
+						</div>
+					{/if}
 				</div>
-
-				{#if jumpedDay && view === 'timeline'}
-					<button type="button" class="back-today" onclick={() => void backToToday()}
-						>Back to today</button
-					>
-				{/if}
 
 				<div class="navbar-actions">
 					<div class="navbar-tools" in:fade={{ duration: 160 }}>
@@ -1193,7 +1200,7 @@
 			</div>
 		{/if}
 
-		<Workspace maxWidth="calc(680px + var(--space-5) + var(--space-5))">
+		<Workspace maxWidth="calc(680px + var(--space-5) + var(--space-5))" topPadding="none">
 			<!-- Kept in the page behind Photos, so going back finds it as it was. -->
 			<div class="view" hidden={view !== 'timeline'}>
 				<div class="timeline-sentinel" bind:this={newerLoadSentinel} aria-hidden="true"></div>
@@ -1419,10 +1426,9 @@
 	.navbar-content {
 		width: 100%;
 		min-height: 2rem;
-		display: grid;
-		/* The sides share what's left, so Back to today sits in the middle. */
-		grid-template-columns: 1fr auto 1fr;
+		display: flex;
 		align-items: center;
+		justify-content: space-between;
 	}
 
 	.navbar-start,
@@ -1434,13 +1440,14 @@
 		align-items: center;
 	}
 
-	.navbar-actions {
-		grid-column: 3;
-		justify-self: end;
-	}
-
 	.navbar-tools {
 		gap: var(--space-1);
+	}
+	/* The same button as in repeat's top bar. */
+	.today :global(button) {
+		min-height: 2rem;
+		padding: var(--space-2) var(--space-3);
+		font-size: var(--font-size-sm);
 	}
 	.navbar-start :global(svg),
 	.navbar-tools :global(svg) {
@@ -1494,8 +1501,16 @@
 	}
 
 	.view {
+		padding-top: calc(var(--space-8) + env(safe-area-inset-top));
 		/* Room for the Add button at the bottom. */
 		padding-bottom: calc(5.5rem + env(safe-area-inset-bottom));
+	}
+
+	/* On a phone the page starts right under the top bar, where its dates stick. */
+	@media (max-width: 560px) {
+		.view {
+			padding-top: var(--bar-height);
+		}
 	}
 
 	.timeline-sentinel {
@@ -1506,19 +1521,6 @@
 		padding: var(--space-3) 0;
 		color: var(--color-muted);
 		text-align: center;
-	}
-
-	.back-today {
-		height: 2rem;
-		padding: 0 var(--space-4);
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-round);
-		background: var(--color-bg);
-		color: var(--color-fg);
-		font: inherit;
-		font-size: var(--font-size-xs);
-		white-space: nowrap;
-		cursor: pointer;
 	}
 
 	.memory-slot {
