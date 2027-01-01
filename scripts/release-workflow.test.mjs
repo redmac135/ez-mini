@@ -15,6 +15,7 @@ const checksWorkflow = await readWorkflow('checks.yml');
 const release = await readWorkflow('release.yml');
 const windows = await readWorkflow('blank-windows.yml');
 const ios = await readWorkflow('blank-ios.yml');
+const checkLive = await readWorkflow('check-live.yml');
 const HEAD_SHA = '${{ needs.cut.outputs.sha }}';
 
 function job(workflow, name) {
@@ -514,6 +515,16 @@ test('a pull request touching migrations rehearses them on a disposable database
 	assert.ok(rehearsal.steps.every((step) => !JSON.stringify(step).includes('secrets.')));
 	find(commands(rehearsal), 'node scripts/migrate.mjs plan');
 	find(commands(rehearsal), 'node --test scripts/migrate-runner.test.mjs');
+});
+
+test('production is checked from outside on a schedule, without a secret, and a failure is reported', () => {
+	assert.equal(checkLive.on.schedule.length, 1);
+	assert.deepEqual(checkLive.permissions, { contents: 'read' });
+	assert.doesNotMatch(JSON.stringify(checkLive), /secrets\.|environment/);
+	const report = job(checkLive, 'report');
+	assert.deepEqual(needs(report), ['check']);
+	assert.equal(report.if, "always() && github.event_name != 'pull_request'");
+	assert.equal(report.uses, './.github/workflows/report-failure.yml');
 });
 
 /**
