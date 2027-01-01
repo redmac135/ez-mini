@@ -33,6 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: |
+          brew install --quiet xcodegen >/dev/null 2>&1
           cd packages/native/testing
           export SUITE=${{ matrix.app }}Tests TESTS_ID=ca.test.tests
           export TESTS=$GITHUB_WORKSPACE/apps/ez-$(echo ${{ matrix.app }} | tr A-Z a-z)/e2e-ios/
