@@ -13,6 +13,8 @@ export interface RemoteRepeatHabitRow {
 	deleted_at: string | null;
 	created_at: string;
 	updated_at: string;
+	/** When the server last stored the row. A Worker before v0.2.29 leaves it out. */
+	sync_updated_at?: string;
 }
 
 export interface RemoteRepeatCompletionRow {
@@ -22,6 +24,8 @@ export interface RemoteRepeatCompletionRow {
 	count: number;
 	created_at: string;
 	updated_at: string;
+	/** When the server last stored the row. A Worker before v0.2.29 leaves it out. */
+	sync_updated_at?: string;
 }
 
 export interface RepeatApi {
@@ -74,10 +78,9 @@ export async function syncRepeatData(
 	userId: string,
 	signal?: AbortSignal
 ): Promise<RepeatSyncResult> {
-	const [habitResult, completionResult] = await Promise.all([
-		syncHabits(api, userId, signal),
-		syncCompletions(api, userId, signal)
-	]);
+	// Habits first: the server refuses a completion whose habit it doesn't have yet.
+	const habitResult = await syncHabits(api, userId, signal);
+	const completionResult = await syncCompletions(api, userId, signal);
 
 	return {
 		habitsPushed: habitResult.pushed,
@@ -87,28 +90,33 @@ export async function syncRepeatData(
 	};
 }
 
+/**
+ * From when to ask for changes: the newest the server has told this device about. Null, which asks
+ * for everything, until each synced record has its place in the server's order.
+ */
+function newestRemoteChange(
+	records: Array<{ lastSyncedAt: string | null; lastRemoteChangeAt?: string | null }>
+) {
+	let newest: string | null = null;
+	for (const { lastSyncedAt, lastRemoteChangeAt } of records) {
+		if (lastSyncedAt && !lastRemoteChangeAt) return null;
+		if (lastRemoteChangeAt && (!newest || lastRemoteChangeAt > newest)) newest = lastRemoteChangeAt;
+	}
+	return newest;
+}
+
 function syncHabits(api: RepeatApi, userId: string, signal?: AbortSignal) {
+	let before: Habit[] = [];
 	return createSyncEngine<Habit, RemoteRepeatHabitRow>({
 		pull: (since) => api.listHabits({ since, signal }),
 		push: (habit) => api.upsertHabit(habit, { signal }),
-		getLocal: async () => (await RepeatStorage.loadSnapshot(userId)).habits,
-		saveLocal: (habits) => RepeatStorage.saveHabits(habits),
+		getLocal: async () => (before = (await RepeatStorage.loadSnapshot(userId)).habits),
+		saveLocal: (habits) => RepeatStorage.saveSyncedHabits(before, habits),
 		toRemote: (habit) => toRemoteHabit(habit, userId),
-		toLocal: (remote, existing) => ({
-			id: remote.id,
-			userId: remote.user_id,
-			title: remote.title,
-			targetCount: remote.target_count,
-			recurrence: normalizeRecurrence(remote.recurrence),
-			replacesHabitId: remote.replaces_habit_id,
-			archivedAt: remote.archived_at,
-			deletedAt: remote.deleted_at,
-			createdAt: remote.created_at,
-			updatedAt: remote.updated_at,
-			lastSyncedAt: existing?.lastSyncedAt ?? null
-		}),
+		toLocal: toLocalHabit,
 		getId: (habit) => habit.id,
-		getSince: () => null,
+		pullIsDelta: true,
+		getSince: newestRemoteChange,
 		getLocalUpdatedAt: (habit) => habit.updatedAt,
 		getRemoteUpdatedAt: (habit) => habit.updated_at,
 		getLocalDeletedAt: (habit) => habit.deletedAt,
@@ -122,41 +130,29 @@ function syncHabits(api: RepeatApi, userId: string, signal?: AbortSignal) {
 			(local.replacesHabitId ?? null) === (remote.replaces_habit_id ?? null) &&
 			(local.archivedAt ?? null) === (remote.archived_at ?? null) &&
 			(local.deletedAt ?? null) === (remote.deleted_at ?? null),
-		onConflict: async (local, remote, helpers) => {
-			if (local.updatedAt > remote.updated_at) {
-				return [await helpers.push(local)];
-			}
-			return [
-				{
-					...toLocalHabit(remote, local),
-					lastSyncedAt: remote.updated_at
-				}
-			];
-		}
+		onConflict: async (local, remote, { push }) => [
+			local.updatedAt > remote.updated_at
+				? await push(local)
+				: { ...toLocalHabit(remote), lastSyncedAt: remote.updated_at }
+		]
 	}).sync();
 }
 
 function syncCompletions(api: RepeatApi, userId: string, signal?: AbortSignal) {
+	let before: Completion[] = [];
 	return createSyncEngine<Completion, RemoteRepeatCompletionRow>({
 		pull: (since) => api.listCompletions({ since, signal }),
 		push: (completion) => api.upsertCompletion(completion, { signal }),
-		getLocal: async () => (await RepeatStorage.loadSnapshot(userId)).completions,
-		saveLocal: (completions) => RepeatStorage.saveCompletions(completions),
+		getLocal: async () => (before = (await RepeatStorage.loadSnapshot(userId)).completions),
+		saveLocal: (completions) => RepeatStorage.saveSyncedCompletions(before, completions),
 		toRemote: (completion) => toRemoteCompletion(completion, userId),
-		toLocal: (remote, existing) => ({
-			userId: remote.user_id,
-			habitId: remote.habit_id,
-			completedOn: remote.completed_on,
-			count: remote.count,
-			createdAt: remote.created_at,
-			updatedAt: remote.updated_at,
-			lastSyncedAt: existing?.lastSyncedAt ?? null
-		}),
+		toLocal: toLocalCompletion,
 		getId: (completion) =>
 			'habit_id' in completion
 				? `${completion.habit_id}::${completion.completed_on}`
 				: `${completion.habitId}::${completion.completedOn}`,
-		getSince: () => null,
+		pullIsDelta: true,
+		getSince: newestRemoteChange,
 		getLocalUpdatedAt: (completion) => completion.updatedAt,
 		getRemoteUpdatedAt: (completion) => completion.updated_at,
 		getLocalDeletedAt: () => null,
@@ -164,22 +160,11 @@ function syncCompletions(api: RepeatApi, userId: string, signal?: AbortSignal) {
 		getLastSyncedAt: (completion) => completion.lastSyncedAt,
 		setLastSyncedAt: (completion, value) => ({ ...completion, lastSyncedAt: value }),
 		areStatesEqual: (local, remote) => local.count === remote.count,
-		onConflict: async (local, remote, helpers) => {
-			if (local.updatedAt > remote.updated_at) {
-				return [await helpers.push(local)];
-			}
-			return [
-				{
-					userId: remote.user_id,
-					habitId: remote.habit_id,
-					completedOn: remote.completed_on,
-					count: remote.count,
-					createdAt: remote.created_at,
-					updatedAt: remote.updated_at,
-					lastSyncedAt: remote.updated_at
-				}
-			];
-		}
+		onConflict: async (local, remote, { push }) => [
+			local.updatedAt > remote.updated_at
+				? await push(local)
+				: { ...toLocalCompletion(remote), lastSyncedAt: remote.updated_at }
+		]
 	}).sync();
 }
 
@@ -194,7 +179,8 @@ export function toRemoteHabit(habit: Habit, userId: string): RemoteRepeatHabitRo
 		archived_at: habit.archivedAt,
 		deleted_at: habit.deletedAt,
 		created_at: habit.createdAt,
-		updated_at: habit.updatedAt
+		updated_at: habit.updatedAt,
+		sync_updated_at: habit.lastRemoteChangeAt ?? ''
 	};
 }
 
@@ -208,11 +194,12 @@ export function toRemoteCompletion(
 		completed_on: completion.completedOn,
 		count: completion.count,
 		created_at: completion.createdAt,
-		updated_at: completion.updatedAt
+		updated_at: completion.updatedAt,
+		sync_updated_at: completion.lastRemoteChangeAt ?? ''
 	};
 }
 
-function toLocalHabit(remote: RemoteRepeatHabitRow, existing?: Habit | null): Habit {
+function toLocalHabit(remote: RemoteRepeatHabitRow): Habit {
 	return {
 		id: remote.id,
 		userId: remote.user_id,
@@ -224,7 +211,21 @@ function toLocalHabit(remote: RemoteRepeatHabitRow, existing?: Habit | null): Ha
 		deletedAt: remote.deleted_at,
 		createdAt: remote.created_at,
 		updatedAt: remote.updated_at,
-		lastSyncedAt: existing?.lastSyncedAt ?? null
+		lastSyncedAt: null,
+		lastRemoteChangeAt: remote.sync_updated_at ?? null
+	};
+}
+
+function toLocalCompletion(remote: RemoteRepeatCompletionRow): Completion {
+	return {
+		userId: remote.user_id,
+		habitId: remote.habit_id,
+		completedOn: remote.completed_on,
+		count: remote.count,
+		createdAt: remote.created_at,
+		updatedAt: remote.updated_at,
+		lastSyncedAt: null,
+		lastRemoteChangeAt: remote.sync_updated_at ?? null
 	};
 }
 

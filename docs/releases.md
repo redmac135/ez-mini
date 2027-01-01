@@ -6,6 +6,20 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 `pnpm release:check` fails when the newest section below does not match the code.
 
+## v0.2.29
+
+| Component          | Version                                                   |
+| ------------------ | --------------------------------------------------------- |
+| Apps               | 0.2.29                                                    |
+| API Worker         | 0.2.29                                                    |
+| Sync protocol      | 2 (oldest supported: 1)                                   |
+| Database migration | `20270101000000_repeat_sync`                              |
+| Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1, ez-distance 1 |
+
+- repeat: a device asks only for what changed since it last synced, an older edit can no longer replace a newer one, and a tap made while a sync runs is kept ([#230](https://github.com/redmac135/ez-mini/pull/230)).
+
+Deploy notes: `20270101000000_repeat_sync` is an `expand` migration. It adds a sync cursor to repeat's two tables and stops the database from putting its own time on each edit. The previous Worker works with it.
+
 ## v0.2.28
 
 | Component          | Version                                                   |
