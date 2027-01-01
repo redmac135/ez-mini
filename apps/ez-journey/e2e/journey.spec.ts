@@ -1377,6 +1377,24 @@ test('a calendar day has a dot per 200 words written for it, three at most', asy
 	await expect(dots('04')).toHaveCount(0);
 });
 
+test('entries are in the font chosen in Settings, sans at first, and keep it', async ({ page }) => {
+	await writeEntry(page, 'Went for a long walk by the lake');
+	const family = () =>
+		page.locator('.entry-card .rendered').evaluate((text) => getComputedStyle(text).fontFamily);
+	expect(await family()).not.toContain('Mono');
+
+	await openSettings(page);
+	const fonts = page.getByRole('radiogroup', { name: 'Font' });
+	await expect(fonts.getByRole('radio', { name: 'Sans' })).toBeChecked();
+	await fonts.getByRole('radio', { name: 'Mono' }).click();
+	expect(await family()).toContain('Roboto Mono');
+
+	await page.reload();
+	await waitForJourney(page);
+	await expect(page.locator('.entry-card')).toBeVisible();
+	expect(await family()).toContain('Roboto Mono');
+});
+
 test('the app menu opens Settings, where the timeline sources live', async ({ page }) => {
 	await page.goto('/');
 	await waitForJourney(page);
@@ -1388,7 +1406,7 @@ test('the app menu opens Settings, where the timeline sources live', async ({ pa
 	// Signed out there is nothing from connect or repeat to pick.
 	await expect(settings.getByRole('switch')).toHaveCount(1);
 	await expect(settings.getByRole('switch', { name: 'Automatically set location' })).toBeVisible();
-	await expect(settings).toContainText('Sign in for connect and repeat integration');
+	await expect(settings).not.toContainText(/connect|repeat|sign in/i);
 	await expect(settings.getByRole('heading', { level: 3 })).toHaveCount(0);
 });
 

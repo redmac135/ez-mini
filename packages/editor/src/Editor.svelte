@@ -868,6 +868,9 @@
 		const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(relayout);
 		observer?.observe(editor);
 		void document.fonts?.ready.then(relayout);
+		// A change of font moves letters, also where the text keeps its height.
+		const fontChange = new MutationObserver(relayout);
+		fontChange.observe(document.body, { attributeFilter: ['data-font'] });
 		// Line numbers are drawn for the lines on screen, so they follow scrolling.
 		let scrollFrame = 0;
 		const onScroll = () => {
@@ -880,6 +883,7 @@
 		document.addEventListener('scroll', onScroll, { capture: true, passive: true });
 		return () => {
 			observer?.disconnect();
+			fontChange.disconnect();
 			mutations?.disconnect();
 			document.removeEventListener('scroll', onScroll, { capture: true });
 			if (scrollFrame) cancelAnimationFrame(scrollFrame);
@@ -1049,8 +1053,9 @@
 
 		position: relative;
 		width: 100%;
-		font-family: var(--font-family-mono);
+		font-family: var(--font-family-text, var(--font-family-mono));
 		font-size: var(--editor-font-size);
+		font-variant-numeric: normal;
 		line-height: var(--editor-line-height);
 		box-sizing: border-box;
 	}
@@ -1116,6 +1121,7 @@
 		border-radius: var(--radius-1);
 		background: var(--remote-color);
 		color: #fff;
+		font-family: var(--font-family-sans);
 		font-size: 12px;
 		line-height: 1.5;
 		white-space: nowrap;
@@ -1150,14 +1156,42 @@
 	}
 
 	:global(.editable .line.list) {
-		padding-left: calc(var(--prefix-width) * 1ch + var(--list-level) * 4ch);
-		text-indent: calc(-1 * (var(--prefix-width) * 1ch + var(--list-level) * 4ch));
+		--hang: calc(
+			(var(--prefix-width) - 1 + var(--list-level) * 4) * var(--mark-column, 1ch) +
+				var(--mark-space, 1ch)
+		);
+		padding-left: var(--hang);
+		text-indent: calc(-1 * var(--hang));
+	}
+
+	/* The digits, all as wide as a 0, then the dot. */
+	:global(.editable .line.list.ordered) {
+		--hang: calc(
+			var(--list-level) * 4 * var(--mark-column, 1ch) + (var(--prefix-width) - 2) *
+				var(--mark-digit, 1ch) + var(--mark-dot, 1ch) + var(--mark-space, 1ch)
+		);
+	}
+
+	:global(.editable .list-number) {
+		font-variant-numeric: tabular-nums;
 	}
 
 	/* A quote's marks go grey and stay in the text; a long line wraps under its words, as in a list. */
 	:global(.editable .line.quote) {
-		padding-left: calc(var(--prefix-width) * 1ch);
-		text-indent: calc(var(--prefix-width) * -1ch);
+		--hang: calc((var(--prefix-width) - 1) * var(--mark-column, 1ch) + var(--mark-space, 1ch));
+		padding-left: var(--hang);
+		text-indent: calc(-1 * var(--hang));
+	}
+
+	/* Monospace in every font (typography.css). Their own line height is small, so a second font
+	   never makes the row taller. */
+	:global(.editable :is(.list-marker, .quote-marker)) {
+		font-family: var(--font-family-mono);
+		line-height: 1;
+	}
+
+	:global(.editable .line.table) {
+		font-family: var(--font-family-mono);
 	}
 
 	:global(.editable .quote-marker) {
@@ -1216,6 +1250,7 @@
 	:global(.editable .inline-code) {
 		background: var(--editor-code-background);
 		font-family: var(--font-family-mono);
+		line-height: 1;
 		border-radius: var(--radius-1);
 	}
 
@@ -1299,7 +1334,7 @@
 		border-radius: var(--radius-2, 8px);
 		background: var(--color-panel);
 		box-shadow: 0 8px 24px var(--color-shadow);
-		font-family: var(--font-family-sans, inherit);
+		font-family: var(--font-family-sans);
 		font-size: var(--font-size-sm, 14px);
 		line-height: 1.4;
 	}

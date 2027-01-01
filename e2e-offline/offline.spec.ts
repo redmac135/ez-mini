@@ -6,6 +6,9 @@ import { Site, type Version } from './site';
 // Every app opens and works with no connection after one visit, and a new version replaces the one
 // before it whole, without losing anything or reloading a tab in use. docs/offline-and-updates.md
 
+/** The apps with monospace text. The rest is in the device's own font. */
+const MONOSPACE = ['blank', 'journey', 'distance'];
+
 interface World {
 	api: Api;
 	/** Puts the app's website up. */
@@ -104,8 +107,10 @@ for (const [app, steps] of Object.entries(APPS)) {
 			await world.offline(true);
 			const page = await open(context, site.url);
 			await steps.shows(page, 'Fromserver');
-			const fonts = await page.evaluate(() => document.fonts.load('16px "Roboto Mono"'));
-			expect(fonts.length, 'its own font is on the device').toBeGreaterThan(0);
+			if (MONOSPACE.includes(app)) {
+				const fonts = await page.evaluate(() => document.fonts.load('16px "Roboto Mono"'));
+				expect(fonts.length, 'its own font is on the device').toBeGreaterThan(0);
+			}
 			await steps.write(page, 'Writtenoffline');
 			await page.reload();
 			await steps.shows(page, 'Writtenoffline');

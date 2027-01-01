@@ -30,6 +30,8 @@
 			title: 'Typography',
 			tokens: [
 				'--font-family-mono',
+				'--font-family-sans',
+				'--font-family-serif',
 				'--font-size-2xs',
 				'--font-size-xs',
 				'--font-size-sm',

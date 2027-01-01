@@ -1,5 +1,6 @@
 <script lang="ts">
 	import RenderedImage from './RenderedImage.svelte';
+	import { splitListPrefix } from './basic/parser';
 	import { parseRendered, type RenderedBlock, type RenderedInline } from './basic/rendered';
 
 	/**
@@ -64,13 +65,17 @@
 		{:else if block.type === 'list'}
 			<div class="list">
 				{#each block.rows as row (row.line)}
+					{@const { indent, mark, space } = splitListPrefix(row.prefix)}
 					<div
 						class="item"
+						class:ordered={row.ordered}
 						data-line={row.line}
 						style:--level={row.level}
-						style:--mark={row.prefix.trimStart().length}
+						style:--mark={mark.length + space.length}
 					>
-						<span class="mark">{row.prefix}</span>{@render inline(row.children)}
+						{#if row.ordered}<span class="mark">{indent}</span><span class="number">{mark}</span>
+						{:else}<span class="mark">{indent + mark}</span>
+						{/if}{space}{@render inline(row.children)}
 					</div>
 				{/each}
 			</div>
@@ -116,6 +121,8 @@
 
 <style>
 	.rendered {
+		font-family: var(--font-family-text, var(--font-family-mono));
+		font-variant-numeric: normal;
 		line-height: 1.7;
 		overflow-wrap: anywhere;
 	}
@@ -171,11 +178,27 @@
 
 	/* As the editor's list lines: a wrapped row lines up under the text. */
 	.item {
-		padding-left: calc(var(--mark) * 1ch + var(--level) * 4ch);
-		text-indent: calc(-1 * (var(--mark) * 1ch + var(--level) * 4ch));
+		--hang: calc(
+			(var(--mark) - 1 + var(--level) * 4) * var(--mark-column, 1ch) + var(--mark-space, 1ch)
+		);
+		padding-left: var(--hang);
+		text-indent: calc(-1 * var(--hang));
+	}
+
+	.item.ordered {
+		--hang: calc(
+			var(--level) * 4 * var(--mark-column, 1ch) + (var(--mark) - 2) * var(--mark-digit, 1ch) +
+				var(--mark-dot, 1ch) + var(--mark-space, 1ch)
+		);
+	}
+
+	.number {
+		font-variant-numeric: tabular-nums;
 	}
 
 	.mark {
+		font-family: var(--font-family-mono);
+		line-height: 1;
 		white-space: pre;
 	}
 
@@ -184,6 +207,8 @@
 		border-radius: var(--radius-1);
 		background: var(--color-code);
 		font: inherit;
+		font-family: var(--font-family-mono);
+		line-height: 1;
 	}
 
 	pre {
@@ -198,6 +223,7 @@
 
 	pre code {
 		padding: 0;
+		line-height: inherit;
 		background: none;
 	}
 

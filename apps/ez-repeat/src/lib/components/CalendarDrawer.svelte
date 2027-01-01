@@ -156,7 +156,6 @@
 		grid-template-rows: auto minmax(0, 1fr);
 		height: 100%;
 		min-height: 0;
-		font-family: var(--font-family-mono);
 	}
 
 	.calendar-heading {

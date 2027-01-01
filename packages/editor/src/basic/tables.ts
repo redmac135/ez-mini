@@ -10,7 +10,8 @@ export type TableMove = 'next' | 'previous' | 'down';
 
 type Align = 'left' | 'right' | 'center' | 'none';
 
-const ROW = /^\s*\|/;
+/** A line that starts with a pipe. */
+export const TABLE_ROW = /^\s*\|/;
 const RULE_CELL = /^\s*:?-+:?\s*$/;
 /** One cell's text: a pipe that is escaped, in `code` or in a [[page|link]] doesn't end it. */
 const CELL = /(?:\\.|`[^`]*`|\[\[[^[\]]*\]\]|[^|])*/y;
@@ -23,7 +24,7 @@ const MIN_WIDTH = 3;
 export function readTableRow(line: string) {
 	const cells: string[] = [];
 	const starts: number[] = [];
-	let start = ROW.exec(line)?.[0].length ?? 0;
+	let start = TABLE_ROW.exec(line)?.[0].length ?? 0;
 	for (;;) {
 		CELL.lastIndex = start;
 		const cell = CELL.exec(line)![0];
@@ -49,19 +50,19 @@ export function moveInTable(
 	context?: ListContext
 ): TextChange | null {
 	const caretLine = lineAt(text, selection.start);
-	if (!ROW.test(caretLine.text) || selection.end > caretLine.end) return null;
+	if (!TABLE_ROW.test(caretLine.text) || selection.end > caretLine.end) return null;
 	if (context?.inCode?.(selection.start)) return null;
 
 	// The lines around the caret that start with a pipe.
 	const lines = [caretLine];
 	while (lines[0]!.start > 0) {
 		const above = lineAt(text, lines[0]!.start - 1);
-		if (!ROW.test(above.text)) break;
+		if (!TABLE_ROW.test(above.text)) break;
 		lines.unshift(above);
 	}
 	while (lines.at(-1)!.end < text.length) {
 		const below = lineAt(text, lines.at(-1)!.end + 1);
-		if (!ROW.test(below.text)) break;
+		if (!TABLE_ROW.test(below.text)) break;
 		lines.push(below);
 	}
 
