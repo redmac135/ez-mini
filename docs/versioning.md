@@ -133,6 +133,8 @@ If `deploy`, `verify` or `promote` fails or is cancelled, `rollback` redeploys w
 
 **Environment configuration.** In `production-database`: secret `SUPABASE_DB_URL` (the Supabase session pooler connection string for the `postgres` role), variable `BACKUP_PUBLIC_CERT` (the public certificate the exports are encrypted to), and, for the R2 upload, secrets `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` and variable `R2_BUCKET`. The private R2 bucket uses a token limited to that bucket. The repository variable `CLOUDFLARE_ACCOUNT_ID` names the account. If the database's certificate authority is not publicly trusted, add its PEM certificate as variable `SUPABASE_DB_CA_CERT`. Keep the private key for `BACKUP_PUBLIC_CERT` off GitHub. `SUPABASE_DB_URL` exists in `approve` and `migrate-contract` only. Run logs are public, so the scripts print counts and file names only.
 
+In `production`: secret `CLOUDFLARE_API_TOKEN`, which `deploy` and `rollback` use. Limit the environment to the `dev` branch and add no reviewers, so a failed release can be taken back without waiting for anyone. The token belongs there and not among the repository's secrets, where a workflow on any branch could read it.
+
 **If a migration job fails.**
 
 1. Read the failing step's log. A connection or TLS failure stops the job before any change; fix the secret or the CA variable and re-run the job.
