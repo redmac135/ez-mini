@@ -121,7 +121,7 @@ export type EntryMotionParts = {
 	sheet: HTMLElement;
 	/** An empty layer above the writing; travelling photos are put here. */
 	photoLayer: HTMLElement;
-	/** What fades in and out: the top bar, the writing, the bar above the keyboard. */
+	/** What fades in and out: the top bar, the writing, the Save button. */
 	contents: HTMLElement[];
 	/** Where the entry's own photos are. */
 	editor: HTMLElement;

@@ -4,7 +4,7 @@
  * A phone's keyboard covers the page instead of resizing it, and the browser then slides the page
  * up to show the caret, which takes anything fixed to the top out of sight. So while something
  * covers the page, the box gets the size and place of what is left. `page` is a fixed box that
- * always covers the whole page, to compare with.
+ * always covers the whole page, to compare with. Meanwhile `element` carries `data-keyboard`.
  */
 export function followVisibleArea(element: HTMLElement, page: HTMLElement): () => void {
 	const viewport = window.visualViewport;
@@ -13,6 +13,7 @@ export function followVisibleArea(element: HTMLElement, page: HTMLElement): () =
 		// Zooming in also shows less of the page, but then the box should stay where it is.
 		const zoomed = Math.abs(viewport.scale - 1) > 0.01;
 		const covered = !zoomed && page.offsetHeight - viewport.height > 1;
+		element.toggleAttribute('data-keyboard', covered);
 		element.style.top = covered ? `${viewport.offsetTop}px` : '';
 		element.style.bottom = covered ? 'auto' : '';
 		element.style.height = covered ? `${viewport.height}px` : '';

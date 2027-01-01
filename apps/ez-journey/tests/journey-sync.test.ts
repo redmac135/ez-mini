@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { deletedEntry } from '../src/lib/journey/delete-entry';
 import { JourneyStorage } from '../src/lib/journey/storage';
 import {
 	syncJourneyEntries,
@@ -267,6 +268,59 @@ test('an edit from before that read leaves the chosen time to the server', async
 	await syncJourneyEntries(api, 'user-a');
 	assert.equal('time_set' in pushed[0], false);
 	assert.equal((await JourneyStorage.loadEntries('user-a'))[0].timeSet, true);
+});
+
+test('a deleted entry is deleted on the server and on every other device', async () => {
+	const api = new FakeApi();
+	await JourneyStorage.saveEntries([entry('kept', 'Kept', 1), entry('gone', 'Gone', 2)]);
+	await syncJourneyEntries(api, 'user-a');
+	const [, synced] = await JourneyStorage.loadEntries('user-a');
+	await JourneyStorage.saveEntries([deletedEntry(synced, new Date(timestamp(5)))]);
+	await syncJourneyEntries(api, 'user-a');
+	assert.equal(api.remote.find(({ id }) => id === 'gone')?.deleted_at, timestamp(5));
+	for (let round = 0; round < 3; round += 1) {
+		await syncJourneyEntries(api, 'user-a');
+		const shown = (await JourneyStorage.loadEntries('user-a')).filter((item) => !item.deletedAt);
+		assert.deepEqual(
+			shown.map(({ id }) => id),
+			['kept']
+		);
+	}
+
+	// Another device that still has the entry, unchanged since it synced.
+	JourneyStorage.resetForTests();
+	await JourneyStorage.saveEntries([
+		entry('kept', 'Kept', 1, timestamp(1)),
+		entry('gone', 'Gone', 2, timestamp(2))
+	]);
+	await syncJourneyEntries(api, 'user-a');
+	const elsewhere = await JourneyStorage.loadEntries('user-a');
+	assert.deepEqual(
+		elsewhere.filter((item) => !item.deletedAt).map(({ id }) => id),
+		['kept']
+	);
+});
+
+test('a deletion is newer than the entry, also when that was saved by a clock running ahead', () => {
+	const ahead = entry('ahead', 'From a fast clock', 9);
+	const deleted = deletedEntry(ahead, new Date(timestamp(5)));
+	assert.ok(Date.parse(deleted.updatedAt) > Date.parse(ahead.updatedAt));
+	assert.equal(deleted.deletedAt, deleted.updatedAt);
+	assert.equal(deletedEntry(ahead, new Date(timestamp(20))).updatedAt, timestamp(20));
+});
+
+test('an entry deleted before signing in is not added to the account', async () => {
+	const local = { ...entry('offline-entry', 'Kept', 1), userId: 'anonymous' };
+	await JourneyStorage.saveEntries([
+		local,
+		deletedEntry({ ...local, id: 'deleted-entry', text: 'Gone' }, new Date(timestamp(2)))
+	]);
+	await JourneyStorage.claimAnonymousEntries('user-a');
+	assert.deepEqual(
+		(await JourneyStorage.loadEntries('user-a')).map(({ id }) => id),
+		['offline-entry']
+	);
+	assert.equal((await JourneyStorage.loadEntries(null)).length, 0);
 });
 
 test('anonymous entries stay local until explicitly claimed for the account', async () => {

@@ -768,7 +768,12 @@ for (const viewport of [
 					'.line'
 				)!;
 				const scroller = document.querySelector('.entry-scroll')!;
-				return scroller.getBoundingClientRect().bottom - line.getBoundingClientRect().bottom;
+				const save = document.querySelector('.save-chip')!;
+				// Save floats over the end of the writing; the line being written stays above it.
+				return (
+					Math.min(scroller.getBoundingClientRect().bottom, save.getBoundingClientRect().top) -
+					line.getBoundingClientRect().bottom
+				);
 			});
 		for (let line = 0; line < 30; line += 1) {
 			await page.keyboard.type(`line ${line}`);
@@ -787,7 +792,7 @@ for (const viewport of [
 test.describe('on a phone', () => {
 	test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
 
-	test('the top bar stays above the keyboard while writing', async ({ page }) => {
+	test('the top bar and Save stay above the keyboard while writing', async ({ page }) => {
 		// Chromium has no keyboard to open here, so the part of the page it leaves is made up: the
 		// browser slid the page up 180 px and shows 360 px of it.
 		await page.addInitScript(() => {
@@ -821,7 +826,7 @@ test.describe('on a phone', () => {
 		await showPart(360, 180);
 		const box = async (name: string) =>
 			(await page.getByRole('button', { name }).boundingBox()) ?? { x: 0, y: 0, height: 0 };
-		for (const name of ['Close new entry', 'Add a photo', 'Save journal entry']) {
+		for (const name of ['Close new entry', 'Add a photo']) {
 			const button = await box(name);
 			expect(button.y).toBeGreaterThanOrEqual(180);
 			expect(button.y + button.height).toBeLessThan(180 + 100);
@@ -831,7 +836,11 @@ test.describe('on a phone', () => {
 		expect((await writing.boundingBox())!.y).toBeGreaterThan((await box('Add a photo')).y);
 		await writing.evaluate((element) => (element.scrollTop = element.scrollHeight));
 		const end = (await editor.getByText('Line 30').last().boundingBox())!;
-		expect(end.y + end.height).toBeLessThanOrEqual(180 + 360);
+		// Save is in the middle, right above the keyboard, and the last line is above Save.
+		const save = (await page.getByRole('button', { name: 'Save journal entry' }).boundingBox())!;
+		expect(save.y + save.height).toBeCloseTo(180 + 360 - 12, 0);
+		expect(save.x + save.width / 2).toBeCloseTo(390 / 2, 0);
+		expect(end.y + end.height).toBeLessThanOrEqual(save.y);
 
 		// The keyboard goes, and the screen is whole again.
 		await showPart(844, 180);
@@ -2380,5 +2389,190 @@ test.describe('Escape and Ctrl+Enter in an entry', () => {
 		await page.keyboard.press('Control+Enter');
 		await expect(screen(page)).toHaveCount(0);
 		expect((await stored(page)).map((entry) => entry.text)).toEqual(['你']);
+	});
+});
+
+// Intent: Add and Save are the same button to the eye, an outline that fills in under the mouse. It is
+// filled with the page's own color, so nothing shows through it.
+for (const scheme of ['light', 'dark'] as const) {
+	test(`Add and Save are outlines that fill in under the mouse, in ${scheme} mode`, async ({
+		page
+	}) => {
+		await page.evaluate((value) => localStorage.setItem('ez-journey-theme', value), scheme);
+		await page.reload();
+		await waitForJourney(page);
+		await expect(page.locator('body')).toHaveAttribute('data-theme', scheme);
+		const colors = await page.evaluate(() => {
+			const { color, backgroundColor } = getComputedStyle(document.body);
+			return { ink: color, paper: backgroundColor };
+		});
+		const expectOutline = async (button: import('playwright/test').Locator) => {
+			await page.mouse.move(5, 300);
+			await expect(button).toHaveCSS('background-color', colors.paper);
+			await expect(button).toHaveCSS('border-top-color', colors.ink);
+			await expect(button).toHaveCSS('color', colors.ink);
+			await button.hover();
+			await expect(button).toHaveCSS('background-color', colors.ink);
+			await expect(button).toHaveCSS('color', colors.paper);
+		};
+		await expectOutline(page.getByRole('button', { name: 'Add', exact: true }));
+		const editor = await openNewEntry(page);
+		await editor.pressSequentially('A moment');
+		await expectOutline(page.getByRole('button', { name: 'Save journal entry' }));
+	});
+}
+
+// Intent: an open entry can be deleted, after a question. It works offline, and the entry doesn't
+// come back: not after a reload, not with a sync.
+test.describe('deleting an entry', () => {
+	const ID = '00000000-0000-4000-8000-000000000001';
+	const OTHER = '00000000-0000-4000-8000-000000000002';
+	const PHOTO = 'aaaaaaaaaaaaaaaaaaaa';
+	const SHARED = 'bbbbbbbbbbbbbbbbbbbb';
+	const card = (page: Page, id = ID) => page.locator(`.entry-card[data-entry-id="${id}"]`);
+	const question = (page: Page) => page.getByRole('dialog', { name: 'Delete this entry?' });
+	const trash = (page: Page) =>
+		page.locator('.entry-editor').getByRole('button', { name: 'Delete journal entry' });
+
+	async function read<T>(page: Page, database: string, store: string) {
+		return page.evaluate(
+			async ({ database, store }) => {
+				const db = await new Promise<IDBDatabase>((resolve, reject) => {
+					const request = indexedDB.open(database);
+					request.onsuccess = () => resolve(request.result);
+					request.onerror = () => reject(request.error);
+				});
+				const request = db.transaction(store).objectStore(store).getAll();
+				const rows = await new Promise<unknown[]>((resolve, reject) => {
+					request.onsuccess = () => resolve(request.result);
+					request.onerror = () => reject(request.error);
+				});
+				db.close();
+				return rows;
+			},
+			{ database, store }
+		) as Promise<T[]>;
+	}
+
+	async function start(page: Page, userId?: string) {
+		await putEntries(
+			page,
+			[
+				{
+					id: ID,
+					text: `Coffee by the lake\n![](photo:${PHOTO})\n![](photo:${SHARED})`,
+					createdAt: '2026-10-14T16:35:00.000Z'
+				},
+				{
+					id: OTHER,
+					text: `The same view again\n![](photo:${SHARED})`,
+					createdAt: '2026-10-14T15:00:00.000Z'
+				}
+			],
+			userId
+		);
+		await page.reload();
+		await waitForJourney(page);
+		await expect(card(page)).toBeVisible();
+	}
+
+	test('the trash icon is the last one at the top right, and asks first', async ({ page }) => {
+		await start(page);
+		await card(page).click();
+		const screen = page.locator('.entry-editor');
+		await expect(screen.locator('.entry-toolbar button').last()).toHaveAccessibleName(
+			'Delete journal entry'
+		);
+		await expect(trash(page)).toHaveCSS(
+			'color',
+			await screen.evaluate((element) => getComputedStyle(element).color)
+		);
+		await trash(page).click();
+		await expect(question(page).getByRole('button')).toHaveText(['Cancel', 'Delete']);
+		await question(page).getByRole('button', { name: 'Cancel' }).click();
+		await expect(question(page)).toHaveCount(0);
+		await trash(page).click();
+		await page.keyboard.press('Escape');
+		await expect(question(page)).toHaveCount(0);
+		await expect(screen).toBeVisible();
+		await expect(screen).not.toHaveAttribute('inert');
+
+		await trash(page).click();
+		await question(page).getByRole('button', { name: 'Delete' }).click();
+		await expect(screen).toHaveCount(0);
+		await expect(card(page)).toHaveCount(0);
+		await expect(card(page, OTHER)).toBeVisible();
+		await page.reload();
+		await waitForJourney(page);
+		await expect(card(page, OTHER)).toBeVisible();
+		await expect(card(page)).toHaveCount(0);
+		// Only the photo no other entry shows is on its way out.
+		const removals = await read<{ id: string }>(page, 'ez-journey-photos', 'removals');
+		expect(removals.map(({ id }) => id)).toEqual([PHOTO]);
+
+		await page.getByRole('button', { name: 'Search Journey entries' }).click();
+		await page.getByRole('textbox', { name: 'Search Journey entries' }).fill('view');
+		await expect(page.locator('.search-result')).toHaveCount(1);
+		await page.getByRole('textbox', { name: 'Search Journey entries' }).fill('Coffee');
+		await expect(page.locator('.search-result')).toHaveCount(0);
+	});
+
+	test('a new entry has nothing to delete', async ({ page }) => {
+		await openNewEntry(page);
+		await expect(page.getByRole('button', { name: 'Save journal entry' })).toBeVisible();
+		await expect(trash(page)).toHaveCount(0);
+	});
+
+	test('a deletion made offline reaches the server later, and the entry stays gone', async ({
+		page,
+		context
+	}) => {
+		const rows = new Map<string, Record<string, unknown>>();
+		const user = {
+			sessionId: 'session-a',
+			userId: 'user-a',
+			email: 'journey@example.com',
+			username: 'journey-user',
+			createdAt: 1,
+			lastUsedAt: 1,
+			active: true
+		};
+		const binned: string[] = [];
+		await page.route('**/v1/**', async (route) => {
+			const request = route.request();
+			const { pathname } = new URL(request.url());
+			if (pathname.endsWith('/auth/session')) {
+				await route.fulfill({ json: { activeSession: user, sessions: [user] } });
+			} else if (pathname.endsWith('/journey/entries') && request.method() === 'POST') {
+				const body = request.postDataJSON();
+				const row = { ...body, sync_updated_at: new Date().toISOString() };
+				rows.set(body.id, row);
+				await route.fulfill({ json: row });
+			} else if (pathname.endsWith('/journey/entries')) {
+				await route.fulfill({ json: { entries: [...rows.values()], nextCursor: null } });
+			} else if (pathname.includes('/photos/') && request.method() === 'DELETE') {
+				binned.push(pathname.split('/').at(-1)!);
+				await route.fulfill({ json: {} });
+			} else {
+				await route.fulfill({ json: {} });
+			}
+		});
+		await start(page, 'user-a');
+		await expect.poll(() => rows.size).toBe(2);
+
+		await context.setOffline(true);
+		await card(page).click();
+		await trash(page).click();
+		await question(page).getByRole('button', { name: 'Delete' }).click();
+		await expect(card(page)).toHaveCount(0);
+		expect(rows.get(ID)!.deleted_at).toBeNull();
+
+		await context.setOffline(false);
+		await expect.poll(() => rows.get(ID)!.deleted_at, { timeout: 10_000 }).not.toBeNull();
+		await expect.poll(() => binned).toEqual([PHOTO]);
+		await page.reload();
+		await waitForJourney(page);
+		await expect(card(page, OTHER)).toBeVisible();
+		await expect(card(page)).toHaveCount(0);
 	});
 });
