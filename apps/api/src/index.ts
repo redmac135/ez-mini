@@ -15,6 +15,7 @@ import { getProfile, updateProfile } from './auth/profile.ts';
 import { getUsername, updateUsername } from './auth/username.ts';
 import { beginEmailChange, completeEmailChange } from './auth/email-change.ts';
 import { getCorsHeaders, stripApiPrefix } from './http/cors.ts';
+import { logServerError } from './http/error-log.ts';
 import { ApiError, publicErrorMessage } from './http/errors.ts';
 import { assertStateChangingRequestAllowed } from './http/guard.ts';
 import { limitRequest, RequestRateLimitError } from './http/rate-limit.ts';
@@ -211,6 +212,7 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
 
 		return json({ error: 'Not found' }, { status: 404, headers: responseHeaders });
 	} catch (error) {
+		logServerError(error, request.method, stripApiPrefix(new URL(request.url).pathname));
 		const status = error instanceof ApiError ? error.status : 500;
 		if (error instanceof RequestRateLimitError) responseHeaders.set('retry-after', '60');
 		const message = publicErrorMessage(error);

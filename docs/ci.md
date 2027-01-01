@@ -1,15 +1,17 @@
 # CI and checks
 
-Six workflows live in `.github/workflows/`.
+Eight workflows live in `.github/workflows/`.
 
-| Workflow            | Runs on                                                | What it does                                                     |
-| ------------------- | ------------------------------------------------------ | ---------------------------------------------------------------- |
-| `ci.yml`            | Pull requests (except into `prod`), pushes to `dev`    | Runs `checks.yml`, plus a migration rehearsal on pull requests.  |
-| `checks.yml`        | Called by `ci.yml` and `release.yml`                   | The whole test suite, once.                                      |
-| `release.yml`       | **Actions > Release > Run workflow** from `dev`        | Cuts, checks, approves, deploys, merges into `prod` and tags.    |
-| `blank-native.yml`  | Pull requests into `dev` that touch Blank or a package | Builds and tests Blank's installed app for each system.          |
-| `blank-windows.yml` | Called by `blank-native.yml` and `release.yml`         | Builds the Windows installer, then installs, tests and times it. |
-| `blank-ios.yml`     | Called by `blank-native.yml` and `release.yml`         | Tests the iPhone app in a simulator and builds it, unsigned.     |
+| Workflow             | Runs on                                                | What it does                                                     |
+| -------------------- | ------------------------------------------------------ | ---------------------------------------------------------------- |
+| `ci.yml`             | Pull requests (except into `prod`), pushes to `dev`    | Runs `checks.yml`, plus a migration rehearsal on pull requests.  |
+| `checks.yml`         | Called by `ci.yml` and `release.yml`                   | The whole test suite, once.                                      |
+| `release.yml`        | **Actions > Release > Run workflow** from `dev`        | Cuts, checks, approves, deploys, merges into `prod` and tags.    |
+| `blank-native.yml`   | Pull requests into `dev` that touch Blank or a package | Builds and tests Blank's installed app for each system.          |
+| `blank-windows.yml`  | Called by `blank-native.yml` and `release.yml`         | Builds the Windows installer, then installs, tests and times it. |
+| `blank-ios.yml`      | Called by `blank-native.yml` and `release.yml`         | Tests the iPhone app in a simulator and builds it, unsigned.     |
+| `check-live.yml`     | Twice an hour, and by hand                             | Checks from outside that every app and the API answer.           |
+| `report-failure.yml` | Called by workflows that nobody watches                | Opens an issue when they fail, and closes it when they work.     |
 
 [blank-native.md](blank-native.md) says what the installed app's tests cover.
 
@@ -32,6 +34,12 @@ On a pull request that changes `supabase/migrations/`, the `migration-rehearsal`
 ## Release
 
 `release.yml` runs `checks.yml` again on the release commit and builds and tests the Windows installer and the iPhone app from it. Only when all of that passes does it ask for approval in **Review deployments**, and only then does anything deploy. The iPhone app goes to TestFlight once the release is live. The full flow is in [versioning.md](versioning.md).
+
+## When production breaks
+
+`check-live.yml` runs `scripts/check-live.mjs`: each app's page and first script have to load, and the API has to answer a lookup that goes to its database. Each check is tried three times over about a minute, so a release in progress raises nothing. A failure opens the issue **Production is not answering as it should**, assigned to the repository's owner, so GitHub emails them. The next good check closes it. GitHub can start a scheduled run late, so allow up to an hour.
+
+To see why a request failed, open the Worker `ez-mini-api` in Cloudflare, then **Observability**, and filter on `request-failed`. Each line has the status, the route without its ids, and our own error message or where the code stopped. It never has what a person sent ([error-log.ts](../apps/api/src/http/error-log.ts)).
 
 ## Branch rules
 

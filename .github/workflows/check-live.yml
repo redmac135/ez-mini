@@ -1,0 +1,40 @@
+name: Check production
+
+# Twice an hour: opens every app's page and asks the API something that only its database can answer.
+# A failure opens an issue, and the next good check closes it. Nothing here has a secret.
+on:
+  schedule:
+    - cron: '11,41 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-live
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Apps and API answer
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - run: node scripts/check-live.mjs
+
+  report:
+    needs: check
+    if: always()
+    permissions:
+      issues: write
+    uses: ./.github/workflows/report-failure.yml
+    with:
+      failed: ${{ needs.check.result != 'success' }}
+      title: Production is not answering as it should
+      body: An app or the API failed its check three times in a row.
