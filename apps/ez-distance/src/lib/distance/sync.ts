@@ -1,4 +1,4 @@
-import { createSyncEngine } from '@ez/sync';
+import { createPushLog, createSyncEngine, keepBoth } from '@ez/sync';
 import { DistanceStorage } from './storage.ts';
 import { stableStringify } from './stable-json.ts';
 import type { PageData, StoredPage } from './types.ts';
@@ -45,16 +45,26 @@ export function toRemotePage(page: StoredPage, userId: string): RemotePage {
 	};
 }
 
+/** Marks the older of two edits in its name, unless that would make it too long for the server. */
+function markCopy(page: StoredPage): StoredPage {
+	const name = `${page.data.name} (copy)`.trim();
+	return name.length > 120 ? page : { ...page, data: { ...page.data, name } };
+}
+
 /**
  * Two-way sync of one account's pages, the same way connect syncs records: the page is the
- * unit, the newer edit (by device clock) wins, deletes are tombstones, and the server's
- * `sync_updated_at` cursor fetches only what changed.
+ * unit, the newer edit (by device clock) keeps it and the older one becomes a copy, deletes are
+ * tombstones, and the server's `sync_updated_at` cursor fetches only what changed.
  */
 export async function syncDistancePages(api: DistanceApi, userId: string, signal?: AbortSignal) {
+	const pushes = createPushLog('distance:pushes');
 	let originalPages: StoredPage[] = [];
 	const result = await createSyncEngine<StoredPage, RemotePage>({
 		pull: (since) => api.listPages({ since, signal }),
-		push: (page) => api.upsertPage(page, { signal }),
+		push: (page) => {
+			pushes.add(page.id, page.updated_at);
+			return api.upsertPage(page, { signal });
+		},
 		getLocal: async () => {
 			originalPages = await DistanceStorage.loadPages(userId);
 			return originalPages;
@@ -81,18 +91,13 @@ export async function syncDistancePages(api: DistanceApi, userId: string, signal
 		areStatesEqual: (local, remote) =>
 			(local.deletedAt ?? null) === (remote.deleted_at ?? null) &&
 			stableStringify(local.data) === stableStringify(remote.data),
-		onConflict: async (local, remote, helpers) => {
-			if (local.updatedAt > remote.updated_at) return [await helpers.push(local)];
-			return [
-				{
-					...toLocalPage(remote),
-					lastSyncedAt:
-						remote.deleted_at && remote.deleted_at > remote.updated_at
-							? remote.deleted_at
-							: remote.updated_at
-				}
-			];
-		}
+		onConflict: (local, _remote, { push, remote }) =>
+			keepBoth(local, remote, {
+				push,
+				pushes,
+				sameContent: (a, b) => a.data.name === b.data.name && a.data.text === b.data.text,
+				markCopy
+			})
 	}).sync();
 	return { ...result, items: await DistanceStorage.loadPages(userId) };
 }

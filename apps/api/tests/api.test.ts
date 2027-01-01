@@ -1010,7 +1010,7 @@ test('repeat habit upsert uses repeat schema and active user ownership', async (
 	mockFetch(async (request) => {
 		assert.equal(
 			request.url,
-			'https://supabase.example.test/rest/v1/habits?select=id,user_id,title,target_count,recurrence,replaces_habit_id,archived_at,deleted_at,created_at,updated_at&on_conflict=id'
+			'https://supabase.example.test/rest/v1/habits?select=id,user_id,title,target_count,recurrence,replaces_habit_id,archived_at,deleted_at,created_at,updated_at,sync_updated_at&on_conflict=id'
 		);
 		assert.equal(request.method, 'POST');
 		assert.equal(request.headers.get('accept-profile'), 'repeat');
@@ -1073,7 +1073,7 @@ test('repeat completion upsert uses composite conflict identity', async () => {
 	mockFetch(async (request) => {
 		assert.equal(
 			request.url,
-			'https://supabase.example.test/rest/v1/completions?select=user_id,habit_id,completed_on,count,created_at,updated_at&on_conflict=habit_id,completed_on'
+			'https://supabase.example.test/rest/v1/completions?select=user_id,habit_id,completed_on,count,created_at,updated_at,sync_updated_at&on_conflict=habit_id,completed_on'
 		);
 		assert.equal(request.method, 'POST');
 		assert.equal(request.headers.get('accept-profile'), 'repeat');
@@ -1119,6 +1119,104 @@ test('repeat completion upsert uses composite conflict identity', async () => {
 
 	assert.equal(response.status, 200);
 	assert.equal(((await response.json()) as { user_id: string; count: number }).user_id, 'user-a');
+});
+
+/** The repeat tables behind PostgREST, as far as the Worker uses it. Each write moves the cursor. */
+function repeatDatabase() {
+	const rows = new Map<string, Record<string, unknown>>();
+	const calls: string[] = [];
+	let clock = Date.parse('2027-01-01T12:00:00.000Z');
+	const stamp = () => new Date((clock += 1000)).toISOString();
+	mockFetch(async (request) => {
+		const url = new URL(request.url);
+		calls.push(`${request.method} ${url.searchParams.get('offset') ?? ''}`.trim());
+		if (request.method === 'GET' && url.searchParams.has('offset')) {
+			const from = Number(url.searchParams.get('offset'));
+			const size = Number(url.searchParams.get('limit'));
+			const since = url.searchParams.get('sync_updated_at')?.replace('gte.', '');
+			return Response.json(
+				[...rows.values()]
+					.filter((row) => !since || String(row.sync_updated_at) >= since)
+					.slice(from, from + size)
+			);
+		}
+		const key = [url.searchParams.get('habit_id'), url.searchParams.get('completed_on')]
+			.map((value) => value?.replace('eq.', ''))
+			.join();
+		if (request.method === 'GET') return Response.json(rows.has(key) ? [rows.get(key)] : []);
+		const body = (await request.json()) as Record<string, unknown>;
+		if (request.method === 'POST') {
+			const id = `${body.habit_id},${body.completed_on}`;
+			if (rows.has(id)) return Response.json([]);
+			rows.set(id, { ...body, sync_updated_at: stamp() });
+			return Response.json([rows.get(id)]);
+		}
+		const cursor = url.searchParams.get('sync_updated_at')?.replace('eq.', '');
+		if (rows.get(key)?.sync_updated_at !== cursor) return Response.json([]);
+		rows.set(key, { ...body, sync_updated_at: stamp() });
+		return Response.json([rows.get(key)]);
+	});
+	return { rows, calls };
+}
+
+async function repeatRequest(path: string, body?: unknown) {
+	await putStoredSession({ deviceId: 'device-a', sessionId: 'session-a', userId: 'user-a' });
+	const response = await handleRequest(
+		new Request(`https://mini.api.ethanzhao.ca/v1/repeat/${path}`, {
+			method: body ? 'POST' : 'GET',
+			headers: {
+				cookie: 'ez_mini_device_id=device-a; ez_mini_active_session_id=session-a',
+				'content-type': 'application/json'
+			},
+			body: body ? JSON.stringify(body) : undefined
+		}),
+		env
+	);
+	assert.equal(response.status, 200);
+	return response.json() as Promise<unknown>;
+}
+
+const completionAt = (count: number, updatedAt: string, cursor?: string) => ({
+	habit_id: 'habit-a',
+	completed_on: '2027-01-01',
+	count,
+	created_at: '2027-01-01T08:00:00.000Z',
+	updated_at: updatedAt,
+	...(cursor ? { sync_updated_at: cursor } : {})
+});
+
+test('an older edit of a repeat record never replaces a newer one', async () => {
+	const { rows, calls } = repeatDatabase();
+	type Row = { count: number; sync_updated_at: string };
+	const first = (await repeatRequest(
+		'completions',
+		completionAt(1, '2027-01-01T09:00:00.000Z')
+	)) as Row;
+	const newer = (await repeatRequest(
+		'completions',
+		completionAt(3, '2027-01-01T11:00:00.000Z', first.sync_updated_at)
+	)) as Row;
+	assert.equal(newer.count, 3);
+	// Made offline at ten, sent after the one from eleven: the device gets the newer one back.
+	const late = (await repeatRequest(
+		'completions',
+		completionAt(2, '2027-01-01T10:00:00.000Z')
+	)) as Row;
+	assert.equal(late.count, 3);
+	assert.equal([...rows.values()][0].count, 3);
+	assert.deepEqual(calls, ['POST', 'GET', 'PATCH', 'POST', 'GET']);
+});
+
+test('a repeat list holds every row, however many, or only what changed since', async () => {
+	const { rows, calls } = repeatDatabase();
+	for (let index = 0; index < 1100; index += 1) {
+		const day = new Date(Date.UTC(2024, 0, 1 + index)).toISOString();
+		rows.set(`habit-a,${index}`, { completed_on: day.slice(0, 10), sync_updated_at: day });
+	}
+	assert.equal(((await repeatRequest('completions')) as unknown[]).length, 1100);
+	assert.deepEqual(calls, ['GET 0', 'GET 500', 'GET 1000']);
+	const since = encodeURIComponent('2026-12-31T00:00:00.000Z');
+	assert.equal(((await repeatRequest(`completions?since=${since}`)) as unknown[]).length, 5);
 });
 
 test('Journey entry list uses the journey schema and returns a stable page cursor', async () => {

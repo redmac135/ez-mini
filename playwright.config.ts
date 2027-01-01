@@ -14,12 +14,22 @@ export default defineConfig({
 	retries: process.env.CI ? 1 : 0,
 	workers: process.env.CI ? 2 : undefined,
 	reporter: process.env.CI ? 'github' : 'list',
-	use: {
-		...devices['Desktop Chrome'],
-		baseURL,
-		...(chromiumPath ? { launchOptions: { executablePath: chromiumPath } } : {}),
-		trace: 'retain-on-failure'
-	},
+	use: { baseURL, trace: 'retain-on-failure' },
+	projects: [
+		{
+			name: 'chromium',
+			use: {
+				...devices['Desktop Chrome'],
+				...(chromiumPath ? { launchOptions: { executablePath: chromiumPath } } : {})
+			}
+		},
+		{
+			name: 'webkit',
+			// Playwright can't answer a page's requests in WebKit once it has a service worker. The dev
+			// server's does nothing anyway; e2e-offline/ runs the real ones in WebKit too.
+			use: { ...devices['Desktop Safari'], serviceWorkers: 'block' }
+		}
+	],
 	webServer: [
 		{
 			command: '../../node_modules/.bin/vite dev --host 127.0.0.1 --port 1351 --strictPort',

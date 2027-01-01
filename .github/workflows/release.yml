@@ -12,6 +12,7 @@ name: Release
 #   approve                waits until all of those pass, then for approval in Review deployments, then
 #                          applies expand migrations
 #   deploy                 deploys the commit: the Worker, then the apps
+#   verify                 opens every live app in a browser, and writes something in it
 #   promote                waits for /v1/version, marks the commit "Release deployed" and merges the
 #                          pull request into prod
 #   tag                    tags the deployed commit v<version> and publishes the GitHub release, with
@@ -19,7 +20,7 @@ name: Release
 #   testflight             signs the iPhone app and sends it to TestFlight, once Apple's key is set
 #   migrate-contract       applies contract migrations after a second approval, if there are any
 #
-#   rollback               only if deploy or promote fails: redeploys what prod holds
+#   rollback               only if deploy, verify or promote fails: redeploys what prod holds
 #
 # A manual run, not pull_request_target: GitHub blocks pull_request_target in public
 # repositories, and a pull request opened with this workflow's token would not start another
@@ -60,11 +61,11 @@ jobs:
             echo "::error::Run Release from dev (Use workflow from: dev), not $GITHUB_REF."
             exit 1
           fi
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: dev
           fetch-depth: 0
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 22
       - name: Pick the commit to release
@@ -175,12 +176,12 @@ jobs:
       expand: ${{ steps.plan.outputs.expand }}
       contract: ${{ steps.plan.outputs.contract }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ needs.cut.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 22
       - name: List migrations added since the last release tag
@@ -221,12 +222,12 @@ jobs:
       PHASE: expand
       EXPAND: ${{ needs.plan.outputs.expand }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ needs.cut.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 22
       - name: Recheck the release now that it is approved
@@ -250,7 +251,7 @@ jobs:
           VERSION: ${{ needs.cut.outputs.version }}
         run: |
           echo "v$VERSION approved. Expand migrations to apply: $EXPAND."
-      - uses: pnpm/action-setup@v5
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
         if: env.EXPAND != '0'
         with:
           version: 10.33.2
@@ -297,21 +298,23 @@ jobs:
     name: Deploy production apps
     needs: [cut, approve]
     runs-on: ubuntu-latest
+    # Holds the deploy key. It accepts dev only, and asks nobody: approve came first.
+    environment: production
     concurrency:
       group: production-release
       cancel-in-progress: false
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ needs.cut.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: pnpm/action-setup@v5
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
         with:
           version: 10.33.2
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 22
       - run: pnpm install --frozen-lockfile
@@ -322,7 +325,7 @@ jobs:
           HEAD_SHA: ${{ needs.cut.outputs.sha }}
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
-            echo "CLOUDFLARE_API_TOKEN repository secret is required to deploy."
+            echo "The CLOUDFLARE_API_TOKEN secret is required to deploy."
             exit 1
           fi
           if [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
@@ -334,9 +337,42 @@ jobs:
           pnpm --filter @ez/apps-api exec wrangler deploy --tag "v$VERSION" --message "Release v$VERSION ($HEAD_SHA)"
           pnpm exec turbo run deploy --filter='./apps/*' --filter='!@ez/apps-api'
 
+  verify:
+    name: Open every live app and write in it
+    needs: [cut, deploy]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: production-release
+      cancel-in-progress: false
+    # No secret: a visitor's browser, signed out.
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ needs.cut.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+        with:
+          version: 10.33.2
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm test:live
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: failure()
+        with:
+          name: playwright-traces-live
+          path: test-results/
+          if-no-files-found: ignore
+
   promote:
     name: Check it's live, then merge
-    needs: [cut, deploy]
+    needs: [cut, deploy, verify]
     runs-on: ubuntu-latest
     concurrency:
       group: production-release
@@ -395,11 +431,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ needs.cut.outputs.sha }}
           fetch-depth: 0
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 22
       - name: Tag the deployed commit
@@ -417,7 +453,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -a "v$VERSION" "$HEAD_SHA" -F "$RUNNER_TEMP/tag-message.md"
           git push origin "refs/tags/v$VERSION"
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
           name: blank-windows
           path: ${{ runner.temp }}/installers
@@ -456,7 +492,7 @@ jobs:
             echo "::notice::Blank was not sent to TestFlight: the testflight environment has no APPLE_API_KEY_P8 yet."
           fi
           echo "set=${KEY:+true}" >> "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         if: steps.key.outputs.set == 'true'
         with:
           name: blank-ios
@@ -499,15 +535,15 @@ jobs:
     env:
       PHASE: contract
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ needs.cut.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: pnpm/action-setup@v5
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
         with:
           version: 10.33.2
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 22
       - run: pnpm install --frozen-lockfile
@@ -552,9 +588,12 @@ jobs:
     if: >-
       always() && needs.approve.result == 'success' &&
       (needs.deploy.result == 'failure' || needs.deploy.result == 'cancelled' ||
+      needs.verify.result == 'failure' || needs.verify.result == 'cancelled' ||
       needs.promote.result == 'failure' || needs.promote.result == 'cancelled')
-    needs: [cut, approve, deploy, promote]
+    needs: [cut, approve, deploy, verify, promote]
     runs-on: ubuntu-latest
+    # Holds the deploy key. It accepts dev only, and asks nobody: approve came first.
+    environment: production
     concurrency:
       group: production-release
       cancel-in-progress: false
@@ -585,17 +624,17 @@ jobs:
           HEAD_SHA: ${{ needs.cut.outputs.sha }}
         run: |
           gh api "repos/$REPOSITORY/statuses/$HEAD_SHA" -f state=failure -f context="Release deployed" -f description="Not merged; prod restored to the last live release"
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         if: steps.merged.outputs.merged != 'true'
         with:
           ref: prod
           fetch-depth: 0
           persist-credentials: false
-      - uses: pnpm/action-setup@v5
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
         if: steps.merged.outputs.merged != 'true'
         with:
           version: 10.33.2
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         if: steps.merged.outputs.merged != 'true'
         with:
           node-version: 22

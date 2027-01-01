@@ -75,7 +75,11 @@ test('typing leaves the text the device is working on in place', async ({ page }
 	).toBe(true);
 });
 
-test('a word the device corrects is replaced, and undo brings it back', async ({ page }) => {
+test('a word the device corrects is replaced, and undo brings it back', async ({
+	page,
+	browserName
+}) => {
+	test.skip(browserName !== 'chromium', 'Only Chromium lets a test type as a device does');
 	await openEditor(page);
 	const device = await page.context().newCDPSession(page);
 	await page.keyboard.type('hes');
@@ -89,7 +93,11 @@ test('a word the device corrects is replaced, and undo brings it back', async ({
 	expect(await text(page)).toMatch(/^(hes)?$/);
 });
 
-test('a phrase revised without a composition, as on iOS, appears once', async ({ page }) => {
+test('a phrase revised without a composition, as on iOS, appears once', async ({
+	page,
+	browserName
+}) => {
+	test.skip(browserName !== 'chromium', 'Only Chromium lets a test type as a device does');
 	await openEditor(page);
 	const device = await page.context().newCDPSession(page);
 	await page.keyboard.type('Note: ');
@@ -102,7 +110,8 @@ test('a phrase revised without a composition, as on iOS, appears once', async ({
 	expect(await text(page)).toBe('Note: Hello, world. This is it.');
 });
 
-test('a page listener that runs first does not cost the edit', async ({ page }) => {
+test('a page listener that runs first does not cost the edit', async ({ page, browserName }) => {
+	test.skip(browserName !== 'chromium', 'Only Chromium lets a test type as a device does');
 	// Edge's autofill on iPhone listens this way. Once it has run, the browser hands the editor's
 	// observer its changes early, which used to put the old text back over the new.
 	await page.addInitScript(() => {
@@ -171,8 +180,10 @@ test('Enter carries a quote on, and leaves it from an empty line', async ({ page
 });
 
 test('typing in a new quote line leaves the text the device is working on in place', async ({
-	page
+	page,
+	browserName
 }) => {
+	test.skip(browserName !== 'chromium', 'Only Chromium lets a test type as a device does');
 	await openEditor(page);
 	await page.keyboard.type('> one');
 	await page.keyboard.press('Enter');
@@ -326,7 +337,11 @@ test.describe('on a phone', () => {
 	}
 
 	for (const theme of ['light', 'dark']) {
-		test(`the top bar stays while typing, scrolling and reading, in ${theme}`, async ({ page }) => {
+		test(`the top bar stays while typing, scrolling and reading, in ${theme}`, async ({
+			page,
+			browserName
+		}) => {
+			test.skip(browserName !== 'chromium', 'Only Chromium lets a test scroll by touch');
 			await openEditor(page);
 			if (theme === 'dark') {
 				await page.getByRole('button', { name: 'Open editor settings' }).tap();
