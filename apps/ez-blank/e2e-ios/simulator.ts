@@ -89,8 +89,11 @@ async function savePictures(name: string, results: string) {
 	for (const { exportedFileName, suggestedHumanReadableName } of manifest.flatMap(
 		(test) => test.attachments
 	)) {
-		// Xcode adds a number and an id to the name the test gave.
-		const given = suggestedHumanReadableName.replace(/_\d+_[\dA-F-]{36}(?=\.)/, '');
+		// Xcode adds a number and an id to the name the test gave, and names its own with quotes,
+		// which an artifact can't hold.
+		const given = suggestedHumanReadableName
+			.replace(/_\d+_[\dA-F-]{36}(?=\.)/, '')
+			.replace(/["<>|*?:]/g, '');
 		await rename(join(folder, exportedFileName), join(folder, given));
 	}
 }

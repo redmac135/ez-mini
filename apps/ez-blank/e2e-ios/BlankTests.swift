@@ -89,7 +89,7 @@ final class BlankTests: XCTestCase {
     }
 
     func testOpensALinkInSafari() {
-        write("[A site](http://127.0.0.1:9/linked)")
+        write("[A site](https://example.com)")
         button("Rendered view").tap()
         let link = app.webViews.links["A site"]
         XCTAssertTrue(link.waitForExistence(timeout: patience))
@@ -122,7 +122,11 @@ final class BlankTests: XCTestCase {
         picture("dark")
     }
 
-    private func button(_ name: String) -> XCUIElement { app.webViews.buttons[name] }
+    /// By name alone: iOS takes a button that opens a menu or a dialog for another kind of control.
+    private func button(_ name: String) -> XCUIElement {
+        app.webViews.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", name)).firstMatch
+    }
 
     private func write(_ text: String) {
         if !app.keyboards.firstMatch.exists { editor.tap() }
