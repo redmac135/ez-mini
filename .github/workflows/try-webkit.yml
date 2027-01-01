@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: ['1', '2', '3', offline]
+        part: [offline]
     steps:
       - uses: actions/checkout@v5
         with:

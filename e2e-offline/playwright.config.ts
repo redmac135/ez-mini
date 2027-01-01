@@ -26,6 +26,7 @@ export default defineConfig({
 				...(chromiumPath ? { launchOptions: { executablePath: chromiumPath } } : {})
 			}
 		},
-		{ name: 'webkit', use: { ...devices['Desktop Safari'] } }
+		// Safari's engine. One at a time, because its API has to be at the address in the builds.
+		{ name: 'webkit', workers: 1, use: { ...devices['Desktop Safari'] } }
 	]
 });
