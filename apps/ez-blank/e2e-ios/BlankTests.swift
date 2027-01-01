@@ -105,17 +105,19 @@ final class BlankTests: XCTestCase {
 
     func testSharesAnExportedPage() {
         write("# A page to send\n\nAs a PDF.")
-        tap("Export PDF")
-        tap("Save as PDF")
-        let sheet = app.otherElements["ActivityListView"]
-        XCTAssertTrue(sheet.waitForExistence(timeout: 60), "the share sheet")
-        // It opens out of a corner, and a file that is cut off there is no use.
-        let whole = NSPredicate { [app] _, _ in sheet.frame.width > app.frame.width * 0.9 }
-        let opened = XCTNSPredicateExpectation(predicate: whole, object: nil)
-        picture("share-start")
-        let result = XCTWaiter.wait(for: [opened], timeout: 60)
-        picture("share")
-        XCTAssertEqual(result, .completed, "the whole sheet: \(sheet.frame)")
+        continueAfterFailure = true
+        for way in ["0", "1", "2", "3", "4", "5"] {
+            app.terminate()
+            app.launchEnvironment["SHARE_WAY"] = way
+            app.launch()
+            tap("Export PDF")
+            tap("Save as PDF")
+            let sheet = app.otherElements["ActivityListView"]
+            _ = sheet.waitForExistence(timeout: 60)
+            Thread.sleep(forTimeInterval: 4)
+            picture("share-\(way)")
+            XCTFail("WAY \(way) \(sheet.exists ? "\(sheet.frame)" : "none")")
+        }
     }
 
     func testOpensInTheDark() {

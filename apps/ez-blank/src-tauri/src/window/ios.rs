@@ -4,8 +4,8 @@
 use objc2::{msg_send, rc::Retained, MainThreadMarker, MainThreadOnly};
 use objc2_foundation::{NSArray, NSDictionary, NSString, NSURL};
 use objc2_ui_kit::{
-    UIActivityViewController, UIApplication, UIColor, UIDevice, UIScrollView,
-    UIScrollViewKeyboardDismissMode, UIUserInterfaceIdiom, UIUserInterfaceStyle, UIView,
+    UIActivityViewController, UIApplication, UIColor, UIModalPresentationStyle, UIScrollView,
+    UIScrollViewKeyboardDismissMode, UIUserInterfaceStyle, UIView, UIViewController,
 };
 use std::{path::PathBuf, sync::Mutex};
 use tauri::{
@@ -125,12 +125,30 @@ fn share(page: &Webview, file: PathBuf) {
                 &NSArray::from_slice(&[file.as_ref()]),
                 None,
             );
-            // An iPad shows it as a popover, which has to come from somewhere. An iPhone given one
-            // squeezes the sheet into a corner.
-            if UIDevice::currentDevice(on_main).userInterfaceIdiom() == UIUserInterfaceIdiom::Pad {
+            let way = std::env::var("SHARE_WAY").unwrap_or_default();
+            let source = |x: f64, y: f64| {
                 if let Some(popover) = sheet.popoverPresentationController() {
                     popover.setSourceView(Some(view));
+                    let mut rect = view.bounds();
+                    rect.origin.x = rect.size.width * x;
+                    rect.origin.y = rect.size.height * y;
+                    rect.size.width = 1.0;
+                    rect.size.height = 1.0;
+                    popover.setSourceRect(rect);
                 }
+            };
+            match way.as_str() {
+                "2" | "5" => sheet.setModalPresentationStyle(UIModalPresentationStyle::PageSheet),
+                "3" => source(0.5, 0.99),
+                "4" => source(0.85, 0.1),
+                _ => {}
+            }
+            if way == "1" || way == "5" {
+                let host = UIViewController::new(on_main);
+                host.setModalPresentationStyle(UIModalPresentationStyle::OverFullScreen);
+                below.presentViewController_animated_completion(&host, false, None);
+                host.presentViewController_animated_completion(&sheet, true, None);
+                return;
             }
             below.presentViewController_animated_completion(&sheet, true, None);
         }
