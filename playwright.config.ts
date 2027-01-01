@@ -7,7 +7,7 @@ const chromiumPath = findChromiumExecutable();
 
 export default defineConfig({
 	testDir: './apps',
-	testMatch: '**/e2e/review-pictures.spec.ts',
+	testMatch: '**/e2e/**/*.spec.ts',
 	globalSetup: './e2e-warmup.ts',
 	fullyParallel: true,
 	forbidOnly: Boolean(process.env.CI),
