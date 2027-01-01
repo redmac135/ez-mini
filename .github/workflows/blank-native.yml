@@ -9,6 +9,7 @@ on:
       - 'packages/**'
       - 'pnpm-lock.yaml'
       - '.github/workflows/blank-native.yml'
+      - '.github/workflows/blank-ios.yml'
       - '.github/workflows/blank-windows.yml'
   workflow_dispatch:
 
@@ -51,6 +52,14 @@ jobs:
         run: pnpm --filter @ez/apps-blank tauri build --debug --no-bundle -- --locked
       - run: cargo test --locked
         working-directory: apps/ez-blank/src-tauri
+      # As in blank-windows.yml: no test may count against the live API's daily limits.
+      - if: runner.os == 'Linux'
+        name: Block the live API
+        run: |
+          printf '127.0.0.1 %s\n::1 %s\n' "$LIVE_API" "$LIVE_API" | sudo tee -a /etc/hosts
+          ! curl --silent --max-time 10 "https://$LIVE_API/v1/version"
+        env:
+          LIVE_API: mini.api.ethanzhao.ca
       - if: runner.os == 'Linux'
         run: |
           cargo install tauri-driver --version 2.2.0 --locked
@@ -102,27 +111,5 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  ios-simulator:
-    runs-on: macos-latest
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@v5
-      - uses: pnpm/action-setup@v5
-        with:
-          version: 10.33.2
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
-          cache: pnpm
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-ios-sim
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @ez/apps-blank tauri ios init --ci --skip-targets-install
-      - run: pnpm --filter @ez/apps-blank tauri ios build --debug --target aarch64-sim --ci
-      - uses: actions/upload-artifact@v4
-        with:
-          name: blank-preview-ios-simulator
-          path: apps/ez-blank/src-tauri/gen/apple/build/**/*.app
-          if-no-files-found: warn
-          retention-days: 14
+  iphone:
+    uses: ./.github/workflows/blank-ios.yml

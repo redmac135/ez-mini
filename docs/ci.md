@@ -1,6 +1,6 @@
 # CI and checks
 
-Five workflows live in `.github/workflows/`.
+Six workflows live in `.github/workflows/`.
 
 | Workflow            | Runs on                                                | What it does                                                     |
 | ------------------- | ------------------------------------------------------ | ---------------------------------------------------------------- |
@@ -9,6 +9,7 @@ Five workflows live in `.github/workflows/`.
 | `release.yml`       | **Actions > Release > Run workflow** from `dev`        | Cuts, checks, approves, deploys, merges into `prod` and tags.    |
 | `blank-native.yml`  | Pull requests into `dev` that touch Blank or a package | Builds and tests Blank's installed app for each system.          |
 | `blank-windows.yml` | Called by `blank-native.yml` and `release.yml`         | Builds the Windows installer, then installs, tests and times it. |
+| `blank-ios.yml`     | Called by `blank-native.yml` and `release.yml`         | Tests the iPhone app in a simulator and builds it, unsigned.     |
 
 [blank-native.md](blank-native.md) says what the installed app's tests cover.
 
@@ -30,7 +31,7 @@ On a pull request that changes `supabase/migrations/`, the `migration-rehearsal`
 
 ## Release
 
-`release.yml` runs `checks.yml` again on the release commit and builds and tests the Windows installer from it. Only when all of that passes does it ask for approval in **Review deployments**, and only then does anything deploy. The full flow is in [versioning.md](versioning.md).
+`release.yml` runs `checks.yml` again on the release commit and builds and tests the Windows installer and the iPhone app from it. Only when all of that passes does it ask for approval in **Review deployments**, and only then does anything deploy. The iPhone app goes to TestFlight once the release is live. The full flow is in [versioning.md](versioning.md).
 
 ## Branch rules
 

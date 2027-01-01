@@ -483,6 +483,10 @@ test('every character of a link or inline code is as wide as plain text', async 
 	const link = '[[ann/0b6a3c1e|Trip plan]]';
 	const code = 'run `pnpm` then `test` now'.padEnd(link.length, '.');
 	await editor.fill(['x'.repeat(link.length), link, code].join('\n'));
+	await openSettings(page);
+	await page.getByRole('button', { name: 'Vim mode off' }).click();
+	await page.keyboard.press('Escape');
+	await expect(page.locator('body')).toHaveAttribute('data-font', 'mono');
 	await expect(editor.locator('.wiki-target')).toHaveText('ann/0b6a3c1e');
 	await expect(editor.locator('.inline-code')).toHaveCount(2);
 	const widths = await editor.locator('.line').evaluateAll((lines) =>
@@ -608,7 +612,9 @@ const lineLayout = (page: Page) =>
 		})
 	);
 
-test('turning Vim on keeps the text width, so every line wraps as before', async ({ page }) => {
+test('in the mono font, turning Vim on keeps the text width, so every line wraps as before', async ({
+	page
+}) => {
 	const editor = page.getByRole('textbox', { name: 'Markdown editor' });
 	const paragraph =
 		'A long sentence that runs across the whole width of the page and wraps more than once.';
@@ -617,6 +623,10 @@ test('turning Vim on keeps the text width, so every line wraps as before', async
 			.concat(Array.from({ length: 117 }, () => paragraph))
 			.join('\n')
 	);
+	await openSettings(page);
+	await page.getByRole('button', { name: 'Sans font' }).click();
+	await page.getByRole('button', { name: 'Serif font' }).click();
+	await page.keyboard.press('Escape');
 	for (const width of [1280, 390, 320]) {
 		await page.setViewportSize({ width, height: 800 });
 		const before = await lineLayout(page);

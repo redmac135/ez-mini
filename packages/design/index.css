@@ -13,11 +13,14 @@
 /*
  * Every page starts on the theme's surface and ink, so anything drawn outside an app's own
  * container (a drawer, a modal, a menu) inherits readable text in both themes instead of the
- * browser's black. Form controls take their parent's ink instead of the browser's button text.
+ * browser's black. Form controls take their parent's ink and font instead of the browser's own.
+ * Digits are all as wide as each other, so counts, times and dates stay in place as they change.
  */
 body {
 	background-color: var(--color-bg);
 	color: var(--color-fg);
+	font-family: var(--font-family-sans);
+	font-variant-numeric: tabular-nums;
 }
 
 button,
@@ -25,4 +28,5 @@ input,
 select,
 textarea {
 	color: inherit;
+	font-family: inherit;
 }

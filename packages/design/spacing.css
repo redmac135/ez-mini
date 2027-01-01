@@ -8,4 +8,12 @@
 	--space-6: 2rem;
 	--space-7: 3rem;
 	--space-8: 4rem;
+	/* The Add or Save button at the bottom of a screen; see ActionButton in @ez/ui. */
+	--action-height: 3rem;
+}
+
+@media (max-width: 40rem) and (pointer: coarse) {
+	:root {
+		--action-height: 3.5rem;
+	}
 }

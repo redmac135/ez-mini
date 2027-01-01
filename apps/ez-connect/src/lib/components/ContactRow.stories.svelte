@@ -66,6 +66,6 @@
 	.frame {
 		width: min(24rem, 90vw);
 		color: var(--color-fg);
-		font-family: var(--font-family-mono);
+		font-family: var(--font-family-sans);
 	}
 </style>

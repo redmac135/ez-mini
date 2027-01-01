@@ -1,0 +1,19 @@
+# The project Xcode needs to run BlankTests.swift. xcodegen makes it (simulator.ts).
+name: BlankTests
+targets:
+  BlankTests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: '17.4'
+    sources: [BlankTests.swift]
+    settings:
+      GENERATE_INFOPLIST_FILE: true
+      PRODUCT_BUNDLE_IDENTIFIER: ca.ethanzhao.blank.tests
+      SWIFT_VERSION: 5
+schemes:
+  BlankTests:
+    build:
+      targets:
+        BlankTests: [test]
+    test:
+      targets: [BlankTests]

@@ -8,7 +8,7 @@
 </script>
 
 <svelte:head>
-	<!-- Asked for with the page itself, so text is first drawn in its own font. -->
+	<!-- Asked for with the page itself, so monospace text is first drawn in its own font. -->
 	<link rel="preload" href={robotoMonoLatin} as="font" type="font/woff2" crossorigin="anonymous" />
 </svelte:head>
 
@@ -17,6 +17,5 @@
 <style>
 	:global(body) {
 		margin: 0;
-		font-family: var(--font-family-mono);
 	}
 </style>

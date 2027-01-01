@@ -24,7 +24,8 @@
 		type EditorView,
 		type LinkSuggestion,
 		type LiveDocument,
-		type TextEdit
+		type TextEdit,
+		type TextFont
 	} from '@ez/editor';
 	import { GLOBAL_SHORTCUTS, appShortcutFor } from '$lib/editor/shortcuts';
 	import {
@@ -57,9 +58,12 @@
 	} from '$lib/editor/core/metrics';
 	import {
 		cycleCountVisibility,
+		cycleFont,
 		DEFAULT_PREFERENCES,
 		getCountVisibilityLabel,
+		getFontLabel,
 		normalizePreferences,
+		shownFont,
 		type EditorPreferences,
 		type ThemeMode
 	} from '$lib/editor/core/preferences';
@@ -111,7 +115,7 @@
 	import { NATIVE, WEB_ORIGIN } from '$lib/native';
 	import { createBrowserOAuth } from '$lib/native/oauth';
 	import { createNativeStore } from '$lib/native/store';
-	import { onWindowClose, setWindowTheme } from '$lib/native/window';
+	import { keepPageSize, onWindowClose, setWindowTheme } from '$lib/native/window';
 	import { importLegacyOnce } from '$lib/blank/legacy-import';
 	import { browserLocks } from '$lib/blank/locks';
 	import {
@@ -370,6 +374,7 @@
 		if (workspace?.loadFailed) void workspace.refresh();
 		preferences = data.preferences;
 		applyTheme(preferences.themeMode);
+		applyFont(shownFont(preferences));
 		importPageIds = data.importIds;
 		importPromptOpen = data.importIds.length > 0;
 	}
@@ -1749,6 +1754,7 @@
 	function updatePreferences(nextPreferences: EditorPreferences) {
 		preferences = nextPreferences;
 		applyTheme(nextPreferences.themeMode);
+		applyFont(shownFont(nextPreferences));
 		void device?.store.putSetting(currentScope(), PREFERENCES_KEY, nextPreferences).catch(() => {});
 	}
 
@@ -2326,6 +2332,7 @@
 		}
 		setupTabCursors();
 		setTimeout(() => void account.initialize({ initialUser: cachedAuthSession }), 0);
+		if (NATIVE) keepPageSize();
 		const stopListeningForClose = NATIVE
 			? onWindowClose(async () => {
 					writeShownSnapshot();
@@ -2370,6 +2377,17 @@
 			localStorage.setItem('blank:theme', themeMode);
 		} catch {
 			// The next start opens in the light theme until the setting is read.
+		}
+	}
+
+	function applyFont(font: TextFont) {
+		if (!browser) return;
+		document.body.dataset.font = font;
+		try {
+			// app.html reads this at the next start, before IndexedDB can answer.
+			localStorage.setItem('blank:font', font);
+		} catch {
+			// The next start opens in the sans font until the setting is read.
 		}
 	}
 
@@ -2554,6 +2572,14 @@
 							on:click={() => setVimMode(!preferences.vimMode)}
 						>
 							{preferences.vimMode ? 'Vim mode on' : 'Vim mode off'}
+						</button>
+						<button
+							type="button"
+							disabled={!hydrated || preferences.vimMode}
+							on:click={() =>
+								updatePreferences({ ...preferences, font: cycleFont(preferences.font) })}
+						>
+							{getFontLabel(preferences.font)}
 						</button>
 						<button type="button" disabled={!hydrated} on:click={toggleSpellcheck}>
 							{preferences.spellcheckEnabled ? 'Spellcheck on' : 'Spellcheck off'}
@@ -3253,7 +3279,8 @@
 	/* Set like the editor's text, which replaces it where it stands. */
 	.last-page {
 		padding: var(--space-8) var(--space-5);
-		font-family: var(--font-family-mono);
+		font-family: var(--font-family-text, var(--font-family-mono));
+		font-variant-numeric: normal;
 		font-size: 18px;
 		line-height: 1.7;
 		white-space: pre-wrap;
@@ -3292,7 +3319,7 @@
 		position: fixed;
 		z-index: 29;
 		inset-inline: var(--space-3);
-		bottom: var(--space-3);
+		bottom: max(var(--space-3), env(safe-area-inset-bottom));
 		max-width: 36rem;
 		margin-inline: auto;
 		display: grid;
@@ -3324,7 +3351,7 @@
 		position: fixed;
 		z-index: 28;
 		inset-inline: var(--space-3);
-		bottom: var(--space-3);
+		bottom: max(var(--space-3), env(safe-area-inset-bottom));
 		max-width: 36rem;
 		margin-inline: auto;
 		padding: var(--space-2) var(--space-3);
@@ -3344,7 +3371,7 @@
 		position: fixed;
 		z-index: 29;
 		inset-inline: var(--space-3);
-		bottom: var(--space-3);
+		bottom: max(var(--space-3), env(safe-area-inset-bottom));
 		max-width: 30rem;
 		margin-inline: auto;
 		padding: var(--space-3);
@@ -3471,7 +3498,6 @@
 		margin: 0;
 		background-color: var(--color-bg);
 		color: var(--color-fg);
-		font-family: var(--font-family-mono);
 		transition: var(--theme-transition);
 	}
 
@@ -3855,7 +3881,7 @@
 	@media (hover: none) and (pointer: coarse) {
 		.local-read-status,
 		.view-only {
-			padding-top: var(--chrome-height);
+			padding-top: calc(var(--chrome-height) - env(safe-area-inset-top));
 		}
 	}
 

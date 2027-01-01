@@ -18,6 +18,7 @@
 		"test:native": "playwright test -c e2e-native/playwright.config.ts",
 		"test:native:upgrade": "playwright test -c e2e-native/upgrade.config.ts",
 		"bench:native": "playwright test -c e2e-native/bench.config.ts",
+		"test:ios": "playwright test -c e2e-ios/playwright.config.ts",
 		"test:native:linux": "node scripts/native-smoke.mjs"
 	},
 	"dependencies": {

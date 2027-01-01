@@ -49,7 +49,9 @@
 		bottom: 0;
 		z-index: 25;
 		width: min(18rem, 82vw);
-		padding: calc(var(--space-8) + var(--space-1)) var(--space-4) var(--space-4);
+		padding: calc(var(--space-8) + var(--space-1) + env(safe-area-inset-top)) var(--space-4)
+			max(var(--space-4), env(safe-area-inset-bottom))
+			max(var(--space-4), env(safe-area-inset-left));
 		box-sizing: border-box;
 		background-color: var(--color-panel);
 		color: var(--color-fg);

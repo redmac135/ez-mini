@@ -13,7 +13,7 @@ test.use({ baseURL: 'http://127.0.0.1:1353' });
  * (it sets the theme on start) and for its entries store, which some tests write to directly.
  */
 async function waitForJourney(page: Page) {
-	await expect(page.locator('.add-button')).toBeVisible();
+	await expect(page.locator('.action-button')).toBeVisible();
 	await expect(page.locator('body')).toHaveAttribute('data-theme', /^(light|dark)$/);
 	await expect
 		.poll(() =>
@@ -768,7 +768,12 @@ for (const viewport of [
 					'.line'
 				)!;
 				const scroller = document.querySelector('.entry-scroll')!;
-				return scroller.getBoundingClientRect().bottom - line.getBoundingClientRect().bottom;
+				const save = document.querySelector('.entry-editor .action-button')!;
+				// Save floats over the end of the writing; the line being written stays above it.
+				return (
+					Math.min(scroller.getBoundingClientRect().bottom, save.getBoundingClientRect().top) -
+					line.getBoundingClientRect().bottom
+				);
 			});
 		for (let line = 0; line < 30; line += 1) {
 			await page.keyboard.type(`line ${line}`);
@@ -787,7 +792,7 @@ for (const viewport of [
 test.describe('on a phone', () => {
 	test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
 
-	test('the top bar stays above the keyboard while writing', async ({ page }) => {
+	test('the top bar and Save stay above the keyboard while writing', async ({ page }) => {
 		// Chromium has no keyboard to open here, so the part of the page it leaves is made up: the
 		// browser slid the page up 180 px and shows 360 px of it.
 		await page.addInitScript(() => {
@@ -821,7 +826,7 @@ test.describe('on a phone', () => {
 		await showPart(360, 180);
 		const box = async (name: string) =>
 			(await page.getByRole('button', { name }).boundingBox()) ?? { x: 0, y: 0, height: 0 };
-		for (const name of ['Close new entry', 'Add a photo', 'Save journal entry']) {
+		for (const name of ['Close new entry', 'Add a photo']) {
 			const button = await box(name);
 			expect(button.y).toBeGreaterThanOrEqual(180);
 			expect(button.y + button.height).toBeLessThan(180 + 100);
@@ -831,7 +836,11 @@ test.describe('on a phone', () => {
 		expect((await writing.boundingBox())!.y).toBeGreaterThan((await box('Add a photo')).y);
 		await writing.evaluate((element) => (element.scrollTop = element.scrollHeight));
 		const end = (await editor.getByText('Line 30').last().boundingBox())!;
-		expect(end.y + end.height).toBeLessThanOrEqual(180 + 360);
+		// Save is in the corner, right above the keyboard, and the last line is above Save.
+		const save = (await page.getByRole('button', { name: 'Save journal entry' }).boundingBox())!;
+		expect(save.y + save.height).toBeCloseTo(180 + 360 - 12, 0);
+		expect(save.x + save.width).toBeCloseTo(390 - 24, 0);
+		expect(end.y + end.height).toBeLessThanOrEqual(save.y);
 
 		// The keyboard goes, and the screen is whole again.
 		await showPart(844, 180);
@@ -1020,14 +1029,82 @@ test('the calendar only scrolls the timeline, and an empty day offers to write f
 	await expect(page.locator('.entry-editor')).toHaveCount(0);
 	const emptyDay = page.locator(`.day-group[data-date="${yesterday}"]`);
 	await expect(emptyDay).toContainText('Nothing written this day');
-	await expect(page.getByRole('button', { name: 'Back to today' })).toBeVisible();
 	await emptyDay.getByRole('button', { name: 'Add entry' }).click();
 	await expect(page.getByRole('button', { name: /^For Yesterday/ })).toBeVisible();
 	await page.getByRole('button', { name: 'Close new entry' }).click();
 	await expect(page.locator('.entry-editor')).toHaveCount(0);
-	await page.getByRole('button', { name: 'Back to today' }).click();
-	await expect(page.getByRole('button', { name: 'Back to today' })).toHaveCount(0);
-	await expect(page.locator(`.day-group[data-date="${yesterday}"]`)).toHaveCount(0);
+	// Picking today takes the empty day away again.
+	await page.getByRole('button', { name: 'Open calendar' }).click();
+	const today = await localDateAtOffset(page, 0);
+	if (!(await page.locator(`.picker [data-date="${today}"]`).count())) {
+		await page.getByRole('button', { name: 'Next' }).click();
+	}
+	await page.locator(`.picker [data-date="${today}"]`).click();
+	await expect(emptyDay).toHaveCount(0);
+});
+
+// Intent: "today" in the top bar follows how far the timeline is from its top, however it got there.
+for (const { width, height } of [
+	{ width: 1280, height: 800 },
+	{ width: 390, height: 844 }
+]) {
+	test(`today shows past half a screen and goes back to the top, at ${width}px`, async ({
+		page
+	}) => {
+		await page.setViewportSize({ width, height });
+		await page.goto('/?demo=journey');
+		await expect(page.getByRole('button', { name: /open journal entry/i })).toHaveCount(30);
+		const today = page.getByRole('button', { name: 'today', exact: true });
+		const scrollTo = (top: number) => page.evaluate((top) => window.scrollTo(0, top), top);
+		const top = () => page.evaluate(() => window.scrollY);
+		await expect(today).toHaveCount(0);
+
+		// By hand, down and back up.
+		await scrollTo(height / 2 + 20);
+		await expect(today).toBeVisible();
+		const drawerButton = (await page.getByRole('button', { name: 'Open pages' }).boundingBox())!;
+		const todayBox = (await today.boundingBox())!;
+		expect(todayBox.x).toBeGreaterThanOrEqual(drawerButton.x + drawerButton.width);
+		expect(todayBox.x + todayBox.width).toBeLessThan(width / 2);
+		expect(todayBox.y).toBeCloseTo(drawerButton.y, 0);
+		await scrollTo(height / 2 - 20);
+		await expect(today).toHaveCount(0);
+
+		await scrollTo(2000);
+		await today.click();
+		await expect.poll(top).toBe(0);
+		await expect(today).toHaveCount(0);
+
+		// By the calendar, far enough back that the newest days are no longer loaded.
+		const date = await localDateAtOffset(page, -100);
+		await page.getByRole('button', { name: 'Open calendar' }).click();
+		const day = page.locator(`.picker [data-date="${date}"]`);
+		while (!(await day.count())) await page.getByRole('button', { name: 'Previous' }).click();
+		await day.click();
+		await expect(page.locator(`.timeline [data-date="${date}"]`)).toBeInViewport();
+		await today.click();
+		await expect.poll(top).toBe(0);
+		await expect(today).toHaveCount(0);
+		await expect(page.locator('.timeline [data-date]').first()).toHaveAttribute(
+			'data-date',
+			await localDateAtOffset(page, 0)
+		);
+	});
+}
+
+test('on a phone the first date starts where dates stick, right under the top bar', async ({
+	page
+}) => {
+	await page.setViewportSize({ width: 390, height: 844 });
+	await page.goto('/?demo=journey');
+	await expect(page.getByRole('button', { name: /open journal entry/i })).toHaveCount(30);
+	const bar = (await page.locator('.navbar-shell').boundingBox())!.height;
+	const heading = page.locator('.timeline h2').first();
+	expect(Math.abs((await heading.boundingBox())!.y - bar)).toBeLessThanOrEqual(1.5);
+	await page.evaluate(() => window.scrollTo(0, 40));
+	await expect
+		.poll(async () => Math.abs((await heading.boundingBox())!.y - bar))
+		.toBeLessThanOrEqual(1.5);
 });
 
 test('Journey search finds an entry and opens it in the journal editor', async ({ page }) => {
@@ -1343,7 +1420,7 @@ test('the calendar on Photos moves the photos to that day, or the nearest one be
 		)
 		.toBeCloseTo(bar, 0);
 	await expect(page.locator('.gallery')).toBeVisible();
-	await expect(page.getByRole('button', { name: 'Back to today' })).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'today', exact: true })).toHaveCount(0);
 });
 
 test('a calendar day has a dot per 200 words written for it, three at most', async ({ page }) => {
@@ -1368,6 +1445,24 @@ test('a calendar day has a dot per 200 words written for it, three at most', asy
 	await expect(dots('04')).toHaveCount(0);
 });
 
+test('entries are in the font chosen in Settings, sans at first, and keep it', async ({ page }) => {
+	await writeEntry(page, 'Went for a long walk by the lake');
+	const family = () =>
+		page.locator('.entry-card .rendered').evaluate((text) => getComputedStyle(text).fontFamily);
+	expect(await family()).not.toContain('Mono');
+
+	await openSettings(page);
+	const fonts = page.getByRole('radiogroup', { name: 'Font' });
+	await expect(fonts.getByRole('radio', { name: 'Sans' })).toBeChecked();
+	await fonts.getByRole('radio', { name: 'Mono' }).click();
+	expect(await family()).toContain('Roboto Mono');
+
+	await page.reload();
+	await waitForJourney(page);
+	await expect(page.locator('.entry-card')).toBeVisible();
+	expect(await family()).toContain('Roboto Mono');
+});
+
 test('the app menu opens Settings, where the timeline sources live', async ({ page }) => {
 	await page.goto('/');
 	await waitForJourney(page);
@@ -1379,7 +1474,7 @@ test('the app menu opens Settings, where the timeline sources live', async ({ pa
 	// Signed out there is nothing from connect or repeat to pick.
 	await expect(settings.getByRole('switch')).toHaveCount(1);
 	await expect(settings.getByRole('switch', { name: 'Automatically set location' })).toBeVisible();
-	await expect(settings).toContainText('Sign in for connect and repeat integration');
+	await expect(settings).not.toContainText(/connect|repeat|sign in/i);
 	await expect(settings.getByRole('heading', { level: 3 })).toHaveCount(0);
 });
 
@@ -2362,5 +2457,398 @@ test.describe('Escape and Ctrl+Enter in an entry', () => {
 		await page.keyboard.press('Control+Enter');
 		await expect(screen(page)).toHaveCount(0);
 		expect((await stored(page)).map((entry) => entry.text)).toEqual(['你']);
+	});
+});
+
+// Intent: Add and Save are the same button to the eye, an outline that fills in under the mouse. It is
+// filled with the page's own color, so nothing shows through it.
+for (const scheme of ['light', 'dark'] as const) {
+	test(`Add and Save are outlines that fill in under the mouse, in ${scheme} mode`, async ({
+		page
+	}) => {
+		await page.evaluate((value) => localStorage.setItem('ez-journey-theme', value), scheme);
+		await page.reload();
+		await waitForJourney(page);
+		await expect(page.locator('body')).toHaveAttribute('data-theme', scheme);
+		const colors = await page.evaluate(() => {
+			const { color, backgroundColor } = getComputedStyle(document.body);
+			return { ink: color, paper: backgroundColor };
+		});
+		const expectOutline = async (button: import('playwright/test').Locator) => {
+			await page.mouse.move(5, 300);
+			await expect(button).toHaveCSS('background-color', colors.paper);
+			await expect(button).toHaveCSS('border-top-color', colors.ink);
+			await expect(button).toHaveCSS('color', colors.ink);
+			await button.hover();
+			await expect(button).toHaveCSS('background-color', colors.ink);
+			await expect(button).toHaveCSS('color', colors.paper);
+		};
+		await expectOutline(page.getByRole('button', { name: 'Add', exact: true }));
+		const editor = await openNewEntry(page);
+		await editor.pressSequentially('A moment');
+		await expectOutline(page.getByRole('button', { name: 'Save journal entry' }));
+	});
+}
+
+// Intent: an open entry can be deleted, after a question. It works offline, and the entry doesn't
+// come back: not after a reload, not with a sync.
+test.describe('deleting an entry', () => {
+	const ID = '00000000-0000-4000-8000-000000000001';
+	const OTHER = '00000000-0000-4000-8000-000000000002';
+	const PHOTO = 'aaaaaaaaaaaaaaaaaaaa';
+	const SHARED = 'bbbbbbbbbbbbbbbbbbbb';
+	const card = (page: Page, id = ID) => page.locator(`.entry-card[data-entry-id="${id}"]`);
+	const question = (page: Page) => page.getByRole('dialog', { name: 'Delete this entry?' });
+	const trash = (page: Page) =>
+		page.locator('.entry-editor').getByRole('button', { name: 'Delete journal entry' });
+
+	async function read<T>(page: Page, database: string, store: string) {
+		return page.evaluate(
+			async ({ database, store }) => {
+				const db = await new Promise<IDBDatabase>((resolve, reject) => {
+					const request = indexedDB.open(database);
+					request.onsuccess = () => resolve(request.result);
+					request.onerror = () => reject(request.error);
+				});
+				const request = db.transaction(store).objectStore(store).getAll();
+				const rows = await new Promise<unknown[]>((resolve, reject) => {
+					request.onsuccess = () => resolve(request.result);
+					request.onerror = () => reject(request.error);
+				});
+				db.close();
+				return rows;
+			},
+			{ database, store }
+		) as Promise<T[]>;
+	}
+
+	async function start(page: Page, userId?: string) {
+		await putEntries(
+			page,
+			[
+				{
+					id: ID,
+					text: `Coffee by the lake\n![](photo:${PHOTO})\n![](photo:${SHARED})`,
+					createdAt: '2026-10-14T16:35:00.000Z'
+				},
+				{
+					id: OTHER,
+					text: `The same view again\n![](photo:${SHARED})`,
+					createdAt: '2026-10-14T15:00:00.000Z'
+				}
+			],
+			userId
+		);
+		await page.reload();
+		await waitForJourney(page);
+		await expect(card(page)).toBeVisible();
+	}
+
+	test('the trash icon is the last one at the top right, and asks first', async ({ page }) => {
+		await start(page);
+		await card(page).click();
+		const screen = page.locator('.entry-editor');
+		await expect(screen.locator('.entry-toolbar button').last()).toHaveAccessibleName(
+			'Delete journal entry'
+		);
+		await expect(trash(page)).toHaveCSS(
+			'color',
+			await screen.evaluate((element) => getComputedStyle(element).color)
+		);
+		await trash(page).click();
+		await expect(question(page).getByRole('button')).toHaveText(['Cancel', 'Delete']);
+		await question(page).getByRole('button', { name: 'Cancel' }).click();
+		await expect(question(page)).toHaveCount(0);
+		await trash(page).click();
+		await page.keyboard.press('Escape');
+		await expect(question(page)).toHaveCount(0);
+		await expect(screen).toBeVisible();
+		await expect(screen).not.toHaveAttribute('inert');
+
+		await trash(page).click();
+		await question(page).getByRole('button', { name: 'Delete' }).click();
+		await expect(screen).toHaveCount(0);
+		await expect(card(page)).toHaveCount(0);
+		await expect(card(page, OTHER)).toBeVisible();
+		await page.reload();
+		await waitForJourney(page);
+		await expect(card(page, OTHER)).toBeVisible();
+		await expect(card(page)).toHaveCount(0);
+		// Only the photo no other entry shows is on its way out.
+		const removals = await read<{ id: string }>(page, 'ez-journey-photos', 'removals');
+		expect(removals.map(({ id }) => id)).toEqual([PHOTO]);
+
+		await page.getByRole('button', { name: 'Search Journey entries' }).click();
+		await page.getByRole('textbox', { name: 'Search Journey entries' }).fill('view');
+		await expect(page.locator('.search-result')).toHaveCount(1);
+		await page.getByRole('textbox', { name: 'Search Journey entries' }).fill('Coffee');
+		await expect(page.locator('.search-result')).toHaveCount(0);
+	});
+
+	test('a new entry has nothing to delete', async ({ page }) => {
+		await openNewEntry(page);
+		await expect(page.getByRole('button', { name: 'Save journal entry' })).toBeVisible();
+		await expect(trash(page)).toHaveCount(0);
+	});
+
+	test('a deletion made offline reaches the server later, and the entry stays gone', async ({
+		page,
+		context
+	}) => {
+		const rows = new Map<string, Record<string, unknown>>();
+		const user = {
+			sessionId: 'session-a',
+			userId: 'user-a',
+			email: 'journey@example.com',
+			username: 'journey-user',
+			createdAt: 1,
+			lastUsedAt: 1,
+			active: true
+		};
+		const binned: string[] = [];
+		await page.route('**/v1/**', async (route) => {
+			const request = route.request();
+			const { pathname } = new URL(request.url());
+			if (pathname.endsWith('/auth/session')) {
+				await route.fulfill({ json: { activeSession: user, sessions: [user] } });
+			} else if (pathname.endsWith('/journey/entries') && request.method() === 'POST') {
+				const body = request.postDataJSON();
+				const row = { ...body, sync_updated_at: new Date().toISOString() };
+				rows.set(body.id, row);
+				await route.fulfill({ json: row });
+			} else if (pathname.endsWith('/journey/entries')) {
+				await route.fulfill({ json: { entries: [...rows.values()], nextCursor: null } });
+			} else if (pathname.includes('/photos/') && request.method() === 'DELETE') {
+				binned.push(pathname.split('/').at(-1)!);
+				await route.fulfill({ json: {} });
+			} else {
+				await route.fulfill({ json: {} });
+			}
+		});
+		await start(page, 'user-a');
+		await expect.poll(() => rows.size).toBe(2);
+
+		await context.setOffline(true);
+		await card(page).click();
+		await trash(page).click();
+		await question(page).getByRole('button', { name: 'Delete' }).click();
+		await expect(card(page)).toHaveCount(0);
+		expect(rows.get(ID)!.deleted_at).toBeNull();
+
+		await context.setOffline(false);
+		await expect.poll(() => rows.get(ID)!.deleted_at, { timeout: 10_000 }).not.toBeNull();
+		await expect.poll(() => binned).toEqual([PHOTO]);
+		await page.reload();
+		await waitForJourney(page);
+		await expect(card(page, OTHER)).toBeVisible();
+		await expect(card(page)).toHaveCount(0);
+	});
+});
+
+// Intent: on a phone, Add and Save are icons in the corner under the thumb, on the side chosen in
+// Settings. They never cover the end of a list, and never end up in the corner anywhere else.
+test.describe('Add and Save by hand', () => {
+	const add = (page: Page) => page.getByRole('button', { name: 'Add', exact: true });
+	const save = (page: Page) => page.getByRole('button', { name: 'Save journal entry' });
+	const box = async (locator: import('playwright/test').Locator) => (await locator.boundingBox())!;
+
+	async function chooseHand(page: Page, hand: 'Left' | 'Right') {
+		await page.getByRole('button', { name: 'Open app menu' }).click();
+		await page.getByRole('menuitem', { name: 'Settings' }).click();
+		await page.getByRole('radiogroup', { name: 'Hand' }).getByRole('radio', { name: hand }).click();
+		await page.getByRole('button', { name: 'Done' }).click();
+	}
+
+	test.describe('on a phone', () => {
+		test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+
+		test('both sit in the corner of the chosen hand', async ({ page }) => {
+			const inCorner = async (hand: 'left' | 'right') => {
+				const expected = { x: hand === 'left' ? 24 : 390 - 24 - 56, y: 844 - 24 - 56 };
+				await expect.poll(() => box(add(page))).toEqual({ ...expected, width: 56, height: 56 });
+				await openNewEntry(page);
+				await expect.poll(() => box(save(page))).toEqual({ ...expected, width: 56, height: 56 });
+				await page.keyboard.press('Escape');
+				await expect(page.locator('.entry-editor')).toHaveCount(0);
+			};
+			await inCorner('right');
+			await chooseHand(page, 'Left');
+			await inCorner('left');
+			await page.reload();
+			await waitForJourney(page);
+			await inCorner('left');
+			await chooseHand(page, 'Right');
+			await inCorner('right');
+		});
+
+		test('the choice is on the page before the app has started', async ({ page }) => {
+			await chooseHand(page, 'Left');
+			await page.route(/\.(js|ts|svelte)(\?|$)|\/@/, (route) => route.abort());
+			await page.reload({ waitUntil: 'commit' });
+			await expect(page.locator('body')).toHaveAttribute('data-hand', 'left');
+			await expect(page.locator('body')).not.toHaveAttribute('data-theme');
+		});
+
+		test('the choice outlives its cookie, and the later choice wins', async ({ page, context }) => {
+			await chooseHand(page, 'Left');
+			await context.clearCookies();
+			await page.reload();
+			await waitForJourney(page);
+			await expect(page.locator('body')).toHaveAttribute('data-hand', 'left');
+			const cookie = async () =>
+				(await context.cookies()).find(({ name }) => name === 'ez-hand')?.value;
+			await expect.poll(cookie).toMatch(/^left\./);
+
+			// Another app was changed a minute later.
+			const later = Date.now() + 60_000;
+			await page.evaluate((at) => (document.cookie = `ez-hand=right.${at}; Path=/`), later);
+			await page.reload();
+			await waitForJourney(page);
+			await expect(page.locator('body')).toHaveAttribute('data-hand', 'right');
+			// And an old cookie that comes back doesn't undo it.
+			await page.evaluate(() => (document.cookie = 'ez-hand=left.5; Path=/'));
+			await page.reload();
+			await waitForJourney(page);
+			await expect(page.locator('body')).toHaveAttribute('data-hand', 'right');
+		});
+
+		for (const hand of ['Left', 'Right'] as const) {
+			test(`the menu opens over the button and slides, ${hand}`, async ({ page }) => {
+				if (hand === 'Left') await chooseHand(page, hand);
+				const button = await box(add(page));
+				const middle = { x: button.x + 28, y: button.y + 28 };
+				await page.mouse.move(middle.x, middle.y);
+				await page.mouse.down();
+				const menu = await box(page.getByRole('menu', { name: 'Add' }));
+				expect(menu.y + menu.height).toBeCloseTo(button.y - 12, 0);
+				if (hand === 'Left') expect(menu.x).toBeCloseTo(24, 0);
+				else expect(menu.x + menu.width).toBeCloseTo(390 - 24, 0);
+				// Straight up from the button is Entry, the nearest choice.
+				await page.mouse.move(middle.x, menu.y + menu.height - 20, { steps: 6 });
+				await page.mouse.up();
+				await expect(page.locator('.entry-editor')).toBeVisible();
+			});
+
+			test(`the last entry scrolls clear of the button, ${hand}`, async ({ page }) => {
+				if (hand === 'Left') await chooseHand(page, hand);
+				await putEntries(
+					page,
+					Array.from({ length: 12 }, (_, index) => ({
+						id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+						text: `Entry ${index}\nwith a second line\nand a third`,
+						createdAt: `2026-10-${String(index + 1).padStart(2, '0')}T16:35:00.000Z`
+					}))
+				);
+				await page.reload();
+				await waitForJourney(page);
+				const last = page.locator('.entry-card').last();
+				await expect(last).toContainText('Entry 0');
+				await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+				await expect
+					.poll(async () => {
+						const card = await box(last);
+						return (await box(add(page))).y - (card.y + card.height);
+					})
+					.toBeGreaterThanOrEqual(8);
+			});
+		}
+
+		test('on its side the phone has the button in the middle', async ({ page }) => {
+			await page.setViewportSize({ width: 844, height: 390 });
+			await expect(add(page).getByText('Add')).toBeVisible();
+			const button = await box(add(page));
+			expect(button.x + button.width / 2).toBeCloseTo(422, 0);
+		});
+	});
+
+	test('a narrow desktop window keeps the middle and the word, with no setting', async ({
+		page
+	}) => {
+		await page.setViewportSize({ width: 390, height: 844 });
+		const inMiddle = async (button: import('playwright/test').Locator, word: string) => {
+			expect((await box(button)).height).toBe(48);
+			const { x, width } = await box(button);
+			expect(x + width / 2).toBeCloseTo(195, 0);
+			expect((await box(button.getByText(word))).width).toBeGreaterThan(20);
+		};
+		await inMiddle(add(page), 'Add');
+		await page.getByRole('button', { name: 'Open app menu' }).click();
+		await page.getByRole('menuitem', { name: 'Settings' }).click();
+		await expect(page.getByText('Automatically set location')).toBeVisible();
+		await expect(page.getByText('Hand', { exact: true })).toBeHidden();
+		await page.getByRole('button', { name: 'Done' }).click();
+		await openNewEntry(page);
+		await inMiddle(save(page), 'Save');
+	});
+});
+
+// Intent: what lies behind the open Add menu fades out of the way and back, instead of switching at
+// once. It never gets in the way: a choice opens right away, and closing early turns the fade round.
+test.describe('the fade behind the Add menu', () => {
+	type Fade = { turnedAt: number | null; after: number[] };
+
+	/** Opens the menu, closes it once the fade is `within` these bounds, and follows it to the end. */
+	const openAndClose = (page: Page, within: [number, number]) =>
+		page.evaluate(async ([low, high]) => {
+			const frame = () => new Promise(requestAnimationFrame);
+			const scrim = () => document.querySelector('.add-scrim');
+			const shown = () => (scrim() ? Number(getComputedStyle(scrim()!).opacity) : 0);
+			const result: Fade = { turnedAt: null, after: [] };
+			// A slow machine can skip the frames in between; then it opens once more.
+			for (let attempt = 0; attempt < 5 && result.turnedAt === null; attempt += 1) {
+				document.querySelector<HTMLElement>('.action-button')!.click();
+				await frame();
+				while (shown() < low) await frame();
+				if (shown() <= high) result.turnedAt = shown();
+				window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+				while (scrim()) {
+					await frame();
+					if (result.turnedAt !== null) result.after.push(shown());
+				}
+			}
+			return result;
+		}, within);
+
+	test('it fades in, and out again', async ({ page }) => {
+		const { turnedAt, after } = await openAndClose(page, [1, 1]);
+		expect(turnedAt).toBe(1);
+		expect(after.some((opacity) => opacity > 0.05 && opacity < 0.95)).toBe(true);
+		expect(after).toEqual([...after].sort((a, b) => b - a));
+	});
+
+	test('closing halfway turns it round from where it is', async ({ page }) => {
+		const { turnedAt, after } = await openAndClose(page, [0.1, 0.8]);
+		expect(turnedAt).not.toBeNull();
+		expect(Math.max(...after)).toBeLessThan(turnedAt! + 0.15);
+	});
+
+	test('a choice opens without waiting for it', async ({ page }) => {
+		await page.getByRole('button', { name: 'Add', exact: true }).click();
+		const entry = page.getByRole('menuitem', { name: 'Entry' });
+		await expect(entry).toBeVisible();
+		const opened = await entry.evaluate(async (element: HTMLElement) => {
+			element.click();
+			await new Promise(requestAnimationFrame);
+			const add = document.querySelector<HTMLElement>('.add');
+			return {
+				writer: Boolean(document.querySelector('.entry-editor')),
+				inTheWay: Boolean(add && !add.inert)
+			};
+		});
+		expect(opened).toEqual({ writer: true, inTheWay: false });
+		await expect(page.locator('.add')).toHaveCount(0);
+	});
+
+	test('with reduced motion it switches at once', async ({ page }) => {
+		await page.emulateMedia({ reducedMotion: 'reduce' });
+		const add = page.getByRole('button', { name: 'Add', exact: true });
+		const opacity = await add.evaluate(async (element: HTMLElement) => {
+			element.click();
+			await new Promise(requestAnimationFrame);
+			return getComputedStyle(document.querySelector('.add-scrim')!).opacity;
+		});
+		expect(opacity).toBe('1');
+		await page.keyboard.press('Escape');
+		await expect(page.locator('.add-scrim')).toHaveCount(0);
 	});
 });
