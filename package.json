@@ -11,6 +11,7 @@
 		"test:e2e": "playwright test",
 		"build:offline": "node e2e-offline/build.mjs",
 		"test:offline": "playwright test -c e2e-offline/playwright.config.ts",
+		"test:live": "playwright test -c e2e-live/playwright.config.ts",
 		"test:account-flow": "pnpm --filter @ez/auth test && pnpm --filter @ez/account test && pnpm --filter @ez/ui test && pnpm --filter @ez/apps-repeat test && pnpm --filter @ez/apps-api test",
 		"dev": "turbo run dev --filter='./apps/*'",
 		"dev:api": "pnpm --filter @ez/apps-api dev",
