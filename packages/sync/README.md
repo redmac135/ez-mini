@@ -127,10 +127,15 @@ Optional callbacks:
 ```ts
 interface ConflictHelpers<Local> {
 	push(local: Local): Promise<Local>;
+	remote: Local;
 }
 ```
 
 Use `helpers.push(local)` to push a conflict resolution record, such as a forked copy. The helper maps through `toRemote`, calls `push`, converts the authoritative response through `toLocal`, updates `lastSyncedAt`, and includes the push in result counts.
+
+`helpers.remote` is the server's version as a local item, marked as synced.
+
+`keepBoth(local, remote, { push, pushes, sameContent, markCopy })` is the resolver that journey, connect and distance use. The newer edit keeps the record, and the older one becomes a record of its own, so nothing written is lost. `pushes` is a `createPushLog(key)`: call `pushes.add(id, updatedAt)` before each push, so a version that this device sent, but never heard back about, isn't taken for another device's edit.
 
 ### Result
 

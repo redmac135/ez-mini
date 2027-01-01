@@ -87,7 +87,7 @@ test('local contacts and interactions upload, then a second sync sends nothing',
 	assert.deepEqual(server.pushes, []);
 });
 
-test('another device’s contact and edits arrive, and the newer edit wins a conflict', async () => {
+test('another device’s contact and edits arrive, and two edits of one contact are both kept', async () => {
 	const server = new FakeServer();
 	const maya = newContact('Maya', '2026-12-20T10:00:00.000Z');
 	await ConnectStorage.saveRecords([maya]);
@@ -120,14 +120,11 @@ test('another device’s contact and edits arrive, and the newer edit wins a con
 	});
 
 	const result = await syncConnectRecords(server, 'user-a');
-	const byName = new Map(
-		result.items.map((record) => [
-			(record as StoredContact).data.firstName,
-			record as StoredContact
-		])
-	);
-	assert.equal(byName.get('Kenji')?.data.lastName, 'Test');
-	assert.equal(byName.get('Maya')?.data.city, 'Lisbon');
+	const contacts = (result.items as StoredContact[])
+		.map(({ data }) => `${data.firstName} ${data.lastName}, ${data.city}`)
+		.sort();
+	assert.deepEqual(contacts, ['Kenji Test, ', 'Maya Test (copy), Porto', 'Maya Test, Lisbon']);
+	assert.equal(server.rows.size, 3);
 	assert.equal((server.rows.get(maya.id)!.data as { city: string }).city, 'Lisbon');
 });
 
