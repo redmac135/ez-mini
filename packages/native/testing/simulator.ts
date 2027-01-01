@@ -29,13 +29,16 @@ export function simulatedIphone({ name, id, tests, allowed = [] }: TestedApp) {
 	const suite = `${name}Tests`;
 
 	const environment = { ...process.env, TESTS: folder, SUITE: suite, TESTS_ID: `${id}.tests` };
-	const run = (command: string, ...args: string[]) =>
-		execFileSync(command, args, {
-			cwd: here,
-			encoding: 'utf8',
-			env: environment,
-			maxBuffer: 64 * 1024 * 1024
-		});
+	function run(command: string, ...args: string[]) {
+		const options = { cwd: here, env: environment, maxBuffer: 64 * 1024 * 1024 };
+		try {
+			return execFileSync(command, args, { ...options, encoding: 'utf8' });
+		} catch (error) {
+			// Xcode says what is wrong where it says everything else.
+			const { stdout } = error as { stdout?: string };
+			throw new Error(`${command} ${args[0]} failed.\n${stdout?.slice(-8000)}`, { cause: error });
+		}
+	}
 	const simctl = (...args: string[]) => run('xcrun', 'simctl', ...args);
 	const iphone = () => process.env.EZ_IPHONE!;
 	const project = () => [

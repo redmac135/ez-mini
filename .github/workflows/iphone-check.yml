@@ -22,3 +22,19 @@ concurrency:
 jobs:
   iphone:
     uses: ./.github/workflows/iphone.yml
+
+  # TEMP: whether the Swift tests build, without waiting for the apps.
+  swift:
+    runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [Blank, Journey]
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          cd packages/native/testing
+          export SUITE=${{ matrix.app }}Tests TESTS_ID=ca.test.tests
+          export TESTS=$GITHUB_WORKSPACE/apps/ez-$(echo ${{ matrix.app }} | tr A-Z a-z)/e2e-ios/
+          mkdir -p /tmp/build && xcodegen generate --spec project.yml --project /tmp/build --quiet
+          xcodebuild build-for-testing -project /tmp/build/$SUITE.xcodeproj -scheme $SUITE -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/build 2>&1 | grep -E "error|warning: [^U]|FAILED|SUCCEEDED" | sort -u | tail -40
