@@ -1,9 +1,9 @@
-use super::{read, write, Closing, LABEL};
+use super::{background, read, write, Closing, LABEL};
 use serde::{Deserialize, Serialize};
 use std::{sync::atomic::Ordering, time::Duration};
 use tauri::{
-    utils::config::Color, webview::NewWindowResponse, App, AppHandle, LogicalPosition, LogicalSize,
-    Manager, Theme, Url, WebviewWindowBuilder, Window, WindowEvent, Wry,
+    webview::NewWindowResponse, App, AppHandle, LogicalPosition, LogicalSize, Manager, Theme, Url,
+    WebviewWindowBuilder, Window, WindowEvent, Wry,
 };
 
 type Builder<'a> = WebviewWindowBuilder<'a, Wry, App>;
@@ -21,14 +21,6 @@ struct Bounds {
     width: f64,
     height: f64,
     maximized: bool,
-}
-
-/// `--color-bg` of each theme (packages/design/colors.css).
-pub fn background(theme: Theme) -> Color {
-    match theme {
-        Theme::Dark => Color(0x12, 0x13, 0x14, 255),
-        _ => Color(255, 255, 255, 255),
-    }
 }
 
 pub fn place<'a>(app: &'a App, window: Builder<'a>, theme: Theme) -> Builder<'a> {

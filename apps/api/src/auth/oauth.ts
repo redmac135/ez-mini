@@ -296,8 +296,12 @@ function handBackToApp(callback: URL, returnTo: string, headers: Headers) {
 	return new Response(null, { status: 302, headers });
 }
 
-/** Where an installed app listens while it signs in: this computer, on a port of its own (RFC 8252). */
+/**
+ * Where an installed app waits while it signs in (RFC 8252): a port of its own on this computer, or
+ * on an iPhone its own scheme, which the system hands only to the app that opened the sign-in.
+ */
 function isAppReturn(value: string) {
+	if (/^ca\.ethanzhao\.blank:\/[\da-z-]{32,}$/i.test(value)) return true;
 	const url = new URL(value);
 	return url.protocol === 'http:' && url.hostname === '127.0.0.1' && url.port !== '';
 }

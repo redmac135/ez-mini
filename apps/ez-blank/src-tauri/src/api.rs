@@ -75,10 +75,16 @@ impl Api {
         if let Some(body) = body {
             request = request.body(body);
         }
-        let response = request
-            .send()
-            .await
-            .map_err(|error| error.without_url().to_string())?;
+        let again = request.try_clone();
+        let mut response = request.send().await;
+        // A connection kept from before can be dead without notice: iOS ends them all while the app
+        // sleeps. As a browser does, ask once more on a new one.
+        if let (Err(error), Some(again)) = (&response, again) {
+            if error.is_request() && !error.is_connect() && !error.is_timeout() {
+                response = again.send().await;
+            }
+        }
+        let response = response.map_err(|error| error.without_url().to_string())?;
         self.keep_cookies(
             response
                 .headers()
@@ -155,6 +161,51 @@ fn set_cookie(cookies: &mut Cookies, header: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        io::{Read, Write},
+        net::{TcpListener, TcpStream},
+    };
+
+    fn read_request(stream: &mut TcpStream) {
+        let mut request = Vec::new();
+        let mut part = [0; 1024];
+        while !request.ends_with(b"\r\n\r\n") {
+            let length = stream.read(&mut part).unwrap();
+            assert_ne!(length, 0, "the connection closed before a request");
+            request.extend_from_slice(&part[..length]);
+        }
+    }
+
+    #[test]
+    fn a_connection_that_died_unnoticed_is_replaced() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        let answer = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok";
+        let server = std::thread::spawn(move || {
+            let (mut first, _) = listener.accept().unwrap();
+            read_request(&mut first);
+            first.write_all(answer).unwrap();
+            // The next request comes on the same connection and gets no answer.
+            read_request(&mut first);
+            drop(first);
+            let (mut second, _) = listener.accept().unwrap();
+            read_request(&mut second);
+            second.write_all(answer).unwrap();
+        });
+        let nowhere = std::env::temp_dir().join("blank-no-sign-in");
+        let api = Api::new(Vault::in_directory(&nowhere), Some(base), "test");
+        let call = || Call {
+            method: "GET".into(),
+            path: "/pages".into(),
+            headers: BTreeMap::new(),
+        };
+        tauri::async_runtime::block_on(async {
+            for _ in 0..2 {
+                assert_eq!(api.send(call(), None).await.unwrap().1, b"ok");
+            }
+        });
+        server.join().unwrap();
+    }
 
     #[test]
     fn cookies_are_kept_replaced_and_cleared() {
