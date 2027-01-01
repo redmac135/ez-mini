@@ -146,7 +146,7 @@
 		min-height: 100vh;
 		background: var(--color-bg);
 		color: var(--color-fg);
-		font-family: var(--font-family-mono);
+		font-family: var(--font-family-sans);
 	}
 
 	.blank-navbar,

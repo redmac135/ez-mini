@@ -22,6 +22,6 @@
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-4);
-		font-family: var(--font-family-mono);
+		font-family: var(--font-family-sans);
 	}
 </style>

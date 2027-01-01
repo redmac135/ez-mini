@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { Button, Icon } from '@ez/ui';
+	import { ActionButton, Button, Icon } from '@ez/ui';
 	import { Editor, EditorViews, type EditorState, type EditorView } from '@ez/editor';
 	import { findPhotoRefs } from '@ez/media';
 	import JourneyDayChip from './JourneyDayChip.svelte';
@@ -20,8 +20,9 @@
 
 	/**
 	 * The one place an entry is written: a new one from the Add button, or one opened from the
-	 * timeline. It grows out of what was tapped (see `entry-motion.ts`). Close, Save and the photo
-	 * button sit in the top bar, which stays in sight while you write, also above a phone's keyboard.
+	 * timeline. It grows out of what was tapped (see `entry-motion.ts`). The top bar stays in sight
+	 * while you write, and so does Save at the bottom, where the Add button was: on a phone it sits
+	 * right above the keyboard.
 	 */
 	let {
 		entry = null,
@@ -45,6 +46,7 @@
 		onSave = () => {},
 		onRequestClose = () => {},
 		onDiscard = () => {},
+		onDelete = () => {},
 		onChange = () => {},
 		onDayChange = () => {},
 		onTimeChange = () => {},
@@ -86,6 +88,8 @@
 		onRequestClose?: () => void;
 		/** Closes without saving, and without asking. */
 		onDiscard?: () => void;
+		/** The trash icon of a saved entry; the page asks before it deletes. */
+		onDelete?: () => void;
 		onChange?: (state: EditorState) => void;
 		onDayChange?: (day: string) => void;
 		onTimeChange?: (time: string | null) => void;
@@ -115,6 +119,13 @@
 		} finally {
 			addingPhotos = false;
 		}
+	}
+
+	function requestDelete() {
+		// A phone's keyboard would cover the question.
+		const focused = document.activeElement;
+		if (focused instanceof HTMLElement && focused.isContentEditable) focused.blur();
+		onDelete();
 	}
 
 	function switchView() {
@@ -152,6 +163,7 @@
 	let photoLayer: HTMLElement;
 	let toolbar: HTMLElement;
 	let scroller: HTMLElement;
+	let saveDock = $state<HTMLElement>()!;
 	/** `waiting` holds the screen back until its photos can be drawn; `moving` is the motion. */
 	let phase = $state<'waiting' | 'moving' | 'still'>('waiting');
 	let closeStarted = false;
@@ -169,7 +181,7 @@
 			bounds.top + bounds.height > 0;
 		return playEntryMotion(
 			direction,
-			{ sheet, photoLayer, contents: [toolbar, scroller], editor: scroller },
+			{ sheet, photoLayer, contents: [toolbar, scroller, saveDock], editor: scroller },
 			shown ? bounds : sourceBounds,
 			shown ? card : null
 		);
@@ -181,6 +193,17 @@
 		phase = 'still';
 	}
 
+	/** A photo that loads after the caret was placed pushes it down, behind Save or off the screen. */
+	function showCaret() {
+		const selection = window.getSelection();
+		if (!selection?.rangeCount || !scroller.contains(selection.focusNode)) return;
+		const caret = selection.getRangeAt(0).getClientRects()[0];
+		if (!caret) return;
+		const room = parseFloat(getComputedStyle(scroller).scrollPaddingBottom) + 4;
+		const below = caret.bottom - (scroller.getBoundingClientRect().bottom - room);
+		if (below > 0) scroller.scrollTop += below;
+	}
+
 	async function animateOpen() {
 		if (prefersReducedMotion()) {
 			phase = 'still';
@@ -188,6 +211,7 @@
 		}
 		await photosReady(findCard(), scroller);
 		if (closeStarted || disposed) return;
+		showCaret();
 		const opening = play('open');
 		motion = opening;
 		phase = 'moving';
@@ -283,15 +307,17 @@
 					<Icon name="photo-plus" />
 				</Button>
 			</span>
-			{#if entry}<JourneyEntryDetails {entry} />{/if}
-			<Button
-				size="icon"
-				ariaLabel="Save journal entry"
-				disabled={busy || !editorState.text.trim()}
-				onclick={onSave}
-			>
-				<Icon name="check" />
-			</Button>
+			{#if entry}
+				<JourneyEntryDetails {entry} />
+				<Button
+					size="icon"
+					ariaLabel="Delete journal entry"
+					disabled={busy}
+					onclick={requestDelete}
+				>
+					<Icon name="delete" />
+				</Button>
+			{/if}
 		</div>
 	</header>
 	{#if saveError}<p class="save-error" role="alert">{saveError}</p>{/if}
@@ -338,6 +364,19 @@
 			</EditorViews>
 		</div>
 	</div>
+	<!-- Pressing it leaves the caret, and a phone's keyboard, where they are. -->
+	<ActionButton
+		inside
+		word="Save"
+		bind:dock={saveDock}
+		aria-label="Save journal entry"
+		title="Save (Ctrl+Enter)"
+		disabled={busy || !editorState.text.trim()}
+		onmousedown={(event) => event.preventDefault()}
+		onclick={onSave}
+	>
+		{#snippet icon()}<Icon name="check" />{/snippet}
+	</ActionButton>
 </div>
 
 <style>
@@ -351,6 +390,14 @@
 		overflow: hidden;
 		background: var(--color-bg);
 		color: var(--color-fg);
+		--action-gap: calc(var(--space-5) + env(safe-area-inset-bottom));
+		/* What the writing keeps free below it, so Save never covers the line being written. */
+		--save-room: calc(var(--action-height) + var(--action-gap) + var(--space-3));
+	}
+
+	/* Over a keyboard there is less to spare, and no home bar to stay clear of. */
+	.entry-editor:global([data-keyboard]) {
+		--action-gap: var(--space-3);
 	}
 
 	/* Focusable from the first moment, so nothing typed straight after the tap is lost. */
@@ -362,6 +409,7 @@
 	   whole page, also where a keyboard does, so the timeline never shows below the writing. */
 	.entry-editor.moving {
 		background: transparent;
+		--action-layer: 2;
 	}
 
 	.entry-sheet {
@@ -417,8 +465,7 @@
 		overflow-y: auto;
 		overscroll-behavior: contain;
 		scrollbar-gutter: stable both-edges;
-		/* The caret has a row to spare below it. */
-		scroll-padding-bottom: var(--space-6);
+		scroll-padding-bottom: var(--save-room);
 	}
 
 	.entry-content {
@@ -428,7 +475,7 @@
 		width: min(680px, calc(100% - 2 * var(--space-5)));
 		margin: 0 auto;
 		/* Both views. */
-		--editor-page-padding: 0 var(--space-5) calc(var(--space-8) + env(safe-area-inset-bottom));
+		--editor-page-padding: 0 var(--space-5) var(--save-room);
 	}
 
 	.entry-content :global(.editor) {

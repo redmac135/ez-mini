@@ -28,7 +28,6 @@
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-5);
-		font-family: var(--font-family-mono);
 	}
 
 	@media (max-width: 560px) {

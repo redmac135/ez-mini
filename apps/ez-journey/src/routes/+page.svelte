@@ -11,9 +11,16 @@
 		type AppSyncStatus
 	} from '@ez/sync';
 	import { onMount } from 'svelte';
+	import { innerHeight, scrollY } from 'svelte/reactivity/window';
 	import { fade } from 'svelte/transition';
 	import { SvelteMap } from 'svelte/reactivity';
-	import { rememberedView, rememberView, type EditorState, type EditorView } from '@ez/editor';
+	import {
+		rememberedView,
+		rememberView,
+		type EditorState,
+		type EditorView,
+		type TextFont
+	} from '@ez/editor';
 	import {
 		AccountDialogs,
 		AccountLoading,
@@ -63,6 +70,7 @@
 		type FindMyCity,
 		type Position
 	} from '../lib/journey/places';
+	import { readFont, writeFont } from '../lib/journey/font';
 	import JourneyEntryEditor from '../lib/JourneyEntryEditor.svelte';
 	import JourneyTimeline from '../lib/JourneyTimeline.svelte';
 	import JourneyCalendar from '../lib/JourneyCalendar.svelte';
@@ -76,6 +84,7 @@
 	import { JourneyStorage, type EntryCursor, type EntryPage } from '../lib/journey/storage';
 	import { chosenTime, entryMoments, startingTime } from '../lib/journey/entry-time';
 	import { seedJourneyDemoData } from '../lib/journey/demo-data';
+	import { deletedEntry } from '../lib/journey/delete-entry';
 	import { syncJourneyEntries } from '../lib/journey/sync';
 	import {
 		journeyDateKey,
@@ -181,13 +190,15 @@
 	/** Looking for where you are, long enough for the place chip to show it. */
 	let locating = $state(false);
 	let autoLocation = $state(readAutoLocation());
+	let font = $state(readFont());
 	let discardEntryConfirmationOpen = $state(false);
+	let deleteEntryConfirmationOpen = $state(false);
 	let menuOpen = $state(false);
 	let calendarOpen = $state(false);
 	let searchOpen = $state(false);
 	let searchQuery = $state('');
 	let savedEntries = $state<StoredJourneyEntry[]>([]);
-	/** The day the calendar last jumped to; null while the timeline starts at today. */
+	/** The day the calendar last jumped to; null until it does, and again after going back to today. */
 	let jumpedDay = $state<string | null>(null);
 	let searchInput = $state<HTMLInputElement>();
 	let toastNotices = $state<Array<{ id: number; message: string }>>([]);
@@ -269,6 +280,11 @@
 	);
 	let syncStatusLabel = $derived(getSyncStatusLabel(syncStatus));
 	let writtenEntries = $derived(savedEntries.filter((entry) => !entry.deletedAt));
+	/** More than half a screen down the timeline, or at its top with newer days still to load. */
+	let awayFromToday = $derived(
+		view === 'timeline' &&
+			(newerEntryCursor !== null || (scrollY.current ?? 0) > (innerHeight.current ?? 0) / 2)
+	);
 
 	$effect(() => {
 		if (view === shownView) return;
@@ -345,6 +361,15 @@
 	function applyTheme() {
 		document.body.dataset.theme = theme;
 		window.localStorage.setItem('ez-journey-theme', theme);
+	}
+
+	$effect.pre(() => {
+		document.body.dataset.font = font;
+	});
+
+	function setFont(next: TextFont) {
+		font = next;
+		writeFont(next);
 	}
 
 	/** The city you're in, or null when it can't be found. */
@@ -617,7 +642,9 @@
 					place: place?.name ?? null,
 					placeId: place?.placeId ?? null,
 					...entryMoments(entryDay, entryTime, current, existing),
-					updatedAt: current.toISOString()
+					updatedAt: current.toISOString(),
+					// Deleted on another device while it was open here: what you just wrote is kept.
+					deletedAt: null
 				};
 			} else {
 				saved = {
@@ -644,6 +671,33 @@
 			beginCloseEntry();
 		} catch (error) {
 			entrySaveError = error instanceof Error ? error.message : 'Could not save this entry.';
+		} finally {
+			entrySaving = false;
+		}
+	}
+
+	/** Deletes the open entry, here at once and on every other device with the next sync. */
+	async function deleteCurrentEntry() {
+		const entry = entryBeingEdited;
+		if (!entry || entrySaving || entryEditorClosing) return;
+		entrySaving = true;
+		entrySaveError = '';
+		try {
+			const entries = await JourneyStorage.loadEntries(accountState.user?.userId ?? null);
+			const existing = entries.find(({ id }) => id === entry.id);
+			if (existing && !existing.deletedAt) {
+				await JourneyStorage.saveEntries([deletedEntry(existing, new Date())]);
+			}
+			// Its photos go too, except one that another entry also shows.
+			const others = entries.filter(({ id, deletedAt }) => id !== entry.id && !deletedAt);
+			binDroppedPhotos(existing?.text ?? entry.text, others.map(({ text }) => text).join('\n'));
+			submittedEntries = submittedEntries.filter(({ id }) => id !== entry.id);
+			savedEntries = savedEntries.filter(({ id }) => id !== entry.id);
+			scheduleSync();
+			void refreshSavedEntries();
+			beginCloseEntry();
+		} catch {
+			entrySaveError = 'Could not delete this entry.';
 		} finally {
 			entrySaving = false;
 		}
@@ -965,6 +1019,8 @@
 		jumpedDay = null;
 		const userId = accountState.user?.userId ?? null;
 		try {
+			// Only a jump far back leaves the newest days out.
+			if (!newerEntryCursor) return;
 			const page = await JourneyStorage.loadPage(userId, null);
 			if ((accountState.user?.userId ?? null) !== userId) return;
 			submittedEntries = page.entries.filter((entry) => !entry.deletedAt);
@@ -978,7 +1034,9 @@
 
 <svelte:window
 	onkeydown={(event) => {
-		if (event.key === 'Escape') discardEntryConfirmationOpen = false;
+		if (event.key !== 'Escape') return;
+		discardEntryConfirmationOpen = false;
+		deleteEntryConfirmationOpen = false;
 	}}
 />
 
@@ -998,13 +1056,12 @@
 						ariaExpanded={drawerOpen}
 						onclick={() => (drawerOpen = true)}><Icon name="bars-3" /></Button
 					>
+					{#if awayFromToday}
+						<div class="today" transition:fade={{ duration: 160 }}>
+							<Button size="sm" onclick={() => void backToToday()}>today</Button>
+						</div>
+					{/if}
 				</div>
-
-				{#if jumpedDay && view === 'timeline'}
-					<button type="button" class="back-today" onclick={() => void backToToday()}
-						>Back to today</button
-					>
-				{/if}
 
 				<div class="navbar-actions">
 					<div class="navbar-tools" in:fade={{ duration: 160 }}>
@@ -1143,7 +1200,7 @@
 			</div>
 		{/if}
 
-		<Workspace maxWidth="calc(680px + var(--space-5) + var(--space-5))">
+		<Workspace maxWidth="calc(680px + var(--space-5) + var(--space-5))" topPadding="none">
 			<!-- Kept in the page behind Photos, so going back finds it as it was. -->
 			<div class="view" hidden={view !== 'timeline'}>
 				<div class="timeline-sentinel" bind:this={newerLoadSentinel} aria-hidden="true"></div>
@@ -1248,8 +1305,10 @@
 				habits={lifeLog ? habitChoices(lifeLog.habits) : []}
 				signedIn={Boolean(accountState.user)}
 				{autoLocation}
+				{font}
 				onChange={updateTimelineSources}
 				onAutoLocation={setAutoLocation}
+				onFont={setFont}
 				onClose={() => (sourcesOpen = false)}
 			/>
 		{/if}
@@ -1281,6 +1340,7 @@
 			onSave={saveCurrentEntry}
 			onRequestClose={requestCloseEntry}
 			onDiscard={discardEntry}
+			onDelete={() => (deleteEntryConfirmationOpen = true)}
 			onChange={(state) => (entryEditorState = state)}
 			onDayChange={(day) => (entryDay = day)}
 			onTimeChange={(time) => (pickedTime = time)}
@@ -1307,6 +1367,19 @@
 			onConfirm={() => {
 				discardEntryConfirmationOpen = false;
 				discardEntry();
+			}}
+		/>
+	{/if}
+	{#if deleteEntryConfirmationOpen}
+		<ConfirmModal
+			title="Delete this entry?"
+			message="It will be deleted on every device."
+			actionLabel="Delete"
+			danger
+			onCancel={() => (deleteEntryConfirmationOpen = false)}
+			onConfirm={() => {
+				deleteEntryConfirmationOpen = false;
+				void deleteCurrentEntry();
 			}}
 		/>
 	{/if}
@@ -1352,10 +1425,9 @@
 	.navbar-content {
 		width: 100%;
 		min-height: 2rem;
-		display: grid;
-		/* The sides share what's left, so Back to today sits in the middle. */
-		grid-template-columns: 1fr auto 1fr;
+		display: flex;
 		align-items: center;
+		justify-content: space-between;
 	}
 
 	.navbar-start,
@@ -1367,13 +1439,14 @@
 		align-items: center;
 	}
 
-	.navbar-actions {
-		grid-column: 3;
-		justify-self: end;
-	}
-
 	.navbar-tools {
 		gap: var(--space-1);
+	}
+	/* The same button as in repeat's top bar. */
+	.today :global(button) {
+		min-height: 2rem;
+		padding: var(--space-2) var(--space-3);
+		font-size: var(--font-size-sm);
 	}
 	.navbar-start :global(svg),
 	.navbar-tools :global(svg) {
@@ -1427,8 +1500,16 @@
 	}
 
 	.view {
+		padding-top: calc(var(--space-8) + env(safe-area-inset-top));
 		/* Room for the Add button at the bottom. */
 		padding-bottom: calc(5.5rem + env(safe-area-inset-bottom));
+	}
+
+	/* On a phone the page starts right under the top bar, where its dates stick. */
+	@media (max-width: 560px) {
+		.view {
+			padding-top: var(--bar-height);
+		}
 	}
 
 	.timeline-sentinel {
@@ -1439,19 +1520,6 @@
 		padding: var(--space-3) 0;
 		color: var(--color-muted);
 		text-align: center;
-	}
-
-	.back-today {
-		height: 2rem;
-		padding: 0 var(--space-4);
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-round);
-		background: var(--color-bg);
-		color: var(--color-fg);
-		font: inherit;
-		font-size: var(--font-size-xs);
-		white-space: nowrap;
-		cursor: pointer;
 	}
 
 	.memory-slot {

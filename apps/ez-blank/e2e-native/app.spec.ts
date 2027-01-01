@@ -46,9 +46,10 @@ test('a saved note outlives the app being killed and its web view files being lo
 	await app.kill();
 	expect(await readdir(dataDirectory)).toContain('web-view');
 	const elsewhere = `${dataDirectory}-moved`;
-	expect(spawnSync('cmd', ['/c', 'move', join(dataDirectory, 'web-view'), elsewhere]).status).toBe(
-		0
-	);
+	// WebView2's own processes can hold files in the folder for a moment after they stop answering.
+	await expect
+		.poll(() => spawnSync('cmd', ['/c', 'move', join(dataDirectory, 'web-view'), elsewhere]).status)
+		.toBe(0);
 
 	app = await start(NOTHING);
 	await expect(editorOf(app.page)).toHaveText('Still here');

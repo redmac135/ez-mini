@@ -16,6 +16,7 @@
 		AppUpdate,
 		ConfirmModal,
 		FloatingMenu,
+		HandSetting,
 		Modal,
 		Button,
 		ToastStack,
@@ -169,6 +170,7 @@
 	let theme = $state<'light' | 'dark'>('light');
 	let menuOpen = $state(false);
 	let importOpen = $state(false);
+	let settingsOpen = $state(false);
 	let syncBusy = $state(false);
 	let syncStatus = $state<AppSyncStatus>('synced');
 	let syncStatusLabel = $derived(getSyncStatusLabel(syncStatus));
@@ -199,6 +201,12 @@
 	);
 	const editingContact = $derived(
 		screen?.name === 'edit' && screen.id ? (contactsById.get(screen.id) ?? null) : null
+	);
+	/** The list or the map: no other screen is open, or the one that was is of someone now gone. */
+	const listShown = $derived(
+		!screen ||
+			(screen.name === 'contact' && !openStatus) ||
+			(screen.name === 'edit' && Boolean(screen.id) && !editingContact)
 	);
 	const locations = $derived(
 		contactLocations(contacts, places ? (city) => findPlace(places!, city) : null)
@@ -738,6 +746,15 @@
 									importOpen = true;
 								}}>Import…</button
 							>
+							<button
+								type="button"
+								role="menuitem"
+								class="settings-item"
+								onclick={() => {
+									menuOpen = false;
+									settingsOpen = true;
+								}}>Settings</button
+							>
 							{#if accountState.user}
 								<button
 									type="button"
@@ -828,7 +845,6 @@
 				onCatchUp={() => open({ name: 'catchup' })}
 			/>
 		{/if}
-		<AddButton onPick={pickAdd} />
 		<ViewsPanel
 			open={viewsOpen}
 			{view}
@@ -841,6 +857,8 @@
 			onClose={() => (viewsOpen = false)}
 		/>
 	{/if}
+	<!-- On its own, so only the button and its menu fade over the screen that opens, not the list. -->
+	{#if listShown}<AddButton onPick={pickAdd} />{/if}
 </div>
 
 {#if importOpen}
@@ -849,6 +867,15 @@
 		onImport={importContacts}
 		onClose={() => (importOpen = false)}
 	/>
+{/if}
+
+{#if settingsOpen}
+	<Modal title="Settings" onClose={() => (settingsOpen = false)}>
+		<HandSetting />
+		<svelte:fragment slot="actions">
+			<Button variant="primary" onclick={() => (settingsOpen = false)}>Done</Button>
+		</svelte:fragment>
+	</Modal>
 {/if}
 
 {#if herePickerOpen}
@@ -999,6 +1026,17 @@
 
 	.menu-control {
 		position: relative;
+	}
+
+	/* The hand is the only setting, and it is only for phones; see ActionButton in @ez/ui. */
+	.settings-item {
+		display: none;
+	}
+
+	@media (max-width: 40rem) and (pointer: coarse) {
+		.settings-item {
+			display: block;
+		}
 	}
 
 	.here-note,

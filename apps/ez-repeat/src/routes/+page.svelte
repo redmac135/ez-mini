@@ -594,7 +594,6 @@
 	.nav-left :global(button),
 	.nav-actions :global(button) {
 		border-radius: var(--radius-1);
-		font-family: var(--font-family-mono);
 		transition: var(--theme-transition);
 	}
 

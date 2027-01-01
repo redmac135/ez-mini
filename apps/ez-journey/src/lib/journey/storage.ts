@@ -124,7 +124,9 @@ function createMemoryBackend(): StorageBackend {
 		},
 		async claimAnonymousEntries(userId) {
 			for (const [id, entry] of entries) {
-				if (entry.userId === ANONYMOUS_USER_ID) entries.set(id, { ...entry, userId });
+				if (entry.userId !== ANONYMOUS_USER_ID) continue;
+				if (entry.deletedAt) entries.delete(id);
+				else entries.set(id, { ...entry, userId });
 			}
 		},
 		async hasPromptedForAnonymousImport(userId) {
@@ -224,8 +226,11 @@ function openIndexedDb(): Promise<StorageBackend> {
 					return runTransaction(db, 'readwrite', (store) => {
 						const read = store.index(USER_ID_INDEX).getAll(ANONYMOUS_USER_ID);
 						read.onsuccess = () => {
-							for (const entry of read.result as StoredJourneyEntry[])
-								store.put({ ...entry, userId });
+							// One deleted before signing in was never on the server, so it has no part in this.
+							for (const entry of read.result as StoredJourneyEntry[]) {
+								if (entry.deletedAt) store.delete(entry.id);
+								else store.put({ ...entry, userId });
+							}
 						};
 					});
 				},

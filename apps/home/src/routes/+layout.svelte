@@ -12,7 +12,6 @@
 		margin: 0;
 		background: var(--color-bg);
 		color: var(--color-fg);
-		font-family: var(--font-family-mono);
 		line-height: 1.6;
 	}
 
