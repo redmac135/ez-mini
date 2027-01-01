@@ -19,8 +19,8 @@ export function createNativeFetch(apiUrl: string, send = call): typeof fetch {
 			},
 			body ? [body] : []
 		).catch((error: unknown) => {
-			// What fetch throws when a request gets no answer.
-			throw new TypeError(String(error));
+			// What fetch throws when a request gets no answer. Blank shows this to the person.
+			throw new TypeError("Couldn't connect. Check your internet.", { cause: error });
 		});
 		const { head, blobs } = await (init.signal ? until(request, init.signal) : request);
 		const empty = [101, 204, 205, 304].includes(head.status);

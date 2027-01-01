@@ -4,8 +4,8 @@
 use objc2::{msg_send, rc::Retained, MainThreadMarker, MainThreadOnly};
 use objc2_foundation::{NSArray, NSDictionary, NSString, NSURL};
 use objc2_ui_kit::{
-    UIActivityViewController, UIApplication, UIColor, UIScrollView,
-    UIScrollViewKeyboardDismissMode, UIUserInterfaceStyle, UIView,
+    UIActivityViewController, UIApplication, UIColor, UIDevice, UIScrollView,
+    UIScrollViewKeyboardDismissMode, UIUserInterfaceIdiom, UIUserInterfaceStyle, UIView,
 };
 use std::{path::PathBuf, sync::Mutex};
 use tauri::{
@@ -125,9 +125,12 @@ fn share(page: &Webview, file: PathBuf) {
                 &NSArray::from_slice(&[file.as_ref()]),
                 None,
             );
-            // An iPad shows it as a popover, which has to come from somewhere.
-            if let Some(popover) = sheet.popoverPresentationController() {
-                popover.setSourceView(Some(view));
+            // An iPad shows it as a popover, which has to come from somewhere. An iPhone given one
+            // squeezes the sheet into a corner.
+            if UIDevice::currentDevice(on_main).userInterfaceIdiom() == UIUserInterfaceIdiom::Pad {
+                if let Some(popover) = sheet.popoverPresentationController() {
+                    popover.setSourceView(Some(view));
+                }
             }
             below.presentViewController_animated_completion(&sheet, true, None);
         }

@@ -23,8 +23,11 @@ export default async function prepare() {
 	process.env.BLANK_IPHONE = simctl('create', 'Blank tests', 'iPhone 17').trim();
 	// Else the simulator takes the Mac's keyboard for its own and shows none.
 	run('defaults', 'write', 'com.apple.iphonesimulator', 'ConnectHardwareKeyboard', '-bool', 'NO');
-	run('xcodegen', 'generate', '--spec', 'project.yml', '--quiet');
 	simctl('bootstatus', iphone(), '-b');
+	// A new iPhone explains its keyboard first, over the keyboard.
+	const keyboard = ['com.apple.keyboard.preferences', 'DidShowContinuousPathIntroduction'];
+	simctl('spawn', iphone(), 'defaults', 'write', ...keyboard, '-bool', 'YES');
+	run('xcodegen', 'generate', '--spec', 'project.yml', '--quiet');
 	run('xcodebuild', 'build-for-testing', ...project(), '-quiet');
 	return () => {
 		simctl('shutdown', iphone());

@@ -6,6 +6,12 @@ export function setWindowTheme(theme: ThemeMode) {
 	void invoke('set_theme', { theme }).catch(() => {});
 }
 
+/** An iPhone zooms in on a small field when it is tapped, and the page would stay that size. */
+export function keepPageSize() {
+	const viewport = document.querySelector<HTMLMetaElement>('meta[name=viewport]');
+	if (viewport) viewport.content += ', maximum-scale=1';
+}
+
 /** The closing window waits, hidden, until `save` is done. */
 export function onWindowClose(save: () => Promise<unknown>) {
 	const close = () => void save().finally(() => invoke('close'));

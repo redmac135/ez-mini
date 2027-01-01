@@ -61,7 +61,8 @@ final class BlankTests: XCTestCase {
         let email = app.webViews.textFields["you@example.com"]
         email.tap()
         email.typeText("a@example.test")
-        button("Send Email").tap()
+        XCTAssertLessThan(button("Google").frame.maxX, app.frame.maxX, "the page keeps its size")
+        tap("Send Email")
         let code = app.webViews.descendants(matching: .any)["8-digit verification code"]
         XCTAssertTrue(code.waitForExistence(timeout: patience))
         code.tap()
@@ -81,7 +82,7 @@ final class BlankTests: XCTestCase {
 
     func testSignsInWithAProvider() {
         openLogin()
-        button("Google").tap()
+        tap("Google")
         // iOS asks whether this app may sign in with that site.
         let allow = springboard.alerts.buttons["Continue"]
         XCTAssertTrue(allow.waitForExistence(timeout: patience), "the system's question")
@@ -92,7 +93,7 @@ final class BlankTests: XCTestCase {
 
     func testOpensALinkInSafari() {
         write("[A site](https://example.com)")
-        button("Rendered view").tap()
+        tap("Rendered view")
         let link = app.webViews.links["A site"]
         XCTAssertTrue(link.waitForExistence(timeout: patience))
         link.tap()
@@ -104,8 +105,8 @@ final class BlankTests: XCTestCase {
 
     func testSharesAnExportedPage() {
         write("# A page to send\n\nAs a PDF.")
-        button("Export PDF").tap()
-        button("Save as PDF").tap()
+        tap("Export PDF")
+        tap("Save as PDF")
         let sheet = app.otherElements["ActivityListView"]
         XCTAssertTrue(sheet.waitForExistence(timeout: 60), "the share sheet")
         picture("share")
@@ -114,10 +115,12 @@ final class BlankTests: XCTestCase {
     func testOpensInTheDark() {
         write("# Dark\n\nThe theme holds from the first paint.")
         openSettings()
-        button("Dark mode").tap()
+        tap("Dark mode")
+        // The menu stays open, over the text.
+        openSettings()
         write(" It reaches the clock and the keyboard.")
         picture("dark-writing")
-        button("Open pages").tap()
+        tap("Open pages")
         XCTAssertTrue(button("New page").waitForExistence(timeout: patience))
         picture("pages")
         app.terminate()
@@ -132,15 +135,17 @@ final class BlankTests: XCTestCase {
             .matching(NSPredicate(format: "label == %@", name)).firstMatch
     }
 
+    private func tap(_ name: String) {
+        XCTAssertTrue(button(name).waitForExistence(timeout: patience), name)
+        button(name).tap()
+    }
+
     private func write(_ text: String) {
         // At the end of the last line, so the caret goes after what is there.
         if !app.keyboards.firstMatch.exists {
             editor.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.95)).tap()
         }
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: patience), "a keyboard")
-        // A new iPhone first explains its keyboard.
-        let tip = app.buttons["Continue"]
-        if tip.exists { tip.tap() }
         app.typeText(text)
         // The keys can be ahead of the page.
         let last = text.components(separatedBy: "\n").last ?? text
@@ -148,12 +153,12 @@ final class BlankTests: XCTestCase {
     }
 
     private func openSettings() {
-        button("Open editor settings").tap()
+        tap("Open editor settings")
     }
 
     private func openLogin() {
         openSettings()
-        button("Login").tap()
+        tap("Login")
         XCTAssertTrue(button("Google").waitForExistence(timeout: patience))
     }
 

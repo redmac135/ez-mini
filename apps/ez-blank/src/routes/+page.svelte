@@ -111,7 +111,7 @@
 	import { NATIVE, WEB_ORIGIN } from '$lib/native';
 	import { createBrowserOAuth } from '$lib/native/oauth';
 	import { createNativeStore } from '$lib/native/store';
-	import { onWindowClose, setWindowTheme } from '$lib/native/window';
+	import { keepPageSize, onWindowClose, setWindowTheme } from '$lib/native/window';
 	import { importLegacyOnce } from '$lib/blank/legacy-import';
 	import { browserLocks } from '$lib/blank/locks';
 	import {
@@ -2326,6 +2326,7 @@
 		}
 		setupTabCursors();
 		setTimeout(() => void account.initialize({ initialUser: cachedAuthSession }), 0);
+		if (NATIVE) keepPageSize();
 		const stopListeningForClose = NATIVE
 			? onWindowClose(async () => {
 					writeShownSnapshot();
