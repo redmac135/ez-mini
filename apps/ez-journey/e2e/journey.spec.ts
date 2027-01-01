@@ -1029,14 +1029,82 @@ test('the calendar only scrolls the timeline, and an empty day offers to write f
 	await expect(page.locator('.entry-editor')).toHaveCount(0);
 	const emptyDay = page.locator(`.day-group[data-date="${yesterday}"]`);
 	await expect(emptyDay).toContainText('Nothing written this day');
-	await expect(page.getByRole('button', { name: 'Back to today' })).toBeVisible();
 	await emptyDay.getByRole('button', { name: 'Add entry' }).click();
 	await expect(page.getByRole('button', { name: /^For Yesterday/ })).toBeVisible();
 	await page.getByRole('button', { name: 'Close new entry' }).click();
 	await expect(page.locator('.entry-editor')).toHaveCount(0);
-	await page.getByRole('button', { name: 'Back to today' }).click();
-	await expect(page.getByRole('button', { name: 'Back to today' })).toHaveCount(0);
-	await expect(page.locator(`.day-group[data-date="${yesterday}"]`)).toHaveCount(0);
+	// Picking today takes the empty day away again.
+	await page.getByRole('button', { name: 'Open calendar' }).click();
+	const today = await localDateAtOffset(page, 0);
+	if (!(await page.locator(`.picker [data-date="${today}"]`).count())) {
+		await page.getByRole('button', { name: 'Next' }).click();
+	}
+	await page.locator(`.picker [data-date="${today}"]`).click();
+	await expect(emptyDay).toHaveCount(0);
+});
+
+// Intent: "today" in the top bar follows how far the timeline is from its top, however it got there.
+for (const { width, height } of [
+	{ width: 1280, height: 800 },
+	{ width: 390, height: 844 }
+]) {
+	test(`today shows past half a screen and goes back to the top, at ${width}px`, async ({
+		page
+	}) => {
+		await page.setViewportSize({ width, height });
+		await page.goto('/?demo=journey');
+		await expect(page.getByRole('button', { name: /open journal entry/i })).toHaveCount(30);
+		const today = page.getByRole('button', { name: 'today', exact: true });
+		const scrollTo = (top: number) => page.evaluate((top) => window.scrollTo(0, top), top);
+		const top = () => page.evaluate(() => window.scrollY);
+		await expect(today).toHaveCount(0);
+
+		// By hand, down and back up.
+		await scrollTo(height / 2 + 20);
+		await expect(today).toBeVisible();
+		const drawerButton = (await page.getByRole('button', { name: 'Open pages' }).boundingBox())!;
+		const todayBox = (await today.boundingBox())!;
+		expect(todayBox.x).toBeGreaterThanOrEqual(drawerButton.x + drawerButton.width);
+		expect(todayBox.x + todayBox.width).toBeLessThan(width / 2);
+		expect(todayBox.y).toBeCloseTo(drawerButton.y, 0);
+		await scrollTo(height / 2 - 20);
+		await expect(today).toHaveCount(0);
+
+		await scrollTo(2000);
+		await today.click();
+		await expect.poll(top).toBe(0);
+		await expect(today).toHaveCount(0);
+
+		// By the calendar, far enough back that the newest days are no longer loaded.
+		const date = await localDateAtOffset(page, -100);
+		await page.getByRole('button', { name: 'Open calendar' }).click();
+		const day = page.locator(`.picker [data-date="${date}"]`);
+		while (!(await day.count())) await page.getByRole('button', { name: 'Previous' }).click();
+		await day.click();
+		await expect(page.locator(`.timeline [data-date="${date}"]`)).toBeInViewport();
+		await today.click();
+		await expect.poll(top).toBe(0);
+		await expect(today).toHaveCount(0);
+		await expect(page.locator('.timeline [data-date]').first()).toHaveAttribute(
+			'data-date',
+			await localDateAtOffset(page, 0)
+		);
+	});
+}
+
+test('on a phone the first date starts where dates stick, right under the top bar', async ({
+	page
+}) => {
+	await page.setViewportSize({ width: 390, height: 844 });
+	await page.goto('/?demo=journey');
+	await expect(page.getByRole('button', { name: /open journal entry/i })).toHaveCount(30);
+	const bar = (await page.locator('.navbar-shell').boundingBox())!.height;
+	const heading = page.locator('.timeline h2').first();
+	expect(Math.abs((await heading.boundingBox())!.y - bar)).toBeLessThanOrEqual(1.5);
+	await page.evaluate(() => window.scrollTo(0, 40));
+	await expect
+		.poll(async () => Math.abs((await heading.boundingBox())!.y - bar))
+		.toBeLessThanOrEqual(1.5);
 });
 
 test('Journey search finds an entry and opens it in the journal editor', async ({ page }) => {
@@ -1352,7 +1420,7 @@ test('the calendar on Photos moves the photos to that day, or the nearest one be
 		)
 		.toBeCloseTo(bar, 0);
 	await expect(page.locator('.gallery')).toBeVisible();
-	await expect(page.getByRole('button', { name: 'Back to today' })).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'today', exact: true })).toHaveCount(0);
 });
 
 test('a calendar day has a dot per 200 words written for it, three at most', async ({ page }) => {
