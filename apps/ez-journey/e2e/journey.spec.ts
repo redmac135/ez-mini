@@ -2817,7 +2817,8 @@ test.describe('the fade behind the Add menu', () => {
 		expect(after).toEqual([...after].sort((a, b) => b - a));
 	});
 
-	test('closing halfway turns it round from where it is', async ({ page }) => {
+	test('closing halfway turns it round from where it is', async ({ page, browserName }) => {
+		test.skip(browserName !== 'chromium', 'WebKit in tests draws too few frames to time this');
 		const { turnedAt, after } = await openAndClose(page, [0.1, 0.8]);
 		expect(turnedAt).not.toBeNull();
 		expect(Math.max(...after)).toBeLessThan(turnedAt! + 0.15);
