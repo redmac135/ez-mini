@@ -6,6 +6,27 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 `pnpm release:check` fails when the newest section below does not match the code.
 
+## v0.2.28
+
+| Component          | Version                                                   |
+| ------------------ | --------------------------------------------------------- |
+| Apps               | 0.2.28                                                    |
+| API Worker         | 0.2.28                                                    |
+| Sync protocol      | 2 (oldest supported: 1)                                   |
+| Database migration | `20261228000000_blank_page_access`                        |
+| Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1, ez-distance 1 |
+
+- All five apps and the home page are in your device's own sans font instead of Roboto Mono, so menus take less room and no font is downloaded for them. Code, tables in the source view and distance's text box stay monospace ([#217](https://github.com/redmac135/ez-mini/pull/217)).
+- blank and journey: writing is in the sans font too, and **Font** in Settings offers sans, serif and mono. In blank, turning Vim mode on switches the writing to monospace, and turning it off brings your font back ([#217](https://github.com/redmac135/ez-mini/pull/217)).
+- journey: an entry can be deleted with the trash icon at its top right, which asks first. It works offline and reaches your other devices with the next sync ([#218](https://github.com/redmac135/ez-mini/pull/218)).
+- journey: Save moved from the top right to the bottom of an open entry. It and Add are outlines that fill in under the mouse, and so is Add in connect ([#218](https://github.com/redmac135/ez-mini/pull/218), [#220](https://github.com/redmac135/ez-mini/pull/220)).
+- journey and connect: on phones, Add and Save are round icons in the bottom corner, and **Hand** in Settings picks left or right. Right is the default. The page behind the open plus menu fades in and out ([#220](https://github.com/redmac135/ez-mini/pull/220)).
+- journey: a small **today** button beside the drawer button goes back to the top. It shows once you are more than half a screen down and replaces the wide "Back to today" button ([#216](https://github.com/redmac135/ez-mini/pull/216)).
+- journey: on phones, the timeline and Photos start right under the top bar, so the date no longer moves up before it sticks ([#216](https://github.com/redmac135/ez-mini/pull/216)).
+- journey: Settings shows what connect and repeat bring only when you are signed in ([#217](https://github.com/redmac135/ez-mini/pull/217)).
+
+Deploy notes: no migration runs.
+
 ## v0.2.27
 
 | Component          | Version                                                   |
