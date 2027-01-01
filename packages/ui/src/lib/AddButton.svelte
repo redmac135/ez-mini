@@ -9,7 +9,8 @@
 		options,
 		onPick,
 		icon,
-		label = 'Add'
+		label = 'Add',
+		outline = false
 	}: {
 		/** `opensPicker` marks a choice that opens the device's own file or photo menu. */
 		options: Array<{ id: T; label: string; opensPicker?: boolean }>;
@@ -17,6 +18,8 @@
 		/** Draws a choice's icon from its id. */
 		icon?: Snippet<[T]>;
 		label?: string;
+		/** An outline that fills in under the mouse, in both themes, instead of a solid button. */
+		outline?: boolean;
 	} = $props();
 
 	let open = $state(false);
@@ -133,6 +136,7 @@
 	<button
 		type="button"
 		class="add-button"
+		class:outline
 		aria-haspopup="menu"
 		aria-expanded={open}
 		onpointerdown={down}
@@ -225,11 +229,20 @@
 		transform: translateX(-50%);
 	}
 
-	/* In dark mode the button is an outline, so solid white doesn't glare. */
+	/* In dark mode the button is always an outline, so solid white doesn't glare. */
+	.add-button.outline,
 	:global(body[data-theme='dark']) .add-button {
 		border: 1.5px solid var(--color-fg);
 		background: var(--color-bg);
 		color: var(--color-fg);
+	}
+
+	/* Only where there is a mouse: after a tap, a phone would keep it filled. */
+	@media (hover: hover) {
+		.add-button.outline:hover {
+			background: var(--color-fg);
+			color: var(--color-bg);
+		}
 	}
 
 	.add-option {

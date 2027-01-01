@@ -2374,6 +2374,36 @@ test.describe('Escape and Ctrl+Enter in an entry', () => {
 	});
 });
 
+// Intent: Add and Save are the same button to the eye, an outline that fills in under the mouse. It is
+// filled with the page's own color, so nothing shows through it.
+for (const scheme of ['light', 'dark'] as const) {
+	test(`Add and Save are outlines that fill in under the mouse, in ${scheme} mode`, async ({
+		page
+	}) => {
+		await page.evaluate((value) => localStorage.setItem('ez-journey-theme', value), scheme);
+		await page.reload();
+		await waitForJourney(page);
+		await expect(page.locator('body')).toHaveAttribute('data-theme', scheme);
+		const colors = await page.evaluate(() => {
+			const { color, backgroundColor } = getComputedStyle(document.body);
+			return { ink: color, paper: backgroundColor };
+		});
+		const expectOutline = async (button: import('playwright/test').Locator) => {
+			await page.mouse.move(5, 300);
+			await expect(button).toHaveCSS('background-color', colors.paper);
+			await expect(button).toHaveCSS('border-top-color', colors.ink);
+			await expect(button).toHaveCSS('color', colors.ink);
+			await button.hover();
+			await expect(button).toHaveCSS('background-color', colors.ink);
+			await expect(button).toHaveCSS('color', colors.paper);
+		};
+		await expectOutline(page.getByRole('button', { name: 'Add', exact: true }));
+		const editor = await openNewEntry(page);
+		await editor.pressSequentially('A moment');
+		await expectOutline(page.getByRole('button', { name: 'Save journal entry' }));
+	});
+}
+
 // Intent: an open entry can be deleted, after a question. It works offline, and the entry doesn't
 // come back: not after a reload, not with a sync.
 test.describe('deleting an entry', () => {

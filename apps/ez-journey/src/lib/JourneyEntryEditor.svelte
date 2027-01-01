@@ -506,10 +506,10 @@
 		gap: var(--space-2);
 		height: var(--save-height);
 		padding: 0 var(--space-5);
-		border: 0;
+		border: 1.5px solid var(--color-fg);
 		border-radius: var(--radius-round);
-		background: var(--color-fg);
-		color: var(--color-bg);
+		background: var(--color-bg);
+		color: var(--color-fg);
 		font: inherit;
 		font-size: var(--font-size-xl);
 		font-weight: 500;
@@ -520,10 +520,12 @@
 		-webkit-user-select: none;
 	}
 
-	:global(body[data-theme='dark']) .save-chip {
-		border: 1.5px solid var(--color-fg);
-		background: var(--color-bg);
-		color: var(--color-fg);
+	/* Only where there is a mouse: after a tap, a phone would keep it filled. */
+	@media (hover: hover) {
+		.save-chip:hover:not(:disabled) {
+			background: var(--color-fg);
+			color: var(--color-bg);
+		}
 	}
 
 	.save-chip:disabled {
