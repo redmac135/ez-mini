@@ -13,6 +13,9 @@ class LaggingKv {
 	private values = new Map<string, string>();
 	private hidden = new Set<string>();
 	private readonly lag: Lag;
+	/** How often `list()` was called, and whether it now fails, as it does past the daily limit. */
+	lists = 0;
+	failing = false;
 
 	constructor(lag: Lag) {
 		this.lag = lag;
@@ -35,6 +38,8 @@ class LaggingKv {
 	}
 
 	async list({ prefix }: { prefix?: string }) {
+		this.lists += 1;
+		if (this.failing) throw new Error('KV list() limit exceeded for the day.');
 		return {
 			keys: [...this.values.keys()]
 				.filter((key) => !prefix || key.startsWith(prefix))
@@ -45,11 +50,6 @@ class LaggingKv {
 
 	keys() {
 		return [...this.values.keys()];
-	}
-
-	/** The write has now reached this location. */
-	settle() {
-		this.hidden.clear();
 	}
 }
 
@@ -129,8 +129,8 @@ function browser(lag: Lag) {
 		deviceId: () => cookies.get('ez_mini_device_id')!,
 		/** A sign-in the previous Worker saved to KV only. */
 		async savedByPreviousWorker(signedIn: typeof user) {
-			if (!cookies.has('ez_mini_device_id')) await call('/auth/session');
-			const deviceId = cookies.get('ez_mini_device_id')!;
+			const deviceId = cookies.get('ez_mini_device_id') ?? crypto.randomUUID();
+			cookies.set('ez_mini_device_id', deviceId);
 			const sessionId = `legacy-${signedIn.id}`;
 			await kv.put(
 				legacySessionKey(deviceId, sessionId),
@@ -255,17 +255,31 @@ test('a session the previous Worker saved to KV stays signed in, and signing out
 	assert.deepEqual((await client.session()).sessions, []);
 });
 
-test('a KV session that list() does not show yet is copied in once it shows', async () => {
-	const client = browser('list');
-	const sessionId = await client.savedByPreviousWorker(user);
-	assert.equal((await client.session()).activeSession, null);
+test('KV is listed once for a device, signed in or not', async () => {
+	const visitor = browser('none');
+	await visitor.session();
+	await visitor.session();
+	await visitor.session('/auth/accounts');
+	assert.equal(visitor.kv.lists, 1);
+	assertSignedIn(await visitor.signInWithCode());
+	assert.equal(visitor.kv.lists, 1);
 
-	client.kv.settle();
-	const body = await client.session();
-	assert.deepEqual(
-		body.sessions.map((session) => session.sessionId),
-		[sessionId]
-	);
+	const returning = browser('none');
+	await returning.savedByPreviousWorker(user);
+	assertSignedIn(await returning.session());
+	assertSignedIn(await returning.session());
+	assert.equal(returning.kv.lists, 1);
+});
+
+test('a KV list that fails is tried again, and the session it holds stays signed in', async () => {
+	const client = browser('none');
+	await client.savedByPreviousWorker(user);
+	client.kv.failing = true;
+	await client.call('/auth/session').catch(() => {});
+	assert.equal(client.signedInCookie(), true);
+
+	client.kv.failing = false;
+	assertSignedIn(await client.session());
 });
 
 test('a session expires 90 days after its last use and its object is then deleted', async () => {
@@ -305,11 +319,13 @@ test('a signed-out device keeps nothing once its alarm runs', async () => {
 	assert.equal(client.deviceSessions.storage(client.deviceId())!.values.size, 0);
 });
 
-test('a visitor without a session stores nothing', async () => {
+test('a visitor without a session keeps nothing once the alarm runs', async () => {
 	const client = browser('none');
 	assert.deepEqual((await client.session()).sessions, []);
-	await client.session('/auth/accounts');
 	const storage = client.deviceSessions.storage(client.deviceId())!;
+	assert.deepEqual([...storage.values.keys()], ['imported-kv']);
+
+	await later(90 * DAY + 1000, () => client.deviceSessions.runDueAlarms());
 	assert.equal(storage.values.size, 0);
 	assert.equal(storage.alarm, null);
 });

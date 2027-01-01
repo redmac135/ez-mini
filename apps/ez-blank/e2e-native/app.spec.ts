@@ -10,23 +10,21 @@ import { clickSideButton, moveWindow, pressAltArrow, windowOf } from './windows'
 import { startFakeApi } from './fake-api';
 import { addPageTools } from './page-tools';
 
-const NOTHING = { BLANK_API_URL: 'http://127.0.0.1:9/v1' };
-
 test('a note typed right before closing is there at the next start, with no network', async ({
 	start
 }) => {
-	let app = await start(NOTHING);
+	let app = await start();
 	await expect(editorOf(app.page)).toBeFocused();
 	await editorOf(app.page).pressSequentially('Written just before closing');
 	await app.close();
 
-	app = await start(NOTHING);
+	app = await start();
 	await expect(editorOf(app.page)).toHaveText('Written just before closing');
 	// Not only the picture of it: it is an ordinary page that can go on.
 	await editorOf(app.page).press('End');
 	await editorOf(app.page).pressSequentially(', and after');
 	await app.close();
-	app = await start(NOTHING);
+	app = await start();
 	await expect(editorOf(app.page)).toHaveText('Written just before closing, and after');
 });
 
@@ -34,7 +32,7 @@ test('a saved note outlives the app being killed and its web view files being lo
 	start,
 	dataDirectory
 }) => {
-	let app = await start(NOTHING);
+	let app = await start();
 	// In one go, so the words stand together in the file.
 	await expect(editorOf(app.page)).toBeFocused();
 	await app.page.keyboard.insertText('Still here');
@@ -51,7 +49,7 @@ test('a saved note outlives the app being killed and its web view files being lo
 		.poll(() => spawnSync('cmd', ['/c', 'move', join(dataDirectory, 'web-view'), elsewhere]).status)
 		.toBe(0);
 
-	app = await start(NOTHING);
+	app = await start();
 	await expect(editorOf(app.page)).toHaveText('Still here');
 });
 
@@ -62,20 +60,20 @@ test('a damaged file is said to be unreadable, and is not written over', async (
 	const file = join(dataDirectory, 'blank.db');
 	const damaged = 'This is not a database. '.repeat(200);
 	await writeFile(file, damaged);
-	const { page } = await start(NOTHING);
+	const { page } = await start();
 	await expect(page.getByRole('alert')).toContainText("Couldn't read your saved pages");
 	await expect(editorOf(page)).toHaveAttribute('aria-readonly', 'true');
 	expect(await readFile(file, 'utf8')).toBe(damaged);
 });
 
 test('the next start is in the chosen theme from its first paint', async ({ start }) => {
-	let app = await start(NOTHING);
+	let app = await start();
 	await openSettings(app.page);
 	await app.page.getByRole('button', { name: 'Dark mode' }).click();
 	await expect(app.page.locator('body')).toHaveAttribute('data-theme', 'dark');
 	await app.close();
 
-	app = await start(NOTHING);
+	app = await start();
 	await expect(app.page.locator('body')).toHaveAttribute('data-theme', 'dark');
 	expect(await app.page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe(
 		'rgb(18, 19, 20)'
@@ -83,11 +81,11 @@ test('the next start is in the chosen theme from its first paint', async ({ star
 });
 
 test('the window opens where it was left', async ({ start }) => {
-	let app = await start(NOTHING);
+	let app = await start();
 	moveWindow(app.process.pid!, { x: 60, y: 40, width: 640, height: 480 });
 	await expect.poll(() => windowOf(app.process.pid!)).toEqual([60, 40, 640, 480]);
 	await app.close();
-	app = await start(NOTHING);
+	app = await start();
 	await expect.poll(() => windowOf(app.process.pid!)).toEqual([60, 40, 640, 480]);
 });
 
@@ -95,7 +93,7 @@ test('starting Blank again brings the running one forward instead', async ({
 	start,
 	dataDirectory
 }) => {
-	const app = await start(NOTHING);
+	const app = await start();
 	await editorOf(app.page).pressSequentially('One window');
 	expect(await startAgain(dataDirectory)).toBe(0);
 	expect(app.process.exitCode).toBeNull();
@@ -105,7 +103,7 @@ test('starting Blank again brings the running one forward instead', async ({
 test('Alt+arrow keys and the side buttons of a mouse go back and forward between pages', async ({
 	start
 }) => {
-	const { page, process } = await start(NOTHING);
+	const { page, process } = await start();
 	const pid = process.pid!;
 	await expect(editorOf(page)).toBeFocused();
 	await page.keyboard.insertText('First');
@@ -168,7 +166,7 @@ test('signing in with an emailed code syncs both ways, and lasts', async ({
 });
 
 test('a link opens in the browser, and Blank stays where it is', async ({ start }) => {
-	const { page } = await start(NOTHING);
+	const { page } = await start();
 	let opened!: (browser: string | undefined) => void;
 	const request = new Promise((done) => (opened = done));
 	const site = createServer((message, response) => {
@@ -232,7 +230,7 @@ test('signing in with a provider happens in the browser and ends in Blank, with 
 });
 
 test('the page can reach nothing but the app itself and its own commands', async ({ start }) => {
-	const { page } = await start(NOTHING);
+	const { page } = await start();
 	const blocked = await page.evaluate(async () => {
 		const attempt = (work: () => Promise<unknown>) =>
 			work().then(

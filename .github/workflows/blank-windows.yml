@@ -47,6 +47,15 @@ jobs:
       # One name for every version, so releases/latest/download/Blank-windows-setup.exe always works.
       - run: mv apps/ez-blank/src-tauri/target/release/bundle/nsis/*-setup.exe Blank-windows-setup.exe
         shell: bash
+      # Every start of the app would count against the live API's daily limits. The tests bring their
+      # own API; this also stops a start that forgets to.
+      - name: Block the live API
+        shell: bash
+        run: |
+          printf '\n127.0.0.1 %s\n::1 %s\n' "$LIVE_API" "$LIVE_API" >> /c/Windows/System32/drivers/etc/hosts
+          ! curl --silent --max-time 10 "https://$LIVE_API/v1/version"
+        env:
+          LIVE_API: mini.api.ethanzhao.ca
       # Over the first release, which was installed somewhere else.
       - name: Test the update
         timeout-minutes: 5
