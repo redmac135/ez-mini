@@ -103,3 +103,19 @@ jobs:
           overwrite: true
           # The release signs this file after its approval, which can wait 30 days.
           retention-days: 35
+      # TEMP: how far Xcode gets with the unsigned archive and no account.
+      - if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          cp blank-ios.tar.gz "$RUNNER_TEMP" && cd "$RUNNER_TEMP" && tar -xzf blank-ios.tar.gz
+          plutil -p ez-blank-native_iOS.xcarchive/Info.plist
+          plutil -p ez-blank-native_iOS.xcarchive/Products/Applications/Blank.app/Info.plist
+          du -sh ez-blank-native_iOS.xcarchive/Products/Applications/Blank.app
+          plutil -create xml1 options.plist
+          plutil -insert method -string app-store-connect options.plist
+          plutil -insert destination -string upload options.plist
+          plutil -insert signingStyle -string automatic options.plist
+          plutil -insert teamID -string ABCDE12345 options.plist
+          plutil -insert manageAppVersionAndBuildNumber -bool false options.plist
+          cat options.plist
+          xcodebuild -exportArchive -archivePath ez-blank-native_iOS.xcarchive -exportOptionsPlist options.plist -exportPath exported -allowProvisioningUpdates

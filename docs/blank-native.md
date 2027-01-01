@@ -8,7 +8,7 @@ The same Blank as the website, in a window of its own: one SvelteKit app and one
 | Requests          | `fetch`, the browser's cookies        | The app's own client, its cookies in the system's password store |
 | Sign-in           | Email code, Google, GitHub, Microsoft | The same, the providers in the person's own browser              |
 | Live page changes | Live room, or the doorbell            | The doorbell                                                     |
-| Updates           | Service worker                        | A new installer                                                  |
+| Updates           | Service worker                        | A new installer, or TestFlight on an iPhone                      |
 
 Everything else is the same code. `NATIVE` (`src/lib/native/index.ts`) is a build-time constant, so each build drops the other's side. `src/lib/native/` holds the page's half of the bridge.
 
@@ -47,6 +47,8 @@ Google, GitHub and Microsoft open in the person's own browser, never in the app,
 
 The code in the browser's address is of no use to another program: finishing takes the app's device cookie, and the PKCE verifier stays at the API. A sign-in left in the browser holds nothing up; closing Login or trying again ends the wait, and so do ten minutes. Nothing about it runs at startup. The providers and Supabase need no setting of their own.
 
+On an iPhone the system shows the provider in a browser sheet over the app (`src/sign_in_ios.rs`), with the person's Safari sign-ins. The address to come back to is `ca.ethanzhao.blank:/<key>` instead of a port, because iOS can pause an app while its person looks up a code elsewhere, and a paused app hears nothing. Only the app that opened the sheet is handed that address. The rest is the same.
+
 One thing needs a change in the Worker first:
 
 - **Live carets:** the page's live room accepts the web apps' origins only. Edits still arrive, through the doorbell and sync.
@@ -54,6 +56,17 @@ One thing needs a change in the Worker first:
 ## Where it is installed
 
 Windows installs it for one person in `%LOCALAPPDATA%\ez-mini\blank`, beside the other ez mini apps to come. `src-tauri/installer.nsh` sees to that, and moves v0.2.23, which went to `%LOCALAPPDATA%\Blank`: an update leaves one Blank, with its notes, shortcuts and entry in the list of installed apps. A folder someone chose themselves stays.
+
+## On an iPhone
+
+`src/window/ios.rs` holds what differs from the other systems:
+
+- **No bar above the keyboard.** The arrows and check mark that a browser shows there are of no use in an editor. Pulling the page down over the keyboard puts it away.
+- **Links open in Safari,** or in the app they belong to.
+- **An exported file goes to the share sheet,** to save it or send it on.
+- **A swipe from the left edge goes back** through the pages opened, as in Safari.
+
+It needs iOS 17.4, the first whose web view has everything Blank's code uses. `src-tauri/Info.ios.plist` holds the name under the icon and the reason iOS gives when it asks for the camera. The Xcode project is made anew for each build and is not in the repository.
 
 ## Run it
 
@@ -65,6 +78,8 @@ pnpm --filter @ez/apps-blank tauri dev
 pnpm --filter @ez/apps-blank tauri build
 ```
 
+On a Mac with Xcode, `tauri ios init` once and then `tauri ios dev` in place of `tauri dev` start it in a simulated iPhone.
+
 The first run downloads the pinned Tauri CLI and makes the icons from Blank's PNG. `BLANK_DATA_DIR` starts the app on another data folder, and `BLANK_API_URL` beside it on another API; tests use both.
 
 ## Tests
@@ -75,16 +90,42 @@ The first run downloads the pinned Tauri CLI and makes the icons from Blank's PN
 | The SQLite store, cookies, window placement and password store                                                                      | `cargo test` in `src-tauri`     | Windows, macOS, Linux         |
 | The installed Windows app: closing, a crash, a damaged file, theme, window, second start, sign-in and sync, what the page may reach | `e2e-native/*.spec.ts`          | Windows                       |
 | A note across a reload and a restart in WebKit                                                                                      | `scripts/native-smoke.mjs`      | Linux                         |
+| The iPhone app, by touch: leaving it right after typing, the keyboard, sign-in and sync, links, the share sheet, the theme          | `e2e-ios/`                      | A simulated iPhone            |
 | Updating the first release: one Blank left, in the new folder, with its notes and shortcuts                                         | `e2e-native/install.upgrade.ts` | Windows                       |
 | Start-up times, and SQLite beside IndexedDB                                                                                         | `e2e-native/startup.bench.ts`   | Windows, in the run's summary |
 
-The Windows tests drive the app through WebView2's debugging port. CI first installs it from the installer people download. `blank-native.yml` runs all of this when a pull request touches Blank or a shared package, and also builds the Android and iOS simulator apps. Those two only have to build: nobody has used them on a phone yet.
+The Windows tests drive the app through WebView2's debugging port. CI first installs it from the installer people download. The iPhone tests are written in Swift with Apple's XCTest, which touches the screen as a person does; Playwright starts each of them on a newly installed app and plays the API. Their screens are kept with the run as `blank-iphone-screens`. `blank-native.yml` runs all of this when a pull request touches Blank or a shared package, and also builds the Android app, which only has to build.
+
+Not covered: a real iPhone. Try autocorrect, dictation, the camera and how fast it starts there.
 
 ## Releases
 
 The Release workflow builds and tests the installer from the commit it releases, before it asks for approval, and publishes the GitHub release with it as `Blank-windows-setup.exe`. The newest one is always at `https://github.com/redmac135/ez-mini/releases/latest/download/Blank-windows-setup.exe`. A release waits for its installer: if the build or its tests fail, nothing is deployed. The app's version is the release's, from the root `package.json`.
 
 The installer is not signed, so Windows shows **Windows protected your PC**, and it opens after **More info > Run anyway**. It installs for one person, without administrator rights. An older app keeps working after a release until its sync protocol is retired ([versioning.md](versioning.md)); then it says **Update required** and keeps its pages on the computer.
+
+### TestFlight
+
+The Release workflow also tests the iPhone app and builds it for real iPhones, not signed, before it asks for approval. Once the release is live, `testflight` signs that app and sends it to TestFlight. Its build number is the number of the release run. If Apple refuses it, the release stays live; fix the cause and use **Re-run failed jobs**. Without the key below the job says so and does nothing.
+
+It signs with Apple's cloud signing: the key asks Apple for a signature, so there is no certificate or profile to make, keep or renew, and no Mac of one's own is needed. Nothing from the repository or a package registry runs in that job.
+
+It needs, once:
+
+1. The paid Apple Developer membership.
+2. The App ID `ca.ethanzhao.blank`, under **Certificates, Identifiers & Profiles > Identifiers**.
+3. An app record with that bundle ID, in App Store Connect under **Apps**.
+4. An App Store Connect **team** key with **Admin** access, under **Users and Access > Integrations**. Cloud signing refuses a lesser one.
+5. The GitHub environment `testflight`, which accepts deployments from `dev` only, with these secrets:
+
+| Secret                   | What it is                                     |
+| ------------------------ | ---------------------------------------------- |
+| `APPLE_API_KEY_P8`       | The downloaded key file's text                 |
+| `APPLE_API_KEY`          | The key's ID, which is also in the file's name |
+| `APPLE_API_ISSUER`       | The Issuer ID above the list of team keys      |
+| `APPLE_DEVELOPMENT_TEAM` | The Team ID in the membership details          |
+
+A TestFlight build can be used for 90 days. Testers who are on the App Store Connect team need no review by Apple; anyone else does, for the first build.
 
 ## Left out, and why
 
@@ -156,6 +197,6 @@ See [Cloudflare Queues](https://developers.cloudflare.com/queues/) and
 
 ### Phones
 
-Try the app on real devices first: starting in airplane mode, going to the background right after typing, the keyboard, dictation and composition, selection, rotation and safe areas. Reminders from the operating system about pages shared with you come with the flow above.
+Android still only builds. Repeat, Journey and ez-connect have no installed app.
 
 Extract a shared native package for the other apps only once Blank has proven these pieces.

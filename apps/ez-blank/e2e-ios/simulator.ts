@@ -67,7 +67,9 @@ export async function runOnIphone(name: string, environment: Record<string, stri
 	await savePictures(name, results);
 	if (code !== 0) {
 		const failures = output.split('\n').filter((line) => /error:|failed/i.test(line));
-		throw new Error(`${name} failed.\n${(failures.length ? failures.slice(0, 20) : [output.slice(-4000)]).join('\n')}`);
+		throw new Error(
+			`${name} failed.\n${(failures.length ? failures.slice(0, 20) : [output.slice(-4000)]).join('\n')}`
+		);
 	}
 }
 
