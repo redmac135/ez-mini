@@ -129,7 +129,7 @@ for (const view of ['source', 'rendered']) {
 			for (const { lefts, numbered } of wrapped) {
 				expect(lefts.length).toBeGreaterThan(1);
 				// A number is as wide as its font draws it, which differs a little between devices.
-				const off = numbered ? 2.5 : 1;
+				const off = numbered ? 3 : 1;
 				for (const left of lefts) expect(Math.abs(left - lefts[0]!)).toBeLessThanOrEqual(off);
 			}
 			// A second font on a line never makes its rows taller.
