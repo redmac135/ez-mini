@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { load } from 'js-yaml';
@@ -329,6 +329,30 @@ test('the deploy sends the Worker before the apps and holds no database secret',
 	assert.equal(deploy.if, undefined);
 });
 
+test('only jobs in the production environment, which accepts dev alone, hold the deploy key', async () => {
+	const files = await readdir(new URL('../.github/workflows/', import.meta.url));
+	let holders = 0;
+	for (const file of files) {
+		for (const [name, value] of Object.entries((await readWorkflow(file)).jobs)) {
+			if (!JSON.stringify(value).includes('CLOUDFLARE_API_TOKEN')) continue;
+			assert.equal(value.environment, 'production', `${file}: ${name}`);
+			holders += 1;
+		}
+	}
+	assert.ok(holders >= 2);
+});
+
+test('every action is pinned to a commit, because its owner can move a tag', async () => {
+	const files = await readdir(new URL('../.github/workflows/', import.meta.url));
+	for (const file of files) {
+		const text = await readFile(new URL(`../.github/workflows/${file}`, import.meta.url), 'utf8');
+		for (const [, action] of text.matchAll(/^\s*(?:- )?uses: (\S.*)$/gm)) {
+			if (action.startsWith('./')) continue;
+			assert.match(action, /^[\w./-]+@[0-9a-f]{40} # \S+$/, file);
+		}
+	}
+});
+
 test('promote polls /v1/version for up to ten minutes before it merges', () => {
 	const [verify, merge] = releaseJob('promote').steps;
 	assert.match(verify.run, /\/v1\/version/);
@@ -440,8 +464,8 @@ test('the iPhone apps are tested and built without a secret, and signed with not
 	assert.deepEqual(send.permissions, {});
 	// The app that was built, and no code from the repository or a registry.
 	assert.deepEqual(
-		send.steps.flatMap((step) => step.uses ?? []),
-		['actions/download-artifact@v6']
+		send.steps.flatMap((step) => step.uses?.split('@')[0] ?? []),
+		['actions/download-artifact']
 	);
 	assert.equal(send.steps[1].with.name, artifact.with.name);
 	assert.doesNotMatch(JSON.stringify(send), /pnpm|npm|node |brew|curl/);
