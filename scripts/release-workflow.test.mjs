@@ -439,8 +439,8 @@ test('the Windows installer that was tested is published with the release', () =
 test('the iPhone apps are tested and built without a secret, and signed with nothing else beside the key', () => {
 	assert.deepEqual(Object.keys(ios.on), ['workflow_call']);
 	assert.doesNotMatch(JSON.stringify(ios), /secrets\./);
-	// Each app on its own, so one that fails does not hold up the other.
-	const iphones = { 'fail-fast': false, matrix: { app: ['blank', 'journey'] } };
+	// Each app on its own, so one that fails does not hold up the others.
+	const iphones = { 'fail-fast': false, matrix: { app: ['blank', 'journey', 'repeat'] } };
 	for (const name of ['simulator', 'build']) {
 		const value = job(ios, name);
 		assert.deepEqual(value.permissions, { contents: 'read' }, name);

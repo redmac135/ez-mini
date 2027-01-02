@@ -10,6 +10,7 @@
 		getSyncStatusLabel,
 		type AppSyncStatus
 	} from '@ez/sync';
+	import { createBrowserOAuth, keepPageSize, NATIVE, setWindowTheme } from '@ez/native';
 	import { onMount } from 'svelte';
 	import {
 		AccountLoading,
@@ -40,6 +41,8 @@
 	const account = createAccountDataController<null>({
 		authClient: auth,
 		appName: 'repeat',
+		webAppUrl: NATIVE ? 'https://repeat.ethanzhao.ca' : undefined,
+		browserOAuth: NATIVE && auth ? createBrowserOAuth(auth) : undefined,
 		adapter: {
 			async loadAnonymous() {
 				await repeat.setUserId(null);
@@ -125,6 +128,7 @@
 	});
 
 	onMount(() => {
+		if (NATIVE) keepPageSize();
 		const initialUser = readCachedAuthSession(window.localStorage, AUTH_SESSION_CACHE_KEY);
 		setTimeout(() => void account.initialize({ initialUser }), 0);
 		const unsubscribeStorage = repeat.subscribeToExternalChanges();
@@ -156,7 +160,8 @@
 		};
 	});
 
-	$: applyTheme(view?.themeMode ?? 'light');
+	// The installed app has opened in the saved theme, and keeps it until that is read.
+	$: if (!NATIVE || view?.loaded) applyTheme(view?.themeMode ?? 'light');
 	$: syncStatusLabel = getSyncStatusLabel(appSyncStatus);
 
 	function applyTheme(themeMode: ThemeMode) {
@@ -165,6 +170,10 @@
 		}
 
 		document.body.dataset.theme = themeMode;
+		if (NATIVE) {
+			window.localStorage.setItem('ez-repeat-theme', themeMode);
+			setWindowTheme(themeMode);
+		}
 	}
 
 	async function createHabit(parsed: ParsedHabitInput) {
@@ -348,6 +357,7 @@
 	{#if view?.loaded}
 		<button
 			class="drawer-toggle"
+			class:pinned={NATIVE}
 			type="button"
 			aria-label={drawerOpen ? 'Close calendar' : 'Open calendar'}
 			aria-expanded={drawerOpen}
@@ -357,7 +367,8 @@
 		</button>
 	{/if}
 
-	<Navbar visible>
+	<!-- The app reaches under the clock, where the habits must not pass: the bar stays over them. -->
+	<Navbar visible pinned={NATIVE}>
 		{#if view?.loaded && !view.isToday && !drawerOpen}
 			<div class="nav-left">
 				<Button size="sm" onclick={repeat.selectToday}>today</Button>
@@ -524,7 +535,9 @@
 	{/if}
 
 	<ToastStack notices={toastNotices} onDismiss={dismissToast}>
-		<AppUpdate app="repeat" required={appSyncStatus === 'update_required'} />
+		{#if !NATIVE}
+			<AppUpdate app="repeat" required={appSyncStatus === 'update_required'} />
+		{/if}
 	</ToastStack>
 </AppShell>
 
@@ -546,6 +559,10 @@
 		align-items: center;
 		justify-content: center;
 		transition: var(--theme-transition);
+	}
+
+	.drawer-toggle.pinned {
+		position: fixed;
 	}
 
 	.drawer-toggle:hover,
