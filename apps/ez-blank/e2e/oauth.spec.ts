@@ -178,7 +178,11 @@ test('Share stays available signed out and opens the offline login prompt locall
 	expect(requests).toEqual([]);
 });
 
-test('OAuth startup failure returns to login with an app-visible message', async ({ page }) => {
+test('OAuth startup failure returns to login with an app-visible message', async ({
+	page,
+	browserName
+}) => {
+	test.skip(browserName !== 'chromium', "A test can't answer with a redirect in WebKit");
 	await mockApi(page, async (route) => {
 		const pathname = new URL(route.request().url()).pathname;
 		if (pathname.endsWith('/auth/session') || pathname.endsWith('/auth/accounts')) {
