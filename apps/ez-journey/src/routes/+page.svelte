@@ -1509,7 +1509,8 @@
 	}
 
 	.view {
-		padding-top: calc(var(--space-8) + env(safe-area-inset-top));
+		/* Workspace already keeps clear of the clock. */
+		padding-top: var(--space-8);
 		/* Room for the Add button at the bottom. */
 		padding-bottom: calc(5.5rem + env(safe-area-inset-bottom));
 	}
@@ -1517,7 +1518,7 @@
 	/* On a phone the page starts right under the top bar, where its dates stick. */
 	@media (max-width: 560px) {
 		.view {
-			padding-top: var(--bar-height);
+			padding-top: calc(var(--bar-height) - env(safe-area-inset-top));
 		}
 	}
 
