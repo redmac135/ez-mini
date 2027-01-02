@@ -31,7 +31,10 @@ class AppTests: XCTestCase {
             app.state == .runningBackground || app.state == .runningBackgroundSuspended
         }
         let waiting = XCTNSPredicateExpectation(predicate: away, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [waiting], timeout: patience), .completed, "the home screen")
+        // The first time on a new simulated iPhone, as with the keyboard, this takes a while.
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [waiting], timeout: 90), .completed,
+            "out of sight, and it is in state \(app.state.rawValue)")
     }
 
     /// Ends the app, as iOS does to one it needs the memory of, and starts it again.
