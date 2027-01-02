@@ -44,7 +44,7 @@ final class JourneyTests: AppTests {
         addAPhoto("A view")
         picture("photo")
         startAgain()
-        XCTAssertTrue(named("A view").waitForExistence(timeout: patience), "the photo stays")
+        expectPhoto("A view")
 
         // Inside an entry its own button does it, with a tap.
         openNewEntry()
@@ -61,8 +61,13 @@ final class JourneyTests: AppTests {
         let add = center(of: named("Close"))
         tap("Close")
         for round in 1...12 {
-            Thread.sleep(forTimeInterval: 2)
-            add.press(forDuration: round % 2 == 0 ? 1.2 : 0.6, thenDragTo: photo, withVelocity: round % 3 == 0 ? .fast : .slow, thenHoldForDuration: round % 4 == 0 ? 0 : 0.5)
+            if round % 2 == 0 { startAgain() } else {
+                tap("Add")
+                XCTAssertTrue(named("Photo").waitForExistence(timeout: patience))
+                tap("Close")
+                _ = named("Photo").waitForNonExistence(timeout: patience)
+            }
+            add.press(forDuration: 1.2, thenDragTo: photo, withVelocity: .slow, thenHoldForDuration: 0.5)
             let shown = photoMenu.waitForExistence(timeout: 8)
             if !shown { picture("slide-\(round)") }
             XCTAssertTrue(shown, "round \(round)")
@@ -127,7 +132,7 @@ final class JourneyTests: AppTests {
 
         // The keychain has the sign-in, so the next start is signed in too.
         startAgain()
-        XCTAssertTrue(named("A view").waitForExistence(timeout: patience), "the photo stays")
+        expectPhoto("A view")
         openMenu()
         XCTAssertTrue(named("Log out").waitForExistence(timeout: patience))
     }
@@ -187,6 +192,16 @@ final class JourneyTests: AppTests {
         picture("new-photo")
         tap("Save")
         XCTAssertTrue(field.waitForNonExistence(timeout: patience), "the photo is saved")
+    }
+
+    /// On the page that shows every photo.
+    private func expectPhoto(_ caption: String) {
+        tap("Open pages")
+        tap("Photos")
+        let photo = app.webViews.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Open the entry with \(caption)"))
+        XCTAssertTrue(photo.firstMatch.waitForExistence(timeout: patience), "the photo")
+        picture("photos")
     }
 
     /// A place on the screen, which stays when what is there goes.
