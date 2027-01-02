@@ -957,6 +957,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ez-repeat-native"
+version = "0.0.0"
+dependencies = [
+ "ez-native",
+ "tauri",
+ "tauri-build",
+]
+
+[[package]]
 name = "fallible-iterator"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

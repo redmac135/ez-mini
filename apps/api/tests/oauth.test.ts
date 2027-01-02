@@ -1307,6 +1307,7 @@ test('only a port on this computer, or the iPhone app itself, is where an instal
 		['ca.ethanzhao.blank:/0b1e6ab0-6a53-4b8c-9d2b-5c1a3cf0a111', 302],
 		['ca.ethanzhao.connect:/0b1e6ab0-6a53-4b8c-9d2b-5c1a3cf0a111', 302],
 		['ca.ethanzhao.journey:/0b1e6ab0-6a53-4b8c-9d2b-5c1a3cf0a111', 302],
+		['ca.ethanzhao.repeat:/0b1e6ab0-6a53-4b8c-9d2b-5c1a3cf0a111', 302],
 		['ca.ethanzhao.blank:/key', 400],
 		['ca.ethanzhao.blank://evil.test/0b1e6ab0-6a53-4b8c-9d2b-5c1a3cf0a111', 400],
 		['ca.ethanzhao.other:/0b1e6ab0-6a53-4b8c-9d2b-5c1a3cf0a111', 400],

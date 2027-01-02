@@ -7,6 +7,7 @@ on:
       - 'apps/ez-blank/**'
       - 'apps/ez-connect/**'
       - 'apps/ez-journey/**'
+      - 'apps/ez-repeat/**'
       - 'packages/**'
       - 'pnpm-lock.yaml'
       - 'Cargo.*'

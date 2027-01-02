@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [blank, connect, journey]
+        app: [blank, connect, journey, repeat]
     runs-on: macos-26
     timeout-minutes: 60
     permissions:
@@ -68,7 +68,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [blank, connect, journey]
+        app: [blank, connect, journey, repeat]
     runs-on: macos-26
     timeout-minutes: 40
     permissions:

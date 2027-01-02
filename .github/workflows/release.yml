@@ -477,7 +477,7 @@ jobs:
       # One app Apple refuses does not hold up the others.
       fail-fast: false
       matrix:
-        app: [blank, connect, journey]
+        app: [blank, connect, journey, repeat]
     # After promote, because the apps need the Worker they were built with. Nothing waits for it: the
     # release is live whether or not Apple takes the apps, and this job can be run again alone.
     needs: [iphone, promote]
