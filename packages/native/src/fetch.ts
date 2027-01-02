@@ -1,7 +1,7 @@
-import { call } from './wire';
+import { call } from './wire.ts';
 
 /**
- * `fetch` for the API, sent by the app's Rust side (src-tauri/src/api.rs), which keeps the
+ * `fetch` for the API, sent by the app's Rust side (packages/native/rust/src/api.rs), which keeps the
  * device's sign-in cookies. A web view would treat them as another site's and drop them.
  */
 export function createNativeFetch(apiUrl: string, send = call): typeof fetch {
@@ -19,7 +19,7 @@ export function createNativeFetch(apiUrl: string, send = call): typeof fetch {
 			},
 			body ? [body] : []
 		).catch((error: unknown) => {
-			// What fetch throws when a request gets no answer. Blank shows this to the person.
+			// What fetch throws when a request gets no answer. The apps show this to the person.
 			throw new TypeError("Couldn't connect. Check your internet.", { cause: error });
 		});
 		const { head, blobs } = await (init.signal ? until(request, init.signal) : request);

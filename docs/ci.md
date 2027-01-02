@@ -1,21 +1,22 @@
 # CI and checks
 
-Ten workflows live in `.github/workflows/`.
+Eleven workflows live in `.github/workflows/`.
 
-| Workflow             | Runs on                                                | What it does                                                     |
-| -------------------- | ------------------------------------------------------ | ---------------------------------------------------------------- |
-| `ci.yml`             | Pull requests (except into `prod`), pushes to `dev`    | Runs `checks.yml`, plus a migration rehearsal on pull requests.  |
-| `checks.yml`         | Called by `ci.yml` and `release.yml`                   | The whole test suite, once.                                      |
-| `release.yml`        | **Actions > Release > Run workflow** from `dev`        | Cuts, checks, approves, deploys, merges into `prod` and tags.    |
-| `blank-native.yml`   | Pull requests into `dev` that touch Blank or a package | Builds and tests Blank's installed app for each system.          |
-| `blank-windows.yml`  | Called by `blank-native.yml` and `release.yml`         | Builds the Windows installer, then installs, tests and times it. |
-| `blank-ios.yml`      | Called by `blank-native.yml` and `release.yml`         | Tests the iPhone app in a simulator and builds it, unsigned.     |
-| `backup.yml`         | Every night, and by hand                               | Backs up the database and photos ([backups.md](backups.md)).     |
-| `check-live.yml`     | Twice an hour, and by hand                             | Checks from outside that every app and the API answer.           |
-| `report-failure.yml` | Called by workflows that nobody watches                | Opens an issue when they fail, and closes it when they work.     |
-| `rollback.yml`       | **Actions > Roll back > Run workflow** from `dev`      | Puts an older release back.                                      |
+| Workflow             | Runs on                                                | What it does                                                       |
+| -------------------- | ------------------------------------------------------ | ------------------------------------------------------------------ |
+| `ci.yml`             | Pull requests (except into `prod`), pushes to `dev`    | Runs `checks.yml`, plus a migration rehearsal on pull requests.    |
+| `checks.yml`         | Called by `ci.yml` and `release.yml`                   | The whole test suite, once.                                        |
+| `release.yml`        | **Actions > Release > Run workflow** from `dev`        | Cuts, checks, approves, deploys, opens every app, merges and tags. |
+| `blank-native.yml`   | Pull requests into `dev` that touch Blank or a package | Builds and tests Blank's app for computers and Android.            |
+| `blank-windows.yml`  | Called by `blank-native.yml` and `release.yml`         | Builds the Windows installer, then installs, tests and times it.   |
+| `iphone-check.yml`   | Pull requests into `dev` that touch one of the apps    | Runs `iphone.yml`.                                                 |
+| `iphone.yml`         | Called by `iphone-check.yml` and `release.yml`         | Tests the iPhone apps in a simulator and builds them, unsigned.    |
+| `rollback.yml`       | **Actions > Roll back > Run workflow** from `dev`      | Puts an older release back.                                        |
+| `check-live.yml`     | Twice an hour, and by hand                             | Checks from outside that every app and the API answer.             |
+| `report-failure.yml` | Called by workflows that nobody watches                | Opens an issue when they fail, and closes it when they work.       |
+| `backup.yml`         | Every night, and by hand                               | Backs up the database and photos ([backups.md](backups.md)).       |
 
-[blank-native.md](blank-native.md) says what the installed app's tests cover.
+[blank-native.md](blank-native.md) and [iphone.md](iphone.md) say what the installed apps' tests cover.
 
 ## What `checks.yml` runs
 

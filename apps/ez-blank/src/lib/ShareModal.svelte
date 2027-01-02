@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
 	import { SvelteMap } from 'svelte/reactivity';
-	import { NATIVE, WEB_ORIGIN } from '$lib/native';
+	import { NATIVE } from '@ez/native';
+	import { WEB_ORIGIN } from '$lib/native';
 	import { Button, ChipInput, FloatingMenu, Icon, Modal, SegmentedControl } from '@ez/ui';
 	import {
 		composeLinkUrl,

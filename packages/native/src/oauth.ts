@@ -6,8 +6,8 @@ type Invoke = (command: string, args?: Record<string, unknown>) => Promise<unkno
 
 /**
  * Google, GitHub and Microsoft in the person's own browser, where they are signed in already and
- * can see whose page it is. The provider's answer comes back over this computer (RFC 8252,
- * src-tauri/src/sign_in.rs), and the app finishes with its own cookies, as a web app's page would.
+ * can see whose page it is. The provider's answer comes back over this computer or from the
+ * iPhone's browser sheet (RFC 8252; sign_in.rs), and the app finishes with its own cookies, as a web app's page would.
  */
 export function createBrowserOAuth(
 	auth: Pick<AuthClient, 'authFetch' | 'beginOAuthLink' | 'getOAuthStartUrl'>,

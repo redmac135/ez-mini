@@ -28,7 +28,7 @@ updates:
         patterns: ['*']
 
   - package-ecosystem: cargo
-    directory: /apps/ez-blank/src-tauri
+    directory: /
     schedule:
       interval: monthly
     cooldown:

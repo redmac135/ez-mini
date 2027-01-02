@@ -1,12 +1,14 @@
 import { PUBLIC_EZ_API_URL } from '$env/static/public';
 import { createApiError, createAuthClient, type AuthClient } from '@ez/auth';
 import { createApiPhotoTransport } from '@ez/media';
+import { createNativeFetch, NATIVE, phoneLocation } from '@ez/native';
 import { photoLibrary, setPhotoTransport } from '$lib/journey/photos';
 import { createCitySearch, readPlace } from '@ez/places';
 import {
 	setCityLookup,
 	CITIES_SHOWN,
 	setCitySearch,
+	setGeolocation,
 	setPlaceSearch,
 	type NearbyPlace,
 	type PlaceSuggestion,
@@ -23,6 +25,9 @@ import type {
 
 const API_FETCH_TIMEOUT_MS = 8000;
 const apiUrl = PUBLIC_EZ_API_URL.trim();
+/** The installed app sends its requests itself, and asks the phone where it is. */
+const send = NATIVE ? createNativeFetch(apiUrl.replace(/\/+$/, '')) : fetch;
+if (NATIVE) setGeolocation(phoneLocation);
 
 export const auth: AuthClient | null = apiUrl
 	? createAuthClient({ apiUrl, fetch: fetchWithTimeout, headers: clientVersionHeaders('journey') })
@@ -108,7 +113,7 @@ setCityLookup(
 					lon: position.lng.toFixed(2)
 				});
 				const body = await readJson<{ place?: unknown }>(
-					await fetch(`${apiUrl.replace(/\/$/, '')}/places/cities/nearest?${params}`, {
+					await send(`${apiUrl.replace(/\/$/, '')}/places/cities/nearest?${params}`, {
 						signal: AbortSignal.timeout(CITY_LOOKUP_TIMEOUT_MS)
 					})
 				);
@@ -176,7 +181,7 @@ async function readJson<T>(response: Response): Promise<T> {
 async function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit = {}) {
 	const timeoutSignal = AbortSignal.timeout(API_FETCH_TIMEOUT_MS);
 	const signal = init.signal ? AbortSignal.any([init.signal, timeoutSignal]) : timeoutSignal;
-	return fetch(input, { ...init, signal });
+	return send(input, { ...init, signal });
 }
 
 export type { RemoteJourneyEntry };

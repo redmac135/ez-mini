@@ -8,6 +8,7 @@
 	import { pickedMoment, startingTime, timeOfDay, timeOnDay } from './journey/entry-time';
 	import { journeyDateKey } from './journey/navigation';
 	import type { EntryPlace, FindMyCity, Position } from './journey/places';
+	import { followVisibleArea } from './journey/visible-area';
 
 	/**
 	 * A photo with a caption, saved as its own entry. It goes on the day and time the camera
@@ -57,9 +58,12 @@
 	/** Undefined until the time is changed; null once it is taken off. */
 	let pickedTime = $state<string | null | undefined>(undefined);
 	let captionInput = $state<HTMLInputElement>();
+	let area: HTMLElement;
+	let page: HTMLElement;
 	const started = new Date();
 
 	onMount(() => {
+		const stopFollowing = followVisibleArea(area, page);
 		preview = URL.createObjectURL(file);
 		void file
 			.slice(0, 256 * 1024)
@@ -77,7 +81,10 @@
 			})
 			.catch(() => {});
 		requestAnimationFrame(() => captionInput?.focus());
-		return () => URL.revokeObjectURL(preview);
+		return () => {
+			stopFollowing();
+			URL.revokeObjectURL(preview);
+		};
 	});
 
 	const day = $derived(pickedDay ?? (takenAt ? journeyDateKey(takenAt) : today));
@@ -91,46 +98,71 @@
 	}
 </script>
 
-<Modal title="New photo" titleHidden onClose={onCancel}>
-	<form
-		class="quick-photo"
-		onsubmit={(event) => {
-			event.preventDefault();
-			onSave({ caption, createdAt: when(), timeSet: time !== null });
-		}}
-	>
-		{#if preview}<img class="quick-preview" src={preview} alt="Preview of what you picked" />{/if}
-		<input
-			class="quick-caption"
-			bind:this={captionInput}
-			bind:value={caption}
-			maxlength="300"
-			placeholder="Add a caption"
-			aria-label="Caption"
-		/>
-		<div class="quick-chips">
-			<JourneyDayChip {day} {today} onChange={(next) => (pickedDay = next)} />
-			<JourneyTimeChip {day} {time} onChange={(next) => (pickedTime = next)} />
-			<JourneyPlaceChip
-				{place}
-				auto={placeAuto}
-				{position}
-				{city}
-				{common}
-				{locating}
-				{onLocate}
-				onChange={onPlaceChange}
+<div class="quick-page" bind:this={page}></div>
+<div class="quick-area" bind:this={area}>
+	<Modal title="New photo" titleHidden onClose={onCancel}>
+		<form
+			class="quick-photo"
+			onsubmit={(event) => {
+				event.preventDefault();
+				onSave({ caption, createdAt: when(), timeSet: time !== null });
+			}}
+		>
+			{#if preview}<img class="quick-preview" src={preview} alt="Preview of what you picked" />{/if}
+			<input
+				class="quick-caption"
+				bind:this={captionInput}
+				bind:value={caption}
+				maxlength="300"
+				placeholder="Add a caption"
+				aria-label="Caption"
 			/>
-		</div>
-		{#if error}<p class="quick-error" role="alert">{error}</p>{/if}
-		<div class="quick-actions">
-			<Button type="button" onclick={onCancel} disabled={busy}>Cancel</Button>
-			<Button type="submit" variant="primary" disabled={busy}>{busy ? 'Saving…' : 'Save'}</Button>
-		</div>
-	</form>
-</Modal>
+			<div class="quick-chips">
+				<JourneyDayChip {day} {today} onChange={(next) => (pickedDay = next)} />
+				<JourneyTimeChip {day} {time} onChange={(next) => (pickedTime = next)} />
+				<JourneyPlaceChip
+					{place}
+					auto={placeAuto}
+					{position}
+					{city}
+					{common}
+					{locating}
+					{onLocate}
+					onChange={onPlaceChange}
+				/>
+			</div>
+			{#if error}<p class="quick-error" role="alert">{error}</p>{/if}
+			<div class="quick-actions">
+				<Button type="button" onclick={onCancel} disabled={busy}>Cancel</Button>
+				<Button type="submit" variant="primary" disabled={busy}>{busy ? 'Saving…' : 'Save'}</Button>
+			</div>
+		</form>
+	</Modal>
+</div>
 
 <style>
+	/* The dialog is in the middle of this box, which a phone's keyboard makes smaller. */
+	.quick-area,
+	.quick-page {
+		position: fixed;
+		inset: 0;
+	}
+	.quick-area {
+		z-index: 31;
+		contain: layout;
+	}
+	.quick-page {
+		visibility: hidden;
+		pointer-events: none;
+	}
+	/* Below the clock, and with a picture small enough to leave the caption in sight. */
+	.quick-area:global([data-keyboard]) {
+		--modal-middle: calc(50% + env(safe-area-inset-top) / 2);
+		--modal-room: calc(100% - env(safe-area-inset-top));
+	}
+	.quick-area:global([data-keyboard]) .quick-preview {
+		max-height: 20vh;
+	}
 	.quick-photo {
 		display: flex;
 		flex-direction: column;

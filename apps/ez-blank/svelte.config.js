@@ -1,6 +1,6 @@
 import adapter from '@sveltejs/adapter-static';
 
-const native = process.env.VITE_BLANK_NATIVE === '1';
+const native = process.env.VITE_EZ_NATIVE === '1';
 
 /** @type {import('@sveltejs/kit').Config} */
 const config = {

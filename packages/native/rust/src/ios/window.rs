@@ -1,4 +1,4 @@
-//! What an iPhone or iPad does differently from a browser there: no bar above the keyboard, links
+//! The app's one window. What it does differently from a browser on an iPhone or iPad: no bar above the keyboard, links
 //! open in Safari, and a file the page makes goes to the system's share sheet.
 
 use block2::RcBlock;
@@ -11,18 +11,38 @@ use objc2_ui_kit::{
 };
 use std::{path::PathBuf, sync::Mutex};
 use tauri::{
-    webview::DownloadEvent, App, Theme, Url, Webview, WebviewWindow, WebviewWindowBuilder, Wry,
+    webview::DownloadEvent, App, Theme, Url, Webview, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder, Wry,
 };
+
+use crate::background;
 
 type Builder<'a> = WebviewWindowBuilder<'a, Wry, App>;
 
-pub fn place(window: Builder<'_>) -> Builder<'_> {
+/// Opens it in the colour of the theme it was left in, so nothing flashes while the page loads.
+/// Without one, it looks as the phone does until the page says.
+pub fn open(app: &App, theme: Option<Theme>) -> tauri::Result<()> {
+    let window =
+        WebviewWindowBuilder::new(app, "main", WebviewUrl::default()).use_https_scheme(true);
+    let window = match theme {
+        Some(theme) => place(window).background_color(background(theme)),
+        None => place(window),
+    };
+    let window = window.build()?;
+    settle(&window)?;
+    match theme {
+        Some(theme) => dress(&window, theme),
+        None => Ok(()),
+    }
+}
+
+fn place(window: Builder<'_>) -> Builder<'_> {
     let saved = Mutex::new(None::<PathBuf>);
     window
         // The arrows and the check mark are of no use in an editor, and take a row of its space.
         .with_input_accessory_view_builder(|_| None)
         .on_navigation(|url| {
-            let outside = matches!(url.scheme(), "https" | "http" | "mailto") && !cfg!(dev);
+            let outside = matches!(url.scheme(), "https" | "http" | "mailto") && !tauri::is_dev();
             if outside {
                 open_outside(url);
             }
@@ -51,7 +71,7 @@ pub fn place(window: Builder<'_>) -> Builder<'_> {
 }
 
 /// What the web view has no setting for until it exists.
-pub fn settle(window: &WebviewWindow) -> tauri::Result<()> {
+fn settle(window: &WebviewWindow) -> tauri::Result<()> {
     window.with_webview(|page| {
         // SAFETY: the web view is a UIView, alive and on this thread for as long as this runs.
         unsafe {
@@ -68,7 +88,7 @@ pub fn settle(window: &WebviewWindow) -> tauri::Result<()> {
 /// The theme is the page's own and not the phone's, so the clock, the keyboard and what shows past
 /// the page's ends have to be told.
 pub fn dress(window: &WebviewWindow, theme: Theme) -> tauri::Result<()> {
-    let tauri::window::Color(red, green, blue, _) = super::background(theme);
+    let tauri::window::Color(red, green, blue, _) = background(theme);
     let style = match theme {
         Theme::Dark => UIUserInterfaceStyle::Dark,
         _ => UIUserInterfaceStyle::Light,

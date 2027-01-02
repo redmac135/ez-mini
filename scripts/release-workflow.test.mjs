@@ -17,7 +17,7 @@ const rollBack = await readWorkflow('rollback.yml');
 const windows = await readWorkflow('blank-windows.yml');
 const backup = await readWorkflow('backup.yml');
 const reportFailure = await readWorkflow('report-failure.yml');
-const ios = await readWorkflow('blank-ios.yml');
+const ios = await readWorkflow('iphone.yml');
 const checkLive = await readWorkflow('check-live.yml');
 const HEAD_SHA = '${{ needs.cut.outputs.sha }}';
 
@@ -209,7 +209,7 @@ test('every release job builds the cut commit; cut reads dev and rollback reads 
 	assert.deepEqual(needs(checks), ['cut']);
 	for (const [name, file] of [
 		['windows', 'blank-windows.yml'],
-		['iphone', 'blank-ios.yml']
+		['iphone', 'iphone.yml']
 	]) {
 		const app = releaseJob(name);
 		assert.equal(app.uses, `./.github/workflows/${file}`);
@@ -438,12 +438,15 @@ test('the Windows installer that was tested is published with the release', () =
 	assert.ok(create.line.includes(`"$RUNNER_TEMP/installers/${artifact.with.path}"`));
 });
 
-test('the iPhone app is tested and built without a secret, and signed with nothing else beside the key', () => {
+test('the iPhone apps are tested and built without a secret, and signed with nothing else beside the key', () => {
 	assert.deepEqual(Object.keys(ios.on), ['workflow_call']);
 	assert.doesNotMatch(JSON.stringify(ios), /secrets\./);
+	// Each app on its own, so one that fails does not hold up the other.
+	const iphones = { 'fail-fast': false, matrix: { app: ['blank', 'journey'] } };
 	for (const name of ['simulator', 'build']) {
 		const value = job(ios, name);
 		assert.deepEqual(value.permissions, { contents: 'read' }, name);
+		assert.deepEqual(value.strategy, iphones, name);
 		const [checkout] = checkouts(value);
 		assert.equal(checkout.with.ref, '${{ inputs.ref }}', name);
 		assert.equal(checkout.with['persist-credentials'], false, name);
@@ -451,8 +454,8 @@ test('the iPhone app is tested and built without a secret, and signed with nothi
 	assertCommandOrder(
 		job(ios, 'simulator'),
 		'pnpm install --frozen-lockfile',
-		'pnpm --filter @ez/apps-blank tauri ios build --debug --target aarch64-sim',
-		'pnpm --filter @ez/apps-blank test:ios'
+		'pnpm --filter @ez/apps-${{ matrix.app }} tauri ios build --debug --target aarch64-sim',
+		'pnpm --filter @ez/apps-${{ matrix.app }} test:ios'
 	);
 	const artifact = job(ios, 'build').steps.find((step) =>
 		step.uses?.startsWith('actions/upload-artifact@')
@@ -462,6 +465,7 @@ test('the iPhone app is tested and built without a secret, and signed with nothi
 
 	const send = releaseJob('testflight');
 	assert.equal(send.environment, 'testflight');
+	assert.deepEqual(send.strategy, iphones);
 	assert.deepEqual(send.permissions, {});
 	// The app that was built, and no code from the repository or a registry.
 	assert.deepEqual(

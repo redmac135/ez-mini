@@ -8,7 +8,8 @@ pub enum Vault {
         not(any(windows, target_os = "macos", target_os = "ios")),
         allow(dead_code)
     )]
-    System,
+    /// The name the system keeps it under.
+    System(String),
     File(PathBuf),
 }
 
@@ -17,10 +18,10 @@ impl Vault {
         Self::File(directory.join("sign-in.json"))
     }
 
-    /// The system's own store, or the file where there is none.
-    pub fn of_system(directory: &Path) -> Self {
+    /// The system's own store, where `app` is the app's identifier, or the file where there is none.
+    pub fn of_system(app: &str, directory: &Path) -> Self {
         if cfg!(any(windows, target_os = "macos", target_os = "ios")) {
-            Self::System
+            Self::System(app.into())
         } else {
             Self::in_directory(directory)
         }
@@ -28,15 +29,15 @@ impl Vault {
 
     pub fn read(&self) -> Option<String> {
         match self {
-            Self::System => keychain::read(SERVICE),
+            Self::System(app) => keychain::read(app),
             Self::File(file) => std::fs::read_to_string(file).ok(),
         }
     }
 
-    /// A sign-in that cannot be kept still works until Blank closes.
+    /// A sign-in that cannot be kept still works until the app closes.
     pub fn write(&self, text: &str) {
         match self {
-            Self::System => keychain::write(SERVICE, text),
+            Self::System(app) => keychain::write(app, text),
             Self::File(file) => {
                 if let Err(error) = write_private(file, text) {
                     eprintln!("Could not keep the sign-in: {error}");
@@ -45,8 +46,6 @@ impl Vault {
         }
     }
 }
-
-const SERVICE: &str = "ca.ethanzhao.blank";
 
 fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
@@ -76,7 +75,7 @@ mod keychain {
     #[cfg(windows)]
     #[test]
     fn the_credential_manager_gives_back_what_it_was_given() {
-        let service = "ca.ethanzhao.blank.test";
+        let service = "ca.ethanzhao.native.test";
         write(service, "{\"device\":\"one\"}");
         assert_eq!(read(service).as_deref(), Some("{\"device\":\"one\"}"));
         Entry::new(service, USER)
@@ -102,7 +101,7 @@ mod tests {
 
     #[test]
     fn the_file_is_readable_by_this_user_only() {
-        let directory = std::env::temp_dir().join(format!("blank-vault-{}", std::process::id()));
+        let directory = std::env::temp_dir().join(format!("ez-vault-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
         let vault = Vault::in_directory(&directory);
         assert_eq!(vault.read(), None);

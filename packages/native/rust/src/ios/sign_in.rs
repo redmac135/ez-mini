@@ -1,6 +1,6 @@
 //! Signing in with a provider on an iPhone or iPad: the system shows the provider's page in a
 //! browser sheet over the app, with the person's own Safari sign-ins, and hands the app the address
-//! it ends at (RFC 8252). The page finishes the sign-in (src/lib/native/oauth.ts); no password or
+//! it ends at (RFC 8252). The page finishes the sign-in (packages/native/src/oauth.ts); no password or
 //! session comes by here.
 
 use block2::RcBlock;
@@ -15,10 +15,8 @@ use objc2_authentication_services::{
 use objc2_foundation::{NSError, NSObject, NSObjectProtocol, NSString, NSURL};
 use objc2_ui_kit::{UIView, UIWindow};
 use std::cell::RefCell;
-use tauri::{async_runtime::channel, AppHandle, Url, WebviewWindow};
+use tauri::{async_runtime::channel, AppHandle, Manager, Url, WebviewWindow};
 
-/// Only this app is handed an address with it while the sheet is open, so nothing registers it.
-const SCHEME: &str = "ca.ethanzhao.blank";
 /// The answer of someone who closes the sheet, as the API words it.
 const CANCELLED: &str = "?oauth=error&oauth_reason=cancelled";
 
@@ -53,9 +51,10 @@ impl Anchor {
     }
 }
 
-/// The address the sheet has to come back to.
+/// The address the sheet has to come back to. Its scheme is the app's identifier: only this app is
+/// handed an address with it while the sheet is open, so nothing registers it.
 #[tauri::command]
-pub fn sign_in_listen(key: String) -> Result<String, String> {
+pub fn sign_in_listen(key: String, app: AppHandle) -> Result<String, String> {
     if key.len() < 32
         || !key
             .bytes()
@@ -63,7 +62,7 @@ pub fn sign_in_listen(key: String) -> Result<String, String> {
     {
         return Err("Not a key.".into());
     }
-    Ok(format!("{SCHEME}:/{key}"))
+    Ok(format!("{}:/{key}", app.config().identifier))
 }
 
 /// Shows the provider's page and waits for its answer, `?` included.
@@ -72,6 +71,7 @@ pub async fn sign_in_open(address: Url, window: WebviewWindow) -> Result<String,
     if !matches!(address.scheme(), "https" | "http") {
         return Err("Not a web page.".into());
     }
+    let scheme = window.config().identifier.clone();
     let (answers, mut answer) = channel::<String>(1);
     window
         .with_webview(move |page| {
@@ -99,7 +99,7 @@ pub async fn sign_in_open(address: Url, window: WebviewWindow) -> Result<String,
                     ASWebAuthenticationSession::alloc(),
                     &address,
                     &ASWebAuthenticationSessionCallback::callbackWithCustomScheme(
-                        &NSString::from_str(SCHEME),
+                        &NSString::from_str(&scheme),
                     ),
                     RcBlock::as_ptr(&done),
                 );
