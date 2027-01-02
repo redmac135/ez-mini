@@ -9,8 +9,7 @@ final class ConnectTests: AppTests {
         addPerson("Maya", city: "Lisb", picked: "Lisbon, Portugal")
         picture("person")
 
-        XCUIDevice.shared.press(.home)
-        XCTAssertTrue(app.wait(for: .runningBackground, timeout: patience))
+        goHome()
         picture("home")
         startAgain()
         XCTAssertTrue(person("Maya").waitForExistence(timeout: 60), "the person")

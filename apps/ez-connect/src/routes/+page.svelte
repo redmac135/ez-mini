@@ -24,6 +24,7 @@
 	} from '@ez/ui';
 	import {
 		createBrowserOAuth,
+		keepClockClear,
 		keepPageSize,
 		NATIVE,
 		phoneLocation,
@@ -227,7 +228,10 @@
 	const locate = (contact: StoredContact) => locations.get(contact.id) ?? null;
 
 	onMount(() => {
-		if (NATIVE) keepPageSize();
+		if (NATIVE) {
+			keepPageSize();
+			keepClockClear();
+		}
 		const savedTheme = window.localStorage.getItem(THEME_KEY);
 		theme =
 			savedTheme === 'light' || savedTheme === 'dark'
