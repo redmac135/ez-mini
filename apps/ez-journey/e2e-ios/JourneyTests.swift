@@ -59,15 +59,14 @@ final class JourneyTests: AppTests {
         let add = center(of: named("Close"))
         tap("Close")
         for round in 1...36 {
-            // As the failing runs did: open it, close it, and press right after.
-            add.tap()
-            _ = named("Photo").waitForExistence(timeout: 5)
-            add.tap()
-            if round % 2 == 0 { _ = named("Photo").waitForNonExistence(timeout: 5) }
-            add.press(
-                forDuration: round % 2 == 0 ? 1.2 : 0.6, thenDragTo: photo,
-                withVelocity: round % 3 == 0 ? .fast : .slow,
-                thenHoldForDuration: round % 4 == 0 ? 0 : 0.5)
+            // Exactly what the run with a miss did.
+            if round % 4 == 0 { startAgain() } else {
+                tap("Add")
+                XCTAssertTrue(named("Photo").waitForExistence(timeout: patience))
+                tap("Close")
+                _ = named("Photo").waitForNonExistence(timeout: patience)
+            }
+            add.press(forDuration: 1.2, thenDragTo: photo, withVelocity: .slow, thenHoldForDuration: 0.5)
             let shown = photoMenu.waitForExistence(timeout: 6)
             if !shown {
                 picture("slide-\(round)")
