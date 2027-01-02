@@ -31,7 +31,10 @@ class AppTests: XCTestCase {
             app.state == .runningBackground || app.state == .runningBackgroundSuspended
         }
         let waiting = XCTNSPredicateExpectation(predicate: away, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [waiting], timeout: patience), .completed, "the home screen")
+        // The first time on a new simulated iPhone, as with the keyboard, this takes a while.
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [waiting], timeout: 90), .completed,
+            "out of sight, and it is in state \(app.state.rawValue)")
     }
 
     /// Ends the app, as iOS does to one it needs the memory of, and starts it again.
@@ -93,10 +96,15 @@ class AppTests: XCTestCase {
         tap("Send Email")
         let code = named("8-digit verification code")
         XCTAssertTrue(code.waitForExistence(timeout: patience))
-        code.tap()
-        // What is typed while the email's letters give way to the number keys goes nowhere.
-        XCTAssertTrue(app.keyboards.keys["1"].waitForExistence(timeout: patience), "number keys")
-        app.typeText("12345678")
+        // What is typed while the email's letters give way to the number keys goes nowhere, and that
+        // can go on a moment after they show.
+        for _ in 1...3 where code.exists {
+            code.tap()
+            XCTAssertTrue(app.keyboards.keys["1"].waitForExistence(timeout: patience), "number keys")
+            app.typeText("12345678")
+            _ = code.waitForNonExistence(timeout: patience)
+        }
+        XCTAssertFalse(code.exists, "the code is taken")
     }
 
     /// Signs in from the open Login dialog with a provider, which answers by itself.
