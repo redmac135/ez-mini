@@ -59,7 +59,11 @@ final class JourneyTests: AppTests {
         let add = center(of: named("Close"))
         tap("Close")
         for round in 1...36 {
-            Thread.sleep(forTimeInterval: 1)
+            // As the failing runs did: open it, close it, and press right after.
+            add.tap()
+            _ = named("Photo").waitForExistence(timeout: 5)
+            add.tap()
+            if round % 2 == 0 { _ = named("Photo").waitForNonExistence(timeout: 5) }
             add.press(
                 forDuration: round % 2 == 0 ? 1.2 : 0.6, thenDragTo: photo,
                 withVelocity: round % 3 == 0 ? .fast : .slow,
