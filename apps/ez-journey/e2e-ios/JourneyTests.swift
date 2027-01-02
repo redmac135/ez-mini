@@ -51,34 +51,6 @@ final class JourneyTests: AppTests {
         XCTAssertTrue(photoMenu.waitForExistence(timeout: patience), "the photo menu")
     }
 
-    // TEMP: how often the slide works.
-    func testSlidesAgainAndAgain() {
-        continueAfterFailure = true
-        openAddMenu()
-        let photo = center(of: named("Photo"))
-        let add = center(of: named("Close"))
-        tap("Close")
-        for round in 1...36 {
-            // Exactly what the run with a miss did.
-            if round % 4 == 0 { startAgain() } else {
-                tap("Add")
-                XCTAssertTrue(named("Photo").waitForExistence(timeout: patience))
-                tap("Close")
-                _ = named("Photo").waitForNonExistence(timeout: patience)
-            }
-            add.press(forDuration: 1.2, thenDragTo: photo, withVelocity: .slow, thenHoldForDuration: 0.5)
-            let shown = photoMenu.waitForExistence(timeout: 6)
-            if !shown {
-                picture("slide-\(round)")
-                let log = app.webViews.descendants(matching: .any)
-                    .matching(NSPredicate(format: "label BEGINSWITH 'LOG'")).firstMatch
-                XCTFail("round \(round): \(log.exists ? log.label : "no log")")
-            }
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
-            if named("Close").exists { tap("Close") }
-        }
-    }
-
     func testNotesTheCity() {
         openNewEntry()
         let allow = springboard.alerts.buttons["Allow While Using App"]

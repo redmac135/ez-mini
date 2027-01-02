@@ -8,10 +8,6 @@ test('an entry saved with no network is there after iOS ended the app', () =>
 test('holding Add, sliding to Photo and letting go opens the photo menu, as a tap does', () =>
 	runOnIphone('testSlidesToAPhoto'));
 
-// TEMP
-// eslint-disable-next-line
-test.only('slides again and again', () => runOnIphone('testSlidesAgainAndAgain'));
-
 test('the phone asks for the location once, and an entry gets its city', () =>
 	runOnIphone('testNotesTheCity', { asks: true }));
 
