@@ -28,8 +28,7 @@ final class JourneyTests: AppTests {
 
     func testSlidesToAPhoto() {
         // Where Photo is, which shows once the menu is open.
-        tap("Add")
-        XCTAssertTrue(named("Photo").waitForExistence(timeout: patience))
+        openAddMenu()
         picture("menu")
         let photo = center(of: named("Photo"))
         tap("Close")
@@ -55,22 +54,23 @@ final class JourneyTests: AppTests {
     // TEMP: how often the slide works.
     func testSlidesAgainAndAgain() {
         continueAfterFailure = true
-        tap("Add")
-        XCTAssertTrue(named("Photo").waitForExistence(timeout: patience))
+        openAddMenu()
         let photo = center(of: named("Photo"))
         let add = center(of: named("Close"))
         tap("Close")
-        for round in 1...12 {
-            if round % 2 == 0 { startAgain() } else {
-                tap("Add")
-                XCTAssertTrue(named("Photo").waitForExistence(timeout: patience))
-                tap("Close")
-                _ = named("Photo").waitForNonExistence(timeout: patience)
+        for round in 1...36 {
+            Thread.sleep(forTimeInterval: 1)
+            add.press(
+                forDuration: round % 2 == 0 ? 1.2 : 0.6, thenDragTo: photo,
+                withVelocity: round % 3 == 0 ? .fast : .slow,
+                thenHoldForDuration: round % 4 == 0 ? 0 : 0.5)
+            let shown = photoMenu.waitForExistence(timeout: 6)
+            if !shown {
+                picture("slide-\(round)")
+                let log = app.webViews.descendants(matching: .any)
+                    .matching(NSPredicate(format: "label BEGINSWITH 'LOG'")).firstMatch
+                XCTFail("round \(round): \(log.exists ? log.label : "no log")")
             }
-            add.press(forDuration: 1.2, thenDragTo: photo, withVelocity: .slow, thenHoldForDuration: 0.5)
-            let shown = photoMenu.waitForExistence(timeout: 8)
-            if !shown { picture("slide-\(round)") }
-            XCTAssertTrue(shown, "round \(round)")
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
             if named("Close").exists { tap("Close") }
         }
@@ -122,7 +122,7 @@ final class JourneyTests: AppTests {
         write("From a phone", in: editor)
         tap("Save journal entry")
         XCTAssertTrue(editor.waitForNonExistence(timeout: patience), "the entry closes")
-        tap("Add")
+        openAddMenu()
         tap("Photo")
         XCTAssertTrue(photoMenu.waitForExistence(timeout: patience), "the photo menu")
         photoMenu.tap()
@@ -148,8 +148,17 @@ final class JourneyTests: AppTests {
         (editor.value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// The button is there a moment before the app is, and a tap in that moment does nothing.
+    private func openAddMenu() {
+        for _ in 1...3 where !named("Entry").exists {
+            tap("Add")
+            _ = named("Entry").waitForExistence(timeout: 5)
+        }
+        XCTAssertTrue(named("Entry").exists, "the Add menu")
+    }
+
     private func openNewEntry() {
-        tap("Add")
+        openAddMenu()
         tap("Entry")
         XCTAssertTrue(editor.waitForExistence(timeout: patience), "a new entry")
     }

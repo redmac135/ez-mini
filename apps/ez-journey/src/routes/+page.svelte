@@ -297,6 +297,42 @@
 
 	onMount(() => {
 		if (NATIVE) keepPageSize();
+		// TEMP: what the finger's events were, for the test to read.
+		if (NATIVE) {
+			const log = document.createElement('p');
+			log.setAttribute('role', 'img');
+			log.style.cssText = 'position:fixed;top:0;left:0;width:2px;height:2px;opacity:0.02';
+			document.body.append(log);
+			const lines: string[] = [];
+			for (const type of [
+				'pointerdown',
+				'pointermove',
+				'pointerup',
+				'pointercancel',
+				'gotpointercapture',
+				'lostpointercapture',
+				'touchstart',
+				'touchend',
+				'touchcancel',
+				'click',
+				'contextmenu',
+				'ez:gesture'
+			]) {
+				window.addEventListener(
+					type,
+					(event) => {
+						if (type === 'pointerdown') lines.length = 0;
+						const target = event.target as Element;
+						const id = (event as PointerEvent).pointerId ?? '';
+						const line = `${type} ${id} ${target?.nodeName ?? 'window'}`;
+						if (type === 'pointermove' && lines.at(-1)?.startsWith(line)) return;
+						lines.push(`${line} ${Math.round(performance.now()) % 100000}`);
+						log.setAttribute('aria-label', `LOG ${lines.join(', ')}`);
+					},
+					true
+				);
+			}
+		}
 		const savedTheme = window.localStorage.getItem('ez-journey-theme');
 		theme =
 			savedTheme === 'light' || savedTheme === 'dark'
