@@ -93,8 +93,26 @@ export function createPhotoLibrary(options: {
 		});
 	}
 
-	const read = (id: string) => run<StoredPhoto | undefined>('readonly', (store) => store.get(id));
-	const write = (photo: StoredPhoto) => run('readwrite', (store) => store.put(photo));
+	/** As stored: `blob` holds its bytes where the browser refused the photo itself. */
+	type Kept = Omit<StoredPhoto, 'blob'> & { blob: Blob | ArrayBuffer };
+	const asPhoto = (kept: Kept): StoredPhoto =>
+		kept.blob instanceof Blob
+			? (kept as StoredPhoto)
+			: { ...kept, blob: new Blob([kept.blob], { type: kept.contentType }) };
+	const put = (kept: Kept) => run('readwrite', (store) => store.put(kept));
+
+	async function read(id: string) {
+		const kept = await run<Kept | undefined>('readonly', (store) => store.get(id));
+		return kept && asPhoto(kept);
+	}
+	async function write(photo: StoredPhoto) {
+		try {
+			await put(photo);
+		} catch {
+			// Safari keeps no Blob in a private window, but keeps its bytes.
+			await put({ ...photo, blob: await photo.blob.arrayBuffer() });
+		}
+	}
 	const forget = (id: string) => run('readwrite', (store) => store.delete(id));
 	let flushing: Promise<number> | null = null;
 
@@ -147,7 +165,7 @@ export function createPhotoLibrary(options: {
 	}
 
 	async function uploadWaiting() {
-		const all = await run<StoredPhoto[]>('readonly', (store) => store.getAll());
+		const all = (await run<Kept[]>('readonly', (store) => store.getAll())).map(asPhoto);
 		const failures: unknown[] = [];
 		let sent = 0;
 		for (const photo of all.filter((item) => !item.uploadedAt)) {

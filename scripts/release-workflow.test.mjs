@@ -127,7 +127,10 @@ test('the shared checks run the release check and the whole suite, each suite on
 		'pnpm build-storybook'
 	);
 	const e2e = job(checksWorkflow, 'e2e');
-	assert.deepEqual(e2e.strategy.matrix.shard, [1, 2]);
+	// Every browser on an iPhone is Safari's engine underneath.
+	const browser = ['chromium', 'webkit'];
+	assert.deepEqual(e2e.strategy.matrix, { browser, shard: [1, 2] });
+	assert.deepEqual(job(checksWorkflow, 'offline').strategy.matrix, { browser });
 	assertCommandOrder(e2e, 'pnpm install --frozen-lockfile', 'pnpm test:e2e');
 	assertCommandOrder(
 		job(checksWorkflow, 'offline'),

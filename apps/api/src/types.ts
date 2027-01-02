@@ -112,6 +112,7 @@ export interface RemoteRepeatHabitRow {
 	deleted_at: string | null;
 	created_at: string;
 	updated_at: string;
+	sync_updated_at: string;
 }
 
 export interface RemoteRepeatCompletionRow {
@@ -121,6 +122,7 @@ export interface RemoteRepeatCompletionRow {
 	count: number;
 	created_at: string;
 	updated_at: string;
+	sync_updated_at: string;
 }
 
 export interface RemoteJourneyEntry {

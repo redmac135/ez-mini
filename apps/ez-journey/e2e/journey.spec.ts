@@ -2439,7 +2439,8 @@ test.describe('Escape and Ctrl+Enter in an entry', () => {
 		await expect(screen(page)).toHaveCount(0);
 	});
 
-	test('keys pressed while composing belong to the input method', async ({ page }) => {
+	test('keys pressed while composing belong to the input method', async ({ page, browserName }) => {
+		test.skip(browserName !== 'chromium', 'Only Chromium lets a test type as a device does');
 		const editor = await openNewEntry(page);
 		await editor.click();
 		const device = await page.context().newCDPSession(page);
@@ -2816,7 +2817,8 @@ test.describe('the fade behind the Add menu', () => {
 		expect(after).toEqual([...after].sort((a, b) => b - a));
 	});
 
-	test('closing halfway turns it round from where it is', async ({ page }) => {
+	test('closing halfway turns it round from where it is', async ({ page, browserName }) => {
+		test.skip(browserName !== 'chromium', 'WebKit in tests draws too few frames to time this');
 		const { turnedAt, after } = await openAndClose(page, [0.1, 0.8]);
 		expect(turnedAt).not.toBeNull();
 		expect(Math.max(...after)).toBeLessThan(turnedAt! + 0.15);

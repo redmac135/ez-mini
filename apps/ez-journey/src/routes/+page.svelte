@@ -11,7 +11,7 @@
 		type AppSyncStatus
 	} from '@ez/sync';
 	import { asGesture, createBrowserOAuth, keepPageSize, NATIVE, setWindowTheme } from '@ez/native';
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { innerHeight, scrollY } from 'svelte/reactivity/window';
 	import { fade } from 'svelte/transition';
 	import { SvelteMap } from 'svelte/reactivity';
@@ -855,10 +855,18 @@
 				if ((accountState.user?.userId ?? null) !== userId || newerEntryCursor !== cursor) return;
 				const combined = new SvelteMap(submittedEntries.map((entry) => [entry.id, entry] as const));
 				for (const entry of page.entries) if (!entry.deletedAt) combined.set(entry.id, entry);
+				const height = document.documentElement.scrollHeight;
 				submittedEntries = [...combined.values()].sort(
 					(a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)
 				);
 				newerEntryCursor = page.nextCursor;
+				// Other browsers keep what is being read in place when days appear above it. In Safari
+				// the page would stay at its top, and never load the next ones.
+				if (!CSS.supports('overflow-anchor', 'auto')) {
+					await tick();
+					const added = document.documentElement.scrollHeight - height;
+					window.scrollBy({ top: added, behavior: 'instant' });
+				}
 			} finally {
 				loadingOlderEntries = false;
 				timelinePageLoad = null;
@@ -1033,6 +1041,8 @@
 			submittedEntries = page.entries.filter((entry) => !entry.deletedAt);
 			nextEntryCursor = page.nextCursor;
 			newerEntryCursor = null;
+			// Safari drops a smooth scroll when the page changes under it, so the change goes first.
+			await tick();
 		} finally {
 			window.scrollTo({ top: 0, behavior: 'smooth' });
 		}
