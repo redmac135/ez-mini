@@ -922,6 +922,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ez-connect-native"
+version = "0.0.0"
+dependencies = [
+ "ez-native",
+ "tauri",
+ "tauri-build",
+]
+
+[[package]]
 name = "ez-journey-native"
 version = "0.0.0"
 dependencies = [

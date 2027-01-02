@@ -42,7 +42,8 @@ fn place(window: Builder<'_>) -> Builder<'_> {
         // The arrows and the check mark are of no use in an editor, and take a row of its space.
         .with_input_accessory_view_builder(|_| None)
         .on_navigation(|url| {
-            let outside = matches!(url.scheme(), "https" | "http" | "mailto") && !tauri::is_dev();
+            let outside = matches!(url.scheme(), "https" | "http" | "mailto" | "sms" | "tel")
+                && !tauri::is_dev();
             if outside {
                 open_outside(url);
             }

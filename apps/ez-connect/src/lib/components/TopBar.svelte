@@ -86,7 +86,7 @@
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		min-height: 3.5rem;
+		min-height: calc(3.5rem + env(safe-area-inset-top));
 		padding: calc(env(safe-area-inset-top) + var(--space-2)) var(--space-2) var(--space-1);
 		background: var(--color-bg);
 	}

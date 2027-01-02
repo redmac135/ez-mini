@@ -24,11 +24,11 @@ body[data-theme='dark'] {
 	width: min(100%, 40rem);
 	min-height: 100dvh;
 	margin: 0 auto;
-	padding-top: env(safe-area-inset-top);
 	padding-bottom: calc(env(safe-area-inset-bottom) + var(--space-6));
 	font-size: var(--font-size-md);
 }
 
+/* It keeps clear of the clock by itself, because it stays there while the screen scrolls. */
 .ec-header {
 	position: sticky;
 	top: 0;
@@ -37,8 +37,9 @@ body[data-theme='dark'] {
 	align-items: center;
 	justify-content: space-between;
 	gap: var(--space-2);
-	min-height: 3.5rem;
-	padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4);
+	min-height: calc(3.5rem + env(safe-area-inset-top));
+	padding: calc(env(safe-area-inset-top) + var(--space-2)) var(--space-2) var(--space-2)
+		var(--space-4);
 	background: var(--color-bg);
 }
 
@@ -54,7 +55,7 @@ body[data-theme='dark'] {
 .ec-header.form-header {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-	padding: var(--space-2);
+	padding-left: var(--space-2);
 	border-bottom: 1px solid var(--color-border);
 }
 

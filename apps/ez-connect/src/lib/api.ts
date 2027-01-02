@@ -1,5 +1,6 @@
 import { PUBLIC_EZ_API_URL } from '$env/static/public';
 import { createApiError, createAuthClient, type AuthClient } from '@ez/auth';
+import { createNativeFetch, NATIVE } from '@ez/native';
 import { clientVersionHeaders } from '@ez/version';
 import { createCitySearch, type CitySearch } from '@ez/places';
 import { setCitySearch } from './connect/places.ts';
@@ -7,6 +8,8 @@ import type { ConnectApi, RemoteConnectRecord } from './connect/sync.ts';
 
 const API_FETCH_TIMEOUT_MS = 8000;
 const apiUrl = PUBLIC_EZ_API_URL.trim();
+/** The installed app sends its requests itself. */
+const send = NATIVE ? createNativeFetch(apiUrl.replace(/\/+$/, '')) : fetch;
 
 export const auth: AuthClient | null = apiUrl
 	? createAuthClient({ apiUrl, fetch: fetchWithTimeout, headers: clientVersionHeaders('connect') })
@@ -66,5 +69,5 @@ async function readJson<T>(response: Response): Promise<T> {
 async function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit = {}) {
 	const timeoutSignal = AbortSignal.timeout(API_FETCH_TIMEOUT_MS);
 	const signal = init.signal ? AbortSignal.any([init.signal, timeoutSignal]) : timeoutSignal;
-	return fetch(input, { ...init, signal });
+	return send(input, { ...init, signal });
 }

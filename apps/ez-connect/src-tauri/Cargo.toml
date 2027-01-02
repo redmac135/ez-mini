@@ -1,0 +1,18 @@
+[package]
+name = "ez-connect-native"
+# The installed app's version is the release's: see `version` in tauri.conf.json.
+version = "0.0.0"
+description = "Connect, to keep in touch"
+edition = "2021"
+publish = false
+
+[lib]
+name = "ez_connect_native"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+ez-native = { path = "../../../packages/native/rust", features = ["location"] }
+tauri = { version = "2", features = [] }
