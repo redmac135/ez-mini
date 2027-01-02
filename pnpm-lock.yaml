@@ -385,6 +385,9 @@ importers:
       '@ez/design':
         specifier: workspace:*
         version: link:../../packages/design
+      '@ez/native':
+        specifier: workspace:*
+        version: link:../../packages/native
       '@ez/pwa':
         specifier: workspace:*
         version: link:../../packages/pwa

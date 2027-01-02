@@ -10,7 +10,14 @@
 		getSyncStatusLabel,
 		type AppSyncStatus
 	} from '@ez/sync';
-	import { asGesture, createBrowserOAuth, keepPageSize, NATIVE, setWindowTheme } from '@ez/native';
+	import {
+		asGesture,
+		createBrowserOAuth,
+		keepClockClear,
+		keepPageSize,
+		NATIVE,
+		setWindowTheme
+	} from '@ez/native';
 	import { onMount, tick } from 'svelte';
 	import { innerHeight, scrollY } from 'svelte/reactivity/window';
 	import { fade } from 'svelte/transition';
@@ -296,7 +303,10 @@
 	});
 
 	onMount(() => {
-		if (NATIVE) keepPageSize();
+		if (NATIVE) {
+			keepPageSize();
+			keepClockClear();
+		}
 		const savedTheme = window.localStorage.getItem('ez-journey-theme');
 		theme =
 			savedTheme === 'light' || savedTheme === 'dark'

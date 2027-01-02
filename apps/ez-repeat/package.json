@@ -11,12 +11,17 @@
 		"prepare": "svelte-kit sync || echo ''",
 		"test": "node scripts/run-tests.mjs",
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
-		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch"
+		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
+		"dev:native": "node ../../packages/native/scripts/vite.mjs dev 1360",
+		"build:native": "node ../../packages/native/scripts/vite.mjs build && node ../../packages/native/scripts/check-shell.mjs",
+		"tauri": "node ../../packages/native/scripts/tauri.mjs",
+		"test:ios": "playwright test -c e2e-ios/playwright.config.ts"
 	},
 	"dependencies": {
 		"@ez/account": "workspace:*",
 		"@ez/auth": "workspace:*",
 		"@ez/design": "workspace:*",
+		"@ez/native": "workspace:*",
 		"@ez/pwa": "workspace:*",
 		"@ez/sync": "workspace:*",
 		"@ez/ui": "workspace:*",

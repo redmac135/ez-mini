@@ -24,6 +24,19 @@ class AppTests: XCTestCase {
         add(XCTAttachment(string: app.debugDescription))
     }
 
+    /// iOS may stop an app that is out of sight at once, which is another state.
+    func goHome() {
+        XCUIDevice.shared.press(.home)
+        let away = NSPredicate { [app] _, _ in
+            app.state == .runningBackground || app.state == .runningBackgroundSuspended
+        }
+        let waiting = XCTNSPredicateExpectation(predicate: away, object: nil)
+        // The first time on a new simulated iPhone, as with the keyboard, this takes a while.
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [waiting], timeout: 90), .completed,
+            "out of sight, and it is in state \(app.state.rawValue)")
+    }
+
     /// Ends the app, as iOS does to one it needs the memory of, and starts it again.
     func startAgain() {
         app.terminate()
@@ -40,6 +53,15 @@ class AppTests: XCTestCase {
     func tap(_ name: String) {
         XCTAssertTrue(named(name).waitForExistence(timeout: patience), name)
         named(name).tap()
+    }
+
+    /// The buttons are there a moment before the app is, and a tap in that moment does nothing.
+    func open(_ button: String, toShow choice: String) {
+        for _ in 1...3 where !named(choice).exists {
+            tap(button)
+            _ = named(choice).waitForExistence(timeout: 5)
+        }
+        XCTAssertTrue(named(choice).exists, "\(choice), after \(button)")
     }
 
     func write(_ text: String, in editor: XCUIElement) {
@@ -74,10 +96,15 @@ class AppTests: XCTestCase {
         tap("Send Email")
         let code = named("8-digit verification code")
         XCTAssertTrue(code.waitForExistence(timeout: patience))
-        code.tap()
-        // What is typed while the email's letters give way to the number keys goes nowhere.
-        XCTAssertTrue(app.keyboards.keys["1"].waitForExistence(timeout: patience), "number keys")
-        app.typeText("12345678")
+        // What is typed while the email's letters give way to the number keys goes nowhere, and that
+        // can go on a moment after they show.
+        for _ in 1...3 where code.exists {
+            code.tap()
+            XCTAssertTrue(app.keyboards.keys["1"].waitForExistence(timeout: patience), "number keys")
+            app.typeText("12345678")
+            _ = code.waitForNonExistence(timeout: patience)
+        }
+        XCTAssertFalse(code.exists, "the code is taken")
     }
 
     /// Signs in from the open Login dialog with a provider, which answers by itself.

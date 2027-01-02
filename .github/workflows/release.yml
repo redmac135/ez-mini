@@ -474,10 +474,10 @@ jobs:
   testflight:
     name: Send ${{ matrix.app }} to TestFlight
     strategy:
-      # One app Apple refuses does not hold up the other.
+      # One app Apple refuses does not hold up the others.
       fail-fast: false
       matrix:
-        app: [blank, journey]
+        app: [blank, journey, repeat]
     # After promote, because the apps need the Worker they were built with. Nothing waits for it: the
     # release is live whether or not Apple takes the apps, and this job can be run again alone.
     needs: [iphone, promote]

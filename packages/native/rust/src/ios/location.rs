@@ -28,8 +28,8 @@ type Answer = Result<Option<Position>, String>;
 /// How old a position the system still has may be, in seconds. The page asks the same of a browser.
 const FRESH: f64 = 600.0;
 
-/// Enough to name the city and what is close by, and there sooner than a street address. Apple's name
-/// for it, kCLLocationAccuracyHundredMeters, would make every app link its framework.
+/// Enough to name the city and what is close by, and there sooner than a street address. Apple calls
+/// it kCLLocationAccuracyHundredMeters.
 const METERS: f64 = 100.0;
 
 thread_local! {

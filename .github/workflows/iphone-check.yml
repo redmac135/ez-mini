@@ -6,6 +6,7 @@ on:
     paths:
       - 'apps/ez-blank/**'
       - 'apps/ez-journey/**'
+      - 'apps/ez-repeat/**'
       - 'packages/**'
       - 'pnpm-lock.yaml'
       - 'Cargo.*'

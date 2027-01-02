@@ -1,6 +1,7 @@
 //! The iPhone side. An app with nothing of its own to do in Rust is `run` and its settings.
 
 pub mod gesture;
+#[cfg(feature = "location")]
 pub mod location;
 pub mod sign_in;
 pub mod theme;
@@ -32,6 +33,7 @@ pub fn run(context: Context<Wry>) {
         .invoke_handler(tauri::generate_handler![
             api::api,
             gesture::as_gesture,
+            #[cfg(feature = "location")]
             location::locate,
             sign_in::sign_in_listen,
             sign_in::sign_in_open,
