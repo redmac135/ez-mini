@@ -55,15 +55,6 @@ jobs:
       - name: Test the app
         timeout-minutes: 45
         run: pnpm --filter @ez/apps-${{ matrix.app }} test:ios
-      # TEMP: small copies of the screens in the log, to look at while this is a draft.
-      - if: ${{ !cancelled() }}
-        run: |
-          cd apps/ez-${{ matrix.app }}/e2e-ios/pictures
-          find . -name '*.png' | sort | while read -r file; do
-            sips -Z 1100 -s format jpeg -s formatOptions 55 "$file" --out /tmp/small.jpg >/dev/null
-            echo "PICTURE $file"; base64 -b 4000 -i /tmp/small.jpg; echo END
-          done
-          find . -name '*.txt' | sort | while read -r file; do echo "TEXT $file"; head -c 60000 "$file"; echo; echo TEXTEND; done
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: ${{ !cancelled() }}
         with:
