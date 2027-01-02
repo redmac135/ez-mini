@@ -42,6 +42,15 @@ class AppTests: XCTestCase {
         named(name).tap()
     }
 
+    /// The buttons are there a moment before the app is, and a tap in that moment does nothing.
+    func open(_ button: String, toShow choice: String) {
+        for _ in 1...3 where !named(choice).exists {
+            tap(button)
+            _ = named(choice).waitForExistence(timeout: 5)
+        }
+        XCTAssertTrue(named(choice).exists, "\(choice), after \(button)")
+    }
+
     func write(_ text: String, in editor: XCUIElement) {
         // At the end of the last line, so the caret goes after what is there.
         if !app.keyboards.firstMatch.exists {
