@@ -11,8 +11,7 @@ final class RepeatTests: AppTests {
         expectHabit("read twice a day, 1 of 2")
         picture("habit")
 
-        XCUIDevice.shared.press(.home)
-        XCTAssertTrue(app.wait(for: .runningBackground, timeout: patience))
+        goHome()
         picture("home")
         startAgain()
         expectHabit("read twice a day, 1 of 2")

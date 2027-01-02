@@ -10,7 +10,13 @@
 		getSyncStatusLabel,
 		type AppSyncStatus
 	} from '@ez/sync';
-	import { createBrowserOAuth, keepPageSize, NATIVE, setWindowTheme } from '@ez/native';
+	import {
+		createBrowserOAuth,
+		keepClockClear,
+		keepPageSize,
+		NATIVE,
+		setWindowTheme
+	} from '@ez/native';
 	import { onMount } from 'svelte';
 	import {
 		AccountLoading,
@@ -128,7 +134,10 @@
 	});
 
 	onMount(() => {
-		if (NATIVE) keepPageSize();
+		if (NATIVE) {
+			keepPageSize();
+			keepClockClear();
+		}
 		const initialUser = readCachedAuthSession(window.localStorage, AUTH_SESSION_CACHE_KEY);
 		setTimeout(() => void account.initialize({ initialUser }), 0);
 		const unsubscribeStorage = repeat.subscribeToExternalChanges();
