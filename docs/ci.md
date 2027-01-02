@@ -32,7 +32,7 @@ Each suite runs exactly once. `pnpm test:account-flow` is a shortcut for running
 
 ## Migration rehearsal
 
-On a pull request that changes `supabase/migrations/`, the `migration-rehearsal` job plans the new migrations and applies, exports and restores them on a disposable Postgres with verified TLS. On any other pull request it ends in a few seconds.
+On a pull request that changes `supabase/migrations/`, or a script that applies or backs up a migration, the `migration-rehearsal` job plans the new migrations and applies, exports and restores them on a disposable Postgres with verified TLS. On any other pull request it ends in a few seconds.
 
 ## Release
 
