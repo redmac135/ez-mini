@@ -14,8 +14,7 @@ final class BlankTests: AppTests {
         picture("writing")
 
         // Straight to the Home Screen, and then ended, as iOS does to an app it needs the memory of.
-        XCUIDevice.shared.press(.home)
-        XCTAssertTrue(app.wait(for: .runningBackground, timeout: patience))
+        goHome()
         picture("home")
         startAgain()
         expectText("Written on a phone, with no connection.")

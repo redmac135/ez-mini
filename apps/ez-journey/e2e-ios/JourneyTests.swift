@@ -17,8 +17,7 @@ final class JourneyTests: AppTests {
         XCTAssertTrue(editor.waitForNonExistence(timeout: patience), "the entry closes")
         picture("timeline")
 
-        XCUIDevice.shared.press(.home)
-        XCTAssertTrue(app.wait(for: .runningBackground, timeout: patience))
+        goHome()
         picture("home")
         startAgain()
         openLatestEntry()

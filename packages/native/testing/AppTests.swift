@@ -24,6 +24,16 @@ class AppTests: XCTestCase {
         add(XCTAttachment(string: app.debugDescription))
     }
 
+    /// iOS may stop an app that is out of sight at once, which is another state.
+    func goHome() {
+        XCUIDevice.shared.press(.home)
+        let away = NSPredicate { [app] _, _ in
+            app.state == .runningBackground || app.state == .runningBackgroundSuspended
+        }
+        let waiting = XCTNSPredicateExpectation(predicate: away, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [waiting], timeout: patience), .completed, "the home screen")
+    }
+
     /// Ends the app, as iOS does to one it needs the memory of, and starts it again.
     func startAgain() {
         app.terminate()
