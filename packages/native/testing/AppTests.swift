@@ -93,10 +93,15 @@ class AppTests: XCTestCase {
         tap("Send Email")
         let code = named("8-digit verification code")
         XCTAssertTrue(code.waitForExistence(timeout: patience))
-        code.tap()
-        // What is typed while the email's letters give way to the number keys goes nowhere.
-        XCTAssertTrue(app.keyboards.keys["1"].waitForExistence(timeout: patience), "number keys")
-        app.typeText("12345678")
+        // What is typed while the email's letters give way to the number keys goes nowhere, and that
+        // can go on a moment after they show.
+        for _ in 1...3 where code.exists {
+            code.tap()
+            XCTAssertTrue(app.keyboards.keys["1"].waitForExistence(timeout: patience), "number keys")
+            app.typeText("12345678")
+            _ = code.waitForNonExistence(timeout: patience)
+        }
+        XCTAssertFalse(code.exists, "the code is taken")
     }
 
     /// Signs in from the open Login dialog with a provider, which answers by itself.

@@ -20,6 +20,7 @@
 	import { contactTags } from '../connect/tags.ts';
 	import { isTimeZone, localTimeIn } from '../connect/timezones.ts';
 	import type { Channel, StoredContact, StoredInteraction } from '../connect/types.ts';
+	import { openLink } from '../open-link.ts';
 	import ConnectIcon from './ConnectIcon.svelte';
 	import ContactTimeline from './ContactTimeline.svelte';
 	import ServiceIcon from './ServiceIcon.svelte';
@@ -94,8 +95,7 @@
 	function openChannel(channel: Channel) {
 		const href = channelHref(channel);
 		if (!href) onCopy(channel.value, channelLabel(channel));
-		else if (href.startsWith('http')) window.open(href, '_blank', 'noopener');
-		else window.location.href = href;
+		else openLink(href);
 	}
 </script>
 

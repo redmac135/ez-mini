@@ -15,6 +15,7 @@
 		type ContactStatus
 	} from '../connect/model.ts';
 	import type { Channel } from '../connect/types.ts';
+	import { openLink } from '../open-link.ts';
 	import ConnectIcon from './ConnectIcon.svelte';
 
 	let {
@@ -64,8 +65,7 @@
 	function reach(channel: Channel) {
 		const href = channelHref(channel);
 		if (!href) onCopy(channel.value, channelLabel(channel));
-		else if (href.startsWith('http')) window.open(href, '_blank', 'noopener');
-		else window.location.href = href;
+		else openLink(href);
 	}
 
 	const KIND_LABELS = { birthday: 'birthday', checkin: 'check in', meetup: 'meet up' } as const;

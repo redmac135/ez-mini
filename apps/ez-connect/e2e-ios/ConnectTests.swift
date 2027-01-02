@@ -43,6 +43,7 @@ final class ConnectTests: AppTests {
         XCTAssertTrue(map.waitForExistence(timeout: patience), "the map in the views")
         picture("views")
         map.tap()
+        XCTAssertTrue(named("Zoom in").waitForExistence(timeout: 60), "the map")
         picture("map")
     }
 
