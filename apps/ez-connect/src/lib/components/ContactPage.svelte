@@ -266,7 +266,7 @@
 
 <style>
 	.nav {
-		padding: var(--space-2);
+		padding-left: var(--space-2);
 	}
 
 	.hero {

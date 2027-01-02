@@ -5,6 +5,7 @@ on:
     branches: [dev]
     paths:
       - 'apps/ez-blank/**'
+      - 'apps/ez-connect/**'
       - 'apps/ez-journey/**'
       - 'packages/**'
       - 'pnpm-lock.yaml'

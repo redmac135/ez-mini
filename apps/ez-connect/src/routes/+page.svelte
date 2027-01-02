@@ -22,6 +22,13 @@
 		ToastStack,
 		createToastController
 	} from '@ez/ui';
+	import {
+		createBrowserOAuth,
+		keepPageSize,
+		NATIVE,
+		phoneLocation,
+		setWindowTheme
+	} from '@ez/native';
 	import { onMount } from 'svelte';
 	import { auth, connectApi } from '$lib/api';
 	import AddButton, { type AddChoice } from '$lib/components/AddButton.svelte';
@@ -101,6 +108,8 @@
 	const account = createAccountDataController<LoadedRecords>({
 		authClient: auth,
 		appName: 'connect',
+		webAppUrl: NATIVE ? 'https://connect.ethanzhao.ca' : undefined,
+		browserOAuth: NATIVE && auth ? createBrowserOAuth(auth) : undefined,
 		adapter: {
 			async loadAnonymous() {
 				return { records: await ConnectStorage.loadRecords(null) };
@@ -218,6 +227,7 @@
 	const locate = (contact: StoredContact) => locations.get(contact.id) ?? null;
 
 	onMount(() => {
+		if (NATIVE) keepPageSize();
 		const savedTheme = window.localStorage.getItem(THEME_KEY);
 		theme =
 			savedTheme === 'light' || savedTheme === 'dark'
@@ -225,7 +235,7 @@
 				: window.matchMedia('(prefers-color-scheme: dark)').matches
 					? 'dark'
 					: 'light';
-		document.body.dataset.theme = theme;
+		showTheme();
 		sort = parseContactSort(window.localStorage.getItem(SORT_KEY));
 		if (window.localStorage.getItem(VIEW_KEY) === 'map') view = 'map';
 		here = readHere();
@@ -307,15 +317,16 @@
 		return bestKm < 60 ? best.label : 'your location';
 	}
 
-	/** Asks the browser where you are; if that's refused or fails, you pick a city instead. */
+	/** Asks the browser or the phone where you are; if that's refused or fails, you pick a city. */
 	function findHere() {
 		hereError = '';
-		if (!('geolocation' in navigator)) {
+		const geolocation = NATIVE ? phoneLocation : navigator.geolocation;
+		if (!geolocation) {
 			herePickerOpen = true;
 			return;
 		}
 		locating = true;
-		navigator.geolocation.getCurrentPosition(
+		geolocation.getCurrentPosition(
 			async (position) => {
 				const location = { lat: position.coords.latitude, lon: position.coords.longitude };
 				try {
@@ -490,8 +501,13 @@
 
 	function toggleTheme() {
 		theme = theme === 'dark' ? 'light' : 'dark';
-		document.body.dataset.theme = theme;
+		showTheme();
 		window.localStorage.setItem(THEME_KEY, theme);
+	}
+
+	function showTheme() {
+		document.body.dataset.theme = theme;
+		if (NATIVE) setWindowTheme(theme);
 	}
 
 	// Screens. Each one is a history entry, so the phone's back gesture closes it.
@@ -946,11 +962,13 @@
 
 <AccountDialogs controller={account} {syncBusy} />
 <ToastStack notices={toastNotices} onDismiss={(id) => toastController.dismiss(id)}>
-	<AppUpdate
-		app="connect"
-		readyToReload={() => !['edit', 'meetup', 'checkin'].includes(screen?.name ?? '')}
-		required={syncStatus === 'update_required'}
-	/>
+	{#if !NATIVE}
+		<AppUpdate
+			app="connect"
+			readyToReload={() => !['edit', 'meetup', 'checkin'].includes(screen?.name ?? '')}
+			required={syncStatus === 'update_required'}
+		/>
+	{/if}
 </ToastStack>
 {#if accountState.contextTransition}
 	<AccountLoading
