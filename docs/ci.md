@@ -1,6 +1,6 @@
 # CI and checks
 
-Ten workflows live in `.github/workflows/`.
+Eleven workflows live in `.github/workflows/`.
 
 | Workflow             | Runs on                                                | What it does                                                       |
 | -------------------- | ------------------------------------------------------ | ------------------------------------------------------------------ |
@@ -14,6 +14,7 @@ Ten workflows live in `.github/workflows/`.
 | `rollback.yml`       | **Actions > Roll back > Run workflow** from `dev`      | Puts an older release back.                                        |
 | `check-live.yml`     | Twice an hour, and by hand                             | Checks from outside that every app and the API answer.             |
 | `report-failure.yml` | Called by workflows that nobody watches                | Opens an issue when they fail, and closes it when they work.       |
+| `backup.yml`         | Every night, and by hand                               | Backs up the database and photos ([backups.md](backups.md)).       |
 
 [blank-native.md](blank-native.md) and [iphone.md](iphone.md) say what the installed apps' tests cover.
 

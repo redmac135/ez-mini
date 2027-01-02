@@ -1,5 +1,5 @@
 // Intent: the captain asked that backups cannot grow the R2 bucket past the free 10 GB
-// (EZM-68): 5,000,000,000-byte pause budget, 90-day expiry rule scoped to migration-backups,
+// (EZM-68): 5,000,000,000-byte pause budget, 90-day limit on how long they stay,
 // and no migration without successful uploads.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -14,16 +14,18 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
-import { EXPORT_SCHEMA_VERSION, encryptCmsToFile } from './db-export.mjs';
-import { decryptCmsFile } from './db-restore.mjs';
+import { encryptFiles } from './db-export.mjs';
+import { ACCOUNTS_DUMP, APP_DUMP, decryptBackup } from './db-restore.mjs';
 import { join } from 'node:path';
 import {
 	BUDGET_BYTES,
 	BudgetError,
-	buildLifecycle,
+	PHOTOS_BUDGET_BYTES,
 	checkBudget,
-	inspect,
+	copyPhotos,
 	listObjects,
+	outdated,
+	prune,
 	store
 } from './r2-backup.mjs';
 
@@ -36,11 +38,14 @@ const dir = process.env.FAKE_DIR;
 const args = process.argv.slice(2);
 fs.appendFileSync(path.join(dir, 'calls.log'), args.slice(0, 2).join(' ') + '\\n');
 const flag = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
-const state = () => JSON.parse(fs.readFileSync(path.join(dir, 'seed.json'), 'utf8'));
+const read = (name) => JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+const state = () => read('seed.json');
+const save = (list) => fs.writeFileSync(path.join(dir, 'seed.json'), JSON.stringify(list));
 if (args[1] === 'list-objects-v2') {
 	if (process.env.FAKE_LIST_FAIL) { process.stderr.write('denied'); process.exit(255); }
 	const prefix = flag('--prefix') || '';
-	const all = state().filter((o) => o.Key.startsWith(prefix));
+	const all = (flag('--bucket') === 'ph' ? read('photos.json') : state())
+		.filter((o) => o.Key.startsWith(prefix));
 	const start = flag('--continuation-token') ? Number(flag('--continuation-token')) : 0;
 	const page = all.slice(start, start + 2);
 	const more = start + 2 < all.length;
@@ -56,6 +61,16 @@ if (args[1] === 'list-objects-v2') {
 	fs.writeFileSync(path.join(dir, 'seed.json'), JSON.stringify(seed));
 	fs.mkdirSync(path.join(dir, 'objects'), { recursive: true });
 	fs.writeFileSync(path.join(dir, 'objects', key.replace(/\\//g, '__')), data);
+} else if (args[1] === 'sync') {
+	if (process.env.FAKE_SYNC_NOTHING) process.exit(0);
+	const from = args[2].replace('s3://ph/', '');
+	const to = args[3].replace('s3://bk/', '');
+	const copies = read('photos.json')
+		.filter((o) => o.Key.startsWith(from))
+		.map((o) => ({ ...o, Key: to + o.Key.slice(from.length) }));
+	save([...state().filter((o) => !copies.some((c) => c.Key === o.Key)), ...copies]);
+} else if (args[1] === 'rm') {
+	save(state().filter((o) => 's3://bk/' + o.Key !== args[2]));
 } else if (args[1] === 'head-object') {
 	const found = state().find((o) => o.Key === flag('--key'));
 	if (!found) process.exit(254);
@@ -63,16 +78,17 @@ if (args[1] === 'list-objects-v2') {
 }
 `;
 
-function fixture(seed) {
+function fixture(seed, photos = []) {
 	const root = mkdtempSync(join(tmpdir(), 'r2-backup-'));
 	const bin = join(root, 'bin');
 	mkdirSync(bin);
 	writeFileSync(join(bin, 'aws'), FAKE_AWS);
 	chmodSync(join(bin, 'aws'), 0o755);
 	writeFileSync(join(root, 'seed.json'), JSON.stringify(seed));
+	writeFileSync(join(root, 'photos.json'), JSON.stringify(photos));
 	const backup = join(root, 'backup');
 	mkdirSync(backup);
-	for (const phase of ['expand', 'contract']) {
+	for (const phase of ['expand', 'contract', 'nightly']) {
 		writeFileSync(join(backup, `${phase}.cms`), 'x'.repeat(1000));
 		writeFileSync(join(backup, `${phase}.manifest.json`), '{"a":1}');
 	}
@@ -81,6 +97,7 @@ function fixture(seed) {
 		PATH: `${bin}:${process.env.PATH}`,
 		FAKE_DIR: root,
 		R2_BUCKET: 'bk',
+		PHOTOS_BUCKET: 'ph',
 		CLOUDFLARE_ACCOUNT_ID: 'acct'
 	};
 	const calls = () =>
@@ -242,58 +259,6 @@ test('store refuses a prefix outside migration-backups and a missing export', as
 	f.done();
 });
 
-test('the expiry rule is scoped to migration-backups and keeps the incomplete-upload and unrelated rules', () => {
-	const current = {
-		Rules: [
-			{
-				ID: 'abort-incomplete',
-				Status: 'Enabled',
-				Filter: { Prefix: '' },
-				AbortIncompleteMultipartUpload: { DaysAfterInitiation: 7 }
-			},
-			{
-				ID: 'other-prefix',
-				Status: 'Enabled',
-				Filter: { Prefix: 'logs/' },
-				Expiration: { Days: 3 }
-			},
-			{
-				ID: 'expire-migration-backups',
-				Status: 'Enabled',
-				Filter: { Prefix: 'migration-backups/' },
-				Expiration: { Days: 30 }
-			}
-		]
-	};
-	const next = buildLifecycle(current, 90);
-	assert.deepEqual(next.Rules.slice(0, 2), current.Rules.slice(0, 2));
-	assert.deepEqual(next.Rules.slice(2), [
-		{
-			ID: 'expire-migration-backups',
-			Status: 'Enabled',
-			Filter: { Prefix: 'migration-backups/' },
-			Expiration: { Days: 90 }
-		}
-	]);
-	assert.deepEqual(buildLifecycle({ Rules: [] }).Rules[0].Expiration, { Days: 90 });
-	assert.throws(() => buildLifecycle(current, 0), /positive whole number/);
-});
-
-test('inspect counts only backup objects at least 90 days old', async () => {
-	const f = fixture([
-		object('migration-backups/1-1/expand.cms', 100, '2026-08-01T00:00:00Z'),
-		object('migration-backups/1-1/expand.manifest.json', 5, '2026-08-01T00:00:00Z'),
-		object('migration-backups/2-1/expand.cms', 200, '2026-12-01T00:00:00Z'),
-		object('unrelated/old', 999, '2020-01-01T00:00:00Z')
-	]);
-	const result = await inspect({ days: 90, now: new Date('2026-12-19T00:00:00Z'), env: f.env });
-	assert.equal(result.objects, 3);
-	assert.equal(result.eligibleObjects, 2);
-	assert.equal(result.eligibleBytes, 105);
-	assert.ok(!result.eligibleKeys.includes('unrelated/old'));
-	f.done();
-});
-
 test('the contract phase stores, pauses on the budget and fails on upload like expand', async () => {
 	const ok = fixture([]);
 	await store({ dir: ok.backup, phase: 'contract', prefix: PREFIX, env: ok.env, log() {} });
@@ -323,28 +288,7 @@ test('the contract phase stores, pauses on the budget and fails on upload like e
 	broken.done();
 });
 
-test('an unrelated rule that reuses the expiry ID, or a missing Rules list, is refused rather than dropped', () => {
-	const unrelated = {
-		ID: 'expire-migration-backups',
-		Status: 'Enabled',
-		Filter: { Prefix: 'logs/' },
-		Expiration: { Days: 3 }
-	};
-	assert.throws(() => buildLifecycle({ Rules: [unrelated] }), /not the backup expiry/);
-	assert.throws(() => buildLifecycle({}), /must have a Rules list/);
-	assert.throws(() => buildLifecycle(null), /must have a Rules list/);
-});
-
-test('inspect rejects ages that are not positive whole numbers', async () => {
-	const f = fixture([]);
-	for (const days of [Number.NaN, 0, -5, 1.5]) {
-		await assert.rejects(inspect({ days, env: f.env }), /positive whole number/);
-	}
-	assert.deepEqual(f.calls(), []);
-	f.done();
-});
-
-test('a backup stored by the storage path decrypts to the rows that were exported', async () => {
+test('a backup stored by the storage path decrypts to the dumps that were exported', async () => {
 	const f = fixture([]);
 	const keyDir = mkdtempSync(join(tmpdir(), 'r2-key-'));
 	const key = join(keyDir, 'k.pem');
@@ -352,66 +296,107 @@ test('a backup stored by the storage path decrypts to the rows that were exporte
 	execFileSync(
 		'openssl',
 		[
-			'req',
-			'-x509',
-			'-newkey',
-			'rsa:2048',
-			'-nodes',
-			'-keyout',
-			key,
-			'-out',
-			cert,
-			'-days',
-			'1',
-			'-subj',
-			'/CN=disposable-backup-test'
+			...['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1'],
+			...['-keyout', key, '-out', cert, '-subj', '/CN=disposable-backup-test']
 		],
 		{ stdio: 'ignore' }
 	);
-	const snapshot = {
-		schemaVersion: EXPORT_SCHEMA_VERSION,
-		tables: [{ schema: 'blank', name: 'pages', rows: [{ id: 'p1', title: 'DISPOSABLE_ROW' }] }],
-		functions: [],
-		ledger: [{ version: '20261209000000' }]
-	};
-	await encryptCmsToFile(
-		Buffer.from(JSON.stringify(snapshot)),
-		readFileSync(cert, 'utf8'),
-		join(f.backup, 'expand.cms')
-	);
-	await store({ dir: f.backup, phase: 'expand', prefix: PREFIX, env: f.env, log() {} });
-	const downloaded = join(keyDir, 'expand.cms');
-	writeFileSync(downloaded, f.bytesOf(`${PREFIX}/expand.cms`));
-	assert.deepEqual(await decryptCmsFile(downloaded, { keyFile: key }), snapshot);
+	const dumps = { [APP_DUMP]: 'DISPOSABLE_ROW '.repeat(50_000), [ACCOUNTS_DUMP]: 'accounts' };
+	for (const [name, text] of Object.entries(dumps)) writeFileSync(join(keyDir, name), text);
+	const sealed = join(f.backup, 'nightly.cms');
+	await encryptFiles(keyDir, Object.keys(dumps), readFileSync(cert, 'utf8'), sealed);
+	assert.equal(readFileSync(sealed).includes('DISPOSABLE_ROW'), false);
+	assert.ok(readFileSync(sealed).length < 20_000, 'compressed before it is encrypted');
+
+	const prefix = 'nightly-backups/2027-01-02/7-1';
+	await store({ dir: f.backup, phase: 'nightly', prefix, env: f.env, log() {} });
+	const downloaded = join(keyDir, 'downloaded.cms');
+	writeFileSync(downloaded, f.bytesOf(`${prefix}/nightly.cms`));
+	const opened = join(keyDir, 'opened');
+	mkdirSync(opened);
+	await decryptBackup(downloaded, { keyFile: key, workDir: opened });
+	for (const [name, text] of Object.entries(dumps)) {
+		assert.equal(readFileSync(join(opened, name), 'utf8'), text);
+	}
 	rmSync(keyDir, { recursive: true, force: true });
 	f.done();
 });
 
-test('an existing backup expiry keeps its other actions and takes the new age', () => {
-	const existing = {
-		ID: 'expire-migration-backups',
-		Status: 'Enabled',
-		Filter: { Prefix: 'migration-backups/' },
-		Expiration: { Days: 30 },
-		AbortIncompleteMultipartUpload: { DaysAfterInitiation: 7 }
-	};
-	assert.deepEqual(buildLifecycle({ Rules: [existing] }, 90).Rules, [
-		{ ...existing, Expiration: { Days: 90 } }
-	]);
+test('photos are copied into the month, only the new ones, and never the bin', async () => {
+	const f = fixture([], [object('u/a/1', 10), object('u/a/2', 20), object('trash/u/a/3', 30)]);
+	const lines = [];
+	const options = { env: f.env, now: new Date('2027-01-15T08:00:00Z'), log: (x) => lines.push(x) };
+	await copyPhotos(options);
+	assert.deepEqual(
+		f.stored().map((item) => item.Key),
+		['photo-backups/2027-01/u/a/1', 'photo-backups/2027-01/u/a/2']
+	);
+	await copyPhotos(options);
+	assert.match(lines[0], /2 in use, 2 new/);
+	assert.match(lines[1], /2 in use, 0 new/);
+	assert.equal(f.calls().filter((call) => call === 's3 sync').length, 1);
+	f.done();
 });
 
-test('a disabled backup expiry holding other actions is refused, not switched on', () => {
-	const disabled = {
-		ID: 'expire-migration-backups',
-		Status: 'Disabled',
-		Filter: { Prefix: 'migration-backups/' },
-		Expiration: { Days: 30 },
-		AbortIncompleteMultipartUpload: { DaysAfterInitiation: 7 }
+test('photos that would fill the bucket, or do not arrive, fail the copy', async () => {
+	const full = fixture([object('x', PHOTOS_BUDGET_BYTES)], [object('u/a/1', 1)]);
+	await assert.rejects(() => copyPhotos({ env: full.env, log() {} }), BudgetError);
+	assert.ok(!full.calls().includes('s3 sync'));
+	full.done();
+	const lost = fixture([], [object('u/a/1', 1)]);
+	await assert.rejects(
+		() => copyPhotos({ env: { ...lost.env, FAKE_SYNC_NOTHING: '1' }, log() {} }),
+		/1 of 1 new photos were not copied/
+	);
+	lost.done();
+});
+
+test('only replaced backups are outdated: old nights past the newest 14, and old photo months', () => {
+	const now = new Date('2027-06-20T08:00:00Z');
+	const night = (day) => object(`nightly-backups/${day}/1-1/nightly.cms`, 1);
+	const keys = (objects) =>
+		outdated(
+			objects.map((item) => ({ key: item.Key, size: item.Size, lastModified: item.LastModified })),
+			{ now }
+		).map((item) => item.key);
+	const recent = Array.from({ length: 14 }, (_, i) =>
+		night(`2027-06-${String(i + 1).padStart(2, '0')}`)
+	);
+	const migration = {
+		...object('migration-backups/1-1/expand.cms', 1),
+		LastModified: '2027-01-01T20:00:00Z'
 	};
-	assert.throws(() => buildLifecycle({ Rules: [disabled] }), /would activate them/);
-	const plain = { ...disabled };
-	delete plain.AbortIncompleteMultipartUpload;
-	assert.equal(buildLifecycle({ Rules: [plain] }).Rules[0].Status, 'Enabled');
+	const newer = {
+		...object('migration-backups/2-1/expand.cms', 1),
+		LastModified: '2027-06-01T20:00:00Z'
+	};
+	const other = [migration, newer, object('unrelated', 1)];
+	assert.deepEqual(keys([night('2027-01-02'), ...recent, ...other]), [
+		'nightly-backups/2027-01-02/1-1/nightly.cms',
+		'migration-backups/1-1/expand.cms'
+	]);
+	// Until two weeks of nights are stored, the backups made before releases stay.
+	assert.deepEqual(keys([night('2027-06-19'), ...other]), []);
+	// If the nightly backup stops for months, the last ones it made stay.
+	assert.deepEqual(keys([night('2027-01-02'), night('2027-01-03')]), []);
+	const photo = (folder) => object(`photo-backups/${folder}/u/a/1`, 1);
+	assert.deepEqual(keys([photo('2027-04'), photo('2027-05'), photo('2027-06')]), [
+		'photo-backups/2027-04/u/a/1'
+	]);
+	assert.deepEqual(keys([photo('2027-03')]), []);
+});
+
+test('prune deletes exactly the outdated objects', async () => {
+	const f = fixture([
+		object('photo-backups/2026-01/u/a/1', 5),
+		object('photo-backups/2027-01/u/a/1', 5)
+	]);
+	await prune({ env: f.env, now: new Date('2027-01-15T08:00:00Z'), log() {} });
+	assert.deepEqual(
+		f.stored().map((item) => item.Key),
+		['photo-backups/2027-01/u/a/1']
+	);
+	f.done();
 });
 
 test('both phases count every page of a paginated bucket and pause when the listing fails', async () => {
