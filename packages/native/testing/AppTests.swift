@@ -75,6 +75,8 @@ class AppTests: XCTestCase {
         let code = named("8-digit verification code")
         XCTAssertTrue(code.waitForExistence(timeout: patience))
         code.tap()
+        // What is typed while the email's letters give way to the number keys goes nowhere.
+        XCTAssertTrue(app.keyboards.keys["1"].waitForExistence(timeout: patience), "number keys")
         app.typeText("12345678")
     }
 

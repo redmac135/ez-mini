@@ -174,6 +174,10 @@ final class JourneyTests: AppTests {
         field.tap()
         app.typeText(caption)
         picture("new-photo")
+        let preview = app.webViews.images["Preview of what you picked"]
+        // No iPhone with an island has its clock end lower.
+        XCTAssertGreaterThan(preview.frame.minY, 54, "the photo is below the clock")
+        XCTAssertLessThan(named("Save").frame.maxY, app.keyboards.firstMatch.frame.minY, "Save shows")
         tap("Save")
         XCTAssertTrue(field.waitForNonExistence(timeout: patience), "the photo is saved")
     }

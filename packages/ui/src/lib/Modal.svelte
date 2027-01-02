@@ -56,6 +56,8 @@
 {/if}
 
 <style>
+	/* What the dialog sits over can give it another middle and less room, as where a keyboard covers
+	   part of the page: --modal-middle and --modal-room. */
 	.modal-scrim {
 		position: fixed;
 		inset: 0;
@@ -67,11 +69,11 @@
 
 	.modal {
 		position: fixed;
-		top: 50%;
+		top: var(--modal-middle, 50%);
 		left: 50%;
 		z-index: 31;
 		width: min(24rem, calc(100vw - 2rem));
-		max-height: calc(100dvh - 2rem);
+		max-height: calc(var(--modal-room, 100dvh) - 2rem);
 		display: flex;
 		flex-direction: column;
 		padding: var(--space-4);
