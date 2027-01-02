@@ -1177,7 +1177,9 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 				 CREATE FUNCTION blank.name_new_user() RETURNS trigger LANGUAGE plpgsql AS
 				 $$ BEGIN RAISE EXCEPTION 'a restore is not a sign-up'; END $$;
 				 CREATE TRIGGER name_new_user AFTER INSERT ON auth.users
-				 FOR EACH ROW EXECUTE FUNCTION blank.name_new_user();`
+				 FOR EACH ROW EXECUTE FUNCTION blank.name_new_user();
+				 CREATE ROLE only_supabase NOLOGIN;
+				 GRANT ALL ON auth.users, auth.identities TO only_supabase;`
 			);
 			await source.query(
 				`INSERT INTO blank.pages (id, user_id, title, content, created_at, updated_at)

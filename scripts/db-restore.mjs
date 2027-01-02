@@ -65,13 +65,16 @@ export function parseCounts(text) {
 
 /**
  * The entries of a dump's table of contents to restore. Every database has its own public schema,
- * and a Supabase project may already have a function of ours there.
+ * and a Supabase project may already have a function of ours there. Who may use the account tables
+ * is Supabase's to say, and it names roles that only a Supabase project has.
  */
 export function restorable(contents, existingFunctions = []) {
 	return contents
 		.split('\n')
 		.filter((line) => line && !line.startsWith(';'))
-		.filter((line) => !/ (SCHEMA - public|(COMMENT|ACL) - SCHEMA public|DEFAULT ACL) /.test(line))
+		.filter(
+			(line) => !/ (SCHEMA - public|(COMMENT|ACL) - SCHEMA public|DEFAULT ACL|ACL auth) /.test(line)
+		)
 		.filter((line) => {
 			const name = / FUNCTION public (\w+)\(/.exec(line)?.[1];
 			return !name || !existingFunctions.includes(name);
