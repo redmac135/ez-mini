@@ -5,6 +5,11 @@ description = "What every installed ez mini app does outside its page"
 edition = "2021"
 publish = false
 
+[features]
+# Where the phone is. Apple wants the reason for it in the Info.plist of every app that can ask, so an
+# app without a use for it leaves it out.
+location = ["dep:objc2-core-location"]
+
 [dependencies]
 reqwest = { version = "0.13", default-features = false, features = ["gzip", "http2", "native-tls", "system-proxy"] }
 serde = { version = "1", features = ["derive"] }
@@ -22,7 +27,7 @@ block2 = "0.6"
 keyring = { version = "3", features = ["apple-native"] }
 objc2 = "0.6"
 objc2-authentication-services = { version = "0.3", default-features = false, features = ["ASWebAuthenticationSession", "ASWebAuthenticationSessionCallback", "block2", "std"] }
-objc2-core-location = { version = "0.3", default-features = false, features = ["CLLocation", "CLLocationManager", "CLLocationManagerDelegate", "std"] }
+objc2-core-location = { version = "0.3", optional = true, default-features = false, features = ["CLLocation", "CLLocationManager", "CLLocationManagerDelegate", "std"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSDate", "NSDictionary", "NSError", "NSString", "NSURL", "std"] }
 objc2-ui-kit = { version = "0.3", default-features = false, features = ["UIActivity", "UIActivityViewController", "UIApplication", "UIColor", "UIDevice", "UIInterface", "UIPopoverPresentationController", "UIPresentationController", "UIResponder", "UIScrollView", "UIView", "UIViewController", "UIWindow", "block2", "objc2-core-foundation", "std"] }
 
