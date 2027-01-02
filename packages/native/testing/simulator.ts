@@ -107,7 +107,8 @@ export function simulatedIphone({ name, id, tests, allowed = [] }: TestedApp) {
 			stream.on('data', (part) => (output += part));
 		}
 		const code = await new Promise((done) => xcode.once('close', done));
-		await savePictures(test, results);
+		// Kept beside those of the retry, which would take their place.
+		await savePictures(code === 0 ? test : `${test}-failed`, results);
 		if (code !== 0) {
 			const failures = output.split('\n').filter((line) => /error:|failed/i.test(line));
 			throw new Error(

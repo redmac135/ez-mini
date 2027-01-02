@@ -52,6 +52,25 @@ final class JourneyTests: AppTests {
         XCTAssertTrue(photoMenu.waitForExistence(timeout: patience), "the photo menu")
     }
 
+    // TEMP: how often the slide works.
+    func testSlidesAgainAndAgain() {
+        continueAfterFailure = true
+        tap("Add")
+        XCTAssertTrue(named("Photo").waitForExistence(timeout: patience))
+        let photo = center(of: named("Photo"))
+        let add = center(of: named("Close"))
+        tap("Close")
+        for round in 1...12 {
+            Thread.sleep(forTimeInterval: 2)
+            add.press(forDuration: round % 2 == 0 ? 1.2 : 0.6, thenDragTo: photo, withVelocity: round % 3 == 0 ? .fast : .slow, thenHoldForDuration: round % 4 == 0 ? 0 : 0.5)
+            let shown = photoMenu.waitForExistence(timeout: 8)
+            if !shown { picture("slide-\(round)") }
+            XCTAssertTrue(shown, "round \(round)")
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+            if named("Close").exists { tap("Close") }
+        }
+    }
+
     func testNotesTheCity() {
         openNewEntry()
         let allow = springboard.alerts.buttons["Allow While Using App"]
@@ -152,8 +171,15 @@ final class JourneyTests: AppTests {
     private func addAPhoto(_ caption: String) {
         let first = app.images.matching(NSPredicate(format: "label BEGINSWITH 'Photo'")).firstMatch
         XCTAssertTrue(first.waitForExistence(timeout: 60), "the photo library")
-        // By its place: the library is another process's, and its pictures can't be tapped by name.
-        center(of: first).tap()
+        // By its place, because the library is another process's. It slides in, so the first tap can
+        // miss, and it then shows the photo to confirm.
+        let confirm = app.buttons["Done"]
+        for _ in 1...3 where !confirm.exists {
+            center(of: first).tap()
+            _ = confirm.waitForExistence(timeout: 10)
+        }
+        XCTAssertTrue(confirm.exists, "the photo to confirm")
+        confirm.tap()
         let field = app.webViews.textFields["Caption"]
         XCTAssertTrue(field.waitForExistence(timeout: 60), "the new photo")
         field.tap()
