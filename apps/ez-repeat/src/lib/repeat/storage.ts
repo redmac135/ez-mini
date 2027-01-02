@@ -27,6 +27,8 @@ interface StorageBackend {
 	loadSnapshot(userId?: string | null): Promise<RepeatSnapshot>;
 	saveHabits(habits: Habit[]): Promise<void>;
 	saveCompletions(completions: Completion[]): Promise<void>;
+	saveSyncedHabits(before: Habit[], synced: Habit[]): Promise<void>;
+	saveSyncedCompletions(before: Completion[], synced: Completion[]): Promise<void>;
 	addHabit(habit: Habit): Promise<void>;
 	archiveHabit(habitId: string, archivedAt: string, updatedAt: string): Promise<void>;
 	deleteHabit(habitId: string, deletedAt: string): Promise<void>;
@@ -54,6 +56,20 @@ export class RepeatStorage {
 	static async saveCompletions(completions: Completion[]) {
 		const backend = await this.getBackend();
 		await backend.saveCompletions(completions);
+		notifyRepeatStorageChanged();
+	}
+
+	/** Stores what a sync brought, and leaves alone what was changed here while it ran. */
+	static async saveSyncedHabits(before: Habit[], synced: Habit[]) {
+		const backend = await this.getBackend();
+		await backend.saveSyncedHabits(before, synced);
+		notifyRepeatStorageChanged();
+	}
+
+	/** Stores what a sync brought, and leaves alone what was changed here while it ran. */
+	static async saveSyncedCompletions(before: Completion[], synced: Completion[]) {
+		const backend = await this.getBackend();
+		await backend.saveSyncedCompletions(before, synced);
 		notifyRepeatStorageChanged();
 	}
 
@@ -159,19 +175,34 @@ function createMemoryBackend(): StorageBackend {
 				completions.set(completionKey(completion.habitId, completion.completedOn), completion);
 			}
 		},
+		async saveSyncedHabits(before, synced) {
+			const original = new Map(before.map((habit) => [habit.id, habit]));
+			for (const habit of synced) {
+				if (sameRecord(habits.get(habit.id), original.get(habit.id))) habits.set(habit.id, habit);
+			}
+		},
+		async saveSyncedCompletions(before, synced) {
+			const key = (item: Completion) => completionKey(item.habitId, item.completedOn);
+			const original = new Map(before.map((completion) => [key(completion), completion]));
+			for (const completion of synced) {
+				if (sameRecord(completions.get(key(completion)), original.get(key(completion)))) {
+					completions.set(key(completion), completion);
+				}
+			}
+		},
 		async addHabit(habit) {
 			habits.set(habit.id, habit);
 		},
 		async archiveHabit(habitId, archivedAt, updatedAt) {
 			const habit = habits.get(habitId);
 			if (habit) {
-				habits.set(habitId, { ...habit, archivedAt, updatedAt });
+				habits.set(habitId, { ...habit, archivedAt, updatedAt: changedAt(habit, updatedAt) });
 			}
 		},
 		async deleteHabit(habitId, deletedAt) {
 			const habit = habits.get(habitId);
 			if (habit) {
-				habits.set(habitId, { ...habit, deletedAt, updatedAt: deletedAt });
+				habits.set(habitId, { ...habit, deletedAt, updatedAt: changedAt(habit, deletedAt) });
 			}
 		},
 		async incrementCompletion(completion) {
@@ -180,7 +211,7 @@ function createMemoryBackend(): StorageBackend {
 			completions.set(key, {
 				...(existing ?? completion),
 				count: (existing?.count ?? 0) + 1,
-				updatedAt: completion.updatedAt,
+				updatedAt: changedAt(existing, completion.updatedAt),
 				lastSyncedAt: existing?.lastSyncedAt ?? null
 			});
 		},
@@ -191,7 +222,7 @@ function createMemoryBackend(): StorageBackend {
 				completions.set(key, {
 					...existing,
 					count: Math.max(0, existing.count - 1),
-					updatedAt
+					updatedAt: changedAt(existing, updatedAt)
 				});
 			}
 		},
@@ -236,6 +267,33 @@ async function createIndexedDbBackend(): Promise<StorageBackend> {
 			}
 			await transactionToPromise(tx);
 		},
+		async saveSyncedHabits(before, synced) {
+			const tx = db.transaction(HABITS_STORE_NAME, 'readwrite');
+			const store = tx.objectStore(HABITS_STORE_NAME);
+			const original = new Map(before.map((habit) => [habit.id, habit]));
+			for (const habit of synced) {
+				const current = await requestToPromise<Habit | undefined>(store.get(habit.id));
+				if (sameRecord(current, original.get(habit.id))) store.put(habit);
+			}
+			await transactionToPromise(tx);
+		},
+		async saveSyncedCompletions(before, synced) {
+			const tx = db.transaction(COMPLETIONS_STORE_NAME, 'readwrite');
+			const store = tx.objectStore(COMPLETIONS_STORE_NAME);
+			const original = new Map(
+				before.map((item) => [completionKey(item.habitId, item.completedOn), item])
+			);
+			for (const completion of synced) {
+				const { habitId, completedOn } = completion;
+				const current = await requestToPromise<Completion | undefined>(
+					store.get([habitId, completedOn])
+				);
+				if (sameRecord(current, original.get(completionKey(habitId, completedOn)))) {
+					store.put(completion);
+				}
+			}
+			await transactionToPromise(tx);
+		},
 		async addHabit(habit) {
 			const tx = db.transaction(HABITS_STORE_NAME, 'readwrite');
 			tx.objectStore(HABITS_STORE_NAME).put(habit);
@@ -246,7 +304,7 @@ async function createIndexedDbBackend(): Promise<StorageBackend> {
 			const store = tx.objectStore(HABITS_STORE_NAME);
 			const habit = await requestToPromise<Habit | undefined>(store.get(habitId));
 			if (habit) {
-				store.put({ ...habit, archivedAt, updatedAt });
+				store.put({ ...habit, archivedAt, updatedAt: changedAt(habit, updatedAt) });
 			}
 			await transactionToPromise(tx);
 		},
@@ -255,7 +313,7 @@ async function createIndexedDbBackend(): Promise<StorageBackend> {
 			const store = tx.objectStore(HABITS_STORE_NAME);
 			const habit = await requestToPromise<Habit | undefined>(store.get(habitId));
 			if (habit) {
-				store.put({ ...habit, deletedAt, updatedAt: deletedAt });
+				store.put({ ...habit, deletedAt, updatedAt: changedAt(habit, deletedAt) });
 			}
 			await transactionToPromise(tx);
 		},
@@ -267,7 +325,7 @@ async function createIndexedDbBackend(): Promise<StorageBackend> {
 			store.put({
 				...(existing ?? completion),
 				count: (existing?.count ?? 0) + 1,
-				updatedAt: completion.updatedAt,
+				updatedAt: changedAt(existing, completion.updatedAt),
 				lastSyncedAt: existing?.lastSyncedAt ?? null
 			});
 			await transactionToPromise(tx);
@@ -281,7 +339,7 @@ async function createIndexedDbBackend(): Promise<StorageBackend> {
 				store.put({
 					...existing,
 					count: Math.max(0, existing.count - 1),
-					updatedAt
+					updatedAt: changedAt(existing, updatedAt)
 				});
 			}
 			await transactionToPromise(tx);
@@ -355,6 +413,19 @@ function openDatabase(): Promise<IDBDatabase> {
 		};
 		request.onerror = () => reject(request.error);
 	});
+}
+
+function sameRecord(left: object | undefined, right: object | undefined) {
+	return JSON.stringify(left) === JSON.stringify(right);
+}
+
+/**
+ * When a change to a record was made, always after the version it was made to. A device whose clock
+ * is behind would otherwise lose its own change to the version it just read.
+ */
+function changedAt(existing: { updatedAt: string } | undefined, now: string) {
+	const last = Date.parse(existing?.updatedAt ?? '');
+	return last >= Date.parse(now) ? new Date(last + 1).toISOString() : now;
 }
 
 function completionKey(habitId: string, completedOn: string) {

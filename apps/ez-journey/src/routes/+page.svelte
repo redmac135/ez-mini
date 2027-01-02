@@ -10,7 +10,8 @@
 		getSyncStatusLabel,
 		type AppSyncStatus
 	} from '@ez/sync';
-	import { onMount } from 'svelte';
+	import { asGesture, createBrowserOAuth, keepPageSize, NATIVE, setWindowTheme } from '@ez/native';
+	import { onMount, tick } from 'svelte';
 	import { innerHeight, scrollY } from 'svelte/reactivity/window';
 	import { fade } from 'svelte/transition';
 	import { SvelteMap } from 'svelte/reactivity';
@@ -103,6 +104,8 @@
 	const account = createAccountDataController<LoadedJourneyPage>({
 		authClient: auth,
 		appName: 'journey',
+		webAppUrl: NATIVE ? 'https://journey.ethanzhao.ca' : undefined,
+		browserOAuth: NATIVE && auth ? createBrowserOAuth(auth) : undefined,
 		adapter: {
 			loadAnonymous: () => JourneyStorage.loadPage(null, null),
 			async loadAccount(user, options = {}) {
@@ -293,6 +296,7 @@
 	});
 
 	onMount(() => {
+		if (NATIVE) keepPageSize();
 		const savedTheme = window.localStorage.getItem('ez-journey-theme');
 		theme =
 			savedTheme === 'light' || savedTheme === 'dark'
@@ -361,6 +365,7 @@
 	function applyTheme() {
 		document.body.dataset.theme = theme;
 		window.localStorage.setItem('ez-journey-theme', theme);
+		if (NATIVE) setWindowTheme(theme);
 	}
 
 	$effect.pre(() => {
@@ -486,7 +491,9 @@
 	}
 
 	function openPhotoPicker() {
-		photoPickInput?.click();
+		const open = () => photoPickInput?.click();
+		if (NATIVE) asGesture(open);
+		else open();
 	}
 
 	function startQuickPhoto(file: File) {
@@ -848,10 +855,18 @@
 				if ((accountState.user?.userId ?? null) !== userId || newerEntryCursor !== cursor) return;
 				const combined = new SvelteMap(submittedEntries.map((entry) => [entry.id, entry] as const));
 				for (const entry of page.entries) if (!entry.deletedAt) combined.set(entry.id, entry);
+				const height = document.documentElement.scrollHeight;
 				submittedEntries = [...combined.values()].sort(
 					(a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)
 				);
 				newerEntryCursor = page.nextCursor;
+				// Other browsers keep what is being read in place when days appear above it. In Safari
+				// the page would stay at its top, and never load the next ones.
+				if (!CSS.supports('overflow-anchor', 'auto')) {
+					await tick();
+					const added = document.documentElement.scrollHeight - height;
+					window.scrollBy({ top: added, behavior: 'instant' });
+				}
 			} finally {
 				loadingOlderEntries = false;
 				timelinePageLoad = null;
@@ -1026,6 +1041,8 @@
 			submittedEntries = page.entries.filter((entry) => !entry.deletedAt);
 			nextEntryCursor = page.nextCursor;
 			newerEntryCursor = null;
+			// Safari drops a smooth scroll when the page changes under it, so the change goes first.
+			await tick();
 		} finally {
 			window.scrollTo({ top: 0, behavior: 'smooth' });
 		}
@@ -1253,7 +1270,7 @@
 			<!-- The menu opens upwards, so the last choice is nearest the button. -->
 			<AddButton
 				options={[
-					{ id: 'photo', label: 'Photo', opensPicker: true },
+					{ id: 'photo', label: 'Photo', opensPicker: !NATIVE },
 					{ id: 'entry', label: 'Entry' }
 				]}
 				onPick={(choice) => (choice === 'entry' ? openNewEntry() : openPhotoPicker())}
@@ -1353,7 +1370,9 @@
 
 	<AccountDialogs controller={account} {syncBusy} />
 	<ToastStack notices={toastNotices} onDismiss={dismissToast}>
-		<AppUpdate app="journey" required={syncStatus === 'update_required'} />
+		{#if !NATIVE}
+			<AppUpdate app="journey" required={syncStatus === 'update_required'} />
+		{/if}
 	</ToastStack>
 	{#if discardEntryConfirmationOpen}
 		<ConfirmModal
@@ -1500,7 +1519,8 @@
 	}
 
 	.view {
-		padding-top: calc(var(--space-8) + env(safe-area-inset-top));
+		/* Workspace already keeps clear of the clock. */
+		padding-top: var(--space-8);
 		/* Room for the Add button at the bottom. */
 		padding-bottom: calc(5.5rem + env(safe-area-inset-bottom));
 	}
@@ -1508,7 +1528,7 @@
 	/* On a phone the page starts right under the top bar, where its dates stick. */
 	@media (max-width: 560px) {
 		.view {
-			padding-top: var(--bar-height);
+			padding-top: calc(var(--bar-height) - env(safe-area-inset-top));
 		}
 	}
 

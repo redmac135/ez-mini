@@ -1,6 +1,7 @@
 name: Blank app
 
-# Builds and tests Blank's Tauri app on every pull request that can change it.
+# Builds and tests Blank's app for computers and Android on every pull request that can change it.
+# iphone-check.yml does the same for the iPhone apps.
 on:
   pull_request:
     branches: [dev]
@@ -8,8 +9,8 @@ on:
       - 'apps/ez-blank/**'
       - 'packages/**'
       - 'pnpm-lock.yaml'
+      - 'Cargo.*'
       - '.github/workflows/blank-native.yml'
-      - '.github/workflows/blank-ios.yml'
       - '.github/workflows/blank-windows.yml'
   workflow_dispatch:
 
@@ -30,28 +31,25 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v5
-      - uses: pnpm/action-setup@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
         with:
           version: 10.33.2
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 22
           cache: pnpm
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev webkit2gtk-driver xvfb dbus-x11
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: apps/ez-blank/src-tauri
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @ez/apps-blank check
       - id: native-build
         run: pnpm --filter @ez/apps-blank tauri build --debug --no-bundle -- --locked
-      - run: cargo test --locked
-        working-directory: apps/ez-blank/src-tauri
+      - run: cargo test --locked -p ez-blank-native -p ez-native
       # As in blank-windows.yml: no test may count against the live API's daily limits.
       - if: runner.os == 'Linux'
         name: Block the live API
@@ -64,12 +62,12 @@ jobs:
         run: |
           cargo install tauri-driver --version 2.2.0 --locked
           WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 TAURI_WEBVIEW_AUTOMATION=true xvfb-run -a dbus-run-session -- pnpm --filter @ez/apps-blank test:native:linux
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !cancelled() && steps.native-build.outcome == 'success' }}
         with:
           name: blank-preview-${{ runner.os }}-${{ runner.arch }}
           path: |
-            apps/ez-blank/src-tauri/target/debug/ez-blank-native
+            target/debug/ez-blank-native
           if-no-files-found: error
           retention-days: 14
 
@@ -80,19 +78,19 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v5
-      - uses: pnpm/action-setup@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
         with:
           version: 10.33.2
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 22
           cache: pnpm
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: '17'
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: aarch64-linux-android
       - run: pnpm install --frozen-lockfile
@@ -104,12 +102,9 @@ jobs:
           echo "RANLIB_aarch64_linux_android=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ranlib" >> "$GITHUB_ENV"
       - run: pnpm --filter @ez/apps-blank tauri android init --ci --skip-targets-install
       - run: pnpm --filter @ez/apps-blank tauri android build --debug --apk --target aarch64 --ci
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: blank-preview-android-arm64
           path: apps/ez-blank/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
           if-no-files-found: error
           retention-days: 14
-
-  iphone:
-    uses: ./.github/workflows/blank-ios.yml

@@ -6,6 +6,29 @@ The deployed Worker reports its version at `GET https://mini.api.ethanzhao.ca/v1
 
 `pnpm release:check` fails when the newest section below does not match the code.
 
+## v0.2.29
+
+| Component          | Version                                                   |
+| ------------------ | --------------------------------------------------------- |
+| Apps               | 0.2.29                                                    |
+| API Worker         | 0.2.29                                                    |
+| Sync protocol      | 2 (oldest supported: 1)                                   |
+| Database migration | `20270101000000_repeat_sync`                              |
+| Local data         | Blank 1, Repeat 3, Journey 3, ez-connect 1, ez-distance 1 |
+
+- journey, connect and distance: when two devices change the same thing before they sync, both versions stay. The newer one keeps its place and the older one becomes a marked copy. Until now the older one was lost ([#226](https://github.com/redmac135/ez-mini/pull/226)).
+- repeat: a device asks only for what changed since it last synced, an older edit can no longer replace a newer one, and a tap made while a sync runs is kept ([#230](https://github.com/redmac135/ez-mini/pull/230)).
+- journey in Safari: **today** works after a jump to a day far back, and newer days load while you scroll up. Photos can be added in a private window in Safari, in blank too ([#231](https://github.com/redmac135/ez-mini/pull/231)).
+- journey: an iPhone app, for iOS 17.4 and later, built and tested in a simulated iPhone with every release, like blank's. Holding **Add**, sliding to Photo and letting go opens the photo menu there. It goes to TestFlight once Apple's key is set, so this release doesn't send it yet ([#232](https://github.com/redmac135/ez-mini/pull/232)).
+- journey: a new photo and its caption stay above a phone's keyboard, on the website too ([#232](https://github.com/redmac135/ez-mini/pull/232)).
+- Every night the database and the photos are backed up, for all five apps and the accounts. Each backup is restored once before it is kept, and deleted after 90 days. The privacy page says so ([#225](https://github.com/redmac135/ez-mini/pull/225), [#238](https://github.com/redmac135/ez-mini/pull/238)).
+- The API records why a request failed, without what the person sent, and GitHub checks every app and the API twice an hour and opens an issue when one stops answering ([#227](https://github.com/redmac135/ez-mini/pull/227)).
+- A release opens every live app in a browser before it merges, and **Actions > Roll back** puts an older release back ([#228](https://github.com/redmac135/ez-mini/pull/228)).
+- Only releases and roll backs from `dev` can use the deploy key's environment, every action is pinned to a commit, and package updates arrive once a month ([#229](https://github.com/redmac135/ez-mini/pull/229)).
+- The browser tests also run in WebKit, the engine behind Safari and every iPhone browser ([#231](https://github.com/redmac135/ez-mini/pull/231)).
+
+Deploy notes: `20270101000000_repeat_sync` is an `expand` migration. It adds a sync cursor to repeat's two tables and stops the database from putting its own time on each edit. The previous Worker works with it.
+
 ## v0.2.28
 
 | Component          | Version                                                   |

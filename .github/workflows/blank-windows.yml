@@ -25,27 +25,26 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-      - uses: pnpm/action-setup@v5
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
         with:
           version: 10.33.2
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 22
           cache: ${{ inputs.cache && 'pnpm' || '' }}
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: inputs.cache
         with:
-          workspaces: apps/ez-blank/src-tauri
           cache-on-failure: true
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @ez/apps-blank tauri build --bundles nsis -- --locked
       # One name for every version, so releases/latest/download/Blank-windows-setup.exe always works.
-      - run: mv apps/ez-blank/src-tauri/target/release/bundle/nsis/*-setup.exe Blank-windows-setup.exe
+      - run: mv target/release/bundle/nsis/*-setup.exe Blank-windows-setup.exe
         shell: bash
       # Every start of the app would count against the live API's daily limits. The tests bring their
       # own API; this also stops a start that forgets to.
@@ -67,7 +66,7 @@ jobs:
         run: |
           curl --fail --silent --show-error --location --retry 3 -o "$BLANK_FIRST_SETUP" "$FIRST_RELEASE"
           pnpm --filter @ez/apps-blank test:native:upgrade
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: blank-windows
           path: Blank-windows-setup.exe
@@ -91,6 +90,5 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 6
         run: pnpm --filter @ez/apps-blank bench:native
-      - run: cargo test --locked
+      - run: cargo test --locked -p ez-blank-native -p ez-native
         if: ${{ !cancelled() }}
-        working-directory: apps/ez-blank/src-tauri

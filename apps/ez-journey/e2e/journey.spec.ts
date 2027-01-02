@@ -792,9 +792,11 @@ for (const viewport of [
 test.describe('on a phone', () => {
 	test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
 
-	test('the top bar and Save stay above the keyboard while writing', async ({ page }) => {
-		// Chromium has no keyboard to open here, so the part of the page it leaves is made up: the
-		// browser slid the page up 180 px and shows 360 px of it.
+	/**
+	 * Chromium has no keyboard to open here, so the part of the page it leaves is made up: after a
+	 * reload, what this returns shows that many pixels of a page slid up by that many.
+	 */
+	async function pretendKeyboard(page: Page) {
 		await page.addInitScript(() => {
 			const viewport = Object.assign(new EventTarget(), {
 				scale: 1,
@@ -805,7 +807,7 @@ test.describe('on a phone', () => {
 			});
 			Object.defineProperty(window, 'visualViewport', { value: viewport });
 		});
-		const showPart = (height: number, offsetTop: number) =>
+		return (height: number, offsetTop: number) =>
 			page.evaluate(
 				(part) => {
 					Object.assign(window.visualViewport!, part);
@@ -813,6 +815,10 @@ test.describe('on a phone', () => {
 				},
 				{ height, offsetTop }
 			);
+	}
+
+	test('the top bar and Save stay above the keyboard while writing', async ({ page }) => {
+		const showPart = await pretendKeyboard(page);
 		await page.reload();
 		await waitForJourney(page);
 		const editor = await openNewEntry(page);
@@ -846,6 +852,32 @@ test.describe('on a phone', () => {
 		await showPart(844, 180);
 		expect(await screen.boundingBox()).toEqual({ x: 0, y: 0, width: 390, height: 844 });
 		await expect(page.getByRole('toolbar', { name: 'Writing tools' })).toHaveCount(0);
+	});
+
+	test('a new photo stays whole above the keyboard while its caption is written', async ({
+		page
+	}) => {
+		const showPart = await pretendKeyboard(page);
+		await page.reload();
+		await waitForJourney(page);
+		const chooserPromise = page.waitForEvent('filechooser');
+		await page.getByRole('button', { name: 'Add', exact: true }).click();
+		await page.getByRole('menuitem', { name: 'Photo' }).click();
+		await (await chooserPromise).setFiles({ name: 'dot.png', mimeType: 'image/png', buffer: PNG });
+		const dialog = page.getByRole('dialog', { name: 'New photo' });
+		await expect(dialog.getByRole('img')).toBeVisible();
+		const before = await dialog.boundingBox();
+
+		await showPart(500, 180);
+		const box = (await dialog.boundingBox())!;
+		expect(box.y).toBeGreaterThanOrEqual(180);
+		expect(box.y + box.height).toBeLessThanOrEqual(180 + 500);
+		await expect(dialog.getByRole('img')).toBeInViewport({ ratio: 1 });
+		await expect(dialog.getByRole('button', { name: 'Save' })).toBeInViewport({ ratio: 1 });
+
+		// The keyboard goes, and the dialog is back in the middle.
+		await showPart(844, 0);
+		expect(await dialog.boundingBox()).toEqual(before);
 	});
 });
 
@@ -2439,7 +2471,8 @@ test.describe('Escape and Ctrl+Enter in an entry', () => {
 		await expect(screen(page)).toHaveCount(0);
 	});
 
-	test('keys pressed while composing belong to the input method', async ({ page }) => {
+	test('keys pressed while composing belong to the input method', async ({ page, browserName }) => {
+		test.skip(browserName !== 'chromium', 'Only Chromium lets a test type as a device does');
 		const editor = await openNewEntry(page);
 		await editor.click();
 		const device = await page.context().newCDPSession(page);
@@ -2816,7 +2849,8 @@ test.describe('the fade behind the Add menu', () => {
 		expect(after).toEqual([...after].sort((a, b) => b - a));
 	});
 
-	test('closing halfway turns it round from where it is', async ({ page }) => {
+	test('closing halfway turns it round from where it is', async ({ page, browserName }) => {
+		test.skip(browserName !== 'chromium', 'WebKit in tests draws too few frames to time this');
 		const { turnedAt, after } = await openAndClose(page, [0.1, 0.8]);
 		expect(turnedAt).not.toBeNull();
 		expect(Math.max(...after)).toBeLessThan(turnedAt! + 0.15);

@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 
 /**
  * How the page and the app's Rust side pass bytes to each other: a little JSON, then the bytes
- * as they are. The other half is src-tauri/src/wire.rs.
+ * as they are. The other half is packages/native/rust/src/wire.rs.
  */
 export interface Message<T> {
 	head: T;
@@ -43,7 +43,7 @@ export function decodeMessage<T>(buffer: ArrayBuffer): Message<T> {
 
 /** Calls one of the app's commands with a message, and reads the message it answers with. */
 export async function call<T>(
-	command: 'store' | 'api',
+	command: string,
 	head: unknown,
 	blobs?: readonly Uint8Array[]
 ): Promise<Message<T>> {

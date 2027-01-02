@@ -112,10 +112,10 @@
 	import { connectSupabaseRealtime, createDoorbell } from '$lib/blank/doorbell';
 	import { createLiveRoom, type LiveJoin, type LivePeer } from '$lib/blank/live-room';
 	import { deferredStore, openLocalStore } from '$lib/blank/local-store';
-	import { NATIVE, WEB_ORIGIN } from '$lib/native';
-	import { createBrowserOAuth } from '$lib/native/oauth';
+	import { createBrowserOAuth, keepPageSize, NATIVE, setWindowTheme } from '@ez/native';
+	import { WEB_ORIGIN } from '$lib/native';
 	import { createNativeStore } from '$lib/native/store';
-	import { keepPageSize, onWindowClose, setWindowTheme } from '$lib/native/window';
+	import { onWindowClose } from '$lib/native/window';
 	import { importLegacyOnce } from '$lib/blank/legacy-import';
 	import { browserLocks } from '$lib/blank/locks';
 	import {

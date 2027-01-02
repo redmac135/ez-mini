@@ -121,6 +121,9 @@ test('a habit done in repeat shows when you come back to journey', async ({ cont
 	// Sent at once: the debounced sync would only start after three seconds.
 	await expect.poll(() => api.received.length, { timeout: 2000 }).toBe(1);
 	await expect(row(journey, 1)).toHaveCount(0);
+	// Journey skips a reason to read within a second of its last read (SAME_MOMENT_MS). On a fast
+	// machine all of the above fits in that second.
+	await journey.waitForTimeout(1000);
 	await comeBackTo(journey);
 	await expect(row(journey, 1)).toBeVisible();
 });

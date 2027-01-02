@@ -1,24 +1,25 @@
 //! Blank as an installed app. The page is the same one the website serves (`src/`); this side
 //! does what a page cannot: keep the pages in a file, talk to the API, and own the window.
 
-mod api;
 #[cfg(desktop)]
 mod sign_in;
-#[cfg(target_os = "ios")]
-#[path = "sign_in_ios.rs"]
-mod sign_in;
 mod store;
-mod vault;
 mod window;
-mod wire;
 
-use std::{borrow::Cow, path::PathBuf, sync::Mutex};
+#[cfg(target_os = "ios")]
+use ez_native::ios::sign_in;
+use ez_native::{
+    api::{self, Api},
+    bytes,
+    vault::Vault,
+    wire,
+};
+use std::{path::PathBuf, sync::Mutex};
 use store::Store;
 use tauri::{
-    ipc::{InvokeBody, Request, Response},
+    ipc::{Request, Response},
     Manager, State,
 };
-use vault::Vault;
 
 /// The store, opened when it is first needed. An open that failed is tried again by the next call.
 pub struct Pages {
@@ -66,16 +67,6 @@ impl DataDirectory {
     }
 }
 
-/// The bytes of a call. Android can only hand them over as a list of numbers.
-fn bytes<'a>(request: &'a Request<'_>) -> Result<Cow<'a, [u8]>, String> {
-    match request.body() {
-        InvokeBody::Raw(bytes) => Ok(Cow::Borrowed(bytes)),
-        InvokeBody::Json(list) => serde_json::from_value(list.clone())
-            .map(Cow::Owned)
-            .map_err(|error| error.to_string()),
-    }
-}
-
 /// One operation of the page store (src/lib/native/store.ts).
 #[tauri::command(async)]
 fn store(request: Request<'_>, pages: State<'_, Pages>) -> Result<Response, String> {
@@ -83,16 +74,6 @@ fn store(request: Request<'_>, pages: State<'_, Pages>) -> Result<Response, Stri
     let (operation, blobs) = wire::decode(&message)?;
     let (answer, blobs) = pages.with(|store| store.run(operation, &blobs))?;
     Ok(Response::new(wire::encode(&answer, &blobs)?))
-}
-
-/// One request to the API (src/lib/native/fetch.ts).
-#[tauri::command]
-async fn api(request: Request<'_>, api: State<'_, api::Api>) -> Result<Response, String> {
-    let message = bytes(&request)?;
-    let (call, blobs) = wire::decode(&message)?;
-    let body = blobs.first().map(|body| body.to_vec());
-    let (head, body) = api.send(call, body).await?;
-    Ok(Response::new(wire::encode(&head, &[body])?))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -112,15 +93,19 @@ pub fn run() {
                 path: directory.path.join("blank.db"),
                 store: Mutex::new(None),
             });
-            let version = app.package_info().version.to_string();
-            // Tests bring their own folder and API, and never touch the real sign-in. On iOS only a
-            // test can start the app with an environment, and it installs the app anew instead.
-            let test_api = std::env::var("BLANK_API_URL").ok();
+            let agent = format!("Blank/{}", app.package_info().version);
+            // Tests bring their own folder and API, and never touch the real sign-in. On iOS they
+            // install the app anew instead.
             app.manage(if directory.custom {
-                api::Api::new(Vault::in_directory(&directory.path), test_api, &version)
+                let test_api = std::env::var("BLANK_API_URL").ok();
+                Api::new(Vault::in_directory(&directory.path), test_api, &agent)
             } else {
-                let base = test_api.filter(|_| cfg!(target_os = "ios"));
-                api::Api::new(Vault::of_system(&directory.path), base, &version)
+                #[cfg(target_os = "ios")]
+                let base = ez_native::ios::test_api();
+                #[cfg(not(target_os = "ios"))]
+                let base = None;
+                let vault = Vault::of_system(&app.config().identifier, &directory.path);
+                Api::new(vault, base, &agent)
             });
             app.manage(directory);
             app.manage(window::Closing::default());
@@ -131,7 +116,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             store,
-            api,
+            api::api,
             #[cfg(any(desktop, target_os = "ios"))]
             sign_in::sign_in_listen,
             #[cfg(any(desktop, target_os = "ios"))]

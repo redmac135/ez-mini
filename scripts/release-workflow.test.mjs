@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { load } from 'js-yaml';
@@ -13,8 +13,12 @@ async function readWorkflow(name) {
 const ci = await readWorkflow('ci.yml');
 const checksWorkflow = await readWorkflow('checks.yml');
 const release = await readWorkflow('release.yml');
+const rollBack = await readWorkflow('rollback.yml');
 const windows = await readWorkflow('blank-windows.yml');
-const ios = await readWorkflow('blank-ios.yml');
+const backup = await readWorkflow('backup.yml');
+const reportFailure = await readWorkflow('report-failure.yml');
+const ios = await readWorkflow('iphone.yml');
+const checkLive = await readWorkflow('check-live.yml');
 const HEAD_SHA = '${{ needs.cut.outputs.sha }}';
 
 function job(workflow, name) {
@@ -125,7 +129,10 @@ test('the shared checks run the release check and the whole suite, each suite on
 		'pnpm build-storybook'
 	);
 	const e2e = job(checksWorkflow, 'e2e');
-	assert.deepEqual(e2e.strategy.matrix.shard, [1, 2]);
+	// Every browser on an iPhone is Safari's engine underneath.
+	const browser = ['chromium', 'webkit'];
+	assert.deepEqual(e2e.strategy.matrix, { browser, shard: [1, 2] });
+	assert.deepEqual(job(checksWorkflow, 'offline').strategy.matrix, { browser });
 	assertCommandOrder(e2e, 'pnpm install --frozen-lockfile', 'pnpm test:e2e');
 	assertCommandOrder(
 		job(checksWorkflow, 'offline'),
@@ -202,7 +209,7 @@ test('every release job builds the cut commit; cut reads dev and rollback reads 
 	assert.deepEqual(needs(checks), ['cut']);
 	for (const [name, file] of [
 		['windows', 'blank-windows.yml'],
-		['iphone', 'blank-ios.yml']
+		['iphone', 'iphone.yml']
 	]) {
 		const app = releaseJob(name);
 		assert.equal(app.uses, `./.github/workflows/${file}`);
@@ -215,11 +222,18 @@ test('the release jobs run in order, each waiting for what it depends on', () =>
 	assert.deepEqual(needs(releaseJob('plan')), ['cut']);
 	assert.deepEqual(needs(releaseJob('approve')), ['cut', 'checks', 'plan', 'windows', 'iphone']);
 	assert.deepEqual(needs(releaseJob('deploy')), ['cut', 'approve']);
-	assert.deepEqual(needs(releaseJob('promote')), ['cut', 'deploy']);
+	assert.deepEqual(needs(releaseJob('verify')), ['cut', 'deploy']);
+	assert.deepEqual(needs(releaseJob('promote')), ['cut', 'deploy', 'verify']);
 	assert.deepEqual(needs(releaseJob('tag')), ['cut', 'promote']);
 	assert.deepEqual(needs(releaseJob('testflight')), ['iphone', 'promote']);
 	assert.deepEqual(needs(releaseJob('migrate-contract')), ['cut', 'plan', 'tag']);
-	assert.deepEqual(needs(releaseJob('rollback')), ['cut', 'approve', 'deploy', 'promote']);
+	assert.deepEqual(needs(releaseJob('rollback')), [
+		'cut',
+		'approve',
+		'deploy',
+		'verify',
+		'promote'
+	]);
 });
 
 /**
@@ -253,7 +267,7 @@ function playRelease(results = {}, { contract = '0' } = {}) {
 const BEFORE_APPROVAL = ['cut', 'checks', 'windows', 'iphone', 'plan'];
 
 test('nothing reaches production or GitHub releases before every check, both apps and approval', () => {
-	const live = [...BEFORE_APPROVAL, 'approve', 'deploy', 'promote', 'tag', 'testflight'];
+	const live = [...BEFORE_APPROVAL, 'approve', 'deploy', 'verify', 'promote', 'tag', 'testflight'];
 	assert.deepEqual(playRelease(), live);
 	assert.deepEqual(playRelease({}, { contract: '1' }), [...live, 'migrate-contract']);
 	for (const name of ['checks', 'windows', 'iphone', 'plan']) {
@@ -268,13 +282,19 @@ test('a release that fails after approval is restored, and never published or co
 	const contract = { contract: '1' };
 	const approved = [...BEFORE_APPROVAL, 'approve', 'deploy'];
 	assert.deepEqual(playRelease({ deploy: 'failure' }, contract), [...approved, 'rollback']);
+	assert.deepEqual(playRelease({ verify: 'failure' }, contract), [
+		...approved,
+		'verify',
+		'rollback'
+	]);
 	assert.deepEqual(playRelease({ promote: 'failure' }, contract), [
 		...approved,
+		'verify',
 		'promote',
 		'rollback'
 	]);
 	// Already live and merged: nothing to restore, and the contract migrations wait for a re-run.
-	const live = [...approved, 'promote', 'tag', 'testflight'];
+	const live = [...approved, 'verify', 'promote', 'tag', 'testflight'];
 	assert.deepEqual(playRelease({ tag: 'failure' }, contract), live);
 	// Apple refusing the app changes nothing for the websites.
 	assert.deepEqual(playRelease({ testflight: 'failure' }, contract), [...live, 'migrate-contract']);
@@ -312,6 +332,30 @@ test('the deploy sends the Worker before the apps and holds no database secret',
 	);
 	assert.deepEqual(deploy.permissions, { contents: 'read' });
 	assert.equal(deploy.if, undefined);
+});
+
+test('only jobs in the production environment, which accepts dev alone, hold the deploy key', async () => {
+	const files = await readdir(new URL('../.github/workflows/', import.meta.url));
+	let holders = 0;
+	for (const file of files) {
+		for (const [name, value] of Object.entries((await readWorkflow(file)).jobs)) {
+			if (!JSON.stringify(value).includes('CLOUDFLARE_API_TOKEN')) continue;
+			assert.equal(value.environment, 'production', `${file}: ${name}`);
+			holders += 1;
+		}
+	}
+	assert.ok(holders >= 2);
+});
+
+test('every action is pinned to a commit, because its owner can move a tag', async () => {
+	const files = await readdir(new URL('../.github/workflows/', import.meta.url));
+	for (const file of files) {
+		const text = await readFile(new URL(`../.github/workflows/${file}`, import.meta.url), 'utf8');
+		for (const [, action] of text.matchAll(/^\s*(?:- )?uses: (\S.*)$/gm)) {
+			if (action.startsWith('./')) continue;
+			assert.match(action, /^[\w./-]+@[0-9a-f]{40} # \S+$/, file);
+		}
+	}
 });
 
 test('promote polls /v1/version for up to ten minutes before it merges', () => {
@@ -394,12 +438,15 @@ test('the Windows installer that was tested is published with the release', () =
 	assert.ok(create.line.includes(`"$RUNNER_TEMP/installers/${artifact.with.path}"`));
 });
 
-test('the iPhone app is tested and built without a secret, and signed with nothing else beside the key', () => {
+test('the iPhone apps are tested and built without a secret, and signed with nothing else beside the key', () => {
 	assert.deepEqual(Object.keys(ios.on), ['workflow_call']);
 	assert.doesNotMatch(JSON.stringify(ios), /secrets\./);
+	// Each app on its own, so one that fails does not hold up the other.
+	const iphones = { 'fail-fast': false, matrix: { app: ['blank', 'journey'] } };
 	for (const name of ['simulator', 'build']) {
 		const value = job(ios, name);
 		assert.deepEqual(value.permissions, { contents: 'read' }, name);
+		assert.deepEqual(value.strategy, iphones, name);
 		const [checkout] = checkouts(value);
 		assert.equal(checkout.with.ref, '${{ inputs.ref }}', name);
 		assert.equal(checkout.with['persist-credentials'], false, name);
@@ -407,8 +454,8 @@ test('the iPhone app is tested and built without a secret, and signed with nothi
 	assertCommandOrder(
 		job(ios, 'simulator'),
 		'pnpm install --frozen-lockfile',
-		'pnpm --filter @ez/apps-blank tauri ios build --debug --target aarch64-sim',
-		'pnpm --filter @ez/apps-blank test:ios'
+		'pnpm --filter @ez/apps-${{ matrix.app }} tauri ios build --debug --target aarch64-sim',
+		'pnpm --filter @ez/apps-${{ matrix.app }} test:ios'
 	);
 	const artifact = job(ios, 'build').steps.find((step) =>
 		step.uses?.startsWith('actions/upload-artifact@')
@@ -418,11 +465,12 @@ test('the iPhone app is tested and built without a secret, and signed with nothi
 
 	const send = releaseJob('testflight');
 	assert.equal(send.environment, 'testflight');
+	assert.deepEqual(send.strategy, iphones);
 	assert.deepEqual(send.permissions, {});
 	// The app that was built, and no code from the repository or a registry.
 	assert.deepEqual(
-		send.steps.flatMap((step) => step.uses ?? []),
-		['actions/download-artifact@v6']
+		send.steps.flatMap((step) => step.uses?.split('@')[0] ?? []),
+		['actions/download-artifact']
 	);
 	assert.equal(send.steps[1].with.name, artifact.with.name);
 	assert.doesNotMatch(JSON.stringify(send), /pnpm|npm|node |brew|curl/);
@@ -454,9 +502,9 @@ test('contract migrations wait for the published release and a second approval, 
 test('a failed or cancelled deploy or merge restores prod, but never before approval', () => {
 	const { if: condition } = releaseJob('rollback');
 	const run = (results) => evaluateIf(condition, { results });
-	const live = { approve: 'success', deploy: 'success', promote: 'success' };
+	const live = { approve: 'success', deploy: 'success', verify: 'success', promote: 'success' };
 	assert.equal(run(live), false);
-	for (const name of ['deploy', 'promote']) {
+	for (const name of ['deploy', 'verify', 'promote']) {
 		for (const result of ['failure', 'cancelled']) {
 			assert.equal(run({ ...live, [name]: result }), true, `${name} ${result}`);
 		}
@@ -483,9 +531,43 @@ test('rollback skips a merged pull request and redeploys prod apps before its Wo
 	assert.match(JSON.stringify(rollback), /\/v1\/version/);
 });
 
+test('the live apps are opened in a browser, without a secret, before anything is merged', () => {
+	const verify = releaseJob('verify');
+	assertCommandOrder(verify, 'pnpm exec playwright install', 'pnpm test:live');
+	assert.deepEqual(verify.permissions, { contents: 'read' });
+	assert.doesNotMatch(JSON.stringify(verify), /secrets\./);
+	for (const step of verify.steps.filter((entry) => entry.run)) {
+		assert.ok(!step.if && !step['continue-on-error']);
+	}
+});
+
+test('Roll back is a manual run from dev that checks the older release before it deploys it', () => {
+	assert.deepEqual(Object.keys(rollBack.on), ['workflow_dispatch']);
+	assert.deepEqual(rollBack.permissions, { contents: 'read' });
+	assert.deepEqual(writers(rollBack), []);
+	const pick = job(rollBack, 'pick');
+	assert.match(pick.steps[0].run, /refs\/heads\/dev/);
+	assert.doesNotMatch(JSON.stringify(pick), /secrets\./);
+	// `tee` would hide a refusal without pipefail, which only an explicit bash sets.
+	assert.equal(pick.steps.find((step) => step.id === 'pick').shell, 'bash');
+	const redeploy = job(rollBack, 'redeploy');
+	assert.deepEqual(needs(redeploy), ['pick']);
+	assert.equal(redeploy.if, undefined);
+	assert.equal(checkouts(redeploy)[0].with.ref, '${{ needs.pick.outputs.sha }}');
+	assert.deepEqual(redeploy.concurrency, {
+		group: 'production-release',
+		'cancel-in-progress': false
+	});
+	assertCommandOrder(
+		redeploy,
+		"pnpm exec turbo run deploy --filter='./apps/*' --filter='!@ez/apps-api'",
+		'pnpm --filter @ez/apps-api exec wrangler deploy --tag "v$VERSION"'
+	);
+});
+
 test('one release at a time: every production job shares a non-cancelling group', () => {
 	const group = { group: 'production-release', 'cancel-in-progress': false };
-	for (const name of ['approve', 'deploy', 'promote', 'migrate-contract', 'rollback']) {
+	for (const name of ['approve', 'deploy', 'verify', 'promote', 'migrate-contract', 'rollback']) {
 		assert.deepEqual(releaseJob(name).concurrency, group, name);
 	}
 });
@@ -514,6 +596,62 @@ test('a pull request touching migrations rehearses them on a disposable database
 	assert.ok(rehearsal.steps.every((step) => !JSON.stringify(step).includes('secrets.')));
 	find(commands(rehearsal), 'node scripts/migrate.mjs plan');
 	find(commands(rehearsal), 'node --test scripts/migrate-runner.test.mjs');
+});
+
+test('every backup is tried with a restore before it is stored, the nightly one included', () => {
+	const exports = [releaseJob('approve'), releaseJob('migrate-contract'), job(backup, 'backup')];
+	for (const value of exports) {
+		const [dump, store] = assertCommandOrder(
+			value,
+			'node scripts/db-export.mjs',
+			'node scripts/r2-backup.mjs store'
+		);
+		assert.match(dump.line, / --verify /);
+		assert.ok(dump.step < store.step);
+	}
+});
+
+test('the nightly backup runs unattended, with its own secrets, and deletes only after storing', () => {
+	assert.deepEqual(Object.keys(backup.on).sort(), ['schedule', 'workflow_dispatch']);
+	assert.equal(backup.on.schedule.length, 1);
+	assert.deepEqual(backup.permissions, { contents: 'read' });
+	const nightly = job(backup, 'backup');
+	assert.equal(nightly.environment, 'nightly-backup');
+	assertCommandOrder(
+		nightly,
+		'node scripts/db-export.mjs',
+		'node scripts/r2-backup.mjs store --dir "$RUNNER_TEMP/backup" --phase nightly',
+		'node scripts/r2-backup.mjs photos',
+		'node scripts/r2-backup.mjs prune'
+	);
+	assert.ok(nightly.steps.every((step) => !step.if && !step['continue-on-error']));
+	// Production's own database secret can write; this job must not hold it.
+	assert.doesNotMatch(JSON.stringify(backup), /SUPABASE_DB_URL|CLOUDFLARE_API_TOKEN/);
+	for (const checkout of checkouts(nightly)) {
+		assert.equal(checkout.with['persist-credentials'], false);
+	}
+});
+
+test('a failed night is reported, by a job that runs no code from the repository', () => {
+	const report = job(backup, 'report');
+	assert.deepEqual(needs(report), ['backup']);
+	assert.equal(report.if, 'always()');
+	assert.equal(report.uses, './.github/workflows/report-failure.yml');
+	assert.equal(report.with.failed, "${{ needs.backup.result != 'success' }}");
+	const issue = job(reportFailure, 'issue');
+	assert.deepEqual(issue.permissions, { issues: 'write' });
+	assert.equal(checkouts(issue).length, 0);
+	assert.doesNotMatch(JSON.stringify(reportFailure), /secrets\./);
+});
+
+test('production is checked from outside on a schedule, without a secret, and a failure is reported', () => {
+	assert.equal(checkLive.on.schedule.length, 1);
+	assert.deepEqual(checkLive.permissions, { contents: 'read' });
+	assert.doesNotMatch(JSON.stringify(checkLive), /secrets\.|environment/);
+	const report = job(checkLive, 'report');
+	assert.deepEqual(needs(report), ['check']);
+	assert.equal(report.if, "always() && github.event_name != 'pull_request'");
+	assert.equal(report.uses, './.github/workflows/report-failure.yml');
 });
 
 /**

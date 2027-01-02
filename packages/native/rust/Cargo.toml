@@ -1,0 +1,33 @@
+[package]
+name = "ez-native"
+version = "0.0.0"
+description = "What every installed ez mini app does outside its page"
+edition = "2021"
+publish = false
+
+[dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["gzip", "http2", "native-tls", "system-proxy"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+
+# Android has no TLS library to use, so it brings its own.
+[target.'cfg(target_os = "android")'.dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["native-tls-vendored"] }
+
+# Signing in, links, files and the location: a few calls of the system's own, without a plugin for
+# each.
+[target.'cfg(target_os = "ios")'.dependencies]
+block2 = "0.6"
+keyring = { version = "3", features = ["apple-native"] }
+objc2 = "0.6"
+objc2-authentication-services = { version = "0.3", default-features = false, features = ["ASWebAuthenticationSession", "ASWebAuthenticationSessionCallback", "block2", "std"] }
+objc2-core-location = { version = "0.3", default-features = false, features = ["CLLocation", "CLLocationManager", "CLLocationManagerDelegate", "std"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSDate", "NSDictionary", "NSError", "NSString", "NSURL", "std"] }
+objc2-ui-kit = { version = "0.3", default-features = false, features = ["UIActivity", "UIActivityViewController", "UIApplication", "UIColor", "UIDevice", "UIInterface", "UIPopoverPresentationController", "UIPresentationController", "UIResponder", "UIScrollView", "UIView", "UIViewController", "UIWindow", "block2", "objc2-core-foundation", "std"] }
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }

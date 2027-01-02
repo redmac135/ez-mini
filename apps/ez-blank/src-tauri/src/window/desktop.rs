@@ -1,4 +1,5 @@
-use super::{background, read, write, Closing, LABEL};
+use super::{read, write, Closing, LABEL};
+use ez_native::background;
 use serde::{Deserialize, Serialize};
 use std::{sync::atomic::Ordering, time::Duration};
 use tauri::{

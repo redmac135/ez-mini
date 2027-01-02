@@ -19,6 +19,8 @@ export interface Habit {
 	archivedAt: string | null;
 	deletedAt: string | null;
 	lastSyncedAt: string | null;
+	/** The server's `sync_updated_at` when this was last read or sent. Missing until then. */
+	lastRemoteChangeAt?: string | null;
 }
 
 export interface Completion {
@@ -29,6 +31,8 @@ export interface Completion {
 	createdAt: string;
 	updatedAt: string;
 	lastSyncedAt: string | null;
+	/** The server's `sync_updated_at` when this was last read or sent. Missing until then. */
+	lastRemoteChangeAt?: string | null;
 }
 
 export interface HabitProgress {
