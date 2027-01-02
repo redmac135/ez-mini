@@ -33,7 +33,7 @@ export function connectionEnv({ env = process.env, caCertPath } = {}) {
 
 /**
  * What a failed tool may say in a public log. pg_restore and psql quote the row they stopped at,
- * so only the name of the object and the exit code pass.
+ * so only the name of the object, what was missing and the exit code pass.
  */
 export function safeToolError(tool, status, stderr, databaseUrl = '') {
 	if (tool === 'pg_dump') {
@@ -41,7 +41,11 @@ export function safeToolError(tool, status, stderr, databaseUrl = '') {
 	}
 	const entry = /from TOC entry \d+; \d+ \d+ (.+)/.exec(stderr)?.[1];
 	const code = /^(?:psql:.*?)?ERROR:\s+([0-9A-Z]{5})\b/m.exec(stderr)?.[1];
-	return `${tool} failed (exit ${status})${entry ? ` at ${entry}` : ''}${code ? `, SQLSTATE ${code}` : ''}`;
+	const missing = /ERROR:.*?\b((?:role|schema|type|extension) "\w+" does not exist)/.exec(
+		stderr
+	)?.[1];
+	const why = [entry && ` at ${entry}`, code && `, SQLSTATE ${code}`, missing && `: ${missing}`];
+	return `${tool} failed (exit ${status})${why.filter(Boolean).join('')}`;
 }
 
 /** Runs a command, sending its output to a file when `outFile` is given. */
