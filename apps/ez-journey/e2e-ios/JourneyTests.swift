@@ -123,13 +123,17 @@ final class JourneyTests: AppTests {
         (editor.value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// The button is there a moment before the app is, and a tap in that moment does nothing.
-    private func openAddMenu() {
-        for _ in 1...3 where !named("Entry").exists {
-            tap("Add")
-            _ = named("Entry").waitForExistence(timeout: 5)
+    /// The buttons are there a moment before the app is, and a tap in that moment does nothing.
+    private func open(_ button: String, toShow choice: String) {
+        for _ in 1...3 where !named(choice).exists {
+            tap(button)
+            _ = named(choice).waitForExistence(timeout: 5)
         }
-        XCTAssertTrue(named("Entry").exists, "the Add menu")
+        XCTAssertTrue(named(choice).exists, "\(choice), after \(button)")
+    }
+
+    private func openAddMenu() {
+        open("Add", toShow: "Entry")
     }
 
     private func openNewEntry() {
@@ -147,7 +151,7 @@ final class JourneyTests: AppTests {
     }
 
     private func openMenu() {
-        tap("Open app menu")
+        open("Open app menu", toShow: "Settings")
     }
 
     private func openLogin() {
