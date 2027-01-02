@@ -112,7 +112,13 @@
 	import { connectSupabaseRealtime, createDoorbell } from '$lib/blank/doorbell';
 	import { createLiveRoom, type LiveJoin, type LivePeer } from '$lib/blank/live-room';
 	import { deferredStore, openLocalStore } from '$lib/blank/local-store';
-	import { createBrowserOAuth, keepPageSize, NATIVE, setWindowTheme } from '@ez/native';
+	import {
+		createBrowserOAuth,
+		keepClockClear,
+		keepPageSize,
+		NATIVE,
+		setWindowTheme
+	} from '@ez/native';
 	import { WEB_ORIGIN } from '$lib/native';
 	import { createNativeStore } from '$lib/native/store';
 	import { onWindowClose } from '$lib/native/window';
@@ -2332,7 +2338,10 @@
 		}
 		setupTabCursors();
 		setTimeout(() => void account.initialize({ initialUser: cachedAuthSession }), 0);
-		if (NATIVE) keepPageSize();
+		if (NATIVE) {
+			keepPageSize();
+			keepClockClear();
+		}
 		const stopListeningForClose = NATIVE
 			? onWindowClose(async () => {
 					writeShownSnapshot();
