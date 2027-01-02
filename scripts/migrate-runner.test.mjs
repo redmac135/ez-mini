@@ -14,8 +14,8 @@ import {
 	rejectDatabaseUrlArgs,
 	sanitizeErrorMessage
 } from './db-connect.mjs';
-import { encryptCmsToFile, exportDatabase, readBlankSnapshot } from './db-export.mjs';
-import { decryptCmsFile } from './db-restore.mjs';
+import { dumpDatabase } from './db-export.mjs';
+import { APP_SCHEMAS } from './db-restore.mjs';
 import {
 	MIGRATION_ADVISORY_LOCK_KEY,
 	ROOT,
@@ -179,22 +179,45 @@ test('validateBackupManifest enforces freshness, export integrity fields, and ex
 	);
 });
 
-test('readBlankSnapshot records createdAt before the first snapshot query completes', async () => {
-	const startMs = Date.parse('2026-12-19T10:00:00.000Z');
-	let clockMs = startMs;
-	const fakeClient = {
+/** A database client that answers from `rows`, by a word in the query. */
+function fakeDatabase(rows = {}, onQuery = () => {}) {
+	return {
 		async query(sql) {
 			const text = typeof sql === 'string' ? sql : sql.text;
-			if (text.includes('schema_migrations')) {
-				// Simulate a slow snapshot taking 90 minutes before returning rows.
-				clockMs += 90 * 60 * 1000;
-			}
-			return { rows: [] };
+			onQuery(text);
+			const word = Object.keys(rows).find((key) => text.includes(key));
+			return { rows: word ? rows[word] : [] };
 		}
 	};
+}
+const SNAPSHOT = { pg_export_snapshot: [{ id: '00000003-1' }] };
 
-	const snapshot = await readBlankSnapshot(fakeClient, { now: () => clockMs });
-	assert.equal(snapshot.createdAt, '2026-12-19T10:00:00.000Z');
+test('a backup is dated before its snapshot is taken, and both dumps read that snapshot', async () => {
+	let clockMs = Date.parse('2026-12-19T10:00:00.000Z');
+	const client = fakeDatabase(SNAPSHOT, (text) => {
+		// A slow database: 90 minutes pass before the first answer.
+		if (!text.startsWith('BEGIN')) clockMs += 90 * 60 * 1000;
+	});
+	const dumps = [];
+	const tools = { run: async (tool, args) => void dumps.push([tool, ...args]) };
+	const dump = await dumpDatabase(client, tools, { workDir: '/work', now: () => clockMs });
+	assert.equal(dump.createdAt, '2026-12-19T10:00:00.000Z');
+	assert.equal(dumps.length, 2);
+	for (const [tool, ...args] of dumps) {
+		assert.equal(tool, 'pg_dump');
+		assert.ok(args.includes('--snapshot=00000003-1'));
+	}
+	for (const schema of APP_SCHEMAS) assert.ok(dumps[0].includes(`--schema=${schema}`), schema);
+	assert.ok(dumps[1].includes('--table=auth.users'));
+});
+
+test('a schema that no backup covers stops the backup', async () => {
+	const client = fakeDatabase({ ...SNAPSHOT, 'FROM pg_namespace': [{ nspname: 'newapp' }] });
+	const tools = { run: () => assert.fail('nothing may be dumped') };
+	await assert.rejects(
+		() => dumpDatabase(client, tools, { workDir: '/work' }),
+		/No backup covers newapp/
+	);
 });
 
 // --- Live disposable Postgres 17.6.1.156 integration tests (no external network) ---
@@ -1119,7 +1142,7 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 		}
 	});
 
-	test('exports blank schema with CMS encryption, enforces size cap, restores all tables/functions/ledger, and refuses non-empty target', async () => {
+	test('a backup holds every app and account, restores whole, and refuses a database with data', async () => {
 		const srcDb = 'test_export_src';
 		const dstDb = 'test_restore_dst';
 		await createDatabase(pgEnv, srcDb);
@@ -1132,158 +1155,111 @@ test.describe('Disposable Postgres 17.6.1.156 migration runner, export, and rest
 			PGSSLROOTCERT: pgEnv.caCertPath,
 			BACKUP_PUBLIC_CERT: pgEnv.backupPublicCert
 		};
-
-		// Populate multiple blank tables with representative rows and microsecond timestamps.
-		const srcClient = await connectDatabase({ env: srcEnv, caCertPath: pgEnv.caCertPath });
-		try {
-			await srcClient.query(
-				`INSERT INTO blank.pages (id, user_id, title, content, created_at, updated_at)
-				 VALUES (
-					'00000000-0000-0000-0000-0000000000aa',
-					'00000000-0000-0000-0000-000000000001',
-					'Export Title',
-					$1,
-					'2026-12-18T12:34:56.789123Z',
-					'2026-12-18T12:34:56.789123Z'
-				 )`,
-				[ROW_SENTINEL]
-			);
-			await srcClient.query(
-				`INSERT INTO blank.user_settings (user_id, active_page_id)
-				 VALUES ('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-0000000000aa')`
-			);
-			await srcClient.query(
-				`INSERT INTO blank.page_shares (page_id, email, role, created_by)
-				 VALUES (
-					'00000000-0000-0000-0000-0000000000aa',
-					'editor@example.com',
-					'edit',
-					'00000000-0000-0000-0000-000000000001'
-				 )`
-			);
-			await srcClient.query(
-				`INSERT INTO blank.page_change_clock (user_id, value)
-				 VALUES ('00000000-0000-0000-0000-000000000001', 42)`
-			);
-		} finally {
-			await srcClient.end();
-		}
-
-		// 1. Oversized snapshot is refused on export before encrypting.
-		await assert.rejects(
-			() =>
-				exportDatabase({
-					outPath: join(workDir, 'oversized.cms'),
-					manifestPath: join(workDir, 'oversized.manifest.json'),
-					caCertPath: pgEnv.caCertPath,
-					env: srcEnv,
-					maxPlaintextBytes: 64
-				}),
-			/exceeds the 64-byte restore limit/
-		);
-
-		// 2. Export + encrypt with openssl cms.
-		const exportPath = join(workDir, 'roundtrip.cms');
-		const manifestPath = join(workDir, 'roundtrip.manifest.json');
-		const exp = runCmd(
-			process.execPath,
-			['scripts/db-export.mjs', '--out', exportPath, '--manifest', manifestPath],
-			{ cwd: ROOT, env: srcEnv }
-		);
-		assert.equal(exp.status, 0, exp.stderr);
-		assert.match(exp.stdout, /roundtrip\.cms/);
-		assert.match(exp.stdout, /tables/);
-		assert.equal(exp.stdout.includes(ROW_SENTINEL), false);
-		assert.equal(exp.stderr.includes(ROW_SENTINEL), false);
-		assert.equal(exp.stdout.includes(DB_PASSWORD), false);
-		assert.equal(exp.stderr.includes(DB_PASSWORD), false);
-
-		// Encrypted file must not contain plaintext row sentinel.
-		const rawEncrypted = readFileSync(exportPath);
-		assert.equal(rawEncrypted.includes(Buffer.from(ROW_SENTINEL, 'utf8')), false);
-
-		// Restore also enforces the same plaintext size cap.
-		await assert.rejects(
-			() =>
-				decryptCmsFile(exportPath, {
-					keyFile: pgEnv.backupPrivateKeyPath,
-					maxPlaintextBytes: 64
-				}),
-			/exceeds the 64-byte restore limit/
-		);
-
-		// Malformed decrypted JSON must never leak decrypted row text in SyntaxError output.
-		const malformedPath = join(workDir, 'malformed.cms');
-		await encryptCmsToFile(
-			Buffer.from(`{"broken": "${ROW_SENTINEL}"`, 'utf8'),
-			pgEnv.backupPublicCert,
-			malformedPath
-		);
-		await assert.rejects(
-			() => decryptCmsFile(malformedPath, { keyFile: pgEnv.backupPrivateKeyPath }),
-			(error) =>
-				error instanceof Error &&
-				error.message === 'Decrypted payload is not valid JSON.' &&
-				!error.message.includes(ROW_SENTINEL)
-		);
-
-		const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-		assert.equal(manifest.newestLedgerVersion, '20261209000000');
-		assert.deepEqual(manifest.ledgerVersions, V010_VERSIONS);
-		assert.equal(manifest.tableCounts.pages, 1);
-		assert.equal(manifest.tableCounts.user_settings, 1);
-		assert.equal(manifest.tableCounts.page_shares, 1);
-		assert.equal(manifest.tableCounts.page_change_clock, 1);
-
-		// 3. Restore into empty disposable database.
 		const dstEnv = {
 			...process.env,
 			DATABASE_URL: pgEnv.dbUrl(dstDb),
 			PGSSLROOTCERT: pgEnv.caCertPath
 		};
-		const restore = runCmd(
-			process.execPath,
-			['scripts/db-restore.mjs', '--input', exportPath, '--key-file', pgEnv.backupPrivateKeyPath],
-			{ cwd: ROOT, env: dstEnv }
-		);
-		assert.equal(restore.status, 0, restore.stderr);
-		assert.match(restore.stdout, /restored roundtrip\.cms/);
-		assert.equal(restore.stdout.includes(ROW_SENTINEL), false);
-		assert.equal(restore.stdout.includes(DB_PASSWORD), false);
+		const quiet = (result) => {
+			for (const text of [result.stdout, result.stderr]) {
+				assert.equal(text.includes(ROW_SENTINEL), false);
+				assert.equal(text.includes(DB_PASSWORD), false);
+			}
+		};
 
-		// 4. Compare ALL blank tables, ALL rows, ALL functions, and ALL ledger rows between source and restored DB.
-		const c1 = await connectDatabase({ env: srcEnv, caCertPath: pgEnv.caCertPath });
-		const c2 = await connectDatabase({ env: dstEnv, caCertPath: pgEnv.caCertPath });
+		const source = await connectDatabase({ env: srcEnv, caCertPath: pgEnv.caCertPath });
+		const restored = await connectDatabase({ env: dstEnv, caCertPath: pgEnv.caCertPath });
 		try {
-			const srcState = await snapshotDbState(c1);
-			const dstState = await snapshotDbState(c2);
-
-			assert.ok(srcState.tableNames.length >= 4);
-			assert.deepEqual(dstState.tableNames, srcState.tableNames);
-			assert.deepEqual(dstState.tables, srcState.tables);
-			assert.ok(srcState.functions.length > 0);
-			assert.deepEqual(dstState.functions, srcState.functions);
-			assert.deepEqual(dstState.ledger, srcState.ledger);
-
-			// Also verify microsecond timestamp precision explicitly on blank.pages.
-			const tsRes = await c2.query(
-				'SELECT content, to_char(created_at AT TIME ZONE \'UTC\', \'YYYY-MM-DD"T"HH24:MI:SS.US"Z"\') AS ts FROM blank.pages'
+			const owner = '00000000-0000-0000-0000-000000000001';
+			await source.query(
+				`CREATE TABLE auth.identities (user_id uuid NOT NULL REFERENCES auth.users (id), provider text);
+				 INSERT INTO auth.identities VALUES ('${owner}', 'google');
+				 CREATE FUNCTION blank.name_new_user() RETURNS trigger LANGUAGE plpgsql AS
+				 $$ BEGIN RAISE EXCEPTION 'a restore is not a sign-up'; END $$;
+				 CREATE TRIGGER name_new_user AFTER INSERT ON auth.users
+				 FOR EACH ROW EXECUTE FUNCTION blank.name_new_user();`
 			);
-			assert.equal(tsRes.rows[0].content, ROW_SENTINEL);
-			assert.equal(tsRes.rows[0].ts, '2026-12-18T12:34:56.789123Z');
+			await source.query(
+				`INSERT INTO blank.pages (id, user_id, title, content, created_at, updated_at)
+				 VALUES ('00000000-0000-0000-0000-0000000000aa', $1, 'Export Title', $2,
+					'2026-12-18T12:34:56.789123Z', '2026-12-18T12:34:56.789123Z')`,
+				[owner, ROW_SENTINEL]
+			);
+			await source.query(
+				`INSERT INTO blank.page_shares (page_id, email, role, created_by)
+				 VALUES ('00000000-0000-0000-0000-0000000000aa', 'editor@example.com', 'edit', $1)`,
+				[owner]
+			);
+			await source.query(
+				`INSERT INTO journey.entries (id, user_id, text, created_at, updated_at)
+				 VALUES ('00000000-0000-4000-8000-0000000000bb', $1, $2, now(), now())`,
+				[owner, `journal ${ROW_SENTINEL}`]
+			);
 
-			// 5. Restoring again into the now non-empty database must be refused and leave DB unchanged.
-			const secondRestore = runCmd(
+			const exportPath = join(workDir, 'roundtrip.cms');
+			const manifestPath = join(workDir, 'roundtrip.manifest.json');
+			const exported = runCmd(
 				process.execPath,
-				['scripts/db-restore.mjs', '--input', exportPath, '--key-file', pgEnv.backupPrivateKeyPath],
-				{ cwd: ROOT, env: dstEnv }
+				[
+					...['scripts/db-export.mjs', '--verify'],
+					...['--out', exportPath, '--manifest', manifestPath]
+				],
+				{ cwd: ROOT, env: srcEnv }
 			);
-			assert.notEqual(secondRestore.status, 0);
-			assert.match(secondRestore.stderr, /not empty/);
-			assert.deepEqual(await snapshotDbState(c2), dstState);
+			assert.equal(exported.status, 0, exported.stderr);
+			assert.match(exported.stdout, /restored whole in a throwaway database/);
+			quiet(exported);
+			assert.equal(readFileSync(exportPath).includes(Buffer.from(ROW_SENTINEL)), false);
+
+			const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+			assert.equal(manifest.newestLedgerVersion, '20261209000000');
+			assert.deepEqual(manifest.ledgerVersions, V010_VERSIONS);
+			assert.equal(manifest.restoreVerified, true);
+			assert.equal(manifest.tableCounts['blank.pages'], 1);
+			assert.equal(manifest.tableCounts['journey.entries'], 1);
+			assert.equal(manifest.tableCounts['auth.users'], 2);
+			assert.equal(manifest.tableCounts['auth.identities'], 1);
+
+			const restore = (key) =>
+				runCmd(
+					process.execPath,
+					[
+						...['scripts/db-restore.mjs', '--disposable'],
+						...['--input', exportPath, '--key-file', key]
+					],
+					{ cwd: ROOT, env: dstEnv }
+				);
+			const wrongKey = restore(join(workDir, 'ca.key'));
+			assert.notEqual(wrongKey.status, 0);
+			assert.match(wrongKey.stderr, /did not decrypt/);
+
+			const first = restore(pgEnv.backupPrivateKeyPath);
+			assert.equal(first.status, 0, first.stderr);
+			assert.match(first.stdout, /restored roundtrip\.cms/);
+			quiet(first);
+
+			// Rows, functions, defaults, constraints, indexes, triggers and policies, all of them.
+			const sourceState = await snapshotDbState(source);
+			assert.ok(sourceState.tableNames.length >= 4);
+			assert.deepEqual(await snapshotDbState(restored), sourceState);
+			const entries = await restored.query(
+				'SELECT e.text, u.email FROM journey.entries e JOIN auth.users u ON u.id = e.user_id'
+			);
+			assert.deepEqual(entries.rows, [
+				{ text: `journal ${ROW_SENTINEL}`, email: 'owner@example.com' }
+			]);
+			const trigger = await restored.query(
+				"SELECT tgname FROM pg_trigger WHERE tgrelid = 'auth.users'::regclass AND NOT tgisinternal"
+			);
+			assert.deepEqual(trigger.rows, [{ tgname: 'name_new_user' }]);
+
+			const second = restore(pgEnv.backupPrivateKeyPath);
+			assert.notEqual(second.status, 0);
+			assert.match(second.stderr, /not empty/);
+			assert.deepEqual(await snapshotDbState(restored), sourceState);
 		} finally {
-			await c1.end();
-			await c2.end();
+			await source.end();
+			await restored.end();
 		}
 	});
 });

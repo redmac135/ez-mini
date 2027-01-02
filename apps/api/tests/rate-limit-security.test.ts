@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { setTimeout } from 'node:timers/promises';
 import { build } from 'esbuild';
 import { Miniflare, Response, type Request } from 'miniflare';
 import { handleRequest } from '../src/index.ts';
@@ -36,6 +37,9 @@ function loadWorker() {
 async function worker(
 	limits: { device?: number; login?: number; email?: number; write?: number } = {}
 ) {
+	// Miniflare starts every count again when the minute turns, so a test must not run across that.
+	const left = 60_000 - (Date.now() % 60_000);
+	if (left < 5_000) await setTimeout(left);
 	const sent: string[] = [];
 	const mf = new Miniflare({
 		modules: true,

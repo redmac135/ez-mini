@@ -171,8 +171,9 @@ export const PRIVACY_SECTIONS: readonly Section[] = [
 				paragraph: [
 					'To delete your account and the data synced to it, email ',
 					contact,
-					". We'll delete it and let you know when it's done. Encrypted database backups taken " +
-						'before updates may keep deleted data until those backups expire.'
+					". We'll delete it and let you know when it's done. We back up the database every " +
+						'night, encrypted, and keep each backup for about 90 days. Copies of photos are kept for ' +
+						'up to two months. Deleted data stays in those backups until they expire.'
 				]
 			}
 		]
