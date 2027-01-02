@@ -152,7 +152,8 @@ final class JourneyTests: AppTests {
     private func addAPhoto(_ caption: String) {
         let first = app.images.matching(NSPredicate(format: "label BEGINSWITH 'Photo'")).firstMatch
         XCTAssertTrue(first.waitForExistence(timeout: 60), "the photo library")
-        first.tap()
+        // By its place: the library is another process's, and its pictures can't be tapped by name.
+        center(of: first).tap()
         let field = app.webViews.textFields["Caption"]
         XCTAssertTrue(field.waitForExistence(timeout: 60), "the new photo")
         field.tap()
