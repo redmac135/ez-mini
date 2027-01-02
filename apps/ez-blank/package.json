@@ -33,9 +33,9 @@
 		"@ez/ui": "workspace:*",
 		"@ez/version": "workspace:*",
 		"@tauri-apps/api": "catalog:",
-		"@supabase/realtime-js": "2.120.0",
-		"pdfmake": "0.3.14",
-		"yjs": "13.6.27"
+		"@supabase/realtime-js": "2.121.0",
+		"pdfmake": "0.3.16",
+		"yjs": "13.6.33"
 	},
 	"devDependencies": {
 		"wrangler": "catalog:"

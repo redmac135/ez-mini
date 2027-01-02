@@ -13,13 +13,13 @@
 		"@ez/auth": "workspace:*",
 		"@ez/places": "workspace:*",
 		"@ez/version": "workspace:*",
-		"yjs": "13.6.27"
+		"yjs": "13.6.33"
 	},
 	"devDependencies": {
 		"@cloudflare/workers-types": "catalog:",
 		"@types/node": "catalog:",
 		"esbuild": "catalog:",
-		"miniflare": "4.20260430.0",
+		"miniflare": "4.20260730.0",
 		"typescript": "catalog:",
 		"wrangler": "catalog:"
 	}
