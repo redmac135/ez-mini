@@ -1,3 +1,4 @@
+import { call, type Message } from '@ez/native/wire';
 import * as Y from 'yjs';
 import type {
 	LocalStore,
@@ -6,7 +7,6 @@ import type {
 	StoredPage,
 	StoredUpdate
 } from '../blank/local-store';
-import { call, type Message } from './wire';
 
 type Send = <T>(operation: unknown, blobs?: readonly Uint8Array[]) => Promise<Message<T>>;
 

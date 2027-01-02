@@ -8,7 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import * as Y from 'yjs';
 
 if (process.platform !== 'linux') throw new Error('This smoke uses Linux WebKitWebDriver.');
-const binary = resolve('src-tauri/target/debug/ez-blank-native');
+const binary = resolve('../../target/debug/ez-blank-native');
 await stat(binary);
 const profile = await mkdtemp(join(tmpdir(), 'blank-tauri-webdriver-'));
 const data = join(profile, 'blank');

@@ -1,0 +1,18 @@
+[package]
+name = "ez-journey-native"
+# The installed app's version is the release's: see `version` in tauri.conf.json.
+version = "0.0.0"
+description = "Journey, a journal"
+edition = "2021"
+publish = false
+
+[lib]
+name = "ez_journey_native"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+ez-native = { path = "../../../packages/native/rust" }
+tauri = { version = "2", features = [] }

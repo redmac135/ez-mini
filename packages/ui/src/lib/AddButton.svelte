@@ -14,7 +14,7 @@
 		icon,
 		label = 'Add'
 	}: {
-		/** `opensPicker` marks a choice that opens the device's own file or photo menu. */
+		/** `opensPicker` marks a choice that opens the browser's file or photo menu. */
 		options: Array<{ id: T; label: string; opensPicker?: boolean }>;
 		onPick: (choice: T) => void;
 		/** Draws a choice's icon from its id. */

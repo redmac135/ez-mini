@@ -1,0 +1,24 @@
+name: iPhone apps on pull requests
+
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'apps/ez-blank/**'
+      - 'apps/ez-journey/**'
+      - 'packages/**'
+      - 'pnpm-lock.yaml'
+      - 'Cargo.*'
+      - '.github/workflows/iphone*.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: iphone-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  iphone:
+    uses: ./.github/workflows/iphone.yml

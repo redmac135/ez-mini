@@ -15,7 +15,7 @@ apps/*/.svelte-kit/
 apps/*/build/
 apps/*/.test-dist/
 
-apps/ez-blank/build-tauri/
-apps/ez-blank/src-tauri/target/
-apps/ez-blank/src-tauri/gen/schemas/
-apps/ez-blank/src-tauri/icons/
+apps/*/build-tauri/
+/target/
+apps/*/src-tauri/gen/schemas/
+apps/*/src-tauri/icons/

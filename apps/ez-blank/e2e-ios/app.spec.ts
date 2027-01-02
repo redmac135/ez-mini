@@ -1,7 +1,7 @@
 import { expect, test } from 'playwright/test';
 import { FakeServer, accountA } from '../e2e/support/fake-server';
 import { startFakeApi } from '../e2e-native/fake-api';
-import { runOnIphone } from './simulator';
+import { runOnIphone } from './iphone';
 
 const PAGE = '11111111-1111-4111-8111-111111111111';
 
@@ -23,7 +23,7 @@ test('signing in with an emailed code syncs both ways, and lasts', async () => {
 	server.addPage(accountA, PAGE, 'From another device');
 	const api = await startFakeApi(server, accountA);
 	try {
-		await runOnIphone('testSignsInWithAnEmailedCode', { BLANK_API_URL: api.url });
+		await runOnIphone('testSignsInWithAnEmailedCode', { api: api.url });
 		expect(server.text(PAGE)).toBe('From another device, and from a phone');
 		// One device throughout, and the API is not told it is a website.
 		expect(api.devices.size).toBe(1);
@@ -39,7 +39,7 @@ test('signing in with a provider happens in a browser sheet and ends in Blank', 
 	server.addPage(accountA, PAGE, 'From the account');
 	const api = await startFakeApi(server, accountA);
 	try {
-		await runOnIphone('testSignsInWithAProvider', { BLANK_API_URL: api.url });
+		await runOnIphone('testSignsInWithAProvider', { api: api.url });
 		expect(api.browsers).toEqual([expect.stringContaining('Safari/')]);
 	} finally {
 		await api.stop();

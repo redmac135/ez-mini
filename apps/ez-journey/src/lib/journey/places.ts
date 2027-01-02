@@ -157,6 +157,13 @@ export function writeAutoLocation(on: boolean) {
 	}
 }
 
+let geolocationInUse: Pick<Geolocation, 'getCurrentPosition'> | null = null;
+
+/** `api.ts` plugs in the installed app's own, which asks the person once and for good. */
+export function setGeolocation(next: Pick<Geolocation, 'getCurrentPosition'>) {
+	geolocationInUse = next;
+}
+
 let lastPosition: { at: number; position: Position } | null = null;
 const POSITION_MAX_AGE_MS = 10 * 60 * 1000;
 
@@ -196,7 +203,8 @@ export function currentPosition(options: PositionOptions = {}): Promise<Position
 }
 
 async function findPosition({
-	geolocation = typeof navigator === 'undefined' ? null : navigator.geolocation,
+	geolocation = geolocationInUse ??
+		(typeof navigator === 'undefined' ? null : navigator.geolocation),
 	permission = locationPermission,
 	limitMs = LOCATE_LIMIT_MS,
 	pauseMs = 1000

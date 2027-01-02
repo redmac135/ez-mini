@@ -43,7 +43,7 @@ CI runs all of them on every pull request into `dev`; [docs/ci.md](docs/ci.md) e
 
 ## Releasing
 
-`dev` is the default branch and `prod` only ever holds what is live. A release is one run of **Actions > Release** from `dev`: it cuts `release/v<version>`, runs the checks and builds Blank's Windows installer and iPhone app, waits for your approval in **Review deployments**, then deploys the Worker and the apps, merges into `prod`, and tags and publishes the release. The iPhone app goes to TestFlight. See [docs/versioning.md](docs/versioning.md).
+`dev` is the default branch and `prod` only ever holds what is live. A release is one run of **Actions > Release** from `dev`: it cuts `release/v<version>`, runs the checks and builds Blank's Windows installer and the iPhone apps, waits for your approval in **Review deployments**, then deploys the Worker and the apps, merges into `prod`, and tags and publishes the release. The iPhone apps go to TestFlight. See [docs/versioning.md](docs/versioning.md).
 
 ## Docs
 
@@ -52,6 +52,7 @@ CI runs all of them on every pull request into `dev`; [docs/ci.md](docs/ci.md) e
 - [Versioning and releases](docs/versioning.md) and the [release history](docs/releases.md)
 - [CI and checks](docs/ci.md)
 - [Blank as an installed app](docs/blank-native.md), and its [Windows download](https://github.com/redmac135/ez-mini/releases/latest)
+- [Blank and Journey as iPhone apps](docs/iphone.md)
 - [AGENTS.md](AGENTS.md): the rules every change keeps (startup never waits on the network, offline stays usable)
 
 Storybook (`pnpm storybook`) shows the design tokens (`@ez/design`), the shared components (`@ez/ui`) and each app's own components. Component-specific sizes belong in the component's CSS, not in the tokens.

@@ -7,7 +7,7 @@ import { chromium, test as base, type Browser, type Page } from 'playwright/test
 
 const BINARY = resolve(
 	process.env.BLANK_BINARY ??
-		fileURLToPath(new URL('../src-tauri/target/release/ez-blank-native.exe', import.meta.url))
+		fileURLToPath(new URL('../../../target/release/ez-blank-native.exe', import.meta.url))
 );
 const PORT = 9333;
 /** No API, unless a test brings one. Every start of the app would ask the real one who it is. */
